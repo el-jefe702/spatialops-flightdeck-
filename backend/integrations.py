@@ -309,6 +309,48 @@ def is_external_tenant(
     return False
 
 
+_ISOLATED_LABEL_TOKENS = frozenset({"CLIENT_ISOLATED", "ISOLATED"})
+_ISOLATION_LABEL_FIELDS = ("classification", "isolation", "firewall_class", "isolation_tier")
+_ISOLATION_FLAG_FIELDS = ("isolated", "client_isolated", "is_client_isolated")
+
+
+def _normalize_isolation_token(value: Any) -> str:
+    """Normalize an isolation label by stripping whitespace/brackets, uppercasing, and collapsing separators."""
+    if value is None or isinstance(value, bool):
+        return ""
+    cleaned = str(value).strip(" \t\r\n[]").upper()
+    if not cleaned:
+        return ""
+    return re.sub(r"[-_\s]+", "_", cleaned).strip("_")
+
+
+def _is_truthy_isolation_flag(value: Any) -> bool:
+    """Evaluate boolean/numeric/string isolation flags without treating 'false'/'0'/'no' as True."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in {"", "0", "false", "no", "off", "none", "null"}:
+            return False
+        return True
+    return bool(value)
+
+
+def is_client_isolated_payload(payload: dict[str, Any] | None) -> bool:
+    """Fail-closed check for client isolation across normalized label fields and boolean flags."""
+    if not isinstance(payload, dict):
+        return False
+    for flag_key in _ISOLATION_FLAG_FIELDS:
+        if _is_truthy_isolation_flag(payload.get(flag_key)):
+            return True
+    for label_key in _ISOLATION_LABEL_FIELDS:
+        if _normalize_isolation_token(payload.get(label_key)) in _ISOLATED_LABEL_TOKENS:
+            return True
+    return False
+
+
 def _n8n_webhook_allowed_hosts() -> list[str]:
     configured = [
         h.strip()
@@ -512,7 +554,7 @@ def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: b
         avenue=payload.get("avenue"),
         brand=payload.get("brand"),
     )
-    if isolated or external or is_isolated_classification(payload):
+    if isolated or external or is_isolated_classification(payload) or is_client_isolated_payload(payload):
         return {
             "mode": "blocked_client_isolated",
             "status": "BLOCKED",
@@ -578,6 +620,7 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
         isolated
         or external
         or is_isolated_classification(m)
+        or is_client_isolated_payload(m)
         or qdrant_firewall in {"BLOCKED", "ISOLATED"}
     ):
         return {
@@ -1024,7 +1067,7 @@ def _shared_qdrant_block_reason(
         indexing = source.get("qdrant_768d_indexing")
         if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
             return "blocked_client_isolated"
-        if is_isolated_classification(source):
+        if is_isolated_classification(source) or is_client_isolated_payload(source):
             return "blocked_client_isolated"
         if str(source.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
             return "blocked_client_isolated"

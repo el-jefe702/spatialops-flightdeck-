@@ -70,6 +70,42 @@ def _run_code_node(
     return json.loads(proc.stdout)
 
 
+def _eval_if_node(if_node: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Evaluate an n8n IF v2.2 node's boolean condition expressions in Node.js."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    cond_block = if_node["parameters"]["conditions"]
+    combinator = cond_block.get("combinator", "and")
+    conditions = cond_block.get("conditions", [])
+    results: list[bool] = []
+    for cond in conditions:
+        left_raw = str(cond["leftValue"]).strip()
+        if left_raw.startswith("={{") and left_raw.endswith("}}"):
+            expr = left_raw[3:-2].strip()
+        else:
+            expr = json.dumps(left_raw)
+        harness = (
+            "const $json = JSON.parse(process.argv[1]);\n"
+            "const fn = new Function('$json', 'return (' + process.argv[2] + ');');\n"
+            "process.stdout.write(JSON.stringify(fn($json)));\n"
+        )
+        proc = subprocess.run(
+            [node_bin, "-e", harness, json.dumps(item), expr],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        left_val = json.loads(proc.stdout)
+        right_val = cond["rightValue"]
+        op = cond["operator"]["operation"]
+        if op == "equals":
+            results.append(left_val is right_val if isinstance(right_val, bool) else left_val == right_val)
+        else:
+            raise AssertionError(f"Unsupported operator in test helper: {op!r}")
+    return all(results) if combinator == "and" else any(results)
+
+
 # ---------------------------------------------------------------------------
 # Acceptance Criterion 2: WF_03_Rev_Invoicer blocks external FieldIT Gmail drafts
 # ---------------------------------------------------------------------------
@@ -117,6 +153,54 @@ def test_wf03_blocks_external_fieldit_gmail_draft_while_preserving_internal() ->
     [int_computed] = _run_code_node(compute_js, [int_guarded])
     assert int_computed["is_external_tenant"] is False
     assert int_computed["create_gmail_draft"] is True
+    assert _eval_if_node(if_node, int_computed) is True
+
+
+def test_wf03_blocks_internal_tenant_client_isolated_gmail_draft() -> None:
+    wf = _load_wf("WF_03_Rev_Invoicer.json")
+    guard_js = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    compute_js = _get_node(wf, "Compute Invoice & Draft Payload")["parameters"]["jsCode"]
+    if_node = _get_node(wf, "Create Gmail Draft?")
+
+    assert "isolation === 'INTERNAL'" in json.dumps(if_node["parameters"]["conditions"])
+
+    for payload in (
+        {
+            "tenant_id": "spatialops",
+            "entity": "SpatialOps, LLC",
+            "matter_id": "MAT-20261226-012",
+            "gross_amount": 1200,
+            "to": "client@isolated.example",
+            "create_gmail_draft": True,
+            "isolation": "CLIENT_ISOLATED",
+        },
+        {
+            "tenant_id": "slcreations",
+            "entity": "SLCreations, LLC",
+            "matter_id": "MAT-20261226-013",
+            "gross_amount": 450,
+            "to": "client@isolated.example",
+            "create_gmail_draft": True,
+            "isolation": "CLIENT-ISOLATED",
+        },
+        {
+            "tenant_id": "defiant-fungi",
+            "entity": "Defiant Fungi",
+            "matter_id": "MAT-20261226-014",
+            "gross_amount": 300,
+            "to": "client@isolated.example",
+            "create_gmail_draft": True,
+        },
+    ):
+        [guarded] = _run_code_node(guard_js, [payload])
+        [computed] = _run_code_node(compute_js, [guarded])
+        assert computed["is_external_tenant"] is False
+        assert computed["isolation"] == "CLIENT-ISOLATED"
+        assert computed["create_gmail_draft"] is False
+        assert computed["gmail_draft_blocked"] is True
+        assert _eval_if_node(if_node, computed) is False
+        # Even if create_gmail_draft were forced True, the IF gate must still fail closed
+        assert _eval_if_node(if_node, {**computed, "create_gmail_draft": True}) is False
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +251,138 @@ def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -
     assert int_cataloged["is_external_tenant"] is False
     assert int_cataloged["drive_search_allowed"] is True
     assert "SpatialOps_Internal" in int_cataloged["drive_base_path"]
+    assert _eval_if_node(_get_node(wf, "Allow Internal Drive Search?"), int_cataloged) is True
+
+
+def test_wf04_blocks_internal_tenant_client_isolated_drive_search() -> None:
+    wf = _load_wf("WF_04_Drive_Catalog.json")
+    guard_js = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    org_js = _get_node(wf, "Drive Org & Dedup Engine")["parameters"]["jsCode"]
+    if_node = _get_node(wf, "Allow Internal Drive Search?")
+
+    assert "isolation === 'INTERNAL'" in json.dumps(if_node["parameters"]["conditions"])
+
+    for iso_payload in (
+        {
+            "tenant_id": "spatialops",
+            "entity": "SpatialOps, LLC",
+            "matter_id": "MAT-20261226-022",
+            "isolation": "CLIENT_ISOLATED",
+            "files": ["client-nda.pdf"],
+        },
+        {
+            "tenant_id": "slcreations",
+            "entity": "SLCreations, LLC",
+            "matter_id": "MAT-20261226-023",
+            "files": ["client-cad.step"],
+        },
+    ):
+        [guarded] = _run_code_node(guard_js, [iso_payload])
+        [cataloged] = _run_code_node(org_js, [guarded])
+        assert cataloged["is_external_tenant"] is False
+        assert cataloged["isolation"] == "CLIENT-ISOLATED"
+        assert cataloged["drive_search_allowed"] is False
+        assert "SpatialOps_Client_Isolated" in cataloged["drive_base_path"]
+        assert _eval_if_node(if_node, cataloged) is False
+        # Even if drive_search_allowed were forced True, the IF gate must still fail closed
+        assert _eval_if_node(if_node, {**cataloged, "drive_search_allowed": True}) is False
+
+
+def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> None:
+    wf = _load_wf("Gmail_Important_Email_Triage.json")
+    classify_js = _get_node(wf, "Classify & Build Intake Envelope")["parameters"]["jsCode"]
+    gate_node = _get_node(wf, "Allow Internal Telegram?")
+
+    # Neither formatted branch may connect directly to Notify Telegram
+    for branch_node in ("Format Triage Message", "Format WF_00 Triage Message"):
+        targets = [
+            edge["node"]
+            for branch in wf["connections"][branch_node]["main"]
+            for edge in branch
+        ]
+        assert "Notify Telegram" not in targets
+        assert "Allow Internal Telegram?" in targets
+
+    gate_true_targets = [edge["node"] for edge in wf["connections"]["Allow Internal Telegram?"]["main"][0]]
+    gate_false_targets = [edge["node"] for edge in wf["connections"]["Allow Internal Telegram?"]["main"][1]]
+    assert gate_true_targets == ["Notify Telegram"]
+    assert gate_false_targets == []
+
+    # 1. Unclassified email defaults to CLIENT_ISOLATED and does not reach Telegram
+    [unclassified] = _run_code_node(
+        classify_js,
+        [{"id": "msg-001", "From": "sender@external.example", "Subject": "Urgent update", "snippet": "Please review"}],
+    )
+    assert unclassified["isolation"] == "CLIENT-ISOLATED"
+    assert unclassified["allow_internal_telegram"] is False
+    assert _eval_if_node(gate_node, unclassified) is False
+
+    # 2. Internal tenant CLIENT_ISOLATED email does not reach Telegram
+    [isolated_email] = _run_code_node(
+        classify_js,
+        [
+            {
+                "id": "msg-002",
+                "tenant_id": "spatialops",
+                "isolation": "CLIENT_ISOLATED",
+                "From": "ops@spatialops.example",
+                "Subject": "Urgent client notes",
+                "snippet": "Confidential client info",
+            }
+        ],
+    )
+    assert isolated_email["isolation"] == "CLIENT-ISOLATED"
+    assert isolated_email["allow_internal_telegram"] is False
+    assert _eval_if_node(gate_node, isolated_email) is False
+
+    # 3. FieldIT email is forced to CLIENT_ISOLATED and blocked from Telegram even if claiming INTERNAL
+    [fieldit_email] = _run_code_node(
+        classify_js,
+        [
+            {
+                "id": "msg-003",
+                "tenant_id": "spatialops",
+                "isolation": "INTERNAL",
+                "From": "dispatch@fieldit.example",
+                "Subject": "FieldIT Work Order #442",
+                "snippet": "Dispatch technician on site",
+            }
+        ],
+    )
+    assert fieldit_email["avenue"] == "FieldIT"
+    assert fieldit_email["isolation"] == "CLIENT-ISOLATED"
+    assert fieldit_email["allow_internal_telegram"] is False
+    assert _eval_if_node(gate_node, fieldit_email) is False
+    # Spoofed INTERNAL flags with FieldIT avenue must still fail the IF gate
+    assert _eval_if_node(
+        gate_node,
+        {
+            "isolation": "INTERNAL",
+            "is_external_tenant": False,
+            "internal_connectors_allowed": True,
+            "allow_internal_telegram": True,
+            "avenue": "FieldIT",
+        },
+    ) is False
+
+    # 4. Explicitly verified internal INTERNAL non-FieldIT email passes the gate
+    [verified_internal] = _run_code_node(
+        classify_js,
+        [
+            {
+                "id": "msg-004",
+                "tenant_id": "spatialops",
+                "isolation": "INTERNAL",
+                "From": "alerts@spatialops.example",
+                "Subject": "Urgent internal server check",
+                "snippet": "Disk usage at 85%",
+            }
+        ],
+    )
+    assert verified_internal["isolation"] == "INTERNAL"
+    assert verified_internal["is_external_tenant"] is False
+    assert verified_internal["allow_internal_telegram"] is True
+    assert _eval_if_node(gate_node, verified_internal) is True
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +413,7 @@ def test_error_alert_system_suppresses_external_tenant_telegram_alerts() -> None
     # Internal workflow failure still formats Telegram HTML alert for chat 7935209535
     int_error = {
         "tenant_id": "spatialops",
+        "isolation": "INTERNAL",
         "workflow": {"id": "k4gKKV54CGcuktuG", "name": "WF_01_Lock_Gate_Planner"},
         "execution": {
             "id": "exec-9002",
@@ -206,8 +423,77 @@ def test_error_alert_system_suppresses_external_tenant_telegram_alerts() -> None
     }
     [int_res] = _run_code_node(classify_js, [int_error])
     assert int_res["is_external_tenant"] is False
+    assert int_res["isolation"] == "INTERNAL"
     assert int_res["allow_internal_telegram"] is True
     assert "Upstream timeout &lt;504&gt;" in int_res["alertText"]
+    assert _eval_if_node(_get_node(wf, "Internal Alert Allowed?"), int_res) is True
+
+
+def test_error_alert_system_fails_closed_on_standard_errortrigger_and_unverified_payloads() -> None:
+    wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
+    classify_js = _get_node(wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
+    gate_node = _get_node(wf, "Internal Alert Allowed?")
+
+    # False branch of Internal Alert Allowed? must route to Record Redacted Tenant Error Event
+    false_targets = [edge["node"] for edge in wf["connections"]["Internal Alert Allowed?"]["main"][1]]
+    assert false_targets == ["Record Redacted Tenant Error Event"]
+
+    secret_err = "SECRET_CLIENT_DB_TOKEN_98765"
+    for unverified_payload in (
+        # Standard n8n errorTrigger payload without tenant_id or isolation
+        {
+            "workflow": {"id": "OG1VuU1FG25wg9hy", "name": "WF_03_Rev_Invoicer"},
+            "execution": {
+                "id": "exec-9010",
+                "lastNodeExecuted": "Compute Invoice & Draft Payload",
+                "error": {"message": secret_err},
+            },
+        },
+        # Internal tenant_id but missing isolation
+        {
+            "tenant_id": "spatialops",
+            "workflow": {"id": "f0w1yNOJCJuRaUic", "name": "WF_04_Drive_Catalog"},
+            "execution": {
+                "id": "exec-9011",
+                "lastNodeExecuted": "Drive Org & Dedup Engine",
+                "error": {"message": secret_err},
+            },
+        },
+        # Internal tenant_id with CLIENT_ISOLATED
+        {
+            "tenant_id": "slcreations",
+            "isolation": "CLIENT_ISOLATED",
+            "workflow": {"id": "f0w1yNOJCJuRaUic", "name": "WF_04_Drive_Catalog"},
+            "execution": {
+                "id": "exec-9012",
+                "lastNodeExecuted": "Drive Org & Dedup Engine",
+                "error": {"message": secret_err},
+            },
+        },
+        # Missing tenant_id even when isolation claims INTERNAL
+        {
+            "isolation": "INTERNAL",
+            "workflow": {"id": "k4gKKV54CGcuktuG", "name": "WF_01_Lock_Gate_Planner"},
+            "execution": {
+                "id": "exec-9013",
+                "lastNodeExecuted": "Guardrail & Boundary Check",
+                "error": {"message": secret_err},
+            },
+        },
+    ):
+        [res] = _run_code_node(classify_js, [unverified_payload])
+        assert res["allow_internal_telegram"] is False
+        assert res["isolation"] == "CLIENT-ISOLATED"
+        assert res["alertText"] == ""
+        assert secret_err not in json.dumps(res)
+        redacted = res["redacted_event"]
+        assert redacted["workflow_id"] == unverified_payload["workflow"]["id"]
+        assert redacted["workflow_name"] == unverified_payload["workflow"]["name"]
+        assert redacted["execution_id"] == unverified_payload["execution"]["id"]
+        assert redacted["last_node"] == unverified_payload["execution"]["lastNodeExecuted"]
+        assert redacted["raw_payload_redacted"] is True
+        assert redacted["internal_telegram_suppressed"] is True
+        assert _eval_if_node(gate_node, res) is False
 
 
 # ---------------------------------------------------------------------------
@@ -422,31 +708,66 @@ def test_integrations_block_gmail_and_drive_for_external_tenant_payloads(tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# Acceptance Criterion 7: All 24 tracked workflows pass drift & HTTP resilience checks
+# Acceptance Criterion 7: All 24 tracked workflows pass drift, timeout & HTTP resilience checks
 # ---------------------------------------------------------------------------
 def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> None:
     # Repo n8n/ directory must track all 24 workflows with 0 findings and no root export drift
     assert len(list(N8N_DIR.glob("*.json"))) == 24
     assert len(check_n8n_drift.EXPECTED_WORKFLOW_IDS) == 24
     assert check_n8n_drift.check_n8n_directory(N8N_DIR, repo_root=REPO_ROOT) == []
+    assert check_n8n_drift.check_n8n_directory(N8N_DIR) == []
     assert not (REPO_ROOT / "n8n-flightdeck-colab-url-sync.json").exists()
 
-    # Copy all 24 workflows into tmp_path/n8n, then introduce drift + leaked credential
+    # Telegram Router Ollama probe must cap timeout at 15000ms with retryOnFail disabled
+    router_wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    ollama_probe = _get_node(router_wf, "Check Ollama (Sablier)")
+    assert ollama_probe["parameters"]["url"] == "http://caddy:11434/api/tags"
+    assert ollama_probe["parameters"]["options"]["timeout"] == 15000
+    assert ollama_probe["retryOnFail"] is False
+    assert ollama_probe["onError"] == "continueRegularOutput"
+
+    # Copy all 24 workflows into an isolated tmp_path/n8n layout
     n8n_copy = tmp_path / "n8n"
     n8n_copy.mkdir()
     for src in N8N_DIR.glob("*.json"):
         (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    # Introduce drift:
+    # 1. Missing billing workflow + missing core workflow
+    (n8n_copy / "WF_Billing_Stripe_Webhook.json").unlink()
     (n8n_copy / "WF_04_Drive_Catalog.json").unlink()
+    # 2. Drifted root n8n-*.json workflow export
+    (tmp_path / "n8n-flightdeck-colab-url-sync.json").write_text("{}", encoding="utf-8")
+    # 3. Leaked live credential ID aU4jDp80s2oqIVR3
     wf03_tmp = n8n_copy / "WF_03_Rev_Invoicer.json"
     wf03_tmp.write_text(
-        wf03_tmp.read_text(encoding="utf-8").replace("WF_03_Rev_Invoicer", "WF_03_Rev_Invoicer gXO4TxzGWO2SBo5R"),
+        wf03_tmp.read_text(encoding="utf-8").replace(
+            "WF_03_Rev_Invoicer",
+            "WF_03_Rev_Invoicer aU4jDp80s2oqIVR3",
+        ),
         encoding="utf-8",
     )
+    # 4. Ollama HTTP timeout exceeding 15000ms
+    router_tmp = n8n_copy / "SpatialOps_FlightDeck_Telegram_Router.json"
+    router_data = json.loads(router_tmp.read_text(encoding="utf-8"))
+    for node in router_data["nodes"]:
+        if node.get("name") == "Check Ollama (Sablier)":
+            node["parameters"]["options"]["timeout"] = 180000
+    router_tmp.write_text(json.dumps(router_data, indent=2), encoding="utf-8")
 
     findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
     rules = {f["rule"] for f in findings}
     assert "missing-live-workflow" in rules
+    assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
+    assert "ollama-timeout-exceeded" in rules
+
+    missing_messages = [f["message"] for f in findings if f["rule"] == "missing-live-workflow"]
+    assert any("WF_Billing_Stripe_Webhook" in msg for msg in missing_messages)
+    assert any("f0w1yNOJCJuRaUic" in msg for msg in missing_messages)
+    cred_messages = [f["message"] for f in findings if f["rule"] == "leaked-credential-id"]
+    assert any("aU4jDp80s2oqIVR3" in msg for msg in cred_messages)
 
 
 def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> None:
@@ -525,4 +846,3 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
     assert "leaked-credentials-block" in rules
-

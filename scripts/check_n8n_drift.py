@@ -5,17 +5,19 @@ Verifies:
 1. All 24 tracked n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
 2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json or root exports.
 3. Zero n8n workflow JSON exports exist at the repository root outside n8n/.
-4. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
-   with bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
-5. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
-6. Required multi-tenant isolation guards are present in the 6 critical workflows:
+4. No `n8n-nodes-base.httpRequest` node targeting Ollama (`:11434` or `/api/ollama/`) exceeds a 15000ms timeout.
+5. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
+   (except fast-fail Ollama `/api/tags` health probes with `onError: "continueRegularOutput"`),
+   bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
+6. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
+7. Required multi-tenant isolation guards are present in the 6 critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
    - WF_03_Rev_Invoicer (OG1VuU1FG25wg9hy)
    - WF_04_Drive_Catalog (f0w1yNOJCJuRaUic)
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
-7. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
+8. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
 
@@ -88,6 +90,8 @@ FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "aU4jDp80s2oqIVR3",
 )
 
+MAX_OLLAMA_TIMEOUT_MS = 15000
+
 FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
     "flightdeck:8000",
     "0.0.0.0:8000",
@@ -122,6 +126,11 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
 
     url = str(params.get("url") or "")
     is_audio_endpoint = "/audio/speech" in url.lower()
+    is_fast_fail_health_probe = (
+        ":11434" in url.lower()
+        and "/api/tags" in url.lower()
+        and node.get("onError") == "continueRegularOutput"
+    )
 
     send_headers = params.get("sendHeaders") is True
     header_params = params.get("headerParameters")
@@ -154,7 +163,7 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
             }
         )
 
-    if node.get("retryOnFail") is not True:
+    if not is_fast_fail_health_probe and node.get("retryOnFail") is not True:
         findings.append(
             {
                 "rule": "http-retry-disabled",
@@ -208,7 +217,7 @@ def check_n8n_directory(
     *,
     repo_root: pathlib.Path | None = None,
 ) -> list[dict[str, str]]:
-    """Run drift, schema, secret-hygiene, HTTP resilience, lint, and guard checks against n8n_dir."""
+    """Run drift, schema, secret-hygiene, HTTP resilience, timeout, lint, and guard checks against n8n_dir."""
     findings: list[dict[str, str]] = []
 
     if not n8n_dir.is_dir():
@@ -288,7 +297,7 @@ def check_n8n_directory(
                 seen_ids[wf_id] = path
                 by_id[wf_id] = wf
 
-        # Secret & credential hygiene + HTTP resilience + dead host/route guardrails
+        # Secret & credential hygiene + HTTP resilience + Ollama timeout caps + dead host/route guardrails
         for node in wf.get("nodes") or []:
             if not isinstance(node, dict):
                 continue
@@ -308,8 +317,26 @@ def check_n8n_directory(
             if not isinstance(params, dict):
                 params = {}
 
-            if node_type in ("n8n-nodes-base.httpRequest", "n8n-nodes-base.httpRequestTool"):
+            if node_type in HTTP_NODE_TYPES:
                 url = str(params.get("url") or "")
+                if ":11434" in url or "/api/ollama/" in url:
+                    options = params.get("options")
+                    timeout = options.get("timeout") if isinstance(options, dict) else None
+                    if (
+                        isinstance(timeout, (int, float))
+                        and not isinstance(timeout, bool)
+                        and timeout > MAX_OLLAMA_TIMEOUT_MS
+                    ):
+                        findings.append(
+                            {
+                                "rule": "ollama-timeout-exceeded",
+                                "source": path.name,
+                                "message": (
+                                    f"Node '{node_name}' targets Ollama ({url}) with timeout "
+                                    f"{timeout}ms exceeding {MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                ),
+                            }
+                        )
                 for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
                     if forbidden in url:
                         findings.append(
@@ -711,7 +738,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify all 24 n8n workflows are tracked in Git with valid schemas, stripped secrets, "
-            "HTTP resilience settings, errorWorkflow routing, tenant isolation guards, and no root-level exports."
+            "Ollama timeout caps, HTTP resilience settings, errorWorkflow routing, "
+            "tenant isolation guards, and no root-level exports."
         )
     )
     parser.add_argument(

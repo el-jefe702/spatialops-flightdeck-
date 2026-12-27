@@ -216,7 +216,8 @@ def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
     assert computed["platform_fee_10pct"] == 120
     assert computed["booking_mgr_fee_25pct"] == 300
     assert computed["net_payout"] == 780
-    assert computed["create_gmail_draft"] is True
+    assert computed["create_gmail_draft"] is False
+    assert computed["gmail_draft_blocked"] is True
     assert computed["to"] == "client@example.com"
     assert computed["isolation"] == "CLIENT-ISOLATED"
 
