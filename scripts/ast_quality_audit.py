@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sys
 
 _LOG_OR_REPORT_FUNC_NAMES: set[str] = {
@@ -11,6 +12,7 @@ _LOG_OR_REPORT_FUNC_NAMES: set[str] = {
     "log_warning",
     "log_error",
     "_trip_breaker",
+    "trip_ollama_circuit_breaker",
 }
 
 _LOG_OR_REPORT_ATTR_NAMES: set[str] = {
@@ -25,7 +27,20 @@ _LOG_OR_REPORT_ATTR_NAMES: set[str] = {
     "write",
     "send_error",
     "_send_json",
+    "trip_ollama_circuit_breaker",
 }
+
+_JS_COMMENT_OR_WS = r"(?://[^\n]*|/\*[\s\S]*?\*/|\s)*"
+_JS_EMPTY_BLOCK = r"\{\s*" + _JS_COMMENT_OR_WS + r"\}"
+_JS_SILENT_CATCH_RE = re.compile(
+    r"(?:"
+    r"(?<!\.)\bcatch\s*(?:\([^)]*\))?\s*" + _JS_EMPTY_BLOCK
+    + r"|\.\s*catch\s*\(\s*(?:"
+    r"(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*" + _JS_EMPTY_BLOCK
+    + r"|(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>\s*" + _JS_EMPTY_BLOCK
+    + r")\s*\)"
+    r")"
+)
 
 
 def _is_broad_exception_type(exc_type: ast.expr | None) -> bool:
@@ -52,23 +67,26 @@ def _is_reporting_call(call: ast.Call) -> bool:
     return False
 
 
-def _returns_diagnostic_tuple(stmt: ast.AST) -> bool:
-    if not isinstance(stmt, ast.Return) or not isinstance(stmt.value, ast.Tuple):
+def _is_broad_suppress_call(expr: ast.expr) -> bool:
+    if not isinstance(expr, ast.Call):
         return False
-    elts = stmt.value.elts
-    if len(elts) < 2:
+    func = expr.func
+    is_suppress = (
+        (isinstance(func, ast.Name) and func.id == "suppress")
+        or (isinstance(func, ast.Attribute) and func.attr == "suppress")
+    )
+    if not is_suppress:
         return False
-    return any(isinstance(e, ast.Constant) and isinstance(e.value, str) and bool(e.value.strip()) for e in elts)
+    return any(_is_broad_exception_type(arg) for arg in expr.args)
 
 
 class SilentSwallowVisitor(ast.NodeVisitor):
-    """AST visitor flagging broad except handlers that neither re-raise nor log/surface errors."""
+    """AST visitor flagging broad except handlers and contextlib.suppress that silence errors."""
 
     def __init__(self) -> None:
         self.swallow_lines: list[int] = []
-        self._active_exc_names: list[str] = []
 
-    def _handler_surfaces_error(self, node: ast.ExceptHandler, active_names: set[str]) -> bool:
+    def _handler_surfaces_error(self, node: ast.ExceptHandler) -> bool:
         for sub in ast.walk(node):
             if sub is node:
                 continue
@@ -76,30 +94,41 @@ class SilentSwallowVisitor(ast.NodeVisitor):
                 return True
             if isinstance(sub, ast.Call) and _is_reporting_call(sub):
                 return True
-            if active_names and isinstance(sub, ast.Name) and sub.id in active_names:
-                return True
-            if _returns_diagnostic_tuple(sub):
-                return True
         return False
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
-        if node.name:
-            self._active_exc_names.append(node.name)
-        active = set(self._active_exc_names)
-        if _is_broad_exception_type(node.type) and not self._handler_surfaces_error(node, active):
+        if _is_broad_exception_type(node.type) and not self._handler_surfaces_error(node):
             self.swallow_lines.append(node.lineno)
         self.generic_visit(node)
-        if node.name:
-            self._active_exc_names.pop()
+
+    def _visit_with_items(self, node: ast.With | ast.AsyncWith) -> None:
+        for item in node.items:
+            if _is_broad_suppress_call(item.context_expr):
+                self.swallow_lines.append(item.context_expr.lineno)
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With) -> None:
+        self._visit_with_items(node)
+
+    def visit_AsyncWith(self, node: ast.AsyncWith) -> None:
+        self._visit_with_items(node)
 
 
 def count_python_silent_swallows(text: str, filename: str = "<unknown>") -> int:
-    """Return the count of unlogged broad except handlers in a Python source string."""
+    """Return the count of unlogged broad except/suppress handlers in a Python source string.
+
+    Raises SyntaxError if the source cannot be parsed.
+    """
     try:
         tree = ast.parse(text, filename=filename)
     except SyntaxError as exc:
         print(f"[flightdeck-rsi] AST parse failed for {filename}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return 0
+        raise
     visitor = SilentSwallowVisitor()
     visitor.visit(tree)
     return len(visitor.swallow_lines)
+
+
+def count_js_silent_catches(text: str) -> int:
+    """Return the count of empty/comment-only JS catch blocks and Promise .catch() callbacks."""
+    return len(_JS_SILENT_CATCH_RE.findall(text))
