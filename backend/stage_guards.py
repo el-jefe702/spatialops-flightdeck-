@@ -95,6 +95,7 @@ class RoutePrecondition:
     stage_label: str
     pre_quote_only: bool = False
     block_frozen: bool = True
+    block_failed_hard: bool = True
     require_quote: bool = False
     require_quote_when_post_quote: bool = False
     required_predecessors: tuple[str, ...] = ()
@@ -109,6 +110,7 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         stage_label="00",
         pre_quote_only=True,
         block_frozen=False,
+        block_failed_hard=False,
         require_quote=False,
     ),
     "POST /api/matter/nickname": RoutePrecondition(
@@ -240,6 +242,7 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         route_key="GET /api/stage05/bundle",
         stage_label="05",
         block_frozen=False,
+        block_failed_hard=True,
         require_quote=True,
         required_predecessors=("04",),
         require_pdf_sidecars=True,
@@ -303,35 +306,57 @@ def check_route_preconditions(
             )
         return True, 200, {}
 
-    # 2. Frozen / FAILED_HARD mutation guard
-    if spec.block_frozen:
-        is_frozen = bool(current_state.get("frozenRelease"))
-        gate_02 = str(gates.get("02") or "").strip()
-        if is_frozen or gate_02 == "FAILED_HARD":
-            reason_parts = []
-            if is_frozen:
-                reason_parts.append("frozenRelease=true")
-            if gate_02 == "FAILED_HARD":
-                reason_parts.append("gate 02=FAILED_HARD")
-            return (
-                False,
-                409,
-                {
-                    "error": "MATTER_FROZEN",
-                    "message": (
-                        f"Matter {mid} is frozen ({', '.join(reason_parts)}) and cannot be modified "
-                        f"via {route_key}."
-                    ),
-                    "matter_id": mid,
+    # 2. Frozen mutation guard & decoupled FAILED_HARD guard
+    is_frozen = bool(current_state.get("frozenRelease"))
+    gate_02 = str(gates.get("02") or "").strip()
+    is_failed_hard = gate_02 == "FAILED_HARD"
+
+    if spec.block_frozen and (is_frozen or is_failed_hard):
+        reason_parts = []
+        if is_frozen:
+            reason_parts.append("frozenRelease=true")
+        if is_failed_hard:
+            reason_parts.append("gate 02=FAILED_HARD")
+        return (
+            False,
+            409,
+            {
+                "error": "MATTER_FROZEN",
+                "message": (
+                    f"Matter {mid} is frozen ({', '.join(reason_parts)}) and cannot be modified "
+                    f"via {route_key}."
+                ),
+                "matter_id": mid,
+                "frozenRelease": is_frozen,
+                "blocking_gate": {
+                    "stage": "02",
+                    "verdict": gate_02 or ("FROZEN" if is_frozen else "UNKNOWN"),
                     "frozenRelease": is_frozen,
-                    "blocking_gate": {
-                        "stage": "02",
-                        "verdict": gate_02 or ("FROZEN" if is_frozen else "UNKNOWN"),
-                        "frozenRelease": is_frozen,
-                    },
-                    "gates": gates,
                 },
-            )
+                "gates": gates,
+            },
+        )
+
+    if spec.block_failed_hard and is_failed_hard:
+        return (
+            False,
+            409,
+            {
+                "error": "MATTER_FAILED_HARD",
+                "message": (
+                    f"Matter {mid} is blocked (gate 02=FAILED_HARD) and cannot proceed "
+                    f"via {route_key}."
+                ),
+                "matter_id": mid,
+                "frozenRelease": is_frozen,
+                "blocking_gate": {
+                    "stage": "02",
+                    "verdict": "FAILED_HARD",
+                    "frozenRelease": is_frozen,
+                },
+                "gates": gates,
+            },
+        )
 
     # 3. 03-M1 Commercial Quote Brake check (evaluated strictly from persisted SQLite state)
     inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
