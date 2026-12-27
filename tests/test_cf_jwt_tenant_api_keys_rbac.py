@@ -835,3 +835,210 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     assert len(out["toasts"]) == 2
     assert out["toasts"][0]["tone"] == "error"
     assert out["toasts"][1]["tone"] == "error"
+
+
+# ---------------------------------------------------------------------------
+# 7. Explicit issuer enforcement & max token lifetime regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_cf_access_jwt_requires_explicit_issuer_and_rejects_untrusted_or_missing_iss(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from http.server import BaseHTTPRequestHandler
+
+    make_jwk, sign_jwt = _make_rs256_test_helpers()
+    jwk = make_jwk("kid-iss-check")
+    jwks_body = json.dumps({"keys": [jwk]}).encode("utf-8")
+
+    class _JWKSHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(jwks_body)))
+            self.end_headers()
+            self.wfile.write(jwks_body)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    jwks_server = ThreadingHTTPServer(("127.0.0.1", 0), _JWKSHandler)
+    jwks_port = int(jwks_server.server_address[1])
+    threading.Thread(target=jwks_server.serve_forever, daemon=True).start()
+
+    _init_temp_db(monkeypatch, tmp_path)
+    db.seed_demo_matter()
+    flightdeck_app.reset_cf_jwks_cache()
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.setenv("CF_ACCESS_JWKS_URL", f"http://127.0.0.1:{jwks_port}/certs")
+    monkeypatch.setenv("CF_ACCESS_AUD", "test-aud-tag")
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_ISSUER", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+
+    now = int(time.time())
+    tok_wrong_iss = sign_jwt(
+        {"alg": "RS256", "kid": "kid-iss-check", "typ": "JWT"},
+        {
+            "aud": ["test-aud-tag"],
+            "iss": "https://untrusted-issuer.example",
+            "email": "operator@example.com",
+            "sub": "user-1",
+            "iat": now,
+            "exp": now + 3600,
+        },
+    )
+    tok_missing_iss = sign_jwt(
+        {"alg": "RS256", "kid": "kid-iss-check", "typ": "JWT"},
+        {
+            "aud": ["test-aud-tag"],
+            "email": "operator@example.com",
+            "sub": "user-1",
+            "iat": now,
+            "exp": now + 3600,
+        },
+    )
+    tok_trusted_iss = sign_jwt(
+        {"alg": "RS256", "kid": "kid-iss-check", "typ": "JWT"},
+        {
+            "aud": ["test-aud-tag"],
+            "iss": "https://trusted-team.cloudflareaccess.com",
+            "email": "operator@example.com",
+            "sub": "user-1",
+            "iat": now,
+            "exp": now + 3600,
+        },
+    )
+
+    # Direct verification fails closed when neither CF_ACCESS_TEAM_DOMAIN nor CF_ACCESS_ISSUER is set
+    ok_direct, reason_direct, claims_direct = flightdeck_app.verify_cf_access_jwt(tok_trusted_iss, now=now)
+    assert ok_direct is False
+    assert claims_direct is None
+    assert "issuer" in reason_direct.lower()
+
+    server, port = _start_test_server()
+    try:
+        # Without CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_ISSUER, both untrusted and missing iss return 403
+        for tok in (tok_wrong_iss, tok_missing_iss, tok_trusted_iss):
+            st, body = _http_req(
+                port,
+                "GET",
+                "/api/matters?tenant_id=spatialops-internal",
+                headers={"Cf-Access-Jwt-Assertion": tok},
+            )
+            assert st == 403, f"Expected 403, got {st}: {body}"
+            assert body["error"] == "CF_ACCESS_INVALID_JWT"
+
+        # With explicit CF_ACCESS_ISSUER (trailing slash normalized), untrusted/missing iss still fail with 403
+        monkeypatch.setenv("CF_ACCESS_ISSUER", "https://trusted-team.cloudflareaccess.com/")
+        for tok in (tok_wrong_iss, tok_missing_iss):
+            st, body = _http_req(
+                port,
+                "GET",
+                "/api/matters?tenant_id=spatialops-internal",
+                headers={"Cf-Access-Jwt-Assertion": tok},
+            )
+            assert st == 403, f"Expected 403, got {st}: {body}"
+            assert body["error"] == "CF_ACCESS_INVALID_JWT"
+
+        # Valid token matching CF_ACCESS_ISSUER succeeds with HTTP 200
+        st, body = _http_req(
+            port,
+            "GET",
+            "/api/matters?tenant_id=spatialops-internal",
+            headers={"Cf-Access-Jwt-Assertion": tok_trusted_iss},
+        )
+        assert st == 200, f"Expected 200, got {st}: {body}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        jwks_server.shutdown()
+        jwks_server.server_close()
+
+
+def test_cf_access_jwt_max_lifetime_and_direct_rs256_and_oidc_issuer_enforcement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend import auth
+
+    make_jwk, sign_jwt = _make_rs256_test_helpers()
+    jwk = make_jwk("kid-life")
+    flightdeck_app.reset_cf_jwks_cache()
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "spatialops.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "aud-life")
+    monkeypatch.setattr(
+        flightdeck_app,
+        "_fetch_cf_jwks",
+        lambda url, force_refresh=False: [jwk],
+    )
+
+    now = int(time.time())
+    long_tok = sign_jwt(
+        {"alg": "RS256", "kid": "kid-life"},
+        {
+            "aud": ["aud-life"],
+            "iss": "https://spatialops.cloudflareaccess.com",
+            "sub": "u1",
+            "iat": now,
+            "exp": now + 7200,
+        },
+    )
+
+    # Exceeding configured CF_ACCESS_MAX_TOKEN_LIFETIME fails closed
+    monkeypatch.setenv("CF_ACCESS_MAX_TOKEN_LIFETIME", "3600")
+    ok_long, reason_long, claims_long = flightdeck_app.verify_cf_access_jwt(long_tok, now=now)
+    assert ok_long is False
+    assert claims_long is None
+    assert "lifetime" in reason_long.lower()
+
+    # Invalid / non-positive CF_ACCESS_MAX_TOKEN_LIFETIME fails closed
+    for bad_life in ("not-a-number", "0", "-10"):
+        monkeypatch.setenv("CF_ACCESS_MAX_TOKEN_LIFETIME", bad_life)
+        ok_bad, _, claims_bad = flightdeck_app.verify_cf_access_jwt(long_tok, now=now)
+        assert ok_bad is False
+        assert claims_bad is None
+
+    # Default 24h lifetime accepts a 2h token
+    monkeypatch.delenv("CF_ACCESS_MAX_TOKEN_LIFETIME", raising=False)
+    ok_default, reason_default, claims_default = flightdeck_app.verify_cf_access_jwt(long_tok, now=now)
+    assert ok_default is True, reason_default
+    assert claims_default is not None
+
+    # Direct auth.verify_rs256_jwt rejects empty expected_issuer and missing iss claim
+    ok_empty_iss, _, _ = auth.verify_rs256_jwt(
+        long_tok,
+        jwks_url="https://spatialops.cloudflareaccess.com/cdn-cgi/access/certs",
+        expected_auds=["aud-life"],
+        expected_issuer="",
+        fetch_jwks_fn=lambda url, force_refresh=False: [jwk],
+        verify_sig_fn=flightdeck_app._verify_rs256_jwk,
+        now=now,
+    )
+    assert ok_empty_iss is False
+
+    no_iss_tok = sign_jwt(
+        {"alg": "RS256", "kid": "kid-life"},
+        {"aud": ["aud-life"], "sub": "u1", "iat": now, "exp": now + 600},
+    )
+    ok_no_iss, _, reason_no_iss = auth.verify_rs256_jwt(
+        no_iss_tok,
+        jwks_url="https://spatialops.cloudflareaccess.com/cdn-cgi/access/certs",
+        expected_auds=["aud-life"],
+        expected_issuer="https://spatialops.cloudflareaccess.com",
+        fetch_jwks_fn=lambda url, force_refresh=False: [jwk],
+        verify_sig_fn=flightdeck_app._verify_rs256_jwk,
+        now=now,
+    )
+    assert ok_no_iss is False
+    assert "iss" in reason_no_iss.lower()
+
+    # verify_oidc_jwt and is_oidc_configured fail closed when OIDC_JWKS_URL is set without OIDC_ISSUER
+    monkeypatch.delenv("OIDC_ISSUER", raising=False)
+    monkeypatch.setenv("OIDC_JWKS_URL", "https://auth.spatialops.test/jwks")
+    monkeypatch.setenv("OIDC_AUDIENCE", "flightdeck-api")
+    assert auth.is_oidc_configured() is False
+    ok_oidc, principal_oidc, reason_oidc = flightdeck_app.verify_oidc_jwt(long_tok, now=now)
+    assert ok_oidc is False
+    assert principal_oidc is None
+    assert "oidc_issuer" in reason_oidc.lower()
+
