@@ -648,10 +648,36 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     pipeline_html = PIPELINE_HTML.read_text(encoding="utf-8")
     branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
 
-    # Req 1: #fd-health-pill-btn aligns accessible name with visible server726 / n8n label
-    assert "fd-health-pill-label" in core_js
-    assert "pill.setAttribute('aria-labelledby'" in core_js
-    assert "pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health')" not in core_js
+    # Req 1: #fd-health-pill-btn is a native <button> with phrasing children and aria-describedby (no aria-label override)
+    health_pill_views = [
+        PIPELINE_HTML,
+        DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html",
+        DASHBOARD_DIR / "stage_01_build_solution_planner_01b" / "code.html",
+        DASHBOARD_DIR / "stage_02_build_doc_executor_02b" / "code.html",
+        DASHBOARD_DIR / "stage_02c_pre_compile_qa_colab_status" / "code.html",
+        DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html",
+        DASHBOARD_DIR / "stage_04_drive_catalog_architect" / "code.html",
+        DASHBOARD_DIR / "stage_05_self_improvement_architect" / "code.html",
+    ]
+    for view_path in health_pill_views:
+        view_html = view_path.read_text(encoding="utf-8")
+        btn_match = re.search(
+            r'<button\b[^>]*id="fd-health-pill-btn"[^>]*>(.*?)</button>',
+            view_html,
+            re.DOTALL,
+        )
+        assert btn_match is not None, f"{view_path.name} missing native <button id='fd-health-pill-btn'>"
+        open_tag = btn_match.group(0).split(">", 1)[0]
+        inner_html = btn_match.group(1)
+        assert 'type="button"' in open_tag, f"{view_path.name} #fd-health-pill-btn missing type='button'"
+        assert 'aria-haspopup="dialog"' in open_tag, f"{view_path.name} #fd-health-pill-btn missing aria-haspopup='dialog'"
+        assert "aria-label=" not in open_tag, f"{view_path.name} #fd-health-pill-btn must not set aria-label"
+        assert "<div" not in inner_html, f"{view_path.name} #fd-health-pill-btn must only contain phrasing content"
+    assert "fd-health-pill-desc" in core_js
+    assert "pill.setAttribute('aria-describedby'" in core_js
+    assert "pill.setAttribute('aria-label'" not in core_js
+    assert "pill.setAttribute('role', 'button')" not in core_js
+    assert "pill.setAttribute('tabindex', '0')" not in core_js
 
     # Req 2 & 3: flat dropzone (no nested <button>), named .sr-only file inputs, aligned caller ariaLabels
     assert '<button type="button" class="fd-dropzone-browse-btn">' not in upload_js

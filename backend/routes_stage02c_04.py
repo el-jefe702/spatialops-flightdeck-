@@ -1916,6 +1916,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         import subprocess
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
@@ -1946,13 +1947,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             try:
                 with STATE_LOCK:
                     state = db.get_state(tenant_id, scoped_mid)
+                    try:
+                        mid = validate_matter_id(state["matter_id"])
+                    except ValueError:
+                        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                        return True
+                    ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                        "POST /api/templates/letterhead/compile", state, matter_id=mid
+                    )
+                    if not ok_guard:
+                        self._send_json(guard_code, guard_err)
+                        return True
             except LookupError:
                 self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-                return True
-            try:
-                mid = validate_matter_id(state["matter_id"])
-            except ValueError:
-                self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
                 return True
             raw_rev = body.get("revision") or state.get("revision", "v1.1")
             try:
@@ -2180,6 +2187,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/templates/compile":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         template_name = str(body.get("template") or "").strip()
         if template_name not in branding.DYNAMIC_TEMPLATES:
             self._send_json(
@@ -2208,13 +2216,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             with STATE_LOCK:
                 state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/templates/compile", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
             return True
         try:
             rev = validate_revision(body.get("revision") or state.get("revision", "v1.1"))
@@ -2334,6 +2348,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path in _lifecycle_route_map:
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         template_name = _lifecycle_route_map[path]
 
         tenant_id = resolve_tenant_or_400(self, body=body)
@@ -2351,13 +2366,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             with STATE_LOCK:
                 state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    f"POST {path}", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
             return True
         raw_rev = body.get("rev") if body.get("rev") is not None else state.get("revision", "v1.1")
         try:

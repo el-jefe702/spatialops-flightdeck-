@@ -102,13 +102,25 @@ class RoutePrecondition:
     require_pdf_sidecars: bool = False
 
 
-# Declarative precondition table covering all ten backend stage routes.
+# Declarative precondition table covering all 24 backend stage, mutation, and document routes.
 STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
     "POST /api/matters": RoutePrecondition(
         route_key="POST /api/matters",
         stage_label="00",
         pre_quote_only=True,
         block_frozen=False,
+        require_quote=False,
+    ),
+    "POST /api/matter/nickname": RoutePrecondition(
+        route_key="POST /api/matter/nickname",
+        stage_label="matter",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/matter/remove": RoutePrecondition(
+        route_key="POST /api/matter/remove",
+        stage_label="matter",
+        block_frozen=True,
         require_quote=False,
     ),
     "POST /api/state": RoutePrecondition(
@@ -123,6 +135,60 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         block_frozen=True,
         require_quote=True,
         check_target_stage_predecessors=True,
+    ),
+    "POST /api/stage01/voice": RoutePrecondition(
+        route_key="POST /api/stage01/voice",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01b/score": RoutePrecondition(
+        route_key="POST /api/stage01b/score",
+        stage_label="01b",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01/discover": RoutePrecondition(
+        route_key="POST /api/stage01/discover",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01/lock_specs": RoutePrecondition(
+        route_key="POST /api/stage01/lock_specs",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01/discovery_brief": RoutePrecondition(
+        route_key="POST /api/stage01/discovery_brief",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/approve": RoutePrecondition(
+        route_key="POST /api/stage03m1/approve",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/quote": RoutePrecondition(
+        route_key="POST /api/stage03m1/quote",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/estimate": RoutePrecondition(
+        route_key="POST /api/stage03m1/estimate",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/quote_sow": RoutePrecondition(
+        route_key="POST /api/stage03m1/quote_sow",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
     ),
     "POST /api/stage02/generate": RoutePrecondition(
         route_key="POST /api/stage02/generate",
@@ -163,6 +229,13 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         require_quote=True,
         required_predecessors=("02c",),
     ),
+    "POST /api/stage04/handoff_signoff": RoutePrecondition(
+        route_key="POST /api/stage04/handoff_signoff",
+        stage_label="04",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02c",),
+    ),
     "GET /api/stage05/bundle": RoutePrecondition(
         route_key="GET /api/stage05/bundle",
         stage_label="05",
@@ -170,6 +243,18 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         require_quote=True,
         required_predecessors=("04",),
         require_pdf_sidecars=True,
+    ),
+    "POST /api/templates/letterhead/compile": RoutePrecondition(
+        route_key="POST /api/templates/letterhead/compile",
+        stage_label="templates",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/templates/compile": RoutePrecondition(
+        route_key="POST /api/templates/compile",
+        stage_label="templates",
+        block_frozen=True,
+        require_quote=False,
     ),
 }
 
