@@ -170,21 +170,23 @@ function mountStage05RSIPanel() {
     retryBtn.className = 'self-start inline-flex items-center gap-1 px-sm py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors';
     retryBtn.textContent = 'Retry';
     retryBtn.addEventListener('click', function () {
-      loadRSIStatus();
+      loadRSIStatus({ refresh: true });
     });
     box.appendChild(msg);
     box.appendChild(retryBtn);
     logEl.appendChild(box);
   }
 
-  function loadRSIStatus() {
+  function loadRSIStatus(opts) {
+    const forceRefresh = Boolean(opts && opts.refresh);
+    const url = forceRefresh ? '/api/rsi/status?refresh=1' : '/api/rsi/status';
     const logEl = document.getElementById('rsi-ledger-log');
     if (logEl) {
       logEl.classList.remove('border-error');
       logEl.classList.add('border-outline-variant');
       logEl.textContent = 'Loading /api/rsi/status...';
     }
-    return apiFetch('/api/rsi/status').then(function (res) {
+    return apiFetch(url).then(function (res) {
       if (!res.ok) {
         renderRSIStatusError(res.errorMessage);
         return;
@@ -470,7 +472,7 @@ function mountStage03QuoteCalculator() {
 
       const upBtn = document.createElement('button');
       upBtn.type = 'button';
-      upBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      upBtn.className = 'fd-li-order-btn inline-flex items-center justify-center text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer';
       upBtn.setAttribute('aria-label', 'Move row up');
       upBtn.disabled = idx === 0;
       upBtn.textContent = '↑';
@@ -478,7 +480,7 @@ function mountStage03QuoteCalculator() {
 
       const downBtn = document.createElement('button');
       downBtn.type = 'button';
-      downBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      downBtn.className = 'fd-li-order-btn inline-flex items-center justify-center text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer';
       downBtn.setAttribute('aria-label', 'Move row down');
       downBtn.disabled = idx === workingItems.length - 1;
       downBtn.textContent = '↓';

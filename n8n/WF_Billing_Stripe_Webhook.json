@@ -175,6 +175,10 @@
             {
               "name": "Idempotency-Key",
               "value": "={{ $json.event_id }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
             }
           ]
         },
@@ -186,7 +190,10 @@
           "timeout": 10000
         }
       },
-      "onError": "continueErrorOutput"
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
     },
     {
       "id": "if-trigger-dunning",

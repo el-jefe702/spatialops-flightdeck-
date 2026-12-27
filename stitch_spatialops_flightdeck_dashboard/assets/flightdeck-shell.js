@@ -379,17 +379,17 @@ function mountHeaderSyncPill(classBtn) {
   retryBtn.textContent = 'Retry';
   retryBtn.className = 'px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm hover:bg-primary hover:text-on-primary transition-colors cursor-pointer shrink-0';
 
-  const reloadBtn = document.createElement('button');
-  reloadBtn.type = 'button';
-  reloadBtn.id = 'fd-sync-reload-btn';
-  reloadBtn.hidden = true;
-  reloadBtn.textContent = 'Reload';
-  reloadBtn.className = 'px-xs py-0.5 rounded bg-surface-container text-on-surface border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary transition-colors cursor-pointer shrink-0';
+  const reviewBtn = document.createElement('button');
+  reviewBtn.type = 'button';
+  reviewBtn.id = 'fd-sync-review-btn';
+  reviewBtn.hidden = true;
+  reviewBtn.textContent = 'Review Conflict';
+  reviewBtn.className = 'px-xs py-0.5 rounded bg-error text-on-error border border-error font-mono text-mono-sm hover:opacity-90 transition-colors cursor-pointer shrink-0';
 
   pill.appendChild(dot);
   pill.appendChild(label);
   pill.appendChild(retryBtn);
-  pill.appendChild(reloadBtn);
+  pill.appendChild(reviewBtn);
 
   (rightGroup || header).appendChild(pill);
 
@@ -401,16 +401,14 @@ function mountHeaderSyncPill(classBtn) {
     let dotClass = 'bg-success';
     let text = 'Synced';
     let showRetry = false;
-    let showReload = false;
+    let showReview = false;
 
     if (status.state === 'conflict') {
       borderClass = 'border-error text-error';
       dotClass = 'bg-error';
       text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
-      showRetry = true;
-      showReload = true;
-      retryBtn.title = 'Force retry local edits over newer server state';
-      reloadBtn.title = 'Discard local outbox edits and reload server snapshot';
+      showReview = true;
+      reviewBtn.title = 'Inspect diverged fields before keeping local edits or accepting server state';
     } else if (status.state === 'syncing') {
       borderClass = 'border-primary text-primary';
       dotClass = 'bg-primary fd-live-dot';
@@ -433,65 +431,46 @@ function mountHeaderSyncPill(classBtn) {
     dot.className = 'w-2 h-2 rounded-full shrink-0 ' + dotClass;
     label.textContent = text;
     retryBtn.hidden = !showRetry;
-    reloadBtn.hidden = !showReload;
+    reviewBtn.hidden = !showReview;
   }
 
   retryBtn.addEventListener('click', function () {
     const mid = activeMatterId();
     const curStatus = typeof getSyncStatus === 'function' ? getSyncStatus(mid) : null;
-    const isConflict = Boolean(curStatus && curStatus.state === 'conflict');
+    if (curStatus && curStatus.state === 'conflict') {
+      if (typeof openConflictResolutionModal === 'function') {
+        openConflictResolutionModal({ matterId: mid, triggerEl: reviewBtn });
+      }
+      return;
+    }
     if (typeof flushOutbox === 'function') {
-      flushOutbox(mid, { force: isConflict, bypassBackoff: true }).then(function (res) {
+      flushOutbox(mid, { force: false, bypassBackoff: true }).then(function (res) {
         if (res && res.status === 'synced') {
-          showToast(isConflict ? 'Local edits force-synced to server' : 'Queued edits synced to server', 'ok');
+          showToast('Queued edits synced to server', 'ok');
         }
       });
     }
   });
 
-  reloadBtn.addEventListener('click', function () {
+  reviewBtn.addEventListener('click', function () {
     const mid = activeMatterId();
-    const conflict = typeof getMatterConflict === 'function' ? getMatterConflict(mid) : null;
-    if (typeof clearMatterOutbox === 'function') {
-      clearMatterOutbox(mid);
-    }
-    function applyReloadedSnapshot(remote) {
-      if (!remote || remote.matter_id !== activeMatterId()) return;
-      const merged = applyRemoteHydration({
-        matter_id: remote.matter_id,
-        nickname: remote.nickname || '',
-        intake_summary: remote.intake_summary || '',
-        entity: remote.entity || 'SpatialOps',
-        isolated: typeof remote.isolated === 'boolean' ? remote.isolated : true,
-        selectedStage: remote.selectedStage || '00',
-        frozenRelease: Boolean(remote.frozenRelease),
-        archived: Boolean(remote.archived),
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : undefined,
-        updated_at: remote.updated_at || undefined,
-        gates: remote.gates || {}
-      });
-      const scopeInput = document.getElementById('fd-stage00-scope');
-      if (scopeInput) scopeInput.value = merged.intake_summary || '';
-      applyEntityVisuals(merged.entity);
-      if (classBtn) applyClassificationVisuals(classBtn, merged.isolated);
-      hydrateDynamicMatterDOM(merged);
-      showToast('Reloaded authoritative server state', 'ok');
-    }
-    if (conflict && conflict.serverState) {
-      applyReloadedSnapshot(conflict.serverState);
-      return;
-    }
-    const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-    fetcher('/api/state?matter_id=' + encodeURIComponent(mid))
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(applyReloadedSnapshot)
-      .catch(function (err) { console.warn('[flightdeck]', err); });
+    if (typeof openConflictResolutionModal !== 'function') return;
+    openConflictResolutionModal({
+      matterId: mid,
+      triggerEl: reviewBtn,
+      onResolved: function (resolution) {
+        if (resolution && resolution.action === 'accept_server' && resolution.state && resolution.matterId === activeMatterId()) {
+          const merged = resolution.state;
+          const scopeInput = document.getElementById('fd-stage00-scope');
+          if (scopeInput) scopeInput.value = merged.intake_summary || '';
+          if (typeof applyEntityVisuals === 'function') applyEntityVisuals(merged.entity);
+          if (classBtn && typeof applyClassificationVisuals === 'function') {
+            applyClassificationVisuals(classBtn, merged.isolated);
+          }
+          if (typeof hydrateDynamicMatterDOM === 'function') hydrateDynamicMatterDOM(merged);
+        }
+      }
+    });
   });
 
   if (typeof subscribeSyncStatus === 'function') {
@@ -822,7 +801,8 @@ function wireHeaderShell() {
           if (!urlMid) return;
           let fallbackMid = remote.matter_id;
           try {
-            const raw = window.localStorage.getItem(STORAGE_KEY);
+            const storageKey = typeof getTenantStorageKey === 'function' ? getTenantStorageKey() : null;
+            const raw = storageKey ? window.localStorage.getItem(storageKey) : null;
             const stored = raw ? JSON.parse(raw) : null;
             if (stored && stored.matter_id && stored.matter_id !== urlMid) {
               fallbackMid = stored.matter_id;
@@ -1100,7 +1080,14 @@ function wireResponsiveHeader() {
     actionsBtn.setAttribute('aria-expanded', String(open));
     const chevron = actionsBtn.querySelector('.fd-actions-chevron');
     if (chevron) chevron.classList.toggle('rotate-180', open);
-    if (!open && restoreFocus) {
+    if (open) {
+      const firstFocusable = popover.querySelector(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (firstFocusable && typeof firstFocusable.focus === 'function') {
+        firstFocusable.focus();
+      }
+    } else if (restoreFocus) {
       actionsBtn.focus();
     }
   }
@@ -2216,14 +2203,6 @@ function _diagToneClass(status) {
   return 'fd-tone-unconfigured';
 }
 
-function _diagEscapeHtml(str) {
-  return String(str == null ? '' : str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 function _triggerDownloadUrl(url, fallbackFilename) {
   const a = document.createElement('a');
   a.href = url;
@@ -2272,73 +2251,9 @@ function announceStatus(message, politeness) {
 window.announceStatus = announceStatus;
 
 function createShellAccessibleDialog(modal, options) {
-  if (typeof createAccessibleDialog === 'function') {
-    return createAccessibleDialog(modal, options);
-  }
-  const opts = options || {};
-  modal.setAttribute('role', 'dialog');
-  modal.setAttribute('aria-modal', 'true');
-  if (opts.labelledBy) modal.setAttribute('aria-labelledby', opts.labelledBy);
-  if (!modal.hasAttribute('tabindex')) modal.setAttribute('tabindex', '-1');
-  const focusSelector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-  let openerEl = null;
-  function getFocusables() {
-    return Array.from(modal.querySelectorAll(focusSelector)).filter(function (el) {
-      return !el.hidden && el.offsetParent !== null;
-    });
-  }
-  function close(closeOpts) {
-    if (modal.hidden) return;
-    modal.hidden = true;
-    const restore = !closeOpts || closeOpts.restoreFocus !== false;
-    if (typeof opts.onClose === 'function') opts.onClose();
-    const target = openerEl;
-    openerEl = null;
-    if (restore && target && typeof target.focus === 'function' && document.contains(target)) {
-      target.focus();
-    }
-  }
-  function open(triggerEl) {
-    openerEl = triggerEl || document.activeElement;
-    modal.hidden = false;
-    const initTarget = typeof opts.initialFocus === 'string'
-      ? modal.querySelector(opts.initialFocus)
-      : (typeof opts.initialFocus === 'function' ? opts.initialFocus() : getFocusables()[0]);
-    (initTarget || modal).focus();
-  }
-  document.addEventListener('keydown', function (e) {
-    if (modal.hidden) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close({ restoreFocus: true });
-      return;
-    }
-    if (e.key === 'Tab') {
-      const focusables = getFocusables();
-      if (!focusables.length) {
-        e.preventDefault();
-        modal.focus();
-        return;
-      }
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey) {
-        if (document.activeElement === first || !modal.contains(document.activeElement)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (document.activeElement === last || !modal.contains(document.activeElement)) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  });
-  return { open: open, close: close };
+  return createAccessibleDialog(modal, options);
 }
 window.createShellAccessibleDialog = createShellAccessibleDialog;
-if (typeof window.createAccessibleDialog !== 'function') {
-  window.createAccessibleDialog = createShellAccessibleDialog;
-}
 
 function openSystemDiagnosticsDrawer(triggerEl) {
   let backdrop = document.getElementById('fd-diagnostics-backdrop');
@@ -2482,12 +2397,12 @@ function renderDiagnosticsBody(backdrop, health) {
     return (
       '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
         '<div>' +
-          '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(item.label) + '</span>' +
-          (detail ? '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(detail) + '</div>' : '') +
+          '<span class="text-slate-200 font-semibold">' + escapeHtml(item.label) + '</span>' +
+          (detail ? '<div class="text-[10px] text-slate-400">' + escapeHtml(detail) + '</div>' : '') +
         '</div>' +
         '<div class="text-right shrink-0">' +
-          '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + _diagEscapeHtml(st) + '</span>' +
-          '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(cdText) + '</div>' +
+          '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + escapeHtml(st) + '</span>' +
+          '<div class="text-[10px] text-slate-400">' + escapeHtml(cdText) + '</div>' +
         '</div>' +
       '</div>'
     );
@@ -2509,10 +2424,10 @@ function renderDiagnosticsBody(backdrop, health) {
   ].map(function (d) {
     return (
       '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
-        '<span class="text-slate-200 font-semibold">' + _diagEscapeHtml(d.label) + '</span>' +
+        '<span class="text-slate-200 font-semibold">' + escapeHtml(d.label) + '</span>' +
         '<div class="text-right">' +
-          '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + _diagEscapeHtml(d.status) + '</span>' +
-          '<div class="text-[10px] text-slate-400">' + _diagEscapeHtml(d.meta) + '</div>' +
+          '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + escapeHtml(d.status) + '</span>' +
+          '<div class="text-[10px] text-slate-400">' + escapeHtml(d.meta) + '</div>' +
         '</div>' +
       '</div>'
     );

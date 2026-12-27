@@ -336,7 +336,8 @@
     apiFetch('/api/tenants/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      skipOfflineQueue: true
     })
       .then(function (res) {
         if (!res || !res.ok) {
@@ -418,7 +419,8 @@
           filename: file.name,
           content_type: file.type || '',
           content_base64: dataUrl
-        })
+        }),
+        skipOfflineQueue: true
       })
         .then(function (res) {
           if (!res || !res.ok) {
@@ -479,6 +481,97 @@
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function compileBrandKitPdf() {
+    const payload = buildRequestPayload();
+    if (FB.containsParentBrand(JSON.stringify(payload.identity)) || FB.containsParentBrand(payload.slug)) {
+      showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
+      return Promise.resolve(null);
+    }
+
+    const pdfBtn = $('btn-export-brand-kit-pdf');
+    const origLabel = pdfBtn ? pdfBtn.textContent : '';
+    if (pdfBtn) {
+      pdfBtn.disabled = true;
+      pdfBtn.textContent = 'Compiling PDF…';
+    }
+    showStatus('Compiling White-Label Brand Kit PDF…', false);
+
+    const mid = getActiveMatterParam();
+    const compileBody = {
+      template: 'whitelabel_brand_kit',
+      entity: 'FieldIT-WhiteLabel',
+      brand_override: 'FieldIT-WhiteLabel',
+      white_label: true,
+      payload: {
+        tenant_name: payload.identity.brand_name || 'White-Label Operations',
+        tenant_tagline: payload.identity.tagline || '',
+        tenant_issuer: payload.identity.footer_label || payload.identity.brand_name || 'White-Label Operations',
+        white_label: true
+      }
+    };
+    if (mid) compileBody.matter_id = mid;
+    if (payload.slug) compileBody.tenant_slug = payload.slug;
+
+    return apiFetch('/api/templates/compile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(compileBody),
+      skipOfflineQueue: true
+    })
+      .then(function (res) {
+        if (pdfBtn) {
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = origLabel || 'Preview / Download Brand Kit PDF';
+        }
+        if (!res || !res.ok || !res.data || res.data.status === 'ERROR') {
+          const errMsg = (res && res.status === 0)
+            ? 'Unable to compile Brand Kit PDF while offline or backend is unreachable.'
+            : ((res && (res.errorMessage || (res.data && (res.data.detail || res.data.message || res.data.error)))) || 'Failed to compile Brand Kit PDF.');
+          showStatus(errMsg, true);
+          return null;
+        }
+        const d = res.data;
+        const pdfFile = String(d.pdf_file || d.pdf || ((payload.slug || 'brand-kit') + '-brand-kit.pdf'));
+        const rawUrl = d.pdf_url || (
+          d.matter_id && pdfFile
+            ? ('/api/stage02/file?matter_id=' + encodeURIComponent(d.matter_id) + '&name=' + encodeURIComponent(pdfFile))
+            : ''
+        );
+        const resolvedUrl = rawUrl
+          ? (typeof withTenantUrl === 'function' ? withTenantUrl(rawUrl) : rawUrl)
+          : '';
+        if (resolvedUrl) {
+          const win = typeof window.open === 'function'
+            ? window.open(resolvedUrl, '_blank', 'noopener,noreferrer')
+            : null;
+          if (!win) {
+            const downloadUrl = resolvedUrl + (resolvedUrl.indexOf('?') === -1 ? '?' : '&') + 'download=1';
+            const a = document.createElement('a');
+            a.href = downloadUrl;
+            a.download = pdfFile;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+          }
+        }
+        const shaShort = d.pdf_sha256 ? (' · SHA-256 ' + String(d.pdf_sha256).slice(0, 12) + '…') : '';
+        const sizeLabel = d.pdf_bytes ? (' (' + d.pdf_bytes + ' B' + shaShort + ')') : '';
+        showStatus('Compiled Brand Kit PDF: ' + pdfFile + sizeLabel + '.', false);
+        return d;
+      })
+      .catch(function (err) {
+        if (pdfBtn) {
+          pdfBtn.disabled = false;
+          pdfBtn.textContent = origLabel || 'Preview / Download Brand Kit PDF';
+        }
+        console.warn('[branding] Brand Kit PDF compile failed:', err);
+        showStatus('Unable to compile Brand Kit PDF due to network error.', true);
+        return null;
+      });
   }
 
   function loadSavedTenantsList(selectedSlug) {
@@ -786,6 +879,13 @@
     $('btn-export-kit').addEventListener('click', function () {
       exportBrandKit();
     });
+
+    const brandKitPdfBtn = $('btn-export-brand-kit-pdf');
+    if (brandKitPdfBtn) {
+      brandKitPdfBtn.addEventListener('click', function () {
+        compileBrandKitPdf();
+      });
+    }
 
     $('btn-apply-launchpad').addEventListener('click', function () {
       saveBrandKit().then(function (kit) {
