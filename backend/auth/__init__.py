@@ -40,7 +40,7 @@ DEFAULT_INTERNAL_TENANT_ID = "spatialops-internal"
 DEFAULT_MAX_OIDC_TOKEN_LIFETIME = 900.0  # 15 minutes
 
 
-def _b64url_decode(segment: str) -> bytes:
+def b64url_decode(segment: str) -> bytes:
     pad = "=" * (-len(segment) % 4)
     return base64.urlsafe_b64decode((segment + pad).encode("ascii"))
 
@@ -165,9 +165,9 @@ def verify_rs256_jwt(
         return False, None, f"{label} verification is not configured."
 
     try:
-        header = json.loads(_b64url_decode(parts[0]).decode("utf-8"))
-        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
-        sig_bytes = _b64url_decode(parts[2])
+        header = json.loads(b64url_decode(parts[0]).decode("utf-8"))
+        payload = json.loads(b64url_decode(parts[1]).decode("utf-8"))
+        sig_bytes = b64url_decode(parts[2])
     except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.debug("Failed to decode %s: %s", label, exc)
         return False, None, f"Failed to decode {label}."

@@ -6,7 +6,6 @@ Enforces defense-in-depth Cloudflare Access JWT assertion check on tunnel reques
 """
 from __future__ import annotations
 
-import base64
 import binascii
 import datetime as dt
 import hashlib
@@ -77,21 +76,6 @@ DEFAULT_STALE_SYNC_GRACE_HOURS = 72.0
 DEFAULT_HMAC_MAX_SKEW_SECONDS = 300.0
 
 
-def _parse_iso_utc(raw: str) -> dt.datetime | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=dt.UTC)
-    return parsed.astimezone(dt.UTC)
-
-
 def _now_utc(now: float | None = None) -> dt.datetime:
     if now is None:
         return dt.datetime.now(dt.UTC)
@@ -151,7 +135,7 @@ def verify_billing_hmac_signature(
                 "message": "FLIGHTDECK_BILLING_HMAC_SECRET must be configured for billing sync.",
             },
         )
-    sig_header = _get_header(headers, "X-Billing-Signature")
+    sig_header = db.get_header_ci(headers, "X-Billing-Signature")
     if not sig_header:
         return (
             False,
@@ -176,7 +160,7 @@ def verify_billing_hmac_signature(
                 v1_hex = v.lower()
     else:
         v1_hex = sig_header.strip().lower()
-        ts_str = _get_header(headers, "X-Billing-Timestamp")
+        ts_str = db.get_header_ci(headers, "X-Billing-Timestamp")
     if not ts_str or not v1_hex:
         return (
             False,
@@ -242,7 +226,7 @@ def handle_internal_billing_sync(
     if not ok:
         return code, err
 
-    event_id = str(payload.get("event_id") or _get_header(headers, "Idempotency-Key") or "").strip()
+    event_id = str(payload.get("event_id") or db.get_header_ci(headers, "Idempotency-Key") or "").strip()
     if not event_id:
         return (
             400,
@@ -371,7 +355,7 @@ def evaluate_billing_entitlement(
         }
 
     status = str(sub.get("status") or "inactive").lower()
-    last_synced_dt = _parse_iso_utc(sub.get("last_synced_at") or "")
+    last_synced_dt = db.parse_iso_utc(sub.get("last_synced_at") or "")
     sync_age_hours = (
         (now_dt - last_synced_dt).total_seconds() / 3600.0
         if last_synced_dt is not None
@@ -397,7 +381,7 @@ def evaluate_billing_entitlement(
                 "stale_sync": True,
             }
     elif status == "past_due":
-        grace_dt = _parse_iso_utc(sub.get("grace_until") or "")
+        grace_dt = db.parse_iso_utc(sub.get("grace_until") or "")
         if grace_dt is None or now_dt > grace_dt:
             return {
                 "allowed": False,
@@ -489,7 +473,7 @@ def get_billing_status(
     stale_hours = stale_sync_grace_hours()
     now_dt = _now_utc(now)
     last_synced_at = sub["last_synced_at"] if sub else ""
-    last_synced_dt = _parse_iso_utc(last_synced_at)
+    last_synced_dt = db.parse_iso_utc(last_synced_at)
     sync_age_hours = (
         round((now_dt - last_synced_dt).total_seconds() / 3600.0, 2)
         if last_synced_dt is not None
@@ -649,26 +633,6 @@ def reset_cf_jwks_cache() -> None:
     reset_jwks_cache()
 
 
-def _get_header(headers: Any, name: str) -> str:
-    """Case-insensitive header lookup supporting both HTTPMessage and plain dicts."""
-    if headers is None:
-        return ""
-    val = headers.get(name)
-    if val is not None:
-        return str(val).strip()
-    target = name.lower()
-    if hasattr(headers, "items"):
-        for k, v in headers.items():
-            if str(k).lower() == target and v is not None:
-                return str(v).strip()
-    return ""
-
-
-def _b64url_decode(segment: str) -> bytes:
-    pad = "=" * (-len(segment) % 4)
-    return base64.urlsafe_b64decode((segment + pad).encode("ascii"))
-
-
 def _normalize_cf_team_domain(raw: str) -> str:
     dom = str(raw or "").strip()
     if dom.startswith("https://"):
@@ -740,8 +704,8 @@ def _verify_rs256_jwk(signing_input: bytes, signature: bytes, jwk: dict[str, Any
     if jwk.get("use") not in (None, "sig"):
         return False
     try:
-        n_bytes = _b64url_decode(str(jwk["n"]))
-        e_bytes = _b64url_decode(str(jwk["e"]))
+        n_bytes = auth.b64url_decode(str(jwk["n"]))
+        e_bytes = auth.b64url_decode(str(jwk["e"]))
     except (binascii.Error, ValueError, TypeError) as exc:
         kid = jwk.get("kid") or "unknown"
         print(
@@ -947,7 +911,7 @@ def _extract_jwt_tenant_id(token: str) -> str | None:
     if len(parts) != 3:
         return None
     try:
-        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8"))
+        payload = json.loads(auth.b64url_decode(parts[1]).decode("utf-8"))
     except Exception as exc:
         print(f"[flightdeck-api] JWT tenant claim decode warning: {type(exc).__name__}", file=sys.stderr, flush=True)
         return None
@@ -973,8 +937,8 @@ def resolve_request_tenant_id(
     if principal is not None and not principal.is_admin():
         raw_tenant = str(principal.tenant_id or "").strip()
     else:
-        cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
-        raw_tenant = _get_header(headers, "X-Tenant-Id") or _get_header(headers, "X-FlightDeck-Tenant-Id")
+        cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
+        raw_tenant = db.get_header_ci(headers, "X-Tenant-Id") or db.get_header_ci(headers, "X-FlightDeck-Tenant-Id")
         if cf_jwt and not raw_tenant:
             jwt_tenant = _extract_jwt_tenant_id(cf_jwt)
             if jwt_tenant:
@@ -1266,8 +1230,8 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             )
         return AuthResult(True, 200, {}, principal)
 
-    req_tok = _get_header(headers, "X-FlightDeck-Token")
-    auth_hdr = _get_header(headers, "Authorization")
+    req_tok = db.get_header_ci(headers, "X-FlightDeck-Token")
+    auth_hdr = db.get_header_ci(headers, "Authorization")
     bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
     presented_tokens = [t for t in (req_tok, bearer_tok) if t]
     expected_tok = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
@@ -1318,7 +1282,7 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             None,
         )
 
-    cf_jwt = _get_header(headers, "Cf-Access-Jwt-Assertion")
+    cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
     if cf_jwt:
         valid, reason, claims = verify_cf_access_jwt(cf_jwt)
         if not valid or claims is None:
@@ -1344,7 +1308,7 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             )
         return _enforce_route_rbac(principal)
 
-    tg_init_data = _get_header(headers, "X-Telegram-Init-Data")
+    tg_init_data = db.get_header_ci(headers, "X-Telegram-Init-Data")
     if tg_init_data:
         valid, status_code, err_code, reason = verify_telegram_init_data(tg_init_data)
         if valid:
@@ -1539,7 +1503,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         elif isinstance(qs, dict) and qs.get("tenant_id") and str(qs["tenant_id"][0]).strip():
             raw = qs["tenant_id"][0]
         else:
-            hdr_tid = _get_header(self.headers, "X-Tenant-Id")
+            hdr_tid = db.get_header_ci(self.headers, "X-Tenant-Id")
             if hdr_tid:
                 raw = hdr_tid
         return billing.normalize_tenant_id(raw, default="default")
@@ -1677,7 +1641,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         tenant_id = self._resolve_request_tenant_id(qs=qs)
                     else:
                         default_tid = principal.tenant_id or DEFAULT_BILLING_TENANT_ID
-                        req_tid = (qs.get("tenant_id", [""])[0] or "").strip() or _get_header(self.headers, "X-Tenant-Id")
+                        req_tid = (qs.get("tenant_id", [""])[0] or "").strip() or db.get_header_ci(self.headers, "X-Tenant-Id")
                         if req_tid and req_tid != principal.tenant_id:
                             self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."}, send_body=send_body)
                             return
@@ -1774,7 +1738,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             raw_body = self._read_raw_body()
             if raw_body is None:
                 return
-            sig_header = _get_header(self.headers, "Stripe-Signature")
+            sig_header = db.get_header_ci(self.headers, "Stripe-Signature")
             with STATE_LOCK:
                 status_code, result = billing.handle_webhook(raw_body, sig_header)
             self._send_json(status_code, result)
@@ -1809,7 +1773,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if len(raw) > max_bytes:
                 self._send_json(413, {"error": "payload_too_large", "max_bytes": max_bytes})
                 return
-            ctype = _get_header(self.headers, "Content-Type").lower()
+            ctype = db.get_header_ci(self.headers, "Content-Type").lower()
             text = raw.decode("utf-8-sig", errors="replace")
             if "text/csv" in ctype or "text/plain" in ctype:
                 body: dict[str, Any] = {"format": "csv", "csv": text}
@@ -1888,7 +1852,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     if not ok_access:
                         return
                 if not principal.is_admin():
-                    req_tid = str(body.get("tenant_id") or body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                    req_tid = str(body.get("tenant_id") or body.get("tenantId") or db.get_header_ci(self.headers, "X-Tenant-Id") or "").strip()
                     if req_tid and req_tid != principal.tenant_id:
                         self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
                         return
@@ -1896,14 +1860,14 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 if workflow_slug:
                     scoped_body = dict(body)
                     scoped_body["entity"] = entity_val
-                    if not principal.is_admin() or not (scoped_body.get("tenant_id") or scoped_body.get("tenantId") or _get_header(self.headers, "X-Tenant-Id")):
+                    if not principal.is_admin() or not (scoped_body.get("tenant_id") or scoped_body.get("tenantId") or db.get_header_ci(self.headers, "X-Tenant-Id")):
                         scoped_body["tenant_id"] = principal.tenant_id
                     status_code, result = handle_n8n_dispatch(self.headers, scoped_body)
                     self._send_json(status_code, result)
                     return
                 static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
                 for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
-                    if static_cred in _get_header(self.headers, hdr_name):
+                    if static_cred in db.get_header_ci(self.headers, hdr_name):
                         self._send_json(403, {
                             "ok": False,
                             "error": "static_n8n_credential_forbidden",
@@ -1940,7 +1904,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         if principal.is_admin():
                             tenant_id = self._resolve_request_tenant_id(body=body)
                         else:
-                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                            req_tid = str(body.get("tenant_id") or db.get_header_ci(self.headers, "X-Tenant-Id") or "").strip()
                             if req_tid and req_tid != principal.tenant_id:
                                 self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
                                 return
@@ -1979,7 +1943,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         if principal.is_admin():
                             tenant_id = self._resolve_request_tenant_id(body=body)
                         else:
-                            req_tid = str(body.get("tenant_id") or _get_header(self.headers, "X-Tenant-Id") or "").strip()
+                            req_tid = str(body.get("tenant_id") or db.get_header_ci(self.headers, "X-Tenant-Id") or "").strip()
                             if req_tid and req_tid != principal.tenant_id:
                                 self._send_json(403, {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Requested tenant_id does not match authenticated tenant."})
                                 return
@@ -2063,7 +2027,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 
             explicit_tenant_id = (
                 (str(body.get("tenant_id")).strip() if isinstance(body, dict) and body.get("tenant_id") else "")
-                or _get_header(self.headers, "X-Tenant-Id")
+                or db.get_header_ci(self.headers, "X-Tenant-Id")
             )
             use_n8n_sync_gate = bool(
                 is_strict_billing_enforcement_enabled()
@@ -2367,7 +2331,7 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
     # Reject callers attempting to authenticate or pass through the legacy static n8n credential ID
     static_cred = integrations.STATIC_N8N_CREDENTIAL_ID
     for hdr_name in ("Authorization", "X-N8N-Credential-Id", "X-Webhook-Credential"):
-        hdr_val = _get_header(headers, hdr_name)
+        hdr_val = db.get_header_ci(headers, hdr_name)
         if static_cred in hdr_val:
             return 403, {
                 "ok": False,
@@ -2381,7 +2345,7 @@ def handle_n8n_dispatch(headers: Any, payload: dict[str, Any]) -> tuple[int, dic
             "message": "Direct static n8n webhook credentials are not permitted; authenticate via FlightDeck API.",
         }
 
-    header_tenant = _get_header(headers, "X-Tenant-Id")
+    header_tenant = db.get_header_ci(headers, "X-Tenant-Id")
     body_tenant = str(body.get("tenant_id") or body.get("tenantId") or "").strip()
     if header_tenant and body_tenant and header_tenant != body_tenant:
         return 403, {

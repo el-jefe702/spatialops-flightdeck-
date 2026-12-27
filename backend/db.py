@@ -366,7 +366,7 @@ def resolve_brand_tenant_id(tenant_id: Any = None) -> str:
     return tid
 
 
-def _get_header_ci(headers: Any, name: str) -> str:
+def get_header_ci(headers: Any, name: str) -> str:
     if headers is None:
         return ""
     val = headers.get(name)
@@ -401,7 +401,7 @@ def resolve_request_tenant_id(
     if attr_tid is not None and str(attr_tid).strip() != "":
         candidates.append(str(attr_tid))
 
-    hdr_tid = _get_header_ci(getattr(handler, "headers", None), "X-Tenant-Id")
+    hdr_tid = get_header_ci(getattr(handler, "headers", None), "X-Tenant-Id")
     if hdr_tid != "":
         candidates.append(hdr_tid)
 
@@ -838,7 +838,7 @@ class StateConflictError(Exception):
         self.server_updated_at = server_updated_at
 
 
-def _parse_iso_utc(raw: Any) -> dt.datetime | None:
+def parse_iso_utc(raw: Any) -> dt.datetime | None:
     if not isinstance(raw, str):
         return None
     text = raw.strip()
@@ -3380,8 +3380,8 @@ def update_state(
         raw_base_ts = body.get("base_updated_at")
         if isinstance(raw_base_ts, str) and raw_base_ts.strip():
             stored_ts = str(m["updated_at"] or "").strip() if m else ""
-            base_dt = _parse_iso_utc(raw_base_ts)
-            stored_dt = _parse_iso_utc(stored_ts)
+            base_dt = parse_iso_utc(raw_base_ts)
+            stored_dt = parse_iso_utc(stored_ts)
             is_newer = False
             if base_dt is not None and stored_dt is not None:
                 is_newer = stored_dt > base_dt
