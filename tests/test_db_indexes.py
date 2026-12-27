@@ -14,9 +14,11 @@ import db  # noqa: E402
 
 EXPECTED_INDEXES = {
     "idx_events_matter_id",
+    "idx_events_tenant_id_desc",
     "idx_triage_items_matter_id",
     "idx_matters_updated_at",
     "idx_webhook_idempotency_matter_id",
+    "idx_tenant_api_keys_prefix",
 }
 
 
@@ -55,6 +57,7 @@ def test_explain_query_plan_uses_secondary_indexes(
         mid = f"MAT-20261225-{i:03d}"
         db.create_matter("internal", mid)
         db.record_webhook("internal", f"key-{i}", f"sha-{i}", "n8n", matter_id=mid)
+    created_key = db.create_tenant_api_key("internal", role="tenant_operator", label="index-test")
 
     def _plan(sql: str, params: tuple = ()) -> str:
         with db.get_conn() as conn:
@@ -67,6 +70,29 @@ def test_explain_query_plan_uses_secondary_indexes(
     )
     assert "idx_events_tenant_matter_id" in events_plan or "idx_events_matter_id" in events_plan
     assert "USE TEMP B-TREE FOR ORDER BY" not in events_plan
+
+    tenant_events_plan = _plan(
+        "SELECT id, tenant_id, matter_id, ts, actor, msg FROM events WHERE tenant_id = ? ORDER BY id DESC LIMIT ?",
+        ("internal", 25),
+    )
+    assert "idx_events_tenant_id_desc" in tenant_events_plan
+    assert "USE TEMP B-TREE FOR ORDER BY" not in tenant_events_plan
+
+    api_key_lookup_plan = _plan(
+        "SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues, "
+        "label, expires_at, revoked, revoked_at, created_at "
+        "FROM tenant_api_keys WHERE key_prefix = ?",
+        (created_key["key_prefix"],),
+    )
+    assert "idx_tenant_api_keys_prefix" in api_key_lookup_plan
+    assert "SCAN tenant_api_keys" not in api_key_lookup_plan
+
+    api_key_revoke_plan = _plan(
+        "UPDATE tenant_api_keys SET revoked = 1, revoked_at = ? WHERE key_prefix = ? AND revoked = 0",
+        ("2026-12-27T00:00:00Z", created_key["key_prefix"]),
+    )
+    assert "idx_tenant_api_keys_prefix" in api_key_revoke_plan
+    assert "SCAN tenant_api_keys" not in api_key_revoke_plan
 
     triage_plan = _plan(
         "SELECT id, priority, title, detail, status FROM triage_items WHERE tenant_id = ? AND matter_id = ?",
@@ -96,5 +122,26 @@ def test_explain_query_plan_uses_secondary_indexes(
     assert len(state["triage"]) >= 4
     events = db.list_events("internal", "MAT-20261225-001", limit=10)
     assert len(events) >= 1
+    tenant_events = db.list_events("internal", matter_id=None, limit=10)
+    assert len(tenant_events) >= 5
+    assert [e["id"] for e in tenant_events] == sorted((e["id"] for e in tenant_events), reverse=True)
+    looked_up = db.lookup_tenant_api_key(created_key["api_key"])
+    assert looked_up is not None
+    assert looked_up["key_prefix"] == created_key["key_prefix"]
+    assert db.revoke_tenant_api_key(key_prefix=created_key["key_prefix"]) is True
+    assert db.lookup_tenant_api_key(created_key["api_key"]) is None
     fallback = db.delete_matter("internal", "MAT-20261225-001")
     assert fallback["matter_id"] != "MAT-20261225-001"
+
+
+def test_postgres_ddl_and_init_rls_include_new_secondary_indexes() -> None:
+    expected_pg_ddl = (
+        "CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events (tenant_id, id DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_prefix ON tenant_api_keys (key_prefix)",
+    )
+    pg_stmts = set(db._POSTGRES_SCHEMA_STATEMENTS)
+    init_rls_sql = (REPO_ROOT / "deploy" / "postgres" / "init-rls.sql").read_text(encoding="utf-8")
+
+    for stmt in expected_pg_ddl:
+        assert stmt in pg_stmts
+        assert f"{stmt};" in init_rls_sql
