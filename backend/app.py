@@ -2191,6 +2191,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/diagnostics/replay-pending":
+                if not db.require_admin(self):
+                    return
                 from doc_helpers import validate_matter_id
                 raw_mid = body.get("matter_id") if isinstance(body, dict) else None
                 valid_mid: str | None = None
