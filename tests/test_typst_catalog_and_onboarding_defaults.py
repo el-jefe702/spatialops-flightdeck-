@@ -22,7 +22,7 @@ for _p in (str(REPO_ROOT), str(BACKEND_DIR)):
         sys.path.insert(0, _p)
 
 from backend import app as app_mod  # noqa: E402
-from backend import branding, db, doc_helpers, print_pack  # noqa: E402
+from backend import db, doc_helpers  # noqa: E402
 
 
 EXPECTED_11_TEMPLATES = sorted(
