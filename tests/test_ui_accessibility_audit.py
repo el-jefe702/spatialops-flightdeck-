@@ -52,7 +52,7 @@ class _LandmarkAuditParser(HTMLParser):
             is_focusable = (
                 (tag_l == "a" and "href" in attr_map)
                 or tag_l in (FOCUSABLE_TAGS - {"a"})
-                or (attr_map.get("tabindex") not in ("", "-1"))
+                or (attr_map.get("tabindex", "") not in ("", "-1"))
             )
             if is_focusable:
                 self.first_focusable = (tag_l, attr_map)
@@ -563,4 +563,59 @@ def test_branding_html_uses_fieldsets_and_one_to_one_color_labels() -> None:
     parser = _LabelControlCountParser()
     parser.feed(branding_html)
     assert not parser.violations, f"branding.html has <label> elements wrapping multiple controls: {parser.violations}"
+
+
+def test_tma_semantic_nav_skip_link_and_aa_light_tokens() -> None:
+    tma_html_path = DASHBOARD_DIR / "tma.html"
+    tma_css_path = DASHBOARD_DIR / "assets" / "flightdeck-tma.css"
+    tma_app_js_path = DASHBOARD_DIR / "assets" / "flightdeck-tma-app.js"
+
+    tma_html = tma_html_path.read_text(encoding="utf-8")
+    tma_css = tma_css_path.read_text(encoding="utf-8")
+    tma_app_js = tma_app_js_path.read_text(encoding="utf-8")
+
+    # Skip link is the first focusable element inside <body> and targets #main-content
+    parsed = _parse_html(tma_html_path)
+    assert parsed.skip_links, "tma.html: missing <a href=\"#main-content\"> skip link"
+    assert parsed.first_focusable is not None, "tma.html: no focusable element in <body>"
+    first_tag, first_attrs = parsed.first_focusable
+    assert first_tag == "a" and first_attrs.get("href") == "#main-content", (
+        "tma.html: skip link must be the first focusable element inside <body>"
+    )
+    assert "tma-skip-link" in set(first_attrs.get("class", "").split())
+
+    matching_mains = [
+        m for m in parsed.main_tags
+        if m.get("id") == "main-content" and m.get("tabindex") == "-1"
+    ]
+    assert len(matching_mains) == 1, 'tma.html: expected exactly one <main id="main-content" tabindex="-1">'
+
+    # Semantic <nav> with native buttons and aria-current="page" (no role="tablist"/"tab" or aria-selected)
+    assert 'role="tablist"' not in tma_html
+    assert 'role="tab"' not in tma_html
+    assert "aria-selected=" not in tma_html
+    assert '<nav class="tma-tabbar" aria-label="Mini App navigation">' in tma_html
+    assert tma_html.count('aria-current="page"') == 1
+    assert "aria-selected" not in tma_app_js
+    assert "btn.setAttribute('aria-current', 'page');" in tma_app_js
+    assert "btn.removeAttribute('aria-current');" in tma_app_js
+
+    # AA light-theme tokens and dark-theme preservation
+    root_block = re.search(r":root\s*\{[^}]*\}", tma_css, re.DOTALL)
+    light_block = re.search(r"html\.fd-tma-light\s*\{[^}]*\}", tma_css, re.DOTALL)
+    iso_block = re.search(r"\.tma-badge-isolated\s*\{[^}]*\}", tma_css, re.DOTALL)
+    assert root_block is not None and light_block is not None and iso_block is not None
+
+    assert "--tma-isolated-text: #E879F9;" in root_block.group(0)
+    assert "--tma-accent: var(--tg-theme-button-color, #0369A1);" in light_block.group(0)
+    assert "--tma-border-strong: rgba(3, 105, 161, 0.55);" in light_block.group(0)
+    assert "--tma-isolated-text: #86198F;" in light_block.group(0)
+    assert "--tma-success: #15803D;" in light_block.group(0)
+    assert "--tma-warn: #B45309;" in light_block.group(0)
+    assert "--tma-danger: #B91C1C;" in light_block.group(0)
+    assert "--fd-accent-cyan: var(--tma-accent);" in light_block.group(0)
+    assert "color: var(--tma-isolated-text);" in iso_block.group(0)
+    assert "#E879F9" not in iso_block.group(0)
+    assert ".tma-skip-link:focus" in tma_css
+
 

@@ -22,6 +22,7 @@
 </head>
 <body data-tma-app="true">
   <div class="tma-shell">
+    <a href="#main-content" class="tma-skip-link">Skip to main content</a>
     <!-- Top Command Header -->
     <header class="tma-header">
       <div class="tma-brand">
@@ -39,7 +40,7 @@
       </div>
     </header>
 
-    <main id="main-content" class="tma-main">
+    <main id="main-content" class="tma-main" tabindex="-1">
       <!-- Preview / Browser Fallback Notice -->
       <div id="tma-preview-banner" class="tma-banner is-warn" role="status">
         <span>Opened outside Telegram — running in desktop/browser preview mode. Open via <strong>/flightdeck</strong> in your Telegram bot for native auth &amp; haptics.</span>
@@ -229,22 +230,22 @@
       </section>
     </main>
 
-    <!-- Bottom Thumb-Friendly Tab Bar -->
+    <!-- Bottom Thumb-Friendly Navigation Bar -->
     <nav class="tma-tabbar" aria-label="Mini App navigation">
-      <div class="tma-tabbar-inner" role="tablist">
-        <button type="button" role="tab" class="tma-tab is-active" data-view="home" aria-selected="true">
+      <div class="tma-tabbar-inner">
+        <button type="button" class="tma-tab is-active" data-view="home" aria-current="page">
           <span class="material-symbols-outlined" aria-hidden="true">home</span>
           <span>Home</span>
         </button>
-        <button type="button" role="tab" class="tma-tab" data-view="pipeline" aria-selected="false">
+        <button type="button" class="tma-tab" data-view="pipeline">
           <span class="material-symbols-outlined" aria-hidden="true">view_kanban</span>
           <span>Pipeline</span>
         </button>
-        <button type="button" role="tab" class="tma-tab" data-view="intake" aria-selected="false">
+        <button type="button" class="tma-tab" data-view="intake">
           <span class="material-symbols-outlined" aria-hidden="true">add_circle</span>
           <span>Intake</span>
         </button>
-        <button type="button" role="tab" class="tma-tab" data-view="status" aria-selected="false">
+        <button type="button" class="tma-tab" data-view="status">
           <span class="material-symbols-outlined" aria-hidden="true">speed</span>
           <span>Status</span>
         </button>

@@ -9,6 +9,7 @@
   --tma-accent-text: var(--tg-theme-button-text-color, #0B0A10);
   --tma-link: var(--tg-theme-link-color, #7DD3FC);
   --tma-secondary: #D030F0;
+  --tma-isolated-text: #E879F9;
   --tma-success: #22C55E;
   --tma-warn: #F59E0B;
   --tma-danger: #FF5449;
@@ -25,11 +26,16 @@ html.fd-tma-light {
   --tma-surface-elev: var(--tg-theme-section-bg-color, #F1F5F9);
   --tma-text: var(--tg-theme-text-color, #0F172A);
   --tma-muted: var(--tg-theme-hint-color, #475569);
-  --tma-accent: var(--tg-theme-button-color, #0284C7);
+  --tma-accent: var(--tg-theme-button-color, #0369A1);
   --tma-accent-text: var(--tg-theme-button-text-color, #FFFFFF);
   --tma-link: var(--tg-theme-link-color, #0369A1);
+  --tma-isolated-text: #86198F;
+  --tma-success: #15803D;
+  --tma-warn: #B45309;
+  --tma-danger: #B91C1C;
+  --fd-accent-cyan: var(--tma-accent);
   --tma-border: rgba(15, 23, 42, 0.16);
-  --tma-border-strong: rgba(2, 132, 199, 0.55);
+  --tma-border-strong: rgba(3, 105, 161, 0.55);
 }
 
 *,
@@ -73,6 +79,46 @@ body {
   direction: ltr;
   vertical-align: middle;
   flex-shrink: 0;
+}
+
+/* Skip Link */
+a.tma-skip-link:not(:focus):not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.tma-skip-link:focus,
+.tma-skip-link:focus-visible {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
+  z-index: 100;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 10px 14px;
+  overflow: visible;
+  clip: auto;
+  white-space: nowrap;
+  border-radius: var(--tma-radius);
+  background: var(--tma-accent);
+  color: var(--tma-accent-text);
+  border: 2px solid var(--tma-text);
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 /* Header */
@@ -295,7 +341,7 @@ body {
 
 .tma-badge-isolated {
   border-color: rgba(208, 48, 240, 0.55);
-  color: #E879F9;
+  color: var(--tma-isolated-text);
 }
 
 .tma-badge-internal {
