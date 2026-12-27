@@ -616,12 +616,21 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
 
     # 2. Missing bearer tokens -> fails closed
     monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
     monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.delenv("N8N_OIDC_TOKEN_URL", raising=False)
+    monkeypatch.delenv("N8N_OIDC_CLIENT_ID", raising=False)
+    monkeypatch.delenv("N8N_OIDC_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("OIDC_TOKEN_URL", raising=False)
+    monkeypatch.delenv("OIDC_CLIENT_ID", raising=False)
+    monkeypatch.delenv("OIDC_CLIENT_SECRET", raising=False)
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     res_no_tok = integ._post_n8n_webhook({"action": "drive_catalog"})
     assert res_no_tok["mode"] == "local_staged"
     assert res_no_tok["status"] == "BLOCKED"
     assert "N8N_WEBHOOK_TOKEN" in res_no_tok["n8n_error"]
+    assert "N8N_INTERNAL_SERVICE_TOKEN" in res_no_tok["n8n_error"]
+    assert "FLIGHTDECK_API_TOKEN" not in res_no_tok["n8n_error"]
     assert sent_requests == []
 
     # 3. Default allowlist + N8N_WEBHOOK_TOKEN -> sends Bearer header
@@ -633,17 +642,46 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
     assert sent_requests[0].full_url == "https://n8n.defiantfungi.com/webhook/push"
     assert sent_requests[0].get_header("Authorization") == "Bearer primary-webhook-secret-726"
 
-    # 4. Custom N8N_WEBHOOK_ALLOWED_HOSTS + FLIGHTDECK_API_TOKEN fallback
+    # 4. Custom N8N_WEBHOOK_ALLOWED_HOSTS + only FLIGHTDECK_API_TOKEN -> fails closed (no fallback)
     sent_requests.clear()
     monkeypatch.setenv("N8N_WEBHOOK_ALLOWED_HOSTS", "hooks.partner.example, n8n.internal.example")
     monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://hooks.partner.example/webhook/flightdeck")
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
     monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "fallback-flightdeck-token-888")
     res_fallback = integ._post_n8n_webhook({"action": "drive_catalog"})
-    assert res_fallback["mode"] == "n8n_webhook"
-    assert res_fallback["status"] == 200
+    assert res_fallback["mode"] == "local_staged"
+    assert res_fallback["status"] == "BLOCKED"
+    assert "FLIGHTDECK_API_TOKEN" not in res_fallback["n8n_error"]
+    assert sent_requests == []
+
+    # 4b. Custom N8N_WEBHOOK_ALLOWED_HOSTS + dedicated N8N_INTERNAL_SERVICE_TOKEN -> sends dedicated token
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "dedicated-n8n-service-token-444")
+    res_svc = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_svc["mode"] == "n8n_webhook"
+    assert res_svc["status"] == 200
     assert len(sent_requests) == 1
-    assert sent_requests[0].get_header("Authorization") == "Bearer fallback-flightdeck-token-888"
+    assert sent_requests[0].get_header("Authorization") == "Bearer dedicated-n8n-service-token-444"
+
+    # 4c. Equal-token guard: outbound token matching FLIGHTDECK_API_TOKEN is rejected
+    sent_requests.clear()
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "shared-inbound-admin-secret-999")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "shared-inbound-admin-secret-999")
+    res_equal_wh = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_equal_wh["mode"] == "local_staged"
+    assert res_equal_wh["status"] == "BLOCKED"
+    assert "must not match" in res_equal_wh["n8n_error"].lower()
+    assert sent_requests == []
+
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "shared-inbound-admin-secret-999")
+    res_equal_svc = integ._post_n8n_webhook({"action": "drive_catalog"})
+    assert res_equal_svc["mode"] == "local_staged"
+    assert res_equal_svc["status"] == "BLOCKED"
+    assert "must not match" in res_equal_svc["n8n_error"].lower()
+    assert sent_requests == []
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
 
     # 5. Error redaction strips leaked bearer token
     secret_tok = "ultra-secret-n8n-token-xyz"
@@ -659,6 +697,142 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
     assert res_err["mode"] == "local_staged"
     assert secret_tok not in res_err["n8n_error"]
     assert "[REDACTED]" in res_err["n8n_error"]
+
+
+def test_n8n_dispatch_api_blocks_inbound_token_exposure_for_tenant_operator(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End-to-end regression test: scoped tenant_operator calling POST /api/n8n/dispatch
+    must never cause FLIGHTDECK_API_TOKEN to be transmitted outbound.
+    """
+    import http.client
+    import socket
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    monkeypatch.setattr(db, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "flightdeck.db"))
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(tmp_path))
+    db.init_db()
+    db.seed_demo_matter()
+
+    inbound_admin_token = "sentinel-inbound-admin-token-verify-01"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", inbound_admin_token)
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.delenv("N8N_WEBHOOK_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.delenv("N8N_OIDC_TOKEN_URL", raising=False)
+    monkeypatch.delenv("N8N_OIDC_CLIENT_ID", raising=False)
+    monkeypatch.delenv("N8N_OIDC_CLIENT_SECRET", raising=False)
+    monkeypatch.delenv("OIDC_TOKEN_URL", raising=False)
+    monkeypatch.delenv("OIDC_CLIENT_ID", raising=False)
+    monkeypatch.delenv("OIDC_CLIENT_SECRET", raising=False)
+
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _patched_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if host in ("127.0.0.1", "localhost"):
+            return orig_getaddrinfo(host, port, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _patched_getaddrinfo)
+
+    sent_requests: list[urllib.request.Request] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return b'{"ok":true}'
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: float = 6) -> _FakeResp:
+        sent_requests.append(req)
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    tenant_key = db.create_tenant_api_key(
+        tenant_id="tenant-verify-01",
+        role="tenant_operator",
+        allowed_avenues=["SpatialOps"],
+        label="verify-outbound-boundary",
+    )["api_key"]
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _local_req(method: str, path: str, body: dict[str, Any] | None = None, token: str = "") -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs: dict[str, str] = {"Authorization": f"Bearer {token}"}
+        raw: bytes | None = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Length"] = str(len(raw))
+        try:
+            conn.request(method, path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8"))
+            return resp.status, data
+        finally:
+            conn.close()
+
+    try:
+        # 1. Confirm non-admin tenant_operator key gets 403 on admin route GET /api/rsi/status
+        st_admin, _ = _local_req("GET", "/api/rsi/status", token=tenant_key)
+        assert st_admin == 403
+
+        # 2. POST /api/n8n/dispatch with only FLIGHTDECK_API_TOKEN set -> BLOCKED, zero outbound requests
+        st_blocked, body_blocked = _local_req(
+            "POST",
+            "/api/n8n/dispatch",
+            body={"entity": "SpatialOps", "event": "verify_outbound_boundary"},
+            token=tenant_key,
+        )
+        assert st_blocked == 200
+        assert body_blocked["n8n"]["mode"] == "local_staged"
+        assert body_blocked["n8n"]["status"] == "BLOCKED"
+        assert sent_requests == []
+
+        # 3. Setting N8N_WEBHOOK_TOKEN equal to FLIGHTDECK_API_TOKEN -> BLOCKED, zero outbound requests
+        monkeypatch.setenv("N8N_WEBHOOK_TOKEN", inbound_admin_token)
+        st_equal, body_equal = _local_req(
+            "POST",
+            "/api/n8n/dispatch",
+            body={"entity": "SpatialOps", "event": "verify_outbound_boundary"},
+            token=tenant_key,
+        )
+        assert st_equal == 200
+        assert body_equal["n8n"]["mode"] == "local_staged"
+        assert body_equal["n8n"]["status"] == "BLOCKED"
+        assert sent_requests == []
+
+        # 4. Setting a distinct N8N_WEBHOOK_TOKEN -> succeeds and transmits only that dedicated token
+        monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "dedicated-outbound-n8n-token-02")
+        st_ok, body_ok = _local_req(
+            "POST",
+            "/api/n8n/dispatch",
+            body={"entity": "SpatialOps", "event": "verify_outbound_boundary"},
+            token=tenant_key,
+        )
+        assert st_ok == 200
+        assert body_ok["n8n"]["mode"] == "n8n_webhook"
+        assert body_ok["n8n"]["status"] == 200
+        assert len(sent_requests) == 1
+        assert sent_requests[0].get_header("Authorization") == "Bearer dedicated-outbound-n8n-token-02"
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 # ---------------------------------------------------------------------------
@@ -1113,6 +1287,15 @@ def test_infra_configs_hardened() -> None:
     compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert '127.0.0.1:${FLIGHTDECK_PORT:-8726}:8080' in compose
     assert "FLIGHTDECK_API_TOKEN=${FLIGHTDECK_API_TOKEN:-}" in compose
+    for outbound_n8n_var in (
+        "N8N_INTERNAL_SERVICE_TOKEN=${N8N_INTERNAL_SERVICE_TOKEN:-}",
+        "N8N_WEBHOOK_TOKEN=${N8N_WEBHOOK_TOKEN:-}",
+        "N8N_OIDC_TOKEN_URL=${N8N_OIDC_TOKEN_URL:-}",
+        "N8N_OIDC_CLIENT_ID=${N8N_OIDC_CLIENT_ID:-}",
+        "N8N_OIDC_CLIENT_SECRET=${N8N_OIDC_CLIENT_SECRET:-}",
+        "N8N_OIDC_AUDIENCE=${N8N_OIDC_AUDIENCE:-}",
+    ):
+        assert outbound_n8n_var in compose, f"docker-compose.yml missing {outbound_n8n_var}"
     assert ":latest" not in compose, "docker-compose.yml must not reference floating :latest image tags"
 
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
