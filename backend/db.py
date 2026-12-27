@@ -682,6 +682,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     """
     CREATE TABLE IF NOT EXISTS tenant_brands (
         subdomain_slug TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL DEFAULT '',
         entity TEXT NOT NULL DEFAULT 'it_whitelabel',
         display_name TEXT NOT NULL,
         tagline TEXT NOT NULL DEFAULT '',
@@ -705,6 +706,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         site_description TEXT NOT NULL DEFAULT '',
         base_url TEXT NOT NULL DEFAULT '',
         index_body TEXT NOT NULL DEFAULT '',
+        studio_kit_json TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -754,6 +756,7 @@ _RLS_TABLES = (
     "triage_items",
     "webhook_idempotency",
     "events",
+    "tenant_brands",
 )
 
 DEFAULT_PLANS: list[dict[str, Any]] = [
@@ -976,6 +979,15 @@ def _apply_postgres_schema(dsn: str) -> None:
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=False) as conn:
         for stmt in _POSTGRES_SCHEMA_STATEMENTS:
             conn.execute(stmt)
+        conn.execute(
+            "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''"
+        )
+        conn.execute(
+            "UPDATE tenant_brands SET tenant_id = subdomain_slug WHERE tenant_id = ''"
+        )
+        conn.execute(
+            "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS studio_kit_json TEXT NOT NULL DEFAULT ''"
+        )
         for tbl in _RLS_TABLES:
             conn.execute(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY")
             conn.execute(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY")
@@ -1505,6 +1517,7 @@ def _init_sqlite_db() -> None:
 
             CREATE TABLE IF NOT EXISTS tenant_brands (
                 subdomain_slug TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL DEFAULT '',
                 entity TEXT NOT NULL DEFAULT 'it_whitelabel',
                 display_name TEXT NOT NULL,
                 tagline TEXT NOT NULL DEFAULT '',
@@ -1528,6 +1541,7 @@ def _init_sqlite_db() -> None:
                 site_description TEXT NOT NULL DEFAULT '',
                 base_url TEXT NOT NULL DEFAULT '',
                 index_body TEXT NOT NULL DEFAULT '',
+                studio_kit_json TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -1678,8 +1692,14 @@ def _init_sqlite_db() -> None:
         if "billing_period" not in usage_cols:
             conn.execute("ALTER TABLE usage_events ADD COLUMN billing_period TEXT NOT NULL DEFAULT ''")
         tb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tenant_brands)").fetchall()}
+        if "logo_mime" not in tb_cols:
+            conn.execute("ALTER TABLE tenant_brands ADD COLUMN logo_mime TEXT NOT NULL DEFAULT ''")
+        if "tenant_id" not in tb_cols:
+            conn.execute("ALTER TABLE tenant_brands ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''")
+            conn.execute("UPDATE tenant_brands SET tenant_id = subdomain_slug WHERE tenant_id = ''")
+        if "studio_kit_json" not in tb_cols:
+            conn.execute("ALTER TABLE tenant_brands ADD COLUMN studio_kit_json TEXT NOT NULL DEFAULT ''")
         for col_name, col_ddl in (
-            ("logo_mime", "TEXT NOT NULL DEFAULT ''"),
             ("website_enabled", "INTEGER NOT NULL DEFAULT 0"),
             ("site_title", "TEXT NOT NULL DEFAULT ''"),
             ("site_description", "TEXT NOT NULL DEFAULT ''"),
@@ -5102,9 +5122,11 @@ def record_stripe_webhook_event(
 
 def _row_to_tenant_brand(row: Any) -> dict[str, Any]:
     keys = set(row.keys()) if hasattr(row, "keys") else set()
+    tenant_id = row["tenant_id"] if ("tenant_id" in keys and row["tenant_id"]) else row["subdomain_slug"]
+    studio_kit_json = row["studio_kit_json"] if "studio_kit_json" in keys else ""
     return {
         "subdomain_slug": row["subdomain_slug"],
-        "tenant_id": row["subdomain_slug"],
+        "tenant_id": tenant_id,
         "entity": row["entity"],
         "display_name": row["display_name"],
         "tagline": row["tagline"],
@@ -5128,6 +5150,7 @@ def _row_to_tenant_brand(row: Any) -> dict[str, Any]:
         "site_description": str(row["site_description"] or "") if "site_description" in keys else "",
         "base_url": str(row["base_url"] or "") if "base_url" in keys else "",
         "index_body": str(row["index_body"] or "") if "index_body" in keys else "",
+        "studio_kit_json": studio_kit_json,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -5137,6 +5160,7 @@ def upsert_tenant_brand(
     subdomain_slug: str | None,
     brand_config: dict[str, Any],
     logo_mime: str | None = None,
+    studio_kit_json: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Insert or update a schema-valid white-label tenant brand row."""
     slug = validate_tenant_id(subdomain_slug)
@@ -5147,13 +5171,20 @@ def upsert_tenant_brand(
     entity = str(brand_config.get("entity") or "it_whitelabel").strip()
     if entity != "it_whitelabel":
         raise ValueError(f"Tenant brand entity must be 'it_whitelabel', got {entity!r}")
+    serialized_kit: str | None = None
+    if studio_kit_json is not None:
+        serialized_kit = (
+            json.dumps(studio_kit_json)
+            if isinstance(studio_kit_json, dict)
+            else str(studio_kit_json)
+        )
 
     def _run(conn: Any, ph: str) -> dict[str, Any]:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
             f"""
-            SELECT logo_mime, website_enabled, site_title, site_description, base_url, index_body
+            SELECT logo_mime, studio_kit_json, website_enabled, site_title, site_description, base_url, index_body
             FROM tenant_brands WHERE subdomain_slug = {ph}
             """,
             (slug,),
@@ -5183,18 +5214,24 @@ def upsert_tenant_brand(
             eff_index_body = str(brand_config.get("index_body") or "")
         else:
             eff_index_body = str(existing["index_body"] or "") if existing else ""
-        placeholders = ", ".join([ph] * 26)
+        eff_kit = (
+            serialized_kit
+            if serialized_kit is not None
+            else (str(existing["studio_kit_json"]) if existing else "")
+        )
+        placeholders = ", ".join([ph] * 28)
         conn.execute(
             f"""
             INSERT INTO tenant_brands (
-                subdomain_slug, entity, display_name, tagline, issuer_line, logo_path, logo_mime,
+                subdomain_slug, tenant_id, entity, display_name, tagline, issuer_line, logo_path, logo_mime,
                 primary_color, background_color, accent_color, panel_color,
                 masthead_text_color, rule_color, muted_color, text_color,
                 font_heading, font_body, font_mono, font_caption,
                 website_enabled, site_title, site_description, base_url, index_body,
-                created_at, updated_at
+                studio_kit_json, created_at, updated_at
             ) VALUES ({placeholders})
             ON CONFLICT(subdomain_slug) DO UPDATE SET
+                tenant_id = excluded.tenant_id,
                 entity = excluded.entity,
                 display_name = excluded.display_name,
                 tagline = excluded.tagline,
@@ -5218,9 +5255,11 @@ def upsert_tenant_brand(
                 site_description = excluded.site_description,
                 base_url = excluded.base_url,
                 index_body = excluded.index_body,
+                studio_kit_json = excluded.studio_kit_json,
                 updated_at = excluded.updated_at
             """,
             (
+                slug,
                 slug,
                 entity,
                 str(brand_config["display_name"]),
@@ -5245,6 +5284,7 @@ def upsert_tenant_brand(
                 eff_site_description,
                 eff_base_url,
                 eff_index_body,
+                eff_kit,
                 now,
                 now,
             ),
@@ -5256,7 +5296,7 @@ def upsert_tenant_brand(
         return _row_to_tenant_brand(row)
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(slug) as conn:
             return _run(conn, "%s")
     with get_conn() as conn:
         return _run(conn, "?")
@@ -5267,11 +5307,19 @@ def update_tenant_brand_logo(
     logo_path: str,
     logo_mime: str,
     fallback_config: dict[str, str] | None = None,
+    studio_kit_json: str | dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
     tid = validate_tenant_id(tenant_id)
     _ensure_initialized()
     now = utc_now()
+    serialized_kit: str | None = None
+    if studio_kit_json is not None:
+        serialized_kit = (
+            json.dumps(studio_kit_json)
+            if isinstance(studio_kit_json, dict)
+            else str(studio_kit_json)
+        )
 
     def _update(conn: Any, ph: str) -> dict[str, Any] | None:
         if ph == "?":
@@ -5280,10 +5328,16 @@ def update_tenant_brand_logo(
             f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
         ).fetchone()
         if existing:
-            conn.execute(
-                f"UPDATE tenant_brands SET logo_path = {ph}, logo_mime = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
-                (logo_path, logo_mime, now, tid),
-            )
+            if serialized_kit is not None:
+                conn.execute(
+                    f"UPDATE tenant_brands SET logo_path = {ph}, logo_mime = {ph}, studio_kit_json = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
+                    (logo_path, logo_mime, serialized_kit, now, tid),
+                )
+            else:
+                conn.execute(
+                    f"UPDATE tenant_brands SET logo_path = {ph}, logo_mime = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
+                    (logo_path, logo_mime, now, tid),
+                )
             row = conn.execute(
                 f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
             ).fetchone()
@@ -5291,7 +5345,7 @@ def update_tenant_brand_logo(
         return None
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             updated = _update(conn, "%s")
     else:
         with get_conn() as conn:
@@ -5302,7 +5356,7 @@ def update_tenant_brand_logo(
         raise LookupError(f"tenant_brand_not_found: {tid}")
     seeded = dict(fallback_config)
     seeded["logo_path"] = logo_path
-    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime)
+    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime, studio_kit_json=serialized_kit)
 
 
 def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None:
@@ -5313,7 +5367,7 @@ def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None
         return None
     if is_postgres_enabled():
         _ensure_initialized()
-        with pg_transaction() as conn:
+        with pg_transaction(slug) as conn:
             row = conn.execute(
                 "SELECT * FROM tenant_brands WHERE subdomain_slug = %s",
                 (slug,),
@@ -5338,19 +5392,33 @@ def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None
         conn.close()
 
 
-def list_tenant_brands() -> list[dict[str, Any]]:
-    """Return all configured tenant_brands rows ordered by subdomain_slug."""
+def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
+    """Return configured tenant_brands rows ordered by subdomain_slug (optionally scoped to tenant_id)."""
     _ensure_initialized()
+    scoped_tid = validate_tenant_id(tenant_id) if tenant_id is not None else None
     if is_postgres_enabled():
+        if scoped_tid is not None:
+            with pg_transaction(scoped_tid) as conn:
+                rows = conn.execute(
+                    "SELECT * FROM tenant_brands WHERE tenant_id = %s ORDER BY subdomain_slug ASC",
+                    (scoped_tid,),
+                ).fetchall()
+                return [_row_to_tenant_brand(r) for r in rows]
         with pg_transaction() as conn:
             rows = conn.execute(
                 "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
             ).fetchall()
             return [_row_to_tenant_brand(r) for r in rows]
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
-        ).fetchall()
+        if scoped_tid is not None:
+            rows = conn.execute(
+                "SELECT * FROM tenant_brands WHERE tenant_id = ? OR subdomain_slug = ? ORDER BY subdomain_slug ASC",
+                (scoped_tid, scoped_tid),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
+            ).fetchall()
         return [_row_to_tenant_brand(r) for r in rows]
 
 
@@ -5359,7 +5427,7 @@ def delete_tenant_brand(subdomain_slug: str | None = None) -> bool:
     slug = validate_tenant_id(subdomain_slug)
     _ensure_initialized()
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(slug) as conn:
             cur = conn.execute(
                 "DELETE FROM tenant_brands WHERE subdomain_slug = %s",
                 (slug,),

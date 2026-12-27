@@ -986,178 +986,209 @@ def build_brand_kit_payload(
     }
 
 
-def _sync_brand_kit_to_db(clean_slug: str, kit: dict[str, Any]) -> dict[str, Any]:
-    """Persist the white-label brand kit and website fields into db.tenant_brands."""
-    identity = kit.get("identity") or {}
+def _tenant_assets_dir(slug: str) -> str:
+    """Return the canonical tenant-isolated asset directory under FLIGHTDECK_TENANT_ASSETS_DIR."""
+    clean = validate_tenant_slug(slug)
+    return safe_join(branding.get_tenant_assets_dir(), clean)
+
+
+def _kit_to_brand_config(
+    slug: str,
+    kit: dict[str, Any],
+    existing_logo_path: str = "",
+) -> dict[str, str]:
+    """Map a Studio brand kit payload to the canonical brand.schema.json tenant_brands fields."""
+    ident = kit.get("identity") or {}
     tokens = kit.get("tokens") or {}
-    visuals = kit.get("visuals") or {}
-    custom_assets = visuals.get("custom_assets") or {}
-    website = kit.get("website") or {}
-
-    logo_meta = custom_assets.get("logo") or custom_assets.get("mark") or {}
-    logo_path = str(logo_meta.get("filename") or "")
-    logo_mime: str | None = str(logo_meta.get("content_type") or "") or None
-    if not logo_path:
-        existing_db = db.get_tenant_brand(clean_slug)
-        if existing_db and existing_db.get("logo_path"):
-            logo_path = str(existing_db["logo_path"])
-            logo_mime = str(existing_db.get("logo_mime") or "") or None
-
-    db_cfg: dict[str, Any] = {
+    brand_name = str(ident.get("brand_name") or slug).strip()
+    footer_label = str(ident.get("footer_label") or "").strip()
+    issuer_line = footer_label or f"{brand_name} · Technical Dispatch Operations"
+    return {
         "entity": "it_whitelabel",
-        "display_name": str(identity.get("brand_name") or clean_slug),
-        "tagline": str(identity.get("tagline") or ""),
-        "issuer_line": str(
-            identity.get("footer_label")
-            or f"{identity.get('brand_name') or clean_slug} · Private Workspace"
-        ),
-        "logo_path": logo_path,
+        "display_name": brand_name,
+        "tagline": str(ident.get("tagline") or ""),
+        "issuer_line": issuer_line,
+        "logo_path": str(existing_logo_path or ""),
         "primary": str(tokens.get("accent_primary") or "#38BDF8"),
         "background": str(tokens.get("bg_canvas") or "#0B0D14"),
         "accent": str(tokens.get("accent_secondary") or "#818CF8"),
         "panel": str(tokens.get("bg_panel") or "#111827"),
         "masthead_text": str(tokens.get("text_primary") or "#F8FAFC"),
-        "rule": str(tokens.get("border_hairline") or "#1E293B"),
+        "rule": str(tokens.get("accent_primary") or "#38BDF8"),
         "muted": str(tokens.get("text_muted") or "#94A3B8"),
-        "text": str(tokens.get("text_primary") or "#F8FAFC"),
+        "text": "#0F172A",
         "font_heading": str(tokens.get("font_display") or "Space Grotesk"),
         "font_body": str(tokens.get("font_body") or "Inter"),
         "font_mono": str(tokens.get("font_mono") or "JetBrains Mono"),
-        "font_caption": str(tokens.get("font_mono") or "JetBrains Mono"),
+        "font_caption": str(tokens.get("font_body") or "Inter"),
+    }
+
+
+def _attach_website_fields(kit: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """Ensure a hydrated Studio brand kit includes both nested and top-level website fields."""
+    raw_web_candidate = kit.get("website")
+    raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
+    website = {
+        "website_enabled": bool(
+            row["website_enabled"]
+            if "website_enabled" in row
+            else raw_web.get("website_enabled", kit.get("website_enabled", False))
+        ),
+        "site_title": str(
+            row["site_title"]
+            if ("site_title" in row and row["site_title"] != "")
+            else (raw_web.get("site_title") or kit.get("site_title") or row.get("site_title") or "")
+        ),
+        "site_description": str(
+            row["site_description"]
+            if ("site_description" in row and row["site_description"] != "")
+            else (raw_web.get("site_description") or kit.get("site_description") or row.get("site_description") or "")
+        ),
+        "base_url": str(
+            row["base_url"]
+            if ("base_url" in row and row["base_url"] != "")
+            else (raw_web.get("base_url") or kit.get("base_url") or row.get("base_url") or "")
+        ),
+        "index_body": str(
+            row["index_body"]
+            if ("index_body" in row and row["index_body"] != "")
+            else (raw_web.get("index_body") or kit.get("index_body") or row.get("index_body") or "")
+        ),
+    }
+    kit["website"] = website
+    kit["website_enabled"] = website["website_enabled"]
+    kit["site_title"] = website["site_title"]
+    kit["site_description"] = website["site_description"]
+    kit["base_url"] = website["base_url"]
+    kit["index_body"] = website["index_body"]
+    return kit
+
+
+def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
+    """Hydrate a Studio brand kit from a tenant_brands row (using studio_kit_json or columns)."""
+    raw_kit = str(row.get("studio_kit_json") or "").strip()
+    if raw_kit:
+        try:
+            parsed = json.loads(raw_kit)
+            if isinstance(parsed, dict):
+                if row.get("updated_at"):
+                    parsed["updated_at"] = row["updated_at"]
+                return _attach_website_fields(parsed, row)
+        except json.JSONDecodeError as exc:
+            print(f"[tenant-branding] invalid studio_kit_json for {clean_slug}: {exc}", flush=True)
+
+    reconstructed_input: dict[str, Any] = {
+        "identity": {
+            "brand_name": row.get("display_name") or clean_slug,
+            "tagline": row.get("tagline") or "",
+            "footer_label": row.get("issuer_line") or "",
+        },
+        "theme": {
+            "primary": row.get("primary") or "#38BDF8",
+            "secondary": row.get("accent") or "#818CF8",
+            "canvas": row.get("background") or "#0B0D14",
+            "surface": row.get("panel") or "#111827",
+            "font_display": row.get("font_heading") or "Space Grotesk",
+            "font_body": row.get("font_body") or "Inter",
+            "font_mono": row.get("font_mono") or "JetBrains Mono",
+        },
+        "website": {
+            "website_enabled": bool(row.get("website_enabled", False)),
+            "site_title": str(row.get("site_title") or ""),
+            "site_description": str(row.get("site_description") or ""),
+            "base_url": str(row.get("base_url") or ""),
+            "index_body": str(row.get("index_body") or ""),
+        },
+    }
+    kit = build_brand_kit_payload(clean_slug, reconstructed_input)
+    if row.get("updated_at"):
+        kit["updated_at"] = row["updated_at"]
+    return kit
+
+
+def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate and persist a tenant brand kit to db.tenant_brands (single source of truth)."""
+    clean_slug = validate_tenant_slug(slug)
+
+    existing_row = db.get_tenant_brand(clean_slug)
+    existing_assets: dict[str, Any] = {}
+    existing_logo_path = ""
+    existing_logo_mime: str | None = None
+    if existing_row is not None:
+        existing_logo_path = str(existing_row.get("logo_path") or "")
+        if existing_row.get("logo_mime"):
+            existing_logo_mime = str(existing_row["logo_mime"])
+        raw_prev_kit = str(existing_row.get("studio_kit_json") or "").strip()
+        if raw_prev_kit:
+            try:
+                prev = json.loads(raw_prev_kit)
+                if isinstance(prev, dict) and isinstance(prev.get("visuals"), dict):
+                    prev_assets = prev["visuals"].get("custom_assets")
+                    if isinstance(prev_assets, dict):
+                        existing_assets = dict(prev_assets)
+            except json.JSONDecodeError as exc:
+                print(f"[tenant-branding] failed parsing existing studio_kit_json for {clean_slug}: {exc}", flush=True)
+
+    kit = build_brand_kit_payload(clean_slug, raw_payload, existing_custom_assets=existing_assets)
+    brand_cfg = _kit_to_brand_config(clean_slug, kit, existing_logo_path=existing_logo_path)
+    validated = branding.validate_tenant_brand_config(
+        clean_slug, brand_cfg, source=f"studio:{clean_slug}"
+    )
+    website = kit.get("website") or {}
+    db_payload: dict[str, Any] = {
+        **validated,
         "website_enabled": bool(website.get("website_enabled", False)),
         "site_title": str(website.get("site_title") or ""),
         "site_description": str(website.get("site_description") or ""),
         "base_url": str(website.get("base_url") or ""),
         "index_body": str(website.get("index_body") or ""),
     }
-    return db.upsert_tenant_brand(clean_slug, db_cfg, logo_mime=logo_mime)
-
-
-def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate and persist a tenant brand kit under <DATA_DIR>/tenants/<slug>/brand.json and db.tenant_brands."""
-    clean_slug = validate_tenant_slug(slug)
-    tdir = _tenant_dir(clean_slug)
-    brand_path = safe_join(tdir, "brand.json")
-
-    existing_assets: dict[str, Any] = {}
-    if os.path.isfile(brand_path):
-        try:
-            with open(brand_path, "r", encoding="utf-8") as fh:
-                prev = json.load(fh)
-            if isinstance(prev, dict) and isinstance(prev.get("visuals"), dict):
-                prev_assets = prev["visuals"].get("custom_assets")
-                if isinstance(prev_assets, dict):
-                    existing_assets = dict(prev_assets)
-        except (OSError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] failed reading existing brand.json for {clean_slug}: {exc}", flush=True)
-
-    kit = build_brand_kit_payload(clean_slug, raw_payload, existing_custom_assets=existing_assets)
-    os.makedirs(tdir, exist_ok=True)
-    tmp_path = brand_path + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as fh:
-        json.dump(kit, fh, indent=2)
-    os.replace(tmp_path, brand_path)
-    _sync_brand_kit_to_db(clean_slug, kit)
+    saved = db.upsert_tenant_brand(
+        clean_slug,
+        db_payload,
+        logo_mime=existing_logo_mime,
+        studio_kit_json=json.dumps(kit),
+    )
+    if saved.get("updated_at"):
+        kit["updated_at"] = saved["updated_at"]
     return kit
 
 
 def load_tenant_brand(slug: str) -> dict[str, Any]:
-    """Fail-closed load of a persisted tenant brand kit. Raises LookupError if absent."""
+    """Fail-closed load of a persisted tenant brand kit from db.tenant_brands."""
     clean_slug = validate_tenant_slug(slug)
-    tdir = _tenant_dir(clean_slug)
-    brand_path = safe_join(tdir, "brand.json")
-    if not os.path.isfile(brand_path):
+    row = db.get_tenant_brand(clean_slug)
+    if row is None:
         raise LookupError(f"Tenant brand kit not found: {clean_slug}")
-    with open(brand_path, "r", encoding="utf-8") as fh:
-        data = json.load(fh)
-    if not isinstance(data, dict):
-        raise ValueError("Corrupted tenant brand kit JSON.")
-    raw_web_candidate = data.get("website")
-    raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
-    db_row = db.get_tenant_brand(clean_slug)
-    website = {
-        "website_enabled": bool(
-            raw_web["website_enabled"]
-            if "website_enabled" in raw_web
-            else (
-                data["website_enabled"]
-                if "website_enabled" in data
-                else (db_row.get("website_enabled", False) if db_row else False)
-            )
-        ),
-        "site_title": str(
-            raw_web.get("site_title")
-            if "site_title" in raw_web
-            else (
-                data.get("site_title")
-                if "site_title" in data
-                else (db_row.get("site_title", "") if db_row else "")
-            )
-            or ""
-        ),
-        "site_description": str(
-            raw_web.get("site_description")
-            if "site_description" in raw_web
-            else (
-                data.get("site_description")
-                if "site_description" in data
-                else (db_row.get("site_description", "") if db_row else "")
-            )
-            or ""
-        ),
-        "base_url": str(
-            raw_web.get("base_url")
-            if "base_url" in raw_web
-            else (
-                data.get("base_url")
-                if "base_url" in data
-                else (db_row.get("base_url", "") if db_row else "")
-            )
-            or ""
-        ),
-        "index_body": str(
-            raw_web.get("index_body")
-            if "index_body" in raw_web
-            else (
-                data.get("index_body")
-                if "index_body" in data
-                else (db_row.get("index_body", "") if db_row else "")
-            )
-            or ""
-        ),
-    }
-    data["website"] = website
-    data["website_enabled"] = website["website_enabled"]
-    data["site_title"] = website["site_title"]
-    data["site_description"] = website["site_description"]
-    data["base_url"] = website["base_url"]
-    data["index_body"] = website["index_body"]
-    return data
+    return _row_to_studio_kit(clean_slug, row)
 
 
-def list_tenant_brands() -> list[dict[str, Any]]:
-    """List saved white-label tenant summaries."""
-    root = _tenants_root()
-    if not os.path.isdir(root):
-        return []
+def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
+    """List saved white-label tenant summaries from db.tenant_brands."""
+    rows = db.list_tenant_brands(tenant_id=tenant_id)
     out: list[dict[str, Any]] = []
-    for entry in sorted(os.listdir(root)):
-        if not TENANT_SLUG_RE.fullmatch(entry):
+    for row in rows:
+        slug = str(row.get("subdomain_slug") or "")
+        if not TENANT_SLUG_RE.fullmatch(slug):
             continue
-        try:
-            kit = load_tenant_brand(entry)
-        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] skipping unreadable tenant {entry}: {exc}", flush=True)
-            continue
-        ident = kit.get("identity") or {}
-        theme = kit.get("theme") or {}
+        ident: dict[str, Any] = {}
+        theme: dict[str, Any] = {}
+        raw_kit = str(row.get("studio_kit_json") or "").strip()
+        if raw_kit:
+            try:
+                parsed = json.loads(raw_kit)
+                if isinstance(parsed, dict):
+                    ident = parsed.get("identity") or {}
+                    theme = parsed.get("theme") or {}
+            except json.JSONDecodeError as exc:
+                print(f"[tenant-branding] skipping invalid studio_kit_json for {slug}: {exc}", flush=True)
         out.append({
-            "slug": kit.get("slug", entry),
-            "brand_name": ident.get("brand_name", entry),
+            "slug": slug,
+            "brand_name": ident.get("brand_name") or row.get("display_name") or slug,
             "workspace_title": ident.get("workspace_title", ""),
-            "primary": theme.get("primary", "#38BDF8"),
-            "secondary": theme.get("secondary", "#818CF8"),
-            "updated_at": kit.get("updated_at", ""),
+            "primary": theme.get("primary") or row.get("primary") or "#38BDF8",
+            "secondary": theme.get("secondary") or row.get("accent") or "#818CF8",
+            "updated_at": row.get("updated_at", ""),
         })
     return out
 
@@ -1169,13 +1200,12 @@ def save_tenant_asset(
     content_type: str,
     raw_bytes: bytes,
 ) -> dict[str, Any]:
-    """Validate, sanitize, and store a tenant-scoped custom visual asset."""
+    """Validate, sanitize, and store a tenant-scoped custom visual asset in FLIGHTDECK_TENANT_ASSETS_DIR."""
     clean_slug = validate_tenant_slug(slug)
     ext, canonical_ctype, clean_bytes = validate_uploaded_asset(slot, filename, content_type, raw_bytes)
     clean_slot = str(slot).strip().lower()
 
-    tdir = _tenant_dir(clean_slug)
-    assets_dir = safe_join(tdir, "assets")
+    assets_dir = _tenant_assets_dir(clean_slug)
     os.makedirs(assets_dir, exist_ok=True)
 
     # Remove any prior extension for the same slot so resolution is deterministic
@@ -1199,26 +1229,40 @@ def save_tenant_asset(
         "updated_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
 
-    # Update brand.json if present so asset_urls stay in sync
-    brand_path = safe_join(tdir, "brand.json")
-    if os.path.isfile(brand_path):
+    existing_row = db.get_tenant_brand(clean_slug)
+    updated_kit_json: str | None = None
+    if existing_row is not None:
         try:
-            kit = load_tenant_brand(clean_slug)
+            kit = _row_to_studio_kit(clean_slug, existing_row)
             visuals = kit.setdefault("visuals", {})
             custom_assets = visuals.setdefault("custom_assets", {})
             custom_assets[clean_slot] = meta
             asset_urls = visuals.setdefault("asset_urls", {})
             asset_urls[clean_slot] = meta["url"]
-            tmp_path = brand_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as fh:
-                json.dump(kit, fh, indent=2)
-            os.replace(tmp_path, brand_path)
-            if clean_slot in ("logo", "mark"):
-                _sync_brand_kit_to_db(clean_slug, kit)
-        except (LookupError, ValueError, OSError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] failed syncing asset metadata into brand.json: {exc}", flush=True)
-    elif clean_slot in ("logo", "mark") and db.get_tenant_brand(clean_slug) is not None:
-        db.update_tenant_brand_logo(clean_slug, meta["filename"], canonical_ctype)
+            updated_kit_json = json.dumps(kit)
+        except (ValueError, TypeError) as exc:
+            print(f"[tenant-branding] failed syncing asset metadata into studio_kit_json: {exc}", flush=True)
+
+    if clean_slot == "logo":
+        rel_logo_path = f"{clean_slug}/{clean_slot}{ext}"
+        defaults = branding.load_static_brand_defaults("it_whitelabel")
+        db.update_tenant_brand_logo(
+            clean_slug,
+            rel_logo_path,
+            canonical_ctype,
+            fallback_config=defaults,
+            studio_kit_json=updated_kit_json,
+        )
+    elif existing_row is not None and updated_kit_json is not None:
+        validated = branding.validate_tenant_brand_config(
+            clean_slug, existing_row, source=f"studio:{clean_slug}"
+        )
+        db.upsert_tenant_brand(
+            clean_slug,
+            validated,
+            logo_mime=existing_row.get("logo_mime") or None,
+            studio_kit_json=updated_kit_json,
+        )
 
     return meta
 
@@ -1244,8 +1288,7 @@ def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> tuple
     if clean_slot not in ALLOWED_ASSET_SLOTS:
         raise LookupError(f"Unknown asset slot: {clean_slot}")
 
-    tdir = _tenant_dir(clean_slug)
-    assets_dir = safe_join(tdir, "assets")
+    assets_dir = _tenant_assets_dir(clean_slug)
     for ext, ctype in ((".svg", "image/svg+xml"), (".png", "image/png"), (".webp", "image/webp")):
         cand = safe_join(assets_dir, f"{clean_slot}{ext}")
         if os.path.isfile(cand):

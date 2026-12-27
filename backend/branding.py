@@ -64,7 +64,7 @@ _ENTITY_ALIASES: dict[str, str] = {
 _ENTITY_SEP_RE = re.compile(r"[-_\s]+")
 
 _PARENT_BRAND_RE = re.compile(
-    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]+Fungi",
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
     re.IGNORECASE,
 )
 
@@ -165,11 +165,19 @@ def assert_no_parent_brand_marks(data: dict[str, Any], source: str = "<tenant>")
 
 
 def validate_tenant_brand_config(
-    subdomain_slug: str, data: Any, source: str = "<tenant>"
+    subdomain_slug: str,
+    data: Any,
+    source: str = "<tenant>",
+    *,
+    validate_slug: bool = True,
 ) -> dict[str, str]:
     """Validate a tenant brand record against brand.schema.json and white-label isolation rules."""
     db_mod = _get_db_module()
-    slug = db_mod.validate_tenant_slug(subdomain_slug)
+    slug = (
+        db_mod.validate_tenant_slug(subdomain_slug)
+        if validate_slug
+        else db_mod.validate_tenant_id(subdomain_slug)
+    )
     if not isinstance(data, dict):
         raise ValueError(f"Tenant brand config in {source} must be a JSON object")
     schema_keys = set(_load_brand_schema().get("properties", {}).keys())
@@ -180,6 +188,7 @@ def validate_tenant_brand_config(
             "subdomain_slug",
             "tenant_id",
             "logo_mime",
+            "studio_kit_json",
             "created_at",
             "updated_at",
             "website_enabled",
@@ -517,9 +526,11 @@ def load_brand(
         eff_tid = db_mod.resolve_brand_tenant_id(tenant_id)
         row = db_mod.get_tenant_brand(eff_tid)
         if row is not None:
-            schema_payload = {k: row[k] for k in _BRAND_SCHEMA_KEYS}
-            validated = validate_brand_config(
-                schema_payload, source=f"tenant_brands:{eff_tid}"
+            validated = validate_tenant_brand_config(
+                eff_tid,
+                row,
+                source=f"tenant_brands:{eff_tid}",
+                validate_slug=False,
             )
             logo = _resolve_logo_path(validated["logo_path"], tenant_id=eff_tid)
             return {

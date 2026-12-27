@@ -53,6 +53,9 @@ class _DummyHandler:
 def _init_temp_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
+    assets_dir = data_dir / "tenant_assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.reset_init_state()
@@ -245,7 +248,7 @@ def test_site_build_endpoint_enforces_write_rbac_tenant_isolation_and_opt_in(
     h_cross = _DummyHandler("/api/tenants/meridian-ops/site/build", principal=other_op)
     assert routes_branding.handle_post_branding(h_cross, "/api/tenants/meridian-ops/site/build", {}) is True
     assert h_cross.status_code == 403
-    assert h_cross.json_body["error"] == "FORBIDDEN_TENANT"
+    assert h_cross.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
 
     # website_enabled is False -> 400 website_disabled
     h_disabled = _DummyHandler("/api/tenants/meridian-ops/site/build")
