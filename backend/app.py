@@ -908,6 +908,37 @@ def verify_cf_access_jwt(
     return True, "", dict(payload)
 
 
+def is_cf_access_unmapped_admin_enabled() -> bool:
+    """Return True only when the deprecated CF_ACCESS_ALLOW_UNMAPPED_ADMIN opt-in is enabled
+    and neither CF_ACCESS_IDENTITY_MAP nor CF_ACCESS_ADMIN_EMAILS is configured."""
+    raw = os.environ.get("CF_ACCESS_ALLOW_UNMAPPED_ADMIN", "false").strip().lower()
+    if raw not in {"1", "true", "yes", "on"}:
+        return False
+    if os.environ.get("CF_ACCESS_IDENTITY_MAP", "").strip():
+        return False
+    if any(a.strip() for a in os.environ.get("CF_ACCESS_ADMIN_EMAILS", "").split(",")):
+        return False
+    return True
+
+
+def log_startup_security_warnings() -> bool:
+    """Emit startup security warnings for deprecated or weakened auth settings.
+
+    Returns True if any warning was emitted.
+    """
+    if is_cf_access_unmapped_admin_enabled():
+        print(
+            "[flightdeck-api] WARNING: DEPRECATED CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true is active. "
+            "Unmapped Cloudflare Access JWT identities will be granted internal_admin across all tenants and avenues. "
+            "Configure CF_ACCESS_ADMIN_EMAILS or CF_ACCESS_IDENTITY_MAP and unset CF_ACCESS_ALLOW_UNMAPPED_ADMIN "
+            "before this temporary opt-in is removed in a future release.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return True
+    return False
+
+
 def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | None, str]:
     """Map verified Cloudflare Access JWT claims to a structured AuthPrincipal."""
     sub = str(claims.get("sub") or "").strip()
@@ -1007,11 +1038,14 @@ def _resolve_cf_jwt_principal(claims: dict[str, Any]) -> tuple[AuthPrincipal | N
             "",
         )
 
-    # 4. If server-side identity mapping or admin allowlist is configured, fail closed for unmapped identities.
-    if identity_map or admin_identities:
+    # 4. Fail closed by default for unmapped identities.
+    # Legacy single-operator fallback is deprecated and only permitted when
+    # CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true AND neither CF_ACCESS_IDENTITY_MAP
+    # nor CF_ACCESS_ADMIN_EMAILS is configured.
+    if raw_map or admin_identities or not is_cf_access_unmapped_admin_enabled():
         return None, "Cloudflare Access identity is not mapped to an authorized tenant."
 
-    # Default internal operator/admin principal when CF Access is configured without tenant mapping
+    # Deprecated legacy single-operator opt-in fallback (CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true)
     return (
         AuthPrincipal(
             user_id=user_id,
@@ -1758,7 +1792,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/auth/config":
-            self._send_json(200, auth.get_public_oidc_config(), send_body=send_body)
+            auth_cfg = auth.get_public_oidc_config()
+            auth_cfg["cf_access_allow_unmapped_admin"] = is_cf_access_unmapped_admin_enabled()
+            self._send_json(200, auth_cfg, send_body=send_body)
             return
         if parsed.path == "/api/auth/me":
             if auth_res.principal is None:
@@ -2647,6 +2683,7 @@ def main() -> None:
     signal.signal(signal.SIGINT, _handle_shutdown_signal)
 
     print(f"[flightdeck-api] Listening on http://{host}:{port} ({db.storage_backend_name()})", flush=True)
+    log_startup_security_warnings()
     try:
         server.serve_forever()
     finally:

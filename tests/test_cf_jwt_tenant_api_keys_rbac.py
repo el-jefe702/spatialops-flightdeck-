@@ -651,6 +651,151 @@ def test_cf_access_identity_map_and_loopback_principal(monkeypatch: pytest.Monke
     assert res_local.principal.role == "internal_admin"
 
 
+def test_cf_access_unmapped_identity_fails_closed_by_default_and_supports_deprecated_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_jwk, sign_jwt = _make_rs256_test_helpers()
+    _init_temp_db(monkeypatch, tmp_path)
+    flightdeck_app.reset_cf_jwks_cache()
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "example.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "test-aud-flightdeck")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_IDENTITY_MAP", raising=False)
+    monkeypatch.delenv("CF_ACCESS_ADMIN_EMAILS", raising=False)
+    monkeypatch.delenv("CF_ACCESS_ALLOW_UNMAPPED_ADMIN", raising=False)
+    monkeypatch.setattr(
+        flightdeck_app,
+        "_fetch_cf_jwks",
+        lambda url, force_refresh=False: [make_jwk("fail-closed-kid")],
+    )
+
+    now = int(time.time())
+    unmapped_jwt = sign_jwt(
+        {"alg": "RS256", "kid": "fail-closed-kid", "typ": "JWT"},
+        {
+            "aud": ["test-aud-flightdeck"],
+            "iss": "https://example.cloudflareaccess.com",
+            "sub": "viewer-sub-1",
+            "email": "viewer@external.example",
+            "exp": now + 300,
+            "nbf": now - 5,
+        },
+    )
+    admin_jwt = sign_jwt(
+        {"alg": "RS256", "kid": "fail-closed-kid", "typ": "JWT"},
+        {
+            "aud": ["test-aud-flightdeck"],
+            "iss": "https://example.cloudflareaccess.com",
+            "sub": "admin-sub-1",
+            "email": "admin@spatialops.example",
+            "exp": now + 300,
+            "nbf": now - 5,
+        },
+    )
+
+    server, port = _start_test_server()
+    try:
+        # 1. Default deployment: unmapped CF Access JWT fails closed with 403 TENANT_ACCESS_DENIED
+        whoami_st, whoami_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        rsi_st, rsi_body = _http_req(
+            port, "GET", "/api/rsi/status", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert whoami_st == 403
+        assert whoami_body["error"] == "TENANT_ACCESS_DENIED"
+        assert rsi_st == 403
+        assert rsi_body["error"] == "TENANT_ACCESS_DENIED"
+
+        cfg_st, cfg_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_st == 200
+        assert cfg_body["cf_access_allow_unmapped_admin"] is False
+        assert flightdeck_app.log_startup_security_warnings() is False
+        assert capsys.readouterr().err == ""
+
+        # 2. Explicit deprecated opt-in (CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true, no mapping/allowlist):
+        #    allows legacy internal_admin resolution, emits startup warning, and reports diagnostic boolean
+        monkeypatch.setenv("CF_ACCESS_ALLOW_UNMAPPED_ADMIN", "true")
+        whoami_opt_st, whoami_opt_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        rsi_opt_st, _ = _http_req(
+            port, "GET", "/api/rsi/status", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert whoami_opt_st == 200
+        assert whoami_opt_body["role"] == "internal_admin"
+        assert whoami_opt_body["tenant_id"] == "spatialops-internal"
+        assert rsi_opt_st == 200
+
+        cfg_opt_st, cfg_opt_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_opt_st == 200
+        assert cfg_opt_body["cf_access_allow_unmapped_admin"] is True
+
+        assert flightdeck_app.log_startup_security_warnings() is True
+        warn_err = capsys.readouterr().err
+        assert "DEPRECATED" in warn_err
+        assert "CF_ACCESS_ALLOW_UNMAPPED_ADMIN" in warn_err
+
+        # 3. Allowlist precedence: setting CF_ACCESS_ADMIN_EMAILS ignores CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true
+        #    and enforces fail-closed rejection for unmapped identities
+        monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "admin@spatialops.example")
+        unmapped_st, unmapped_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        unmapped_rsi_st, _ = _http_req(
+            port, "GET", "/api/rsi/status", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert unmapped_st == 403
+        assert unmapped_body["error"] == "TENANT_ACCESS_DENIED"
+        assert unmapped_rsi_st == 403
+
+        admin_st, admin_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": admin_jwt}
+        )
+        assert admin_st == 200
+        assert admin_body["role"] == "internal_admin"
+
+        cfg_allow_st, cfg_allow_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_allow_st == 200
+        assert cfg_allow_body["cf_access_allow_unmapped_admin"] is False
+        assert flightdeck_app.log_startup_security_warnings() is False
+        assert capsys.readouterr().err == ""
+
+        # 4. Identity map precedence: CF_ACCESS_IDENTITY_MAP also overrides CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true
+        monkeypatch.delenv("CF_ACCESS_ADMIN_EMAILS", raising=False)
+        monkeypatch.setenv(
+            "CF_ACCESS_IDENTITY_MAP",
+            json.dumps(
+                {
+                    "admin@spatialops.example": {
+                        "tenant_id": "spatialops-internal",
+                        "role": "internal_admin",
+                    }
+                }
+            ),
+        )
+        unmapped_map_st, unmapped_map_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert unmapped_map_st == 403
+        assert unmapped_map_body["error"] == "TENANT_ACCESS_DENIED"
+        cfg_map_st, cfg_map_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_map_st == 200
+        assert cfg_map_body["cf_access_allow_unmapped_admin"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Verify docker-compose.yml wires CF Access mapping vars with fail-closed default
+    compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "CF_ACCESS_IDENTITY_MAP=${CF_ACCESS_IDENTITY_MAP:-}" in compose_text
+    assert "CF_ACCESS_ADMIN_EMAILS=${CF_ACCESS_ADMIN_EMAILS:-}" in compose_text
+    assert "CF_ACCESS_ALLOW_UNMAPPED_ADMIN=${CF_ACCESS_ALLOW_UNMAPPED_ADMIN:-false}" in compose_text
+
+
 # ---------------------------------------------------------------------------
 # 4. MCP stdio server forwards tenant-scoped bearer token end-to-end
 # ---------------------------------------------------------------------------
@@ -881,6 +1026,7 @@ def test_cf_access_jwt_requires_explicit_issuer_and_rejects_untrusted_or_missing
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.setenv("CF_ACCESS_JWKS_URL", f"http://127.0.0.1:{jwks_port}/certs")
     monkeypatch.setenv("CF_ACCESS_AUD", "test-aud-tag")
+    monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "operator@example.com")
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_ISSUER", raising=False)
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
