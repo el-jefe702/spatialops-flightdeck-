@@ -565,6 +565,78 @@ def test_branding_html_uses_fieldsets_and_one_to_one_color_labels() -> None:
     assert not parser.violations, f"branding.html has <label> elements wrapping multiple controls: {parser.violations}"
 
 
+def test_pipeline_progressbar_name_and_footer_link_target_size() -> None:
+    content = PIPELINE_HTML.read_text(encoding="utf-8")
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    tailwind_css = (DASHBOARD_DIR / "assets" / "vendor" / "tailwind.min.css").read_text(encoding="utf-8")
+
+    class _PipelineProgressAndFooterParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._stack: list[tuple[str, dict[str, str]]] = []
+            self.progressbar_attrs: dict[str, str] | None = None
+            self.progressbar_parent_attrs: dict[str, str] | None = None
+            self.footer_links: list[dict[str, str]] = []
+            self._in_page_footer = False
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            tag_l = tag.lower()
+            attr_map = {k.lower(): (v or "") for k, v in attrs}
+            if attr_map.get("id") == "fd-rail-progress-bar":
+                self.progressbar_attrs = attr_map
+                if self._stack:
+                    self.progressbar_parent_attrs = self._stack[-1][1]
+            if tag_l == "footer" and "fd-hairline-t" in attr_map.get("class", "").split():
+                self._in_page_footer = True
+            elif self._in_page_footer and tag_l == "a":
+                self.footer_links.append(attr_map)
+            if tag_l not in VOID_TAGS:
+                self._stack.append((tag_l, attr_map))
+
+        def handle_endtag(self, tag: str) -> None:
+            tag_l = tag.lower()
+            if tag_l == "footer" and self._in_page_footer:
+                self._in_page_footer = False
+            for i in range(len(self._stack) - 1, -1, -1):
+                if self._stack[i][0] == tag_l:
+                    self._stack.pop(i)
+                    break
+
+    parser = _PipelineProgressAndFooterParser()
+    parser.feed(content)
+
+    # SC 4.1.2: #fd-rail-progress-bar itself must expose an accessible name (not its wrapper div)
+    assert parser.progressbar_attrs is not None, "#fd-rail-progress-bar not found in pipeline.html"
+    assert parser.progressbar_attrs.get("role") == "progressbar"
+    has_label = bool(parser.progressbar_attrs.get("aria-label", "").strip())
+    has_labelledby = bool(parser.progressbar_attrs.get("aria-labelledby", "").strip())
+    assert has_label or has_labelledby, (
+        "#fd-rail-progress-bar must define aria-label or aria-labelledby for WCAG 2.2 SC 4.1.2"
+    )
+    assert parser.progressbar_parent_attrs is not None
+    assert not parser.progressbar_parent_attrs.get("aria-label", "").strip(), (
+        "Parent wrapper of #fd-rail-progress-bar should not carry the progressbar aria-label"
+    )
+
+    # SC 2.5.8: Both footer links in pipeline.html must enforce >=24px desktop target height
+    assert ".py-1{" in tailwind_css, "Expected .py-1 utility in precompiled tailwind.min.css"
+    assert len(parser.footer_links) == 2, f"Expected 2 page footer links in pipeline.html, found {len(parser.footer_links)}"
+    hrefs = {link.get("href") for link in parser.footer_links}
+    assert hrefs == {"/", "/branding.html"}, f"Unexpected footer link hrefs: {hrefs}"
+    for link in parser.footer_links:
+        classes = set(link.get("class", "").split())
+        assert "py-1" in classes, f"Footer link {link.get('href')!r} must include py-1"
+
+    interactive_min_rule = re.search(
+        r"footer\s+a[^{]*\{[^}]*min-height:\s*var\(--fd-interactive-min\);",
+        polish_css,
+        re.DOTALL,
+    )
+    assert interactive_min_rule is not None, (
+        "flightdeck-polish.css must include footer a in the --fd-interactive-min target-size rule"
+    )
+
+
 def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     core_js = (DASHBOARD_DIR / "assets" / "flightdeck-core.js").read_text(encoding="utf-8")
     upload_js = (DASHBOARD_DIR / "assets" / "flightdeck-upload.js").read_text(encoding="utf-8")
@@ -622,5 +694,3 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     assert popover_fn is not None
     assert "firstFocusable.focus()" in popover_fn.group(0)
     assert "actionsBtn.focus()" in popover_fn.group(0)
-
-

@@ -901,6 +901,7 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     code, res = billing.request_n8n_billing_session(
         "checkout",
         {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_new",
     )
     assert code == 200
     assert res["ok"] is True
@@ -920,6 +921,7 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     code_409, res_409 = billing.request_n8n_billing_session(
         "checkout",
         {"tenant_id": "tenant_n8n_active", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_active",
     )
     assert code_409 == 409
     assert res_409["error"] == "active_subscription_exists"
