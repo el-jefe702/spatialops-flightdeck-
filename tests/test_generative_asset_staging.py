@@ -74,9 +74,12 @@ class _FakeHTTPResponse:
 
 def _init_temp_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     data_dir = tmp_path / "data"
+    assets_dir = tmp_path / "tenant_assets"
     data_dir.mkdir(parents=True, exist_ok=True)
+    assets_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
     db.reset_init_state()
     db.init_db()
     return data_dir
@@ -176,8 +179,8 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
 ) -> None:
     data_dir = _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
-    brand_path = data_dir / "tenants" / "apex-field" / "brand.json"
-    brand_before = brand_path.read_text(encoding="utf-8")
+    brand_before = db.get_tenant_brand("apex-field")
+    assert brand_before is not None
 
     # Opt in via route
     h_consent = _DummyHandler("/api/tenants/apex-field/generative/consent")
@@ -239,11 +242,12 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
     assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
 
-    # Verify files exist ONLY in staging/ and brand.json / assets/ are untouched
+    # Verify files exist ONLY in staging/ and tenant_brands / assets are untouched
     staging_dir = data_dir / "tenants" / "apex-field" / "staging"
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
-    assert brand_path.read_text(encoding="utf-8") == brand_before
+    assert db.get_tenant_brand("apex-field") == brand_before
+    assert not (Path(tb._tenant_assets_dir("apex-field")) / "mark.png").exists()
     assert not (data_dir / "tenants" / "apex-field" / "assets" / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
@@ -316,8 +320,8 @@ def test_approve_and_freeze_validates_freezes_sha256_and_records_approver(
     assert prov["approved_by"] == "reviewer@partner.example"
     assert prov["sha256"] == asset["sha256"]
 
-    # Frozen file exists in tenant assets/ and is sanitized
-    frozen_path = data_dir / "tenants" / "apex-field" / "assets" / "mark.svg"
+    # Frozen file exists in tenant assets storage and is sanitized
+    frozen_path = Path(tb._tenant_assets_dir("apex-field")) / "mark.svg"
     assert frozen_path.is_file()
     frozen_bytes = frozen_path.read_bytes()
     assert b"<script" not in frozen_bytes.lower()
@@ -452,7 +456,7 @@ def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_
 
     # Freeze a generative asset into tenant storage
     meta = tb.save_tenant_asset("apex-field", "mark", "mark.svg", "image/svg+xml", VALID_SVG)
-    frozen_path = data_dir / "tenants" / "apex-field" / "assets" / meta["filename"]
+    frozen_path = Path(tb._tenant_assets_dir("apex-field")) / meta["filename"]
     assert frozen_path.is_file()
 
     # Run two consecutive Typst 0.15.1 compile passes with fixed creation_timestamp
