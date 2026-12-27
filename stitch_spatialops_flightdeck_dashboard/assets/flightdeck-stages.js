@@ -470,7 +470,7 @@ function mountStage03QuoteCalculator() {
 
       const upBtn = document.createElement('button');
       upBtn.type = 'button';
-      upBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      upBtn.className = 'fd-li-order-btn inline-flex items-center justify-center text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer';
       upBtn.setAttribute('aria-label', 'Move row up');
       upBtn.disabled = idx === 0;
       upBtn.textContent = '↑';
@@ -478,7 +478,7 @@ function mountStage03QuoteCalculator() {
 
       const downBtn = document.createElement('button');
       downBtn.type = 'button';
-      downBtn.className = 'fd-li-order-btn text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer p-0.5';
+      downBtn.className = 'fd-li-order-btn inline-flex items-center justify-center text-on-surface-variant hover:text-primary disabled:opacity-30 cursor-pointer';
       downBtn.setAttribute('aria-label', 'Move row down');
       downBtn.disabled = idx === workingItems.length - 1;
       downBtn.textContent = '↓';

@@ -1100,7 +1100,14 @@ function wireResponsiveHeader() {
     actionsBtn.setAttribute('aria-expanded', String(open));
     const chevron = actionsBtn.querySelector('.fd-actions-chevron');
     if (chevron) chevron.classList.toggle('rotate-180', open);
-    if (!open && restoreFocus) {
+    if (open) {
+      const firstFocusable = popover.querySelector(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      if (firstFocusable && typeof firstFocusable.focus === 'function') {
+        firstFocusable.focus();
+      }
+    } else if (restoreFocus) {
       actionsBtn.focus();
     }
   }

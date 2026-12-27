@@ -21,6 +21,7 @@
   <script src="/assets/flightdeck-tma-app.js" defer></script>
 </head>
 <body data-tma-app="true">
+  <a href="#main-content" class="tma-skip-link sr-only focus:not-sr-only">Skip to main content</a>
   <div class="tma-shell">
     <!-- Top Command Header -->
     <header class="tma-header">
@@ -39,7 +40,7 @@
       </div>
     </header>
 
-    <main id="main-content" class="tma-main">
+    <main id="main-content" tabindex="-1" class="tma-main">
       <!-- Preview / Browser Fallback Notice -->
       <div id="tma-preview-banner" class="tma-banner is-warn" role="status">
         <span>Opened outside Telegram — running in desktop/browser preview mode. Open via <strong>/flightdeck</strong> in your Telegram bot for native auth &amp; haptics.</span>
