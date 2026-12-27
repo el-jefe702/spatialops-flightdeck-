@@ -10,6 +10,7 @@ import io
 import json
 import os
 import re
+import sys
 import urllib.parse
 from typing import Any
 
@@ -130,6 +131,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     db_detail = "empty sqlite health check result"
         except Exception as exc:
             db_detail = str(exc)
+            print(f"[flightdeck-api] Health check DB probe failed: {type(exc).__name__}: {db_detail}", file=sys.stderr, flush=True)
 
         payload: dict[str, Any] = {
             **telemetry,

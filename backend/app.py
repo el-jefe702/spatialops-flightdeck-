@@ -1140,7 +1140,8 @@ def verify_telegram_init_data(init_data: str, now: float | None = None) -> tuple
 
     try:
         pairs = urllib.parse.parse_qsl(raw, keep_blank_values=True, strict_parsing=False)
-    except Exception:
+    except Exception as exc:
+        print(f"[flightdeck-auth] Telegram initData query parse failed: {type(exc).__name__}", file=sys.stderr, flush=True)
         return (
             False,
             401,
@@ -1235,7 +1236,8 @@ def verify_telegram_init_data(init_data: str, now: float | None = None) -> tuple
         )
     try:
         user_obj = json.loads(user_raw)
-    except Exception:
+    except Exception as exc:
+        print(f"[flightdeck-auth] Telegram initData user JSON parse failed: {type(exc).__name__}", file=sys.stderr, flush=True)
         return (
             False,
             401,

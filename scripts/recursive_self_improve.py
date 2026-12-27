@@ -58,7 +58,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
-from ast_quality_audit import count_python_silent_swallows  # noqa: E402
+from ast_quality_audit import count_js_silent_catches, count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
@@ -850,6 +850,40 @@ def evaluate_fitness(tenant_id: str | None = None) -> dict[str, Any]:
     }
 
 
+_FLARE_SEVERITY_ORDER: dict[str, int] = {
+    "SYNTAX_ERROR": 0,
+    "FAILED_HARD_LESSON": 1,
+    "CAD_TEMPLATE_MISMATCH": 2,
+    "QUIET_FAILURE": 3,
+    "ENTROPY_BLOAT": 4,
+}
+
+
+def _discover_python_targets(root_dir: str) -> list[str]:
+    """Recursively discover Python files under root_dir, excluding __pycache__ directories."""
+    found: list[str] = []
+    if not os.path.isdir(root_dir):
+        return found
+    for dirpath, dirnames, filenames in os.walk(root_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for fname in sorted(filenames):
+            if fname.endswith(".py"):
+                found.append(os.path.join(dirpath, fname))
+    return sorted(found)
+
+
+def _dedupe_sorted_paths(paths: list[str]) -> list[str]:
+    """Return paths deduplicated by os.path.normpath in sorted order."""
+    seen: set[str] = set()
+    unique: list[str] = []
+    for path in sorted(paths):
+        norm = os.path.normpath(path)
+        if norm not in seen:
+            seen.add(norm)
+            unique.append(path)
+    return unique
+
+
 def audit_inner_quality() -> dict[str, Any]:
     """
     Smarr 'Chief of Staff' Inner-Quality Audit & Entropy Pump.
@@ -857,9 +891,9 @@ def audit_inner_quality() -> dict[str, Any]:
     """
     flares: list[dict[str, str]] = []
     candidate_targets = [
-        *sorted(glob.glob(os.path.join(PROJECT_DIR, "backend", "*.py"))),
-        *sorted(glob.glob(os.path.join(PROJECT_DIR, "scripts", "*.py"))),
-        *(os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES),
+        *_discover_python_targets(os.path.join(PROJECT_DIR, "backend")),
+        *_discover_python_targets(os.path.join(PROJECT_DIR, "scripts")),
+        *sorted(glob.glob(os.path.join(DASHBOARD_DIR, "assets", "flightdeck-*.js"))),
     ]
     targets: list[str] = []
     seen_targets = set()
@@ -877,12 +911,20 @@ def audit_inner_quality() -> dict[str, Any]:
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             text = f.read()
         lines = text.count("\n") + 1
-        if path.endswith(".py"):
-            swallow_count = count_python_silent_swallows(text, path)
-        else:
-            swallow_count = len(re.findall(r"catch\s*\([^)]*\)\s*\{\s*\}", text))
-        silent_swallows_total += swallow_count
         name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
+        if path.endswith(".py"):
+            try:
+                swallow_count = count_python_silent_swallows(text, path)
+            except SyntaxError as exc:
+                swallow_count = 0
+                flares.append({
+                    "kind": "SYNTAX_ERROR",
+                    "file": name,
+                    "msg": f"{name} failed to parse ({type(exc).__name__}: {exc}) — fix syntax error before release",
+                })
+        else:
+            swallow_count = count_js_silent_catches(text)
+        silent_swallows_total += swallow_count
         file_metrics.append({"file": name, "lines": lines, "silent_swallows": swallow_count})
 
         if lines > 1000:
@@ -891,9 +933,11 @@ def audit_inner_quality() -> dict[str, Any]:
             flares.append({"kind": "QUIET_FAILURE", "file": name, "msg": f"{name} has {swallow_count} silent catch/except block(s) — add structured logging or surface flares"})
 
     # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
-    lessons_files = sorted(
+    lessons_files = _dedupe_sorted_paths(
         glob.glob(os.path.join(DATA_DIR, "*", "*_Lessons_*.md"))
         + glob.glob(os.path.join(DATA_DIR, "lessons", "Lessons_*.md"))
+        + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "lessons", "Lessons_*.md"))
+        + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "*", "*_Lessons_*.md"))
     )
     failed_hard_count = 0
     for lf in lessons_files:
@@ -911,7 +955,11 @@ def audit_inner_quality() -> dict[str, Any]:
                 "msg": f"{os.path.basename(lf)} flagged FAILED_HARD — review post-mortem before re-running matter",
             })
     cad_mismatches = 0
-    for scad_path in sorted(glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad"))):
+    scad_files = _dedupe_sorted_paths(
+        glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad"))
+        + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "*", "*_Parametric_*.scad"))
+    )
+    for scad_path in scad_files:
         try:
             with open(scad_path, "r", encoding="utf-8", errors="replace") as sf:
                 scad_txt = sf.read(600)
@@ -926,9 +974,17 @@ def audit_inner_quality() -> dict[str, Any]:
                 cad_mismatches += 1
                 flares.append({
                     "kind": "CAD_TEMPLATE_MISMATCH",
-                    "file": f"data/{matter_folder}/{os.path.basename(scad_path)}",
+                    "file": os.path.relpath(scad_path, PROJECT_DIR).replace("\\", "/"),
                     "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
                 })
+
+    flares.sort(
+        key=lambda fl: (
+            _FLARE_SEVERITY_ORDER.get(str(fl.get("kind") or "").upper(), 99),
+            str(fl.get("file") or ""),
+            str(fl.get("msg") or ""),
+        )
+    )
 
     return {
         "framework": "smarr-chief-of-staff-v1",

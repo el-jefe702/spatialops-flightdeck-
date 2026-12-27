@@ -141,7 +141,9 @@ def _http_probe(url: str, *, timeout: float, headers: dict[str, str] | None = No
         return "degraded", latency_ms, _redact_string(f"HTTP {http_err.code}"), None
     except Exception as exc:
         latency_ms = max(1, int((time.monotonic() - t0) * 1000))
-        return "offline", latency_ms, _redact_string(str(exc))[:180], None
+        redacted = _redact_string(str(exc))[:180]
+        print(f"[health-diagnostics] HTTP probe failed: {type(exc).__name__}: {redacted}", file=sys.stderr, flush=True)
+        return "offline", latency_ms, redacted, None
 
 
 def _probe_ollama() -> dict[str, Any]:
@@ -632,6 +634,7 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                                 m_replayed_v += len(pts)
                             except Exception as exc:
                                 m_error = _redact_string(str(exc))[:180]
+                                print(f"[health-diagnostics] vault Qdrant replay failed ({vault_col}): {type(exc).__name__}: {m_error}", file=sys.stderr, flush=True)
                                 still_pending = list(v_items)
                         else:
                             m_replayed_v += len(pts)
@@ -709,6 +712,7 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                                     m_replayed_s += succeeded_count
                                 except Exception as exc:
                                     m_error = _redact_string(str(exc))[:180]
+                                    print(f"[health-diagnostics] shared Qdrant replay failed: {type(exc).__name__}: {m_error}", file=sys.stderr, flush=True)
                                     still_pending_s = list(s_items)
                             else:
                                 m_replayed_s += succeeded_count
