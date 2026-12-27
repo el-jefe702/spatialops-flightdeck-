@@ -2431,8 +2431,10 @@ def _checkpoint_wal_truncate() -> None:
         return
     try:
         with STATE_LOCK:
+            db.close_sqlite_pools()
             with db.get_conn() as conn:
                 conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            db.close_sqlite_pools()
     except Exception as exc:
         print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", flush=True)
 
