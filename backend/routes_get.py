@@ -10,10 +10,10 @@ import io
 import json
 import os
 import re
+import sys
 import urllib.parse
 from typing import Any
 
-import auth
 import branding
 import db
 import doc_helpers
@@ -151,6 +151,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     db_detail = "empty sqlite health check result"
         except Exception as exc:
             db_detail = str(exc)
+            print(f"[flightdeck-api] Health check DB probe failed: {type(exc).__name__}: {db_detail}", file=sys.stderr, flush=True)
 
         payload: dict[str, Any] = {
             **telemetry,
@@ -175,11 +176,17 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             return
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
         lim = int(qs.get("limit", ["50"])[0] or "50")
+        all_tenants_flag = (
+            job_tenant_id is None
+            and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+            and db.get_handler_principal(self).is_admin()
+        )
         jobs = job_runner.list_jobs(
             matter_id=matter_id,
             stage=stage_filter,
             tenant_id=job_tenant_id,
             limit=lim,
+            allow_all_tenants=all_tenants_flag,
         )
         self._send_json(200, {"count": len(jobs), "jobs": jobs}, send_body=send_body)
         return
@@ -190,7 +197,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             ok_tid, job_tenant_id = _resolve_job_tenant_filter(self, qs, send_body=send_body)
             if not ok_tid:
                 return
-            job = job_runner.get_job(parts[2], tenant_id=job_tenant_id)
+            all_tenants_flag = (
+                job_tenant_id is None
+                and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
+                and db.get_handler_principal(self).is_admin()
+            )
+            job = job_runner.get_job(
+                parts[2],
+                tenant_id=job_tenant_id,
+                allow_all_tenants=all_tenants_flag,
+            )
             if job is None:
                 self._send_json(404, {"error": "job_not_found", "job_id": parts[2]}, send_body=send_body)
                 return
