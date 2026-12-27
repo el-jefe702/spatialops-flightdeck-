@@ -1,4 +1,4 @@
-"""Tests for Stage 05 bundle PDF .meta.json sidecar integrity verification."""
+"""Comprehensive tests for shared PDF sidecar verification and Stage 05 release bundle enforcement."""
 from __future__ import annotations
 
 import datetime as dt
@@ -23,7 +23,8 @@ if str(REPO_ROOT / "scripts") not in sys.path:
 
 import db  # noqa: E402
 import doc_helpers  # noqa: E402
-from backend import routes_get  # noqa: E402
+import routes_get  # noqa: E402
+import stage_guards  # noqa: E402
 
 
 class _DummyHandler:
@@ -50,7 +51,7 @@ class _DummyHandler:
 
 
 class _FakeS3Client:
-    """In-memory S3 client matching the subset of boto3 S3 APIs used by doc_helpers."""
+    """In-memory S3 client matching the boto3 S3 subset used by doc_helpers."""
 
     def __init__(self) -> None:
         self.buckets: dict[str, dict[str, bytes]] = {}
@@ -82,12 +83,6 @@ class _FakeS3Client:
             raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "Not found"}}, "GetObject")
         return {"Body": io.BytesIO(bucket_map[Key])}
 
-    def delete_objects(self, Bucket: str, Delete: dict[str, Any]) -> dict[str, Any]:
-        bucket_map = self.buckets.setdefault(Bucket, {})
-        for obj in Delete.get("Objects", []):
-            bucket_map.pop(obj["Key"], None)
-        return {}
-
     def get_paginator(self, op_name: str) -> Any:
         assert op_name == "list_objects_v2"
         parent = self
@@ -117,6 +112,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.delenv("S3_BUCKET", raising=False)
     monkeypatch.delenv("FLIGHTDECK_S3_BUCKET", raising=False)
     doc_helpers.reset_storage_cache()
+    db.reset_init_state()
     db.init_db()
     return data_dir
 
@@ -136,7 +132,7 @@ def _install_fake_s3(monkeypatch: pytest.MonkeyPatch) -> _FakeS3Client:
     monkeypatch.setitem(sys.modules, "botocore.exceptions", botocore_exc_mod)
 
     fake_s3 = _FakeS3Client()
-    monkeypatch.setenv("S3_BUCKET", "flightdeck-test-bucket")
+    monkeypatch.setenv("S3_BUCKET", "flightdeck-pdf-verify-bucket")
     monkeypatch.setattr(doc_helpers, "_get_s3_client", lambda: fake_s3)
     return fake_s3
 
@@ -154,13 +150,11 @@ def _enable_stage05_gates(
         {
             "matter_id": matter_id,
             "revision": "v1.1",
-            "entity": entity,
-            "isolated": isolated,
-            "intake_summary": "Stage 05 PDF sidecar verification test matter",
             "gates": {
                 "03-m1": "APPROVED",
                 "02": "FILES_PRODUCED",
                 "02c": "PASS",
+                "03-m2": "DRAFT_STAGED",
                 "04": "COMMITTED_V1_1",
             },
         },
@@ -168,385 +162,408 @@ def _enable_stage05_gates(
     )
 
 
-def _stage02c_meta(
+def _make_stage02c_meta(
+    mid: str,
+    pdf_name: str,
+    pdf_bytes_data: bytes,
     *,
-    tenant_id: str,
-    matter_id: str,
-    pdf_file: str,
-    pdf_bytes: bytes,
-    brand: str = "SpatialOps",
+    tenant_id: str = "internal",
+    brand: str = "spatialops",
     typst_version: str = "typst 0.15.1",
-    sha_upper: bool = False,
+    stage: str = "02c",
 ) -> dict[str, Any]:
-    digest = hashlib.sha256(pdf_bytes).hexdigest()
-    if sha_upper:
-        digest = digest.upper()
     return {
         "tenant_id": tenant_id,
-        "matter_id": matter_id,
+        "matter_id": mid,
         "revision": "v1.1",
-        "stage": "02c",
+        "stage": stage,
         "brand": brand,
-        "pdf_file": pdf_file,
-        "pdf_bytes": len(pdf_bytes),
-        "pdf_sha256": digest,
+        "pdf_file": pdf_name,
+        "pdf_bytes": len(pdf_bytes_data),
+        "pdf_sha256": hashlib.sha256(pdf_bytes_data).hexdigest(),
+        "compiled_at": "2026-12-26T12:00:00Z",
+        "build_timestamp": "2026-12-26T12:00:00Z",
         "typst_version": typst_version,
+        "creation_timestamp": 1798286400,
     }
 
 
-def _branding_meta(
+def _make_branding_meta(
+    mid: str,
+    pdf_name: str,
+    pdf_bytes_data: bytes,
     *,
-    matter_id: str,
-    pdf_file: str,
-    pdf_bytes: bytes,
-    brand: str = "SpatialOps",
+    brand: str = "spatialops",
 ) -> dict[str, Any]:
     return {
-        "template": "proposal.typ",
-        "pdf": pdf_file,
-        "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
-        "pdf_bytes": len(pdf_bytes),
+        "template": "executive_brief.typ",
+        "pdf": pdf_name,
+        "matter_id": mid,
+        "compiled_at": "2026-12-26T12:00:00Z",
+        "pdf_sha256": hashlib.sha256(pdf_bytes_data).hexdigest(),
+        "pdf_bytes": len(pdf_bytes_data),
         "brand": brand,
-        "matter_id": matter_id,
+        "white_label": False,
     }
 
 
-def test_stage05_bundle_verifies_both_sidecar_conventions_and_records_manifest(
+# ---------------------------------------------------------------------------
+# 1. Shared Helper: verify_matter_pdf_sidecars
+# ---------------------------------------------------------------------------
+
+
+def test_verify_matter_pdf_sidecars_supports_both_naming_conventions_and_returns_bytes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-101"
-    _enable_stage05_gates("internal", mid, entity="SpatialOps", isolated=True)
 
-    # 1. Stage 02c convention: <stem>.meta.json (with uppercase hex digest to verify case-insensitivity)
     pdf_a_name = f"{mid}_Deliverable_v1.1.pdf"
-    pdf_a_bytes = b"%PDF-1.4\n% stage02c deliverable\n%%EOF\n"
+    pdf_a_data = b"%PDF-1.7 stage02c deliverable bytes"
     meta_a_name = f"{mid}_Deliverable_v1.1.meta.json"
-    meta_a = _stage02c_meta(
-        tenant_id="internal",
-        matter_id=mid,
-        pdf_file=pdf_a_name,
-        pdf_bytes=pdf_a_bytes,
-        brand="SpatialOps",
-        typst_version="typst 0.15.1",
-        sha_upper=True,
-    )
-    doc_helpers.put_matter_bytes(mid, pdf_a_name, pdf_a_bytes, tenant_id="internal", content_type="application/pdf")
-    doc_helpers.put_matter_text(mid, meta_a_name, json.dumps(meta_a, indent=2), tenant_id="internal")
+    meta_a = _make_stage02c_meta(mid, pdf_a_name, pdf_a_data, tenant_id="internal", brand="spatialops")
 
-    # 2. Branding / print_pack convention: <pdf_name>.meta.json
-    pdf_b_name = f"{mid}_Proposal_v1.1.pdf"
-    pdf_b_bytes = b"%PDF-1.4\n% branded proposal\n%%EOF\n"
+    pdf_b_name = f"{mid}_PrintPack_v1.1.pdf"
+    pdf_b_data = b"%PDF-1.7 print pack deliverable bytes"
     meta_b_name = f"{pdf_b_name}.meta.json"
-    meta_b = _branding_meta(
-        matter_id=mid,
-        pdf_file=pdf_b_name,
-        pdf_bytes=pdf_b_bytes,
-        brand="SpatialOps",
+    meta_b = _make_branding_meta(mid, pdf_b_name, pdf_b_data, brand="spatialops")
+
+    doc_helpers.put_matter_bytes(mid, pdf_a_name, pdf_a_data, tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_text(mid, meta_a_name, json.dumps(meta_a), tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_bytes(mid, pdf_b_name, pdf_b_data, tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_text(mid, meta_b_name, json.dumps(meta_b), tenant_id="internal", scope="workspace")
+
+    ok, records, failure = doc_helpers.verify_matter_pdf_sidecars(
+        mid, tenant_id="internal", expected_brand="SpatialOps"
     )
-    doc_helpers.put_matter_bytes(mid, pdf_b_name, pdf_b_bytes, tenant_id="internal", content_type="application/pdf")
-    doc_helpers.put_matter_text(mid, meta_b_name, json.dumps(meta_b, indent=2), tenant_id="internal")
+    assert ok is True
+    assert failure is None
+    assert len(records) == 2
 
-    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h)
-    assert h.status_code == 200
+    by_name = {r["name"]: r for r in records}
+    assert by_name[pdf_a_name]["sidecar"] == meta_a_name
+    assert by_name[pdf_a_name]["pdf_sha256"] == hashlib.sha256(pdf_a_data).hexdigest()
+    assert by_name[pdf_a_name]["pdf_bytes"] == len(pdf_a_data)
+    assert by_name[pdf_a_name]["brand"] == "spatialops"
+    assert by_name[pdf_a_name]["typst_version"] == "typst 0.15.1"
+    assert by_name[pdf_a_name]["verified"] is True
+    assert by_name[pdf_a_name]["data"] == pdf_a_data
 
-    with zipfile.ZipFile(io.BytesIO(h.wfile.getvalue()), "r") as zf:
-        manifest = json.loads(zf.read("release_bundle_manifest.json").decode("utf-8"))
-        assert manifest["sha256_verified"] is True
-        pdf_verifs = manifest["pdf_verifications"]
-        assert len(pdf_verifs) == 2
-
-        by_path = {v["path"]: v for v in pdf_verifs}
-        assert f"deliverables/{pdf_a_name}" in by_path
-        assert f"deliverables/{pdf_b_name}" in by_path
-
-        va = by_path[f"deliverables/{pdf_a_name}"]
-        assert va["sidecar"] == meta_a_name
-        assert va["pdf_sha256"] == hashlib.sha256(pdf_a_bytes).hexdigest()
-        assert va["pdf_bytes"] == len(pdf_a_bytes)
-        assert va["brand"] == "SpatialOps"
-        assert va["typst_version"] == "typst 0.15.1"
-        assert va["verified"] is True
-        assert zf.read(f"deliverables/{pdf_a_name}") == pdf_a_bytes
-
-        vb = by_path[f"deliverables/{pdf_b_name}"]
-        assert vb["sidecar"] == meta_b_name
-        assert vb["pdf_sha256"] == hashlib.sha256(pdf_b_bytes).hexdigest()
-        assert vb["pdf_bytes"] == len(pdf_b_bytes)
-        assert vb["brand"] == "SpatialOps"
-        assert vb["typst_version"] is None
-        assert vb["verified"] is True
-        assert zf.read(f"deliverables/{pdf_b_name}") == pdf_b_bytes
+    assert by_name[pdf_b_name]["sidecar"] == meta_b_name
+    assert by_name[pdf_b_name]["pdf_sha256"] == hashlib.sha256(pdf_b_data).hexdigest()
+    assert by_name[pdf_b_name]["pdf_bytes"] == len(pdf_b_data)
+    assert by_name[pdf_b_name]["brand"] == "spatialops"
+    assert by_name[pdf_b_name]["typst_version"] is None
+    assert by_name[pdf_b_name]["verified"] is True
+    assert by_name[pdf_b_name]["data"] == pdf_b_data
 
 
-def test_stage05_bundle_without_pdfs_records_empty_pdf_verifications(
+def test_verify_matter_pdf_sidecars_passes_when_matter_has_no_pdfs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-102"
-    _enable_stage05_gates("internal", mid)
-    doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", "# Spec Only\n", tenant_id="internal")
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", "# Spec\n", tenant_id="internal")
 
-    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h)
-    assert h.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(h.wfile.getvalue()), "r") as zf:
-        manifest = json.loads(zf.read("release_bundle_manifest.json").decode("utf-8"))
-        assert manifest["pdf_verifications"] == []
-        assert manifest["sha256_verified"] is True
+    ok, records, failure = doc_helpers.verify_matter_pdf_sidecars(
+        mid, tenant_id="internal", expected_brand="SpatialOps"
+    )
+    assert ok is True
+    assert records == []
+    assert failure is None
 
 
-def test_stage05_bundle_rejects_missing_sidecar(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "mutation_name,mutate_fn,expected_substr",
+    [
+        (
+            "corrupt_json",
+            lambda _m: b"{not valid json",
+            "Corrupt sidecar",
+        ),
+        (
+            "non_utf8",
+            lambda _m: b"\xff\xfe\xfd",
+            "Corrupt sidecar",
+        ),
+        (
+            "non_object_json",
+            lambda _m: json.dumps(["not", "an", "object"]).encode("utf-8"),
+            "must be a JSON object",
+        ),
+        (
+            "missing_sha256",
+            lambda m: json.dumps({k: v for k, v in m.items() if k != "pdf_sha256"}).encode("utf-8"),
+            "missing required pdf_sha256",
+        ),
+        (
+            "invalid_sha256_format",
+            lambda m: json.dumps({**m, "pdf_sha256": "not-a-hex-digest"}).encode("utf-8"),
+            "invalid pdf_sha256 format",
+        ),
+        (
+            "mismatched_sha256",
+            lambda m: json.dumps({**m, "pdf_sha256": "0" * 64}).encode("utf-8"),
+            "SHA-256 mismatch",
+        ),
+        (
+            "missing_pdf_bytes",
+            lambda m: json.dumps({k: v for k, v in m.items() if k != "pdf_bytes"}).encode("utf-8"),
+            "missing or invalid pdf_bytes",
+        ),
+        (
+            "bool_pdf_bytes",
+            lambda m: json.dumps({**m, "pdf_bytes": True}).encode("utf-8"),
+            "missing or invalid pdf_bytes",
+        ),
+        (
+            "mismatched_pdf_bytes",
+            lambda m: json.dumps({**m, "pdf_bytes": m["pdf_bytes"] + 5}).encode("utf-8"),
+            "Byte length mismatch",
+        ),
+        (
+            "mismatched_matter_id",
+            lambda m: json.dumps({**m, "matter_id": "MAT-20261226-999"}).encode("utf-8"),
+            "matter_id mismatch",
+        ),
+        (
+            "mismatched_tenant_id",
+            lambda m: json.dumps({**m, "tenant_id": "tenant-other"}).encode("utf-8"),
+            "tenant_id mismatch",
+        ),
+        (
+            "mismatched_pdf_file",
+            lambda m: json.dumps({**m, "pdf_file": "other.pdf"}).encode("utf-8"),
+            "pdf_file mismatch",
+        ),
+        (
+            "mismatched_pdf_key",
+            lambda m: json.dumps({**m, "pdf": "other.pdf"}).encode("utf-8"),
+            "pdf mismatch",
+        ),
+        (
+            "mismatched_brand",
+            lambda m: json.dumps({**m, "brand": "defiant_fungi"}).encode("utf-8"),
+            "brand mismatch",
+        ),
+        (
+            "missing_typst_version_for_stage02c",
+            lambda m: json.dumps({k: v for k, v in m.items() if k != "typst_version"}).encode("utf-8"),
+            "missing required typst_version for stage 02c",
+        ),
+        (
+            "blank_typst_version_for_stage02c",
+            lambda m: json.dumps({**m, "typst_version": "   "}).encode("utf-8"),
+            "missing required typst_version for stage 02c",
+        ),
+        (
+            "invalid_typst_version_non_02c",
+            lambda m: json.dumps({**m, "stage": "print_pack", "typst_version": 123}).encode("utf-8"),
+            "invalid typst_version",
+        ),
+    ],
+)
+def test_verify_matter_pdf_sidecars_rejects_all_failure_modes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    mutation_name: str,
+    mutate_fn: Any,
+    expected_substr: str,
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     mid = "MAT-20261226-103"
-    _enable_stage05_gates("internal", mid)
-
-    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
-    doc_helpers.put_matter_bytes(mid, pdf_name, b"%PDF-1.4 unattested\n", tenant_id="internal")
-
-    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h)
-    assert h.status_code == 409
-    assert h.json_body["error"] == "pdf_integrity_error"
-    assert h.json_body["tenant_id"] == "internal"
-    assert h.json_body["matter_id"] == mid
-    assert h.json_body["pdf_file"] == pdf_name
-    assert "Missing PDF sidecar" in h.json_body["detail"]
-
-
-@pytest.mark.parametrize(
-    "raw_sidecar,expected_detail",
-    [
-        (b"\xff\xfe\xfd", "Corrupt PDF sidecar"),
-        (b"{not valid json", "Corrupt PDF sidecar"),
-        (b'["not", "an", "object"]', "expected JSON object"),
-    ],
-)
-def test_stage05_bundle_rejects_corrupt_or_non_object_sidecar(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    raw_sidecar: bytes,
-    expected_detail: str,
-) -> None:
-    _init_temp_db(monkeypatch, tmp_path)
-    mid = "MAT-20261226-104"
-    _enable_stage05_gates("internal", mid)
-
     pdf_name = f"{mid}_Deliverable_v1.1.pdf"
     meta_name = f"{mid}_Deliverable_v1.1.meta.json"
-    doc_helpers.put_matter_bytes(mid, pdf_name, b"%PDF-1.4 body\n", tenant_id="internal")
-    doc_helpers.put_matter_bytes(mid, meta_name, raw_sidecar, tenant_id="internal")
+    pdf_data = b"%PDF-1.7 test content for " + mutation_name.encode("ascii")
 
-    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h)
-    assert h.status_code == 409
-    assert h.json_body["error"] == "pdf_integrity_error"
-    assert h.json_body["pdf_file"] == pdf_name
-    assert expected_detail in h.json_body["detail"]
+    base_meta = _make_stage02c_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
+    bad_raw = mutate_fn(base_meta)
+
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_data, tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_bytes(mid, meta_name, bad_raw, tenant_id="internal", scope="workspace")
+
+    ok, records, failure = doc_helpers.verify_matter_pdf_sidecars(
+        mid, tenant_id="internal", expected_brand="SpatialOps"
+    )
+    assert ok is False, f"Expected failure for {mutation_name}"
+    assert records == []
+    assert isinstance(failure, dict)
+    assert failure["matter_id"] == mid
+    assert failure["tenant_id"] == "internal"
+    assert failure["pdf_file"] == pdf_name
+    assert expected_substr in failure["detail"]
 
 
-def test_stage05_bundle_rejects_tampered_pdf_and_byte_length_mismatch(
+# ---------------------------------------------------------------------------
+# 2. End-to-End GET /api/stage05/bundle (Local & S3 Parity)
+# ---------------------------------------------------------------------------
+
+
+def test_stage05_bundle_packs_verified_pdfs_without_second_read_and_writes_pdf_verifications(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
-    mid = "MAT-20261226-105"
-    _enable_stage05_gates("internal", mid)
+    mid = "MAT-20261226-110"
+    _enable_stage05_gates("internal", mid, entity="SpatialOps", isolated=True)
 
     pdf_name = f"{mid}_Deliverable_v1.1.pdf"
     meta_name = f"{mid}_Deliverable_v1.1.meta.json"
-    orig_bytes = b"%PDF-1.4 original bytes\n"
-    meta = _stage02c_meta(tenant_id="internal", matter_id=mid, pdf_file=pdf_name, pdf_bytes=orig_bytes)
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal")
+    pdf_data = b"%PDF-1.7 verified release deliverable"
+    meta = _make_stage02c_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
 
-    # Tampered PDF bytes (SHA-256 mismatch)
-    doc_helpers.put_matter_bytes(mid, pdf_name, b"%PDF-1.4 TAMPERED bytes\n", tenant_id="internal")
-    h_sha = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h_sha)
-    assert h_sha.status_code == 409
-    assert h_sha.json_body["error"] == "pdf_integrity_error"
-    assert "SHA-256 mismatch" in h_sha.json_body["detail"]
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_data, tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal", scope="workspace")
 
-    # Matching SHA-256 but wrong pdf_bytes
-    doc_helpers.put_matter_bytes(mid, pdf_name, orig_bytes, tenant_id="internal")
-    bad_len_meta = dict(meta, pdf_bytes=len(orig_bytes) + 10)
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(bad_len_meta), tenant_id="internal")
-    h_len = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h_len)
-    assert h_len.status_code == 409
-    assert h_len.json_body["error"] == "pdf_integrity_error"
-    assert "Byte-length mismatch" in h_len.json_body["detail"]
+    # Track get_matter_bytes calls for the PDF to confirm zero redundant reads during ZIP packing
+    orig_get = doc_helpers.get_matter_bytes
+    pdf_reads: list[str] = []
 
-    # Boolean pdf_bytes rejected
-    bool_len_meta = dict(meta, pdf_bytes=True)
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(bool_len_meta), tenant_id="internal")
-    h_bool = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h_bool)
-    assert h_bool.status_code == 409
-    assert h_bool.json_body["error"] == "pdf_integrity_error"
-    assert "pdf_bytes" in h_bool.json_body["detail"]
-
-
-@pytest.mark.parametrize(
-    "override,expected_fragment",
-    [
-        ({"matter_id": "MAT-20261226-999"}, "matter_id mismatch"),
-        ({"tenant_id": "tenant-other"}, "tenant_id mismatch"),
-        ({"pdf_file": "MAT-20261226-106_Other_v1.1.pdf"}, "pdf_file mismatch"),
-        ({"pdf": "MAT-20261226-106_Other_v1.1.pdf"}, "pdf mismatch"),
-        ({"brand": "SLCreations"}, "brand mismatch"),
-    ],
-)
-def test_stage05_bundle_rejects_identity_and_brand_mismatches(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    override: dict[str, Any],
-    expected_fragment: str,
-) -> None:
-    _init_temp_db(monkeypatch, tmp_path)
-    mid = "MAT-20261226-106"
-    _enable_stage05_gates("internal", mid, entity="SpatialOps")
-
-    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
-    meta_name = f"{mid}_Deliverable_v1.1.meta.json"
-    pdf_bytes = b"%PDF-1.4 identity test\n"
-    meta = _stage02c_meta(
-        tenant_id="internal",
-        matter_id=mid,
-        pdf_file=pdf_name,
-        pdf_bytes=pdf_bytes,
-        brand="SpatialOps",
-    )
-    meta.update(override)
-    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_bytes, tenant_id="internal")
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal")
-
-    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h)
-    assert h.status_code == 409
-    assert h.json_body["error"] == "pdf_integrity_error"
-    assert h.json_body["pdf_file"] == pdf_name
-    assert expected_fragment in h.json_body["detail"]
-
-
-def test_stage05_bundle_validates_typst_version_rules(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _init_temp_db(monkeypatch, tmp_path)
-    mid = "MAT-20261226-107"
-    _enable_stage05_gates("internal", mid, entity="SpatialOps")
-
-    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
-    meta_name = f"{mid}_Deliverable_v1.1.meta.json"
-    pdf_bytes = b"%PDF-1.4 typst version test\n"
-    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_bytes, tenant_id="internal")
-
-    # Stage 02c missing typst_version -> 409
-    meta_missing_tv = _stage02c_meta(
-        tenant_id="internal", matter_id=mid, pdf_file=pdf_name, pdf_bytes=pdf_bytes
-    )
-    meta_missing_tv.pop("typst_version")
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta_missing_tv), tenant_id="internal")
-    h1 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h1)
-    assert h1.status_code == 409
-    assert h1.json_body["error"] == "pdf_integrity_error"
-    assert "typst_version" in h1.json_body["detail"]
-
-    # Stage 02c blank typst_version -> 409
-    meta_blank_tv = _stage02c_meta(
-        tenant_id="internal", matter_id=mid, pdf_file=pdf_name, pdf_bytes=pdf_bytes, typst_version="   "
-    )
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta_blank_tv), tenant_id="internal")
-    h2 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h2)
-    assert h2.status_code == 409
-    assert h2.json_body["error"] == "pdf_integrity_error"
-    assert "typst_version" in h2.json_body["detail"]
-
-    # Non-02c sidecar with invalid (empty) typst_version -> 409
-    meta_bad_non02c = _branding_meta(matter_id=mid, pdf_file=pdf_name, pdf_bytes=pdf_bytes)
-    meta_bad_non02c["typst_version"] = ""
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta_bad_non02c), tenant_id="internal")
-    h3 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
-    routes_get.handle_get(h3)
-    assert h3.status_code == 409
-    assert h3.json_body["error"] == "pdf_integrity_error"
-    assert "typst_version" in h3.json_body["detail"]
-
-
-def test_stage05_bundle_packs_exact_verified_pdf_bytes_without_second_read(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _init_temp_db(monkeypatch, tmp_path)
-    mid = "MAT-20261226-108"
-    _enable_stage05_gates("internal", mid)
-
-    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
-    meta_name = f"{mid}_Deliverable_v1.1.meta.json"
-    pdf_bytes = b"%PDF-1.4 immutable verified bytes\n"
-    meta = _stage02c_meta(tenant_id="internal", matter_id=mid, pdf_file=pdf_name, pdf_bytes=pdf_bytes)
-    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_bytes, tenant_id="internal")
-    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal")
-
-    real_get = doc_helpers.get_matter_bytes
-    pdf_reads = 0
-
-    def _counting_get(matter_id: str, filename: str, *, tenant_id: str | None = None) -> bytes | None:
-        nonlocal pdf_reads
+    def _spy_get(matter_id: str, filename: str, *, tenant_id: str | None = None) -> bytes | None:
         if filename == pdf_name:
-            pdf_reads += 1
-            if pdf_reads > 1:
-                return b"%PDF-1.4 DRIFTED ON SECOND READ\n"
-        return real_get(matter_id, filename, tenant_id=tenant_id)
+            pdf_reads.append(filename)
+        return orig_get(matter_id, filename, tenant_id=tenant_id)
 
-    monkeypatch.setattr(doc_helpers, "get_matter_bytes", _counting_get)
+    monkeypatch.setattr(doc_helpers, "get_matter_bytes", _spy_get)
+
     h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
     routes_get.handle_get(h)
     assert h.status_code == 200
-    assert pdf_reads == 1
+    assert pdf_reads == [pdf_name], f"Expected exactly 1 storage read for PDF, got {len(pdf_reads)}"
+
     with zipfile.ZipFile(io.BytesIO(h.wfile.getvalue()), "r") as zf:
-        assert zf.read(f"deliverables/{pdf_name}") == pdf_bytes
+        arc = f"deliverables/{pdf_name}"
+        assert arc in zf.namelist()
+        assert zf.read(arc) == pdf_data
+        manifest = json.loads(zf.read("release_bundle_manifest.json").decode("utf-8"))
+        assert manifest["sha256_verified"] is True
+        assert manifest["pdf_verifications"] == [
+            {
+                "path": arc,
+                "sidecar": meta_name,
+                "pdf_sha256": hashlib.sha256(pdf_data).hexdigest(),
+                "pdf_bytes": len(pdf_data),
+                "brand": "spatialops",
+                "typst_version": "typst 0.15.1",
+                "verified": True,
+            }
+        ]
 
 
-def test_stage05_bundle_pdf_verification_in_s3_mode(
+def test_stage05_bundle_fails_closed_409_on_tampered_pdf_and_missing_sidecar(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261226-111"
+    _enable_stage05_gates("internal", mid, entity="SpatialOps", isolated=True)
+
+    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
+    meta_name = f"{mid}_Deliverable_v1.1.meta.json"
+    pdf_data = b"%PDF-1.7 original compiled bytes"
+    meta = _make_stage02c_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
+
+    # 1. Missing sidecar -> 409 PDF_INTEGRITY_FAILED
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_data, tenant_id="internal", scope="workspace")
+    h_missing = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
+    routes_get.handle_get(h_missing)
+    assert h_missing.status_code == 409
+    assert h_missing.json_body["error"] == "PDF_INTEGRITY_FAILED"
+    assert h_missing.json_body["matter_id"] == mid
+    assert h_missing.json_body["tenant_id"] == "internal"
+    assert h_missing.json_body["pdf_file"] == pdf_name
+    assert h_missing.json_body["blocking_gate"]["stage"] == "05"
+    assert "Missing .meta.json sidecar" in h_missing.json_body["detail"]
+
+    # 2. Tampered PDF bytes after sidecar written -> 409 PDF_INTEGRITY_FAILED
+    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_bytes(mid, pdf_name, b"%PDF-1.7 TAMPERED BYTES", tenant_id="internal", scope="workspace")
+    h_tamper = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
+    routes_get.handle_get(h_tamper)
+    assert h_tamper.status_code == 409
+    assert h_tamper.json_body["error"] == "PDF_INTEGRITY_FAILED"
+    assert h_tamper.json_body["matter_id"] == mid
+    assert h_tamper.json_body["tenant_id"] == "internal"
+    assert h_tamper.json_body["pdf_file"] == pdf_name
+    assert h_tamper.json_body["blocking_gate"]["stage"] == "05"
+    assert "SHA-256 mismatch" in h_tamper.json_body["detail"]
+
+
+def test_stage05_bundle_pdf_verification_s3_parity_and_tenant_isolation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     _install_fake_s3(monkeypatch)
 
-    mid = "MAT-20261226-109"
-    tid = "tenant-alpha"
-    _enable_stage05_gates(tid, mid, entity="SpatialOps", isolated=True)
+    mid = "MAT-20261226-112"
+    tenant_a = "tenant-alpha"
+    tenant_b = "tenant-beta"
+    _enable_stage05_gates(tenant_a, mid, entity="SpatialOps", isolated=True)
+    _enable_stage05_gates(tenant_b, mid, entity="SpatialOps", isolated=True)
 
-    pdf_a = f"{mid}_Deliverable_v1.1.pdf"
-    pdf_a_bytes = b"%PDF-1.4 s3 deliverable\n"
-    meta_a = _stage02c_meta(tenant_id=tid, matter_id=mid, pdf_file=pdf_a, pdf_bytes=pdf_a_bytes)
-    doc_helpers.put_matter_bytes(mid, pdf_a, pdf_a_bytes, tenant_id=tid, content_type="application/pdf")
-    doc_helpers.put_matter_text(mid, f"{mid}_Deliverable_v1.1.meta.json", json.dumps(meta_a), tenant_id=tid)
+    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
+    meta_name = f"{pdf_name}.meta.json"
+    pdf_a = b"%PDF-1.7 tenant-alpha s3 deliverable"
+    meta_a = _make_stage02c_meta(mid, pdf_name, pdf_a, tenant_id=tenant_a, brand="spatialops")
 
-    pdf_b = f"{mid}_PrintCard_v1.1.pdf"
-    pdf_b_bytes = b"%PDF-1.4 s3 print card\n"
-    meta_b = _branding_meta(matter_id=mid, pdf_file=pdf_b, pdf_bytes=pdf_b_bytes)
-    doc_helpers.put_matter_bytes(mid, pdf_b, pdf_b_bytes, tenant_id=tid, content_type="application/pdf")
-    doc_helpers.put_matter_text(mid, f"{pdf_b}.meta.json", json.dumps(meta_b), tenant_id=tid)
+    # Store valid PDF + sidecar in tenant-alpha S3 prefix
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_a, tenant_id=tenant_a, scope="workspace")
+    doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta_a), tenant_id=tenant_a, scope="workspace")
 
-    h_ok = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id=tid)
-    routes_get.handle_get(h_ok)
-    assert h_ok.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(h_ok.wfile.getvalue()), "r") as zf:
+    # Store PDF with mismatched tenant_id sidecar in tenant-beta S3 prefix
+    pdf_b = b"%PDF-1.7 tenant-beta s3 deliverable"
+    bad_meta_b = _make_stage02c_meta(mid, pdf_name, pdf_b, tenant_id=tenant_a, brand="spatialops")
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_b, tenant_id=tenant_b, scope="workspace")
+    doc_helpers.put_matter_text(mid, meta_name, json.dumps(bad_meta_b), tenant_id=tenant_b, scope="workspace")
+
+    # tenant-alpha succeeds in S3 mode
+    h_a = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id=tenant_a)
+    routes_get.handle_get(h_a)
+    assert h_a.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(h_a.wfile.getvalue()), "r") as zf:
+        assert zf.read(f"deliverables/{pdf_name}") == pdf_a
         manifest = json.loads(zf.read("release_bundle_manifest.json").decode("utf-8"))
         assert manifest["sha256_verified"] is True
-        assert len(manifest["pdf_verifications"]) == 2
+        assert len(manifest["pdf_verifications"]) == 1
+        assert manifest["pdf_verifications"][0]["sidecar"] == meta_name
+        assert manifest["pdf_verifications"][0]["verified"] is True
 
-    # Tamper with S3 PDF object -> fail closed 409
-    doc_helpers.put_matter_bytes(mid, pdf_a, b"%PDF-1.4 s3 tampered\n", tenant_id=tid, content_type="application/pdf")
-    h_bad = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id=tid)
-    routes_get.handle_get(h_bad)
-    assert h_bad.status_code == 409
-    assert h_bad.json_body["error"] == "pdf_integrity_error"
-    assert h_bad.json_body["tenant_id"] == tid
-    assert h_bad.json_body["matter_id"] == mid
-    assert h_bad.json_body["pdf_file"] == pdf_a
+    # tenant-beta fails closed with 409 due to tenant_id mismatch in sidecar
+    h_b = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id=tenant_b)
+    routes_get.handle_get(h_b)
+    assert h_b.status_code == 409
+    assert h_b.json_body["error"] == "PDF_INTEGRITY_FAILED"
+    assert h_b.json_body["tenant_id"] == tenant_b
+    assert h_b.json_body["blocking_gate"]["stage"] == "05"
+    assert "tenant_id mismatch" in h_b.json_body["detail"]
+
+
+def test_stage_guards_artifact_precondition_reuse_for_other_route(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Confirm declarative require_pdf_sidecars can be enabled on any route without duplicating logic."""
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261226-113"
+    pdf_name = f"{mid}_Closeout_v1.1.pdf"
+    doc_helpers.put_matter_bytes(mid, pdf_name, b"%PDF-1.7 no sidecar", tenant_id="internal", scope="workspace")
+
+    custom_table = dict(stage_guards.STAGE_ROUTE_PRECONDITIONS)
+    custom_table["POST /api/stage05/closeout"] = stage_guards.RoutePrecondition(
+        route_key="POST /api/stage05/closeout",
+        stage_label="05",
+        block_frozen=False,
+        require_quote=True,
+        required_predecessors=("04",),
+        require_pdf_sidecars=True,
+    )
+    monkeypatch.setattr(stage_guards, "STAGE_ROUTE_PRECONDITIONS", custom_table)
+
+    ok, code, payload = stage_guards.check_route_artifact_preconditions(
+        "POST /api/stage05/closeout",
+        {"matter_id": mid, "entity": "SpatialOps"},
+        tenant_id="internal",
+        matter_id=mid,
+    )
+    assert ok is False
+    assert code == 409
+    assert payload["error"] == "PDF_INTEGRITY_FAILED"
+    assert payload["pdf_file"] == pdf_name
+    assert payload["blocking_gate"]["stage"] == "05"

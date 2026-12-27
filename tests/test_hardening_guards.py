@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import urllib.request
@@ -935,26 +936,39 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
     canary_name = f"{mid_a}_canary.txt"
     own_deliv = f"{mid_b}_Deliverable_v1.1.pdf"
     own_inv = f"INV-{mid_b}_v1.1.pdf"
-    own_deliv_bytes = b"%PDF-1.4 matter B deliverable"
-    own_inv_bytes = b"%PDF-1.4 matter B invoice"
+    deliv_bytes = b"%PDF-1.4 matter B deliverable"
+    inv_bytes = b"%PDF-1.4 matter B invoice"
     (tdir / canary_name).write_text("MATTER_A_CANARY_SECRET", encoding="utf-8")
-    (tdir / own_deliv).write_bytes(own_deliv_bytes)
-    (tdir / own_inv).write_bytes(own_inv_bytes)
-    import hashlib
-    for _pdf_name, _pdf_raw in ((own_deliv, own_deliv_bytes), (own_inv, own_inv_bytes)):
-        (tdir / f"{_pdf_name[:-4]}.meta.json").write_text(
-            json.dumps(
-                {
-                    "tenant_id": "internal",
-                    "matter_id": mid_b,
-                    "brand": "SLCreations",
-                    "pdf_file": _pdf_name,
-                    "pdf_bytes": len(_pdf_raw),
-                    "pdf_sha256": hashlib.sha256(_pdf_raw).hexdigest(),
-                }
-            ),
-            encoding="utf-8",
-        )
+    (tdir / own_deliv).write_bytes(deliv_bytes)
+    (tdir / f"{own_deliv[:-4]}.meta.json").write_text(
+        json.dumps(
+            {
+                "tenant_id": "internal",
+                "matter_id": mid_b,
+                "stage": "02c",
+                "brand": "slcreations",
+                "pdf_file": own_deliv,
+                "pdf_bytes": len(deliv_bytes),
+                "pdf_sha256": hashlib.sha256(deliv_bytes).hexdigest(),
+                "typst_version": "typst 0.15.1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tdir / own_inv).write_bytes(inv_bytes)
+    (tdir / f"{own_inv}.meta.json").write_text(
+        json.dumps(
+            {
+                "tenant_id": "internal",
+                "matter_id": mid_b,
+                "brand": "slcreations",
+                "pdf": own_inv,
+                "pdf_bytes": len(inv_bytes),
+                "pdf_sha256": hashlib.sha256(inv_bytes).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
     (tdir / "pipeline_state.json").write_text('{"secret": true}', encoding="utf-8")
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)

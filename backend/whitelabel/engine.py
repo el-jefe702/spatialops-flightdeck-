@@ -15,16 +15,13 @@ import hashlib
 import json
 import os
 import re
-import xml.etree.ElementTree as ET
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 import branding
 import db
+import svg_sanitizer
 from doc_helpers import safe_join
-
-_SVG_NS = "http://www.w3.org/2000/svg"
-ET.register_namespace("", _SVG_NS)
 
 TENANT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
@@ -59,68 +56,6 @@ ALLOWED_FONTS = {
 
 MAX_SVG_UPLOAD_BYTES = 512 * 1024  # 512 KiB
 MAX_RASTER_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB
-
-# Strict SVG allowlist: explicitly excludes <script>, <foreignObject>, <use>, <image>,
-# <iframe>, <object>, <embed>, <style>, <animate*>, <set>, <a>.
-_SAFE_SVG_TAGS: dict[str, str] = {
-    "svg": "svg",
-    "g": "g",
-    "rect": "rect",
-    "circle": "circle",
-    "ellipse": "ellipse",
-    "line": "line",
-    "polyline": "polyline",
-    "polygon": "polygon",
-    "path": "path",
-    "text": "text",
-    "tspan": "tspan",
-    "title": "title",
-    "desc": "desc",
-    "defs": "defs",
-    "clippath": "clipPath",
-    "lineargradient": "linearGradient",
-    "radialgradient": "radialGradient",
-    "stop": "stop",
-    "pattern": "pattern",
-    "marker": "marker",
-    "symbol": "symbol",
-}
-
-_SAFE_SVG_ATTRS = frozenset({
-    "id", "class", "viewbox", "width", "height",
-    "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry",
-    "d", "points", "transform", "preserveaspectratio",
-    "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width",
-    "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-dasharray",
-    "stroke-dashoffset", "opacity", "vector-effect",
-    "font-family", "font-size", "font-weight", "letter-spacing",
-    "text-anchor", "dominant-baseline", "dx", "dy",
-    "offset", "stop-color", "stop-opacity",
-    "gradientunits", "gradienttransform", "spreadmethod", "fx", "fy",
-    "markerwidth", "markerheight", "refx", "refy", "orient", "markerunits",
-    "patternunits", "role", "aria-label", "aria-hidden",
-})
-
-_SAFE_SVG_ATTR_CANONICAL: dict[str, str] = {
-    "viewbox": "viewBox",
-    "preserveaspectratio": "preserveAspectRatio",
-    "gradientunits": "gradientUnits",
-    "gradienttransform": "gradientTransform",
-    "spreadmethod": "spreadMethod",
-    "markerwidth": "markerWidth",
-    "markerheight": "markerHeight",
-    "refx": "refX",
-    "refy": "refY",
-    "markerunits": "markerUnits",
-    "patternunits": "patternUnits",
-}
-
-_UNSAFE_XML_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY|ELEMENT|ATTLIST)\b", re.IGNORECASE)
-_XML_PROLOG_RE = re.compile(r"^\s*<\?xml(?=\s)[^>]*\?>\s*", re.IGNORECASE)
-_UNSAFE_ATTR_VAL_RE = re.compile(
-    r"(?:javascript|vbscript|data|http|https|file|ftp)\s*:|expression\s*\(|url\s*\(|@import",
-    re.IGNORECASE,
-)
 
 CURATED_PRESETS: list[dict[str, Any]] = [
     {
@@ -496,7 +431,7 @@ def generate_emblem_svg(brand_name: str, tokens: dict[str, str], style: str = "c
         )
 
     return (
-        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="{safe_name} emblem">'
+        f'<svg xmlns="{svg_sanitizer._SVG_NS}" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="{safe_name} emblem">'
         f"{inner}</svg>"
     )
 
@@ -518,7 +453,7 @@ def generate_wordmark_svg(
     mono = xml_escape(_brand_monogram(brand_name))
 
     return (
-        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 360 64" width="360" height="64" role="img" aria-label="{safe_brand} wordmark">'
+        f'<svg xmlns="{svg_sanitizer._SVG_NS}" viewBox="0 0 360 64" width="360" height="64" role="img" aria-label="{safe_brand} wordmark">'
         f'<rect x="1" y="1" width="358" height="62" rx="8" fill="{bg}" stroke="{bd}" stroke-width="1"/>'
         f'<rect x="12" y="12" width="40" height="40" rx="6" fill="none" stroke="{p}" stroke-width="1.5"/>'
         f'<path d="M12 20 V12 H20 M44 12 H52 V20 M12 44 V52 H20 M44 52 H52 V44" fill="none" stroke="{s}" stroke-width="2"/>'
@@ -538,7 +473,7 @@ def generate_favicon_svg(brand_name: str, tokens: dict[str, str], style: str = "
     bg = tokens["bg_canvas"]
     txt = tokens["text_primary"]
     return (
-        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="{safe_name} icon">'
+        f'<svg xmlns="{svg_sanitizer._SVG_NS}" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="{safe_name} icon">'
         f'<rect x="1" y="1" width="30" height="30" rx="6" fill="{bg}" stroke="{p}" stroke-width="1.5"/>'
         f'<line x1="6" y1="27" x2="26" y2="27" stroke="{s}" stroke-width="1.5"/>'
         f'<text x="16" y="21" text-anchor="middle" fill="{txt}" font-family="Space Grotesk, Inter, sans-serif" font-size="12" font-weight="700">{mono}</text>'
@@ -587,7 +522,7 @@ def generate_hero_backdrop_svg(tokens: dict[str, str], pattern: str = "coordinat
         ])
 
     return (
-        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Workspace schematic backdrop">'
+        f'<svg xmlns="{svg_sanitizer._SVG_NS}" viewBox="0 0 960 220" width="960" height="220" role="img" aria-label="Workspace schematic backdrop">'
         + "".join(lines)
         + "</svg>"
     )
@@ -598,7 +533,7 @@ def generate_card_motif_svg(tokens: dict[str, str], variant: str = "primary") ->
     accent = tokens["accent_primary"] if variant == "primary" else tokens["accent_secondary"]
     bd = tokens["border_hairline"]
     return (
-        f'<svg xmlns="{_SVG_NS}" viewBox="0 0 240 24" width="240" height="24" role="img" aria-label="Card schematic motif">'
+        f'<svg xmlns="{svg_sanitizer._SVG_NS}" viewBox="0 0 240 24" width="240" height="24" role="img" aria-label="Card schematic motif">'
         f'<line x1="0" y1="12" x2="180" y2="12" stroke="{bd}" stroke-width="1"/>'
         f'<line x1="0" y1="12" x2="64" y2="12" stroke="{accent}" stroke-width="2"/>'
         f'<rect x="190" y="8" width="8" height="8" rx="1" fill="none" stroke="{accent}" stroke-width="1.25"/>'
@@ -626,47 +561,6 @@ def generate_svg_asset_pack(
     }
 
 
-def _local_tag(tag: Any) -> str:
-    if not isinstance(tag, str):
-        return ""
-    if "}" in tag:
-        return tag.rsplit("}", 1)[1].lower()
-    return tag.lower()
-
-
-def _sanitize_svg_element(src: ET.Element) -> ET.Element | None:
-    local = _local_tag(src.tag)
-    canonical = _SAFE_SVG_TAGS.get(local)
-    if canonical is None:
-        return None
-
-    clean_attrs: dict[str, str] = {}
-    for raw_key, raw_val in src.attrib.items():
-        attr_local = _local_tag(raw_key)
-        if not attr_local or attr_local.startswith("on"):
-            continue
-        if attr_local in ("href", "xlink:href", "style"):
-            continue
-        if attr_local not in _SAFE_SVG_ATTRS:
-            continue
-        val_str = str(raw_val or "").strip()
-        if _UNSAFE_ATTR_VAL_RE.search(val_str):
-            continue
-        out_key = _SAFE_SVG_ATTR_CANONICAL.get(attr_local, attr_local)
-        clean_attrs[out_key] = val_str
-
-    dst = ET.Element(f"{{{_SVG_NS}}}{canonical}", clean_attrs)
-    if src.text:
-        dst.text = src.text
-    for child in src:
-        clean_child = _sanitize_svg_element(child)
-        if clean_child is not None:
-            if child.tail:
-                clean_child.tail = child.tail
-            dst.append(clean_child)
-    return dst
-
-
 def sanitize_brand_svg(raw_bytes: bytes) -> bytes:
     """Strictly sanitize an uploaded SVG, stripping scripts, handlers, external refs, and XXE."""
     if not raw_bytes:
@@ -677,24 +571,7 @@ def sanitize_brand_svg(raw_bytes: bytes) -> bytes:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("SVG must be valid UTF-8 text.") from exc
-
-    if _UNSAFE_XML_DECL_RE.search(text):
-        raise ValueError("SVG XML declarations (DOCTYPE/ENTITY/ATTLIST) are forbidden.")
-
-    text = _XML_PROLOG_RE.sub("", text).strip()
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError as exc:
-        raise ValueError(f"Malformed SVG XML: {exc}") from exc
-
-    if _local_tag(root.tag) != "svg":
-        raise ValueError("Uploaded SVG root element must be <svg>.")
-
-    clean_root = _sanitize_svg_element(root)
-    if clean_root is None:
-        raise ValueError("SVG failed sanitization.")
-
-    return ET.tostring(clean_root, encoding="utf-8", xml_declaration=False)
+    return svg_sanitizer.sanitize_svg(text).encode("utf-8")
 
 
 def validate_uploaded_asset(
