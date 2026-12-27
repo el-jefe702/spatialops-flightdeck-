@@ -59,11 +59,20 @@ def test_render_rsi_uses_dom_nodes_and_text_content() -> None:
 
 def test_escape_html_lives_in_core_and_escapes_all_five_html_special_chars() -> None:
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
-    stages_js = (ASSETS_DIR / "flightdeck-stages.js").read_text(encoding="utf-8")
 
-    assert not re.search(r"function\s+escapeHtml\s*\(", stages_js), (
-        "escapeHtml should be consolidated in flightdeck-core.js, not duplicated in flightdeck-stages.js"
-    )
+    for module_name in (
+        "flightdeck-stages.js",
+        "flightdeck-shell.js",
+        "flightdeck-lightbox.js",
+        "flightdeck-upload.js",
+    ):
+        module_js = (ASSETS_DIR / module_name).read_text(encoding="utf-8")
+        assert not re.search(r"function\s+\w*escapeHtml\s*\(", module_js, re.IGNORECASE), (
+            f"escapeHtml should be consolidated in flightdeck-core.js, not duplicated in {module_name}"
+        )
+        assert ".replace(/&/g, '&amp;')" not in module_js, (
+            f"{module_name} should use canonical escapeHtml from flightdeck-core.js instead of a local escape helper"
+        )
     body = _extract_function_body(core_js, "escapeHtml")
 
     assert ".replace(/&/g, '&amp;')" in body

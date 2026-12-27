@@ -122,7 +122,16 @@
           "timeout": 15000
         },
         "authentication": "genericCredentialType",
-        "specifyBody": "json"
+        "specifyBody": "json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        }
       },
       "position": [
         448,
