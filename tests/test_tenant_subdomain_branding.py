@@ -332,3 +332,108 @@ def test_standalone_typst_theme_and_static_frontend_defaults_are_scrubbed() -> N
     assert "_fdIsTenantSubdomain" in shell_js
     assert "_fdResolveTenantEmblem" in shell_js
     assert "alt = 'SpatialOps, LLC'" not in shell_js
+
+
+def test_put_tenant_brand_and_logo_resolution_block_cross_tenant_traversal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    assets_dir = tmp_path / "tenant_assets"
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+
+    logos_dir = data_dir / "tenant_logos"
+    tenant_a_logos = logos_dir / "tenant-a"
+    tenant_b_logos = logos_dir / "tenant-b"
+    tenant_a_logos.mkdir(parents=True, exist_ok=True)
+    tenant_b_logos.mkdir(parents=True, exist_ok=True)
+
+    tenant_a_logo = tenant_a_logos / "acme-mark.png"
+    tenant_a_logo.write_bytes(_SAMPLE_PNG_BYTES)
+    canary_path = tenant_b_logos / "canary-logo.png"
+    canary_path.write_bytes(_SAMPLE_PNG_BYTES)
+
+    tenant_a_assets = assets_dir / "tenant-a"
+    tenant_b_assets = assets_dir / "tenant-b"
+    tenant_a_assets.mkdir(parents=True, exist_ok=True)
+    tenant_b_assets.mkdir(parents=True, exist_ok=True)
+    tenant_a_asset_logo = tenant_a_assets / "logo.png"
+    tenant_a_asset_logo.write_bytes(_SAMPLE_PNG_BYTES)
+    canary_asset_path = tenant_b_assets / "canary-logo.png"
+    canary_asset_path.write_bytes(_SAMPLE_PNG_BYTES)
+
+    # Seed valid initial brand for tenant-a
+    base_payload = _sample_tenant_config(display_name="Tenant A Ops", logo_path="")
+    db.upsert_tenant_brand("tenant-a", base_payload)
+    db.upsert_tenant_brand("tenant-b", _sample_tenant_config(display_name="Tenant B Ops", logo_path="canary-logo.png"))
+
+    # 1. PUT /api/tenant/brand as tenant-a rejects cross-tenant, traversal, absolute, backslash, and null-byte logo_path values with 422
+    forbidden_logo_paths = [
+        "tenant-b/canary-logo.png",
+        "../tenant-b/canary-logo.png",
+        str(canary_path),
+        str(canary_asset_path),
+        "tenant-b\\canary-logo.png",
+        "logo.png\x00.png",
+        "tenant-a/../tenant-b/canary-logo.png",
+        "tenant-a/nested/logo.png",
+        "./acme-mark.png",
+        "..",
+    ]
+    for bad_logo in forbidden_logo_paths:
+        h_put = _DummyHandler("/api/tenant/brand", headers={"X-Tenant-Id": "tenant-a"})
+        payload = dict(base_payload, logo_path=bad_logo)
+        handled = routes_get.handle_put_tenant_brand(
+            h_put,
+            "/api/tenant/brand",
+            {"tenant_id": ["tenant-a"]},
+            payload,
+        )
+        assert handled is True
+        assert h_put.status_code == 422, f"Expected 422 for logo_path={bad_logo!r}, got {h_put.status_code}: {h_put.json_body}"
+        assert h_put.json_body["error"] == "invalid_brand_config"
+
+    # Verify tenant-a never resolves to tenant-b's canary logo
+    loaded_a = branding.load_brand("it_whitelabel", white_label=True, tenant_slug="tenant-a")
+    assert loaded_a["logo_path"] == ""
+    assert Path(loaded_a["logo_path"]).resolve() != canary_path.resolve()
+
+    # 2. PUT /api/tenant/brand accepts empty logo_path, clean filename, and own-tenant prefix
+    for valid_logo in ("", "acme-mark.png", "tenant-a/acme-mark.png", "tenant-a/logo.png"):
+        h_ok = _DummyHandler("/api/tenant/brand", headers={"X-Tenant-Id": "tenant-a"})
+        handled = routes_get.handle_put_tenant_brand(
+            h_ok,
+            "/api/tenant/brand",
+            {"tenant_id": ["tenant-a"]},
+            dict(base_payload, logo_path=valid_logo),
+        )
+        assert handled is True
+        assert h_ok.status_code == 200, f"Expected 200 for logo_path={valid_logo!r}, got {h_ok.status_code}: {h_ok.json_body}"
+
+    # 3. Legitimate single-tenant logos resolve normally in both tenant_logos and tenant_assets
+    assert Path(branding._resolve_logo_path("acme-mark.png", tenant_slug="tenant-a")).resolve() == tenant_a_logo.resolve()
+    assert Path(branding._resolve_logo_path("tenant-a/acme-mark.png", tenant_slug="tenant-a")).resolve() == tenant_a_logo.resolve()
+    assert Path(branding._resolve_logo_path("logo.png", tenant_slug="tenant-a")).resolve() == tenant_a_asset_logo.resolve()
+    assert Path(branding._resolve_logo_path("tenant-a/logo.png", tenant_slug="tenant-a")).resolve() == tenant_a_asset_logo.resolve()
+
+    # 4. Symlink inside tenant-a pointing to tenant-b's canary is blocked
+    symlink_escape = tenant_a_logos / "escape-link.png"
+    symlink_escape.symlink_to(canary_path)
+    assert branding._resolve_logo_path("escape-link.png", tenant_slug="tenant-a") == ""
+
+    # 5. Even if a cross-tenant path is already stored directly in SQLite, _resolve_logo_path returns ""
+    #    and validate_tenant_brand_config / publish_tenant_brand fail closed
+    for tainted_logo in ("tenant-b/canary-logo.png", "../tenant-b/canary-logo.png", str(canary_path)):
+        db.upsert_tenant_brand("tenant-a", dict(base_payload, logo_path=tainted_logo))
+        stored_row = db.get_tenant_brand("tenant-a")
+        assert stored_row is not None
+        assert branding._resolve_logo_path(stored_row["logo_path"], tenant_slug="tenant-a") == ""
+        assert branding._resolve_logo_path(stored_row["logo_path"], tenant_id="tenant-a") == ""
+        assert branding.resolve_tenant_logo_path(stored_row["logo_path"], tenant_id="tenant-a") == ""
+        with pytest.raises(ValueError):
+            branding.validate_tenant_brand_config("tenant-a", stored_row)
+        with pytest.raises(ValueError):
+            brand_publisher.publish_tenant_brand("tenant-a", output_dir=str(tmp_path / "tenants_out"))
+

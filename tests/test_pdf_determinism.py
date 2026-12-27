@@ -294,15 +294,16 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
         created = _seed_matter(tmp_path, mid, entity, rev=rev)
         expected_ts[mid] = branding.resolve_build_timestamp(created["created_at"])
 
+    tdir = tmp_path / "data" / "tenants" / "internal"
     first_pass: dict[str, dict[str, Any]] = {}
     for entity, mid in ALL_AVENUES:
         h = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", {"matter_id": mid})
         assert h.status_code == 200, f"Stage 02c pass 1 failed for {entity}: {h.payload}"
         assert h.payload["status"] == "PASS"
-        pdf_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.pdf"
-        typ_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.typ"
-        meta_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.meta.json"
+        pdf_path = tdir / f"{mid}_Deliverable_{rev}.pdf"
+        typ_path = tdir / f"{mid}_Deliverable_{rev}.typ"
+        meta_path = tdir / f"{mid}_Deliverable_{rev}.meta.json"
         expected_iso, expected_epoch = expected_ts[mid]
         assert f'timestamp: "{expected_iso}"' in typ_path.read_text(encoding="utf-8")
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
@@ -324,8 +325,8 @@ def test_stage02c_live_typst_deterministic_across_all_avenues(
         h = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile", {"matter_id": mid})
         assert h.status_code == 200, f"Stage 02c pass 2 failed for {entity}: {h.payload}"
-        pdf_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.pdf"
-        meta_path = tmp_path / "data" / f"{mid}_Deliverable_{rev}.meta.json"
+        pdf_path = tdir / f"{mid}_Deliverable_{rev}.pdf"
+        meta_path = tdir / f"{mid}_Deliverable_{rev}.meta.json"
         expected_iso, expected_epoch = expected_ts[mid]
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         assert actual_sha == first_pass[entity]["sha"], f"Non-deterministic Stage 02c PDF for {entity}"
@@ -355,15 +356,16 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
         created = _seed_matter(tmp_path, mid, entity, rev=rev)
         expected_ts[mid] = branding.resolve_build_timestamp(created["created_at"])
 
+    tdir = tmp_path / "data" / "tenants" / "internal"
     first_pass: dict[str, dict[str, Any]] = {}
     for entity, mid in ALL_AVENUES:
         h = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage03m2/invoice", {"matter_id": mid})
         assert h.status_code == 200, f"Stage 03-M2 pass 1 failed for {entity}: {h.payload}"
         assert h.payload["status"] == "DRAFT_STAGED"
-        pdf_path = tmp_path / "data" / f"INV-{mid}_{rev}.pdf"
-        typ_path = tmp_path / "data" / f"INV-{mid}_{rev}.typ"
-        meta_path = tmp_path / "data" / f"INV-{mid}_{rev}.meta.json"
+        pdf_path = tdir / f"INV-{mid}_{rev}.pdf"
+        typ_path = tdir / f"INV-{mid}_{rev}.typ"
+        meta_path = tdir / f"INV-{mid}_{rev}.meta.json"
         expected_iso, expected_epoch = expected_ts[mid]
         assert f'timestamp: "{expected_iso}"' in typ_path.read_text(encoding="utf-8")
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
@@ -386,8 +388,8 @@ def test_stage03m2_live_typst_deterministic_across_all_avenues(
         h = FakeHandler()
         routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage03m2/invoice", {"matter_id": mid})
         assert h.status_code == 200, f"Stage 03-M2 pass 2 failed for {entity}: {h.payload}"
-        pdf_path = tmp_path / "data" / f"INV-{mid}_{rev}.pdf"
-        meta_path = tmp_path / "data" / f"INV-{mid}_{rev}.meta.json"
+        pdf_path = tdir / f"INV-{mid}_{rev}.pdf"
+        meta_path = tdir / f"INV-{mid}_{rev}.meta.json"
         expected_iso, expected_epoch = expected_ts[mid]
         actual_sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
         assert actual_sha == first_pass[entity]["sha"], f"Non-deterministic Stage 03-M2 PDF for {entity}"
