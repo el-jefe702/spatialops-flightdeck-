@@ -90,6 +90,26 @@ FORBIDDEN_CREDENTIAL_TOKENS: tuple[str, ...] = (
     "aU4jDp80s2oqIVR3",
 )
 
+DOWNSTREAM_STAGE_WORKFLOW_IDS: tuple[str, ...] = (
+    "k4gKKV54CGcuktuG",  # WF_01_Lock_Gate_Planner
+    "SFqWe8jCsfwMZE1O",  # WF_02_Build_Executor
+    "OG1VuU1FG25wg9hy",  # WF_03_Rev_Invoicer
+    "f0w1yNOJCJuRaUic",  # WF_04_Drive_Catalog
+    "ndJSFOaHQ1kRG6JR",  # WF_05_RSI_Audit
+)
+
+FORBIDDEN_DOWNSTREAM_HELPERS_RE = re.compile(
+    r"\b(INTERNAL_TENANT_IDS|isFieldItToken|unwrapPayload)\b"
+)
+FORBIDDEN_COMPILER_MERGE_HELPERS_RE = re.compile(
+    r"\b(INTERNAL_TENANT_IDS|isFieldItToken|FIELDIT_NORMALIZED_TOKENS)\b"
+)
+
+STANDALONE_ISOLATION_NODES: tuple[tuple[str, str], ...] = (
+    ("r8bbxVY8HSCuIl66", "Normalize Tier 1 Isolation"),
+    ("51wm6aCPgbnUSRSC", "Classify Tenant Error Context"),
+)
+
 MAX_OLLAMA_TIMEOUT_MS = 15000
 
 FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
@@ -107,6 +127,19 @@ def _node_by_name(wf: dict[str, Any], name: str) -> dict[str, Any] | None:
         if isinstance(node, dict) and node.get("name") == name:
             return node
     return None
+
+
+def _extract_js_string_set(js_code: str, const_name: str) -> set[str] | None:
+    """Extract string literals from `const <const_name> = new Set([...])` in JS code."""
+    cleaned = lint_n8n_workflows.strip_js_comments(js_code)
+    pattern = re.compile(
+        rf"\bconst\s+{re.escape(const_name)}\s*=\s*new\s+Set\s*\(\s*\[(.*?)\]\s*\)",
+        re.DOTALL,
+    )
+    match = pattern.search(cleaned)
+    if not match:
+        return None
+    return {m.group(2) for m in re.finditer(r"(['\"])([^'\"\\]+)\1", match.group(1))}
 
 
 def _is_valid_int_in_range(value: Any, low: int, high: int) -> bool:
@@ -416,16 +449,104 @@ def check_n8n_directory(
 
     # Guardrail verification on critical workflows
     guard_wf = by_id.get("HHsaJGvWPIAg0JIU")
+    canonical_internal_tenants: set[str] | None = None
+    canonical_fieldit_tokens: set[str] | None = None
     if guard_wf:
         node = _node_by_name(guard_wf, "Normalize & Enforce Fail-Closed Isolation")
         js = str((node or {}).get("parameters", {}).get("jsCode") or "")
-        for needle in ("tenant_id", "missing_tenant_id", "fieldit", "CLIENT_ISOLATED", "INTERNAL_TENANT_IDS"):
+        for needle in (
+            "tenant_id",
+            "missing_tenant_id",
+            "fieldit",
+            "whitelabel",
+            "CLIENT_ISOLATED",
+            "INTERNAL_TENANT_IDS",
+            "FIELDIT_NORMALIZED_TOKENS",
+        ):
             if needle.lower() not in js.lower():
                 findings.append(
                     {
                         "rule": "guard-missing-tenant-enforcement",
                         "source": seen_ids["HHsaJGvWPIAg0JIU"].name,
                         "message": f"WF_Common_Isolation_Guard missing required tenant guard logic: '{needle}'.",
+                    }
+                )
+        canonical_internal_tenants = _extract_js_string_set(js, "INTERNAL_TENANT_IDS")
+        canonical_fieldit_tokens = _extract_js_string_set(js, "FIELDIT_NORMALIZED_TOKENS")
+        if not canonical_internal_tenants:
+            findings.append(
+                {
+                    "rule": "guard-missing-tenant-enforcement",
+                    "source": seen_ids["HHsaJGvWPIAg0JIU"].name,
+                    "message": "WF_Common_Isolation_Guard must define INTERNAL_TENANT_IDS as a non-empty Set.",
+                }
+            )
+        if not canonical_fieldit_tokens or "whitelabel" not in canonical_fieldit_tokens:
+            findings.append(
+                {
+                    "rule": "guard-missing-tenant-enforcement",
+                    "source": seen_ids["HHsaJGvWPIAg0JIU"].name,
+                    "message": "WF_Common_Isolation_Guard FIELDIT_NORMALIZED_TOKENS must include 'whitelabel'.",
+                }
+            )
+
+    # Downstream stage workflows (WF_01..WF_05) must consume WF_Common_Isolation_Guard
+    # and must not redefine inline INTERNAL_TENANT_IDS, isFieldItToken, or unwrapPayload.
+    for stage_wf_id in DOWNSTREAM_STAGE_WORKFLOW_IDS:
+        stage_wf = by_id.get(stage_wf_id)
+        if not stage_wf:
+            continue
+        stage_source = seen_ids[stage_wf_id].name
+        for node in stage_wf.get("nodes") or []:
+            if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.code":
+                continue
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+            js_code = str(node.get("parameters", {}).get("jsCode") or "")
+            cleaned = lint_n8n_workflows.strip_js_comments(js_code)
+            dups = sorted(set(FORBIDDEN_DOWNSTREAM_HELPERS_RE.findall(cleaned)))
+            for helper in dups:
+                findings.append(
+                    {
+                        "rule": "downstream-duplicate-isolation-helper",
+                        "source": stage_source,
+                        "message": (
+                            f"Node '{node_name}' in {stage_source} defines forbidden duplicate helper "
+                            f"'{helper}'; consume canonical fields from WF_Common_Isolation_Guard instead."
+                        ),
+                    }
+                )
+
+    # Standalone isolation workflows must stay synchronized with WF_Common_Isolation_Guard.
+    if canonical_internal_tenants is not None and canonical_fieldit_tokens is not None:
+        for standalone_id, node_name in STANDALONE_ISOLATION_NODES:
+            standalone_wf = by_id.get(standalone_id)
+            if not standalone_wf:
+                continue
+            standalone_source = seen_ids[standalone_id].name
+            node = _node_by_name(standalone_wf, node_name)
+            js = str((node or {}).get("parameters", {}).get("jsCode") or "")
+            actual_tenants = _extract_js_string_set(js, "INTERNAL_TENANT_IDS")
+            if actual_tenants != canonical_internal_tenants:
+                findings.append(
+                    {
+                        "rule": "standalone-tenant-allowlist-drift",
+                        "source": standalone_source,
+                        "message": (
+                            f"Node '{node_name}' INTERNAL_TENANT_IDS does not match "
+                            "WF_Common_Isolation_Guard.json."
+                        ),
+                    }
+                )
+            actual_tokens = _extract_js_string_set(js, "FIELDIT_NORMALIZED_TOKENS")
+            if actual_tokens != canonical_fieldit_tokens:
+                findings.append(
+                    {
+                        "rule": "standalone-fieldit-tokens-drift",
+                        "source": standalone_source,
+                        "message": (
+                            f"Node '{node_name}' FIELDIT_NORMALIZED_TOKENS does not match "
+                            "WF_Common_Isolation_Guard.json."
+                        ),
                     }
                 )
 
@@ -576,9 +697,9 @@ def check_n8n_directory(
                 }
             )
 
-    # Verify canonical CLIENT_ISOLATED output enum (no hyphenated CLIENT-ISOLATED emissions)
-    hyphen_output_re = re.compile(
-        r"""(?:isolation|classification)\s*[:=]\s*['"]CLIENT-ISOLATED['"]|\?\s*['"]CLIENT-ISOLATED['"]"""
+    # Verify canonical CLIENT-ISOLATED output enum (no underscore CLIENT_ISOLATED emissions)
+    underscore_output_re = re.compile(
+        r"""(?:isolation|classification)\s*[:=]\s*['"]CLIENT_ISOLATED['"]|\?\s*['"]CLIENT_ISOLATED['"]"""
     )
     for wf_id, wf in sorted(by_id.items()):
         source_name = seen_ids[wf_id].name
@@ -591,18 +712,19 @@ def check_n8n_directory(
             assignments = json.dumps(params.get("assignments") or {})
             form_fields = json.dumps(params.get("formFields") or {})
             if (
-                hyphen_output_re.search(js_code)
-                or hyphen_output_re.search(json_body)
-                or "CLIENT-ISOLATED" in assignments
-                or "CLIENT-ISOLATED" in form_fields
+                underscore_output_re.search(js_code)
+                or underscore_output_re.search(json_body)
+                or underscore_output_re.search(assignments)
+                or '"CLIENT_ISOLATED"' in assignments
+                or '"CLIENT_ISOLATED"' in form_fields
             ):
                 findings.append(
                     {
                         "rule": "isolation-enum-drift",
                         "source": source_name,
                         "message": (
-                            f"Node '{node.get('name')}' emits hyphenated 'CLIENT-ISOLATED'; "
-                            "use canonical 'CLIENT_ISOLATED'."
+                            f"Node '{node.get('name')}' emits underscore 'CLIENT_ISOLATED'; "
+                            "use canonical 'CLIENT-ISOLATED'."
                         ),
                     }
                 )
@@ -656,6 +778,14 @@ def check_n8n_directory(
                     "message": "Error Alert System must gate 'Send Telegram Alert' behind 'Internal Alert Allowed?'.",
                 }
             )
+        if "HHsaJGvWPIAg0JIU" in json.dumps(err_wf.get("nodes") or []):
+            findings.append(
+                {
+                    "rule": "error-alert-circular-guard-call",
+                    "source": seen_ids["51wm6aCPgbnUSRSC"].name,
+                    "message": "Error Alert System must remain self-contained and never call WF_Common_Isolation_Guard.",
+                }
+            )
 
     redis_wf = by_id.get("cPxWZBdZHekJDIgL")
     if redis_wf:
@@ -680,6 +810,26 @@ def check_n8n_directory(
                     "rule": "compiler-pdf-path-not-namespaced",
                     "source": seen_ids["r8bbxVY8HSCuIl66"].name,
                     "message": "Dynamic Intake Compiler must namespace compiled_pdf as /data/compiled/<tenant_id>/<jobId>.pdf.",
+                }
+            )
+        cleaned_merge = lint_n8n_workflows.strip_js_comments(js)
+        for helper in sorted(set(FORBIDDEN_COMPILER_MERGE_HELPERS_RE.findall(cleaned_merge))):
+            findings.append(
+                {
+                    "rule": "compiler-duplicate-isolation-helper",
+                    "source": seen_ids["r8bbxVY8HSCuIl66"].name,
+                    "message": (
+                        f"Dynamic Intake Compiler 'Merge Intake JSON' defines duplicate '{helper}'; "
+                        "read normalized isolation fields from $('Normalize Tier 1 Isolation') instead."
+                    ),
+                }
+            )
+        if "Normalize Tier 1 Isolation" not in cleaned_merge:
+            findings.append(
+                {
+                    "rule": "compiler-missing-tier1-isolation-ref",
+                    "source": seen_ids["r8bbxVY8HSCuIl66"].name,
+                    "message": "Dynamic Intake Compiler 'Merge Intake JSON' must read normalized isolation fields from $('Normalize Tier 1 Isolation').",
                 }
             )
 

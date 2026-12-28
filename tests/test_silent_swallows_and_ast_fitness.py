@@ -39,6 +39,7 @@ class _CapturingHandler(backend_app.FlightDeckAPIHandler):
 def _enable_local_auth_opt_out(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
 
 

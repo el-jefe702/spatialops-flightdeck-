@@ -521,7 +521,16 @@
     try {
       const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
       const raw = localStorage.getItem(draftStorageKey(targetSlug));
-      return raw ? JSON.parse(raw) : null;
+      if (raw) return JSON.parse(raw);
+      const legacyRaw = localStorage.getItem('flightdeck_brand_draft_v1');
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw);
+        const parsedSlug = parsed && typeof parsed.slug === 'string' ? parsed.slug.trim().toLowerCase() : '';
+        if (!targetSlug || parsedSlug === targetSlug) {
+          return parsed;
+        }
+      }
+      return null;
     } catch (_) {
       return null;
     }

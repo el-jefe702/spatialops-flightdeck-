@@ -866,13 +866,14 @@ def stage_zola_project(
 
     content_dir = os.path.join(stage_dir, "content")
     os.makedirs(content_dir, exist_ok=True)
+    safe_body = _escape_markdown_html(raw_body)
     index_md = (
         "+++\n"
         f"title = {_toml_quote(raw_title)}\n"
         f"description = {_toml_quote(raw_desc)}\n"
         'sort_by = "weight"\n'
         "+++\n\n"
-        f"{raw_body}\n"
+        f"{safe_body}\n"
     )
     with open(os.path.join(content_dir, "_index.md"), "w", encoding="utf-8") as fh:
         fh.write(index_md)
@@ -889,6 +890,7 @@ def stage_zola_project(
             p_title = branding.scrub_parent_brands(p_title) or f"Section {idx}"
             p_desc = branding.scrub_parent_brands(p_desc)
             p_body = branding.scrub_parent_brands(p_body)
+        safe_p_body = _escape_markdown_html(p_body)
         page_md = (
             "+++\n"
             f"title = {_toml_quote(p_title)}\n"
@@ -896,7 +898,7 @@ def stage_zola_project(
             f"date = {page_date}\n"
             f"weight = {idx}\n"
             "+++\n\n"
-            f"{p_body}\n"
+            f"{safe_p_body}\n"
         )
         with open(os.path.join(content_dir, f"{slug}.md"), "w", encoding="utf-8") as fh:
             fh.write(page_md)
@@ -906,6 +908,22 @@ def stage_zola_project(
         "white_label": effective_white_label,
         "stage_dir": stage_dir,
     }
+
+
+_TENANT_SUBDOMAIN_HOST_RE = re.compile(
+    r"(https?://[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?)\.fieldit\.app(?=/|[\"'<\s]|$)",
+    re.IGNORECASE,
+)
+
+
+def scrub_tenant_hosting_urls(text: str) -> str:
+    """Neutralize only the managed `*.fieldit.app` hosting suffix in tenant URLs.
+
+    Preserves the tenant subdomain slug so forbidden parent-brand slugs
+    (e.g. `https://spatialops.fieldit.app/site`) and bare/prose `FieldIT`
+    mentions are still caught by `branding.contains_parent_brand()`.
+    """
+    return _TENANT_SUBDOMAIN_HOST_RE.sub(r"\1.tenant.invalid", str(text or ""))
 
 
 def validate_compiled_site(output_dir: str, *, white_label: bool = False) -> list[str]:
@@ -941,7 +959,7 @@ def validate_compiled_site(output_dir: str, *, white_label: bool = False) -> lis
                         violations.append(
                             f"Forbidden embedded tag (<iframe>/<object>/<embed>) detected in {rel_path}"
                         )
-                if white_label and branding.contains_parent_brand(content):
+                if white_label and branding.contains_parent_brand(scrub_tenant_hosting_urls(content)):
                     violations.append(
                         f"Forbidden parent-brand mark detected in white-label output: {rel_path}"
                     )
