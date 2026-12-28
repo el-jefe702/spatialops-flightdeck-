@@ -3469,18 +3469,6 @@ function _resolvePaywallCopy(status, data) {
   metricValue: metricValue
  };
 }
-function _getRecoveryFocusable(panel) {
- if (!panel || typeof panel.querySelectorAll !== 'function') return [];
- const list = Array.prototype.slice.call(
-  panel.querySelectorAll('button, a[href], input, select, textarea, [tabindex]')
- );
- return list.filter(function (el) {
-  if (!el || el.disabled || el.hidden) return false;
-  const ti = el.getAttribute && el.getAttribute('tabindex');
-  if (ti === '-1') return false;
-  return true;
- });
-}
 function closeBillingRecoveryModal() {
  const backdrop = document.getElementById('fd-billing-recovery-backdrop');
  if (!backdrop || backdrop.hidden) return;
@@ -3632,21 +3620,8 @@ function openBillingRecoveryModal(resOrPayload, opts) {
     closeBillingRecoveryModal();
     return;
    }
-   if (ev.key === 'Tab') {
-    const focusables = _getRecoveryFocusable(modal);
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement;
-    if (ev.shiftKey) {
-     if (active === first || (typeof modal.contains === 'function' && !modal.contains(active))) {
-      ev.preventDefault();
-      last.focus();
-     }
-    } else if (active === last) {
-     ev.preventDefault();
-     first.focus();
-    }
+   if (ev.key === 'Tab' && typeof window.trapTabFocus === 'function') {
+    window.trapTabFocus(ev, modal);
    }
   });
  }
