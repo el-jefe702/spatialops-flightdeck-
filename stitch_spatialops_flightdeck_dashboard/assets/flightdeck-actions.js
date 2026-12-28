@@ -552,7 +552,10 @@ function wireStage02cCompiler() {
           return;
         }
         if (stdoutLog) stdoutLog.textContent = data.stdout || 'Compiled successfully.';
-        const nextPass = saveLocalOnly({ gates: { '02c': 'PASS' } });
+        const serverPatch02c = (data.state && typeof data.state === 'object')
+          ? data.state
+          : { gates: { '02c': 'PASS' } };
+        const nextPass = applyServerStateLocal(serverPatch02c);
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextPass);
         if (typeof hydrateStage02cTelemetry === 'function') {
           hydrateStage02cTelemetry(nextPass, Object.assign({ duration_sec: durationSec }, data));
@@ -917,7 +920,8 @@ function wireStageFooters() {
         );
       });
     }
-    bindButtonByText('Lock Pre-Work & Advance to 03-M1', function () {
+    bindButtonByText('Lock Pre-Work & Advance to 03-M1', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
       const lockSwitch = document.getElementById('planner-lock-switch');
       if (lockSwitch && lockSwitch.getAttribute('aria-checked') !== 'true') {
         lockSwitch.click();
@@ -925,19 +929,39 @@ function wireStageFooters() {
       const collected = typeof window.__fdCollectStage01Specs === 'function' ? window.__fdCollectStage01Specs() : null;
       const voiceTa = document.getElementById('fd-voice-textarea');
       const voiceNotes = voiceTa ? voiceTa.value : '';
-      if (window.__fdStage01DiscTracker) window.__fdStage01DiscTracker.markClean();
-      if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
-      if (collected && collected.questions && collected.questions.length) {
-        authFetch('/api/stage01/lock_specs', {
+      const payload = { matter_id: activeMatterId(), notes: voiceNotes };
+      if (collected && Array.isArray(collected.questions)) {
+        payload.questions = collected.questions;
+        payload.voice_prompt = collected.voice_prompt;
+      }
+      withPendingButton(triggerBtn, { pendingLabel: 'Locking Specs…' }, function () {
+        return apiFetch('/api/stage01/lock_specs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId(), questions: collected.questions, voice_prompt: collected.voice_prompt, notes: voiceNotes }),
-          keepalive: true
-        }).catch(function (err) { console.warn("[flightdeck]", err); });
-        saveLocalOnly({ discovery_json: JSON.stringify({ questions: collected.questions, voice_prompt: collected.voice_prompt, notes: voiceNotes }) });
-      }
-      saveState({ selectedStage: '03-m1', gates: { '01': 'PREWORK_LOCKED' } }, 'Stage 01 locked Pre-Work');
-      navigateTo(STAGE_ROUTES['03-m1'], 'Pre-Work locked · advancing to 03-M1 Commercial Gate');
+          body: JSON.stringify(payload)
+        }).then(function (res) {
+          if (!res || !res.ok) {
+            showToast((res && res.errorMessage) || 'Failed to lock Stage 01 specs', 'error');
+            return;
+          }
+          if (window.__fdStage01DiscTracker) window.__fdStage01DiscTracker.markClean();
+          if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
+          const serverState = (res.data && res.data.state && typeof res.data.state === 'object') ? res.data.state : null;
+          const gate01 = (serverState && serverState.gates && serverState.gates['01']) || 'SPECS_LOCKED';
+          const localPatch = serverState
+            ? Object.assign({}, serverState, { gates: Object.assign({}, serverState.gates || {}, { '01': gate01 }) })
+            : { gates: { '01': gate01 } };
+          if (collected && collected.questions && collected.questions.length && !(serverState && serverState.discovery_json)) {
+            localPatch.discovery_json = JSON.stringify({ questions: collected.questions, voice_prompt: collected.voice_prompt, notes: voiceNotes });
+          }
+          applyServerStateLocal(localPatch);
+          return advanceSelectedStage('03-m1', 'Stage 01 locked Pre-Work', {
+            route: STAGE_ROUTES['03-m1'],
+            toastMessage: 'Pre-Work locked · advancing to 03-M1 Commercial Gate',
+            errorMessage: 'Failed to advance to Stage 03-M1'
+          });
+        });
+      });
     });
     bindButtonByText('Hold / Clarify Open Items', function () {
       const openFilter = document.querySelector('.fact-filter[data-filter="OPEN"]');
@@ -1025,15 +1049,21 @@ function wireStageFooters() {
         showToast('Cannot release while COLAB QA is on HOLD', 'hold');
         return;
       }
-      const proceed = function () {
-        saveState({ selectedStage: '03-m2', gates: { '02c': 'APPROVED' } }, 'Stage 02c QA approved');
-        navigateTo(STAGE_ROUTES['03-m2'], '02c Deliverable PDF compiled & QA approved · releasing to 03-M2');
+      const proceed = function (data) {
+        if (data && data.state && typeof data.state === 'object') {
+          applyServerStateLocal(data.state);
+        }
+        return advanceSelectedStage('03-m2', 'Stage 02c QA approved', {
+          route: STAGE_ROUTES['03-m2'],
+          toastMessage: '02c Deliverable PDF compiled & QA approved · releasing to 03-M2',
+          errorMessage: 'Failed to release to Stage 03-M2'
+        });
       };
       withPendingButton(triggerBtn, { pendingLabel: 'Compiling & Releasing…' }, function () {
         if (typeof window.__fdCompile02c === 'function') {
           return window.__fdCompile02c(proceed);
         }
-        proceed();
+        return proceed();
       });
     });
   }
@@ -1274,16 +1304,17 @@ function wireStageFooters() {
             return;
           }
           const data = res.data || {};
-          const nextLocal = saveLocalOnly({
-            pricing_tier: p.tier,
-            full_value_usd: p.full,
-            quote_usd: p.due,
-            payment_status: data.payment_status || (data.state && data.state.payment_status) || 'UNPAID',
-            payment_link_url: data.payment_link_url || (data.state && data.state.payment_link_url) || '',
-            deposit_paid_at: (data.state && data.state.deposit_paid_at) || '',
-            paid_at: (data.state && data.state.paid_at) || '',
-            gates: { '03-m2': 'DRAFT_STAGED' }
-          });
+          const serverState03 = (data.state && typeof data.state === 'object') ? data.state : {};
+          const nextLocal = applyServerStateLocal(Object.assign({}, serverState03, {
+            pricing_tier: serverState03.pricing_tier || p.tier,
+            full_value_usd: serverState03.full_value_usd != null ? serverState03.full_value_usd : p.full,
+            quote_usd: serverState03.quote_usd != null ? serverState03.quote_usd : p.due,
+            payment_status: data.payment_status || serverState03.payment_status || 'UNPAID',
+            payment_link_url: data.payment_link_url || serverState03.payment_link_url || '',
+            deposit_paid_at: serverState03.deposit_paid_at || '',
+            paid_at: serverState03.paid_at || '',
+            gates: Object.assign({}, serverState03.gates || {}, { '03-m2': (serverState03.gates && serverState03.gates['03-m2']) || 'DRAFT_STAGED' })
+          }));
           if (typeof refreshStepperVisuals === 'function') {
             refreshStepperVisuals(nextLocal);
           }
@@ -1348,8 +1379,13 @@ function wireStageFooters() {
         return;
       }
       if (triggerBtn && triggerBtn.disabled) return;
-      saveState({ selectedStage: '04', gates: { '03-m2': 'DRAFT_STAGED' } }, '03-M2 invoice verified · advancing to Stage 04');
-      navigateTo(STAGE_ROUTES['04'], 'Invoice verified & draft staged · advancing to Stage 04');
+      withPendingButton(triggerBtn, { pendingLabel: 'Advancing…' }, function () {
+        return advanceSelectedStage('04', '03-M2 invoice verified · advancing to Stage 04', {
+          route: STAGE_ROUTES['04'],
+          toastMessage: 'Invoice verified & draft staged · advancing to Stage 04',
+          errorMessage: 'Failed to advance to Stage 04'
+        });
+      });
     });
   }
 
@@ -1519,8 +1555,14 @@ function wireStageFooters() {
           const countSubEl = document.getElementById('metric-canonical-index-sub');
           if (countSubEl) countSubEl.textContent = 'SHA-256 DEDUPED';
           const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
-          saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
-          navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
+          if (data && data.state && typeof data.state === 'object') {
+            applyServerStateLocal(data.state);
+          }
+          return advanceSelectedStage('05', 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw, {
+            route: STAGE_ROUTES['05'],
+            toastMessage: 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05',
+            errorMessage: 'Failed to advance to Stage 05'
+          });
         },
         onFailure: function (errMsg) {
           showToast(errMsg || 'Failed to commit catalog', 'error');
