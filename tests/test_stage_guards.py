@@ -100,6 +100,7 @@ def test_precondition_table_covers_all_twenty_four_guarded_routes() -> None:
         "POST /api/stage02/revise",
         "POST /api/stage02/save",
         "POST /api/stage02c/compile",
+        "POST /api/stage02c/compile-site",
         "POST /api/stage03m2/invoice",
         "POST /api/stage04/commit",
         "POST /api/stage04/handoff_signoff",
@@ -107,7 +108,7 @@ def test_precondition_table_covers_all_twenty_four_guarded_routes() -> None:
         "POST /api/templates/letterhead/compile",
         "POST /api/templates/compile",
     }
-    assert len(expected_routes) == 24
+    assert len(expected_routes) == 25
     assert set(stage_guards.STAGE_ROUTE_PRECONDITIONS.keys()) == expected_routes
 
 
@@ -503,6 +504,8 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
 
 def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (test)\n", stderr="")
         digest = hashlib.sha256("|".join(cmd).encode("utf-8")).digest()
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n" + digest)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
