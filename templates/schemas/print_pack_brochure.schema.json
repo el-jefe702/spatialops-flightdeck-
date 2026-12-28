@@ -1,0 +1,100 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/print_pack_brochure.schema.json",
+  "title": "Print Pack — Tri-Fold / Executive Overview Brochure",
+  "description": "Schema for print_pack_brochure.typ supporting digital linear portrait and press-ready 3-panel tri-fold layouts.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "output_mode": {
+      "type": "string",
+      "title": "Output Mode",
+      "description": "Digital reading layout or press-ready tri-fold with bleed.",
+      "enum": ["digital", "print"],
+      "default": "digital"
+    },
+    "page_size": {
+      "type": "string",
+      "title": "Page Size",
+      "enum": ["us-letter", "a4"],
+      "default": "us-letter"
+    },
+    "show_crop_marks": {
+      "type": "boolean",
+      "title": "Show Crop & Fold Marks",
+      "description": "Render trim and fold guides when output_mode is print.",
+      "default": false
+    },
+    "white_label": {
+      "type": "boolean",
+      "title": "White-Label Isolation",
+      "default": true
+    },
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "default": "BR-EXEC-01",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "default": "DIGITAL BROCHURE",
+      "maxLength": 64
+    },
+    "cover": {
+      "type": "object",
+      "title": "Cover Panel",
+      "properties": {
+        "eyebrow": { "type": "string", "title": "Cover Eyebrow", "maxLength": 80 },
+        "title": { "type": "string", "title": "Cover Title", "maxLength": 140 },
+        "subtitle": { "type": "string", "title": "Cover Subtitle", "maxLength": 240 },
+        "badge": { "type": "string", "title": "Cover Badge", "maxLength": 64 }
+      }
+    },
+    "flap": {
+      "type": "object",
+      "title": "Inside Flap Panel",
+      "properties": {
+        "eyebrow": { "type": "string", "title": "Flap Eyebrow", "maxLength": 80 },
+        "heading": { "type": "string", "title": "Flap Heading", "maxLength": 140 },
+        "quote": { "type": "string", "title": "Pull Quote", "maxLength": 400 },
+        "highlights": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "back": {
+      "type": "object",
+      "title": "Back Contact Panel",
+      "properties": {
+        "eyebrow": { "type": "string", "title": "Back Eyebrow", "maxLength": 80 },
+        "heading": { "type": "string", "title": "Contact Heading", "maxLength": 120 },
+        "address": { "type": "string", "title": "Address", "maxLength": 200 },
+        "email": { "type": "string", "title": "Email", "maxLength": 120 },
+        "phone": { "type": "string", "title": "Phone", "maxLength": 48 },
+        "website": { "type": "string", "title": "Website", "maxLength": 160 },
+        "qr_url": { "type": "string", "title": "QR Target URL", "maxLength": 240 },
+        "hours": { "type": "string", "title": "Operating Hours", "maxLength": 120 }
+      }
+    },
+    "inside_panels": {
+      "type": "array",
+      "title": "Inside Spread Panels",
+      "items": {
+        "type": "object",
+        "properties": {
+          "num": { "type": "string" },
+          "eyebrow": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" },
+          "bullets": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}
