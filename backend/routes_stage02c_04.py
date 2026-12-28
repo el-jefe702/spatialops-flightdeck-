@@ -668,6 +668,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             "gates": {"02c": "HOLD"},
                             "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
                         },
+                        allow_protected_gates=True,
                     )
                 ctx.data["qa_issues"] = qa_issues
                 ctx.data["error_result"] = {
@@ -801,6 +802,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             f"· sha256={pdf_sha256} · warnings={warning_count})"
                         ),
                     },
+                    allow_protected_gates=True,
                 )
             ctx.data["state"] = updated_state
             return "Gate 02c -> PASS"
@@ -1493,7 +1495,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, state_patch)
+                state = db.update_state(tenant_id, state_patch, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1784,6 +1786,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "gates": {"04": committed_verdict},
                         "event": f"Stage 04 committed {drive_path} ({len(manifest['artifacts'])} artifacts) · Qdrant 768-D {qdrant_firewall}.",
                     },
+                    allow_protected_gates=True,
                 )
             ctx.data["state"] = updated_state
             return f"Gate 04 -> {committed_verdict}"

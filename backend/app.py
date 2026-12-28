@@ -2450,7 +2450,7 @@ def handle_reinject(
             )
             if not ok_guard:
                 return guard_code, guard_err
-            state = db.update_state(tid, update)
+            state = db.update_state(tid, update, allow_protected_gates=True)
     except LookupError:
         return 404, {"error": "matter_not_found", "tenant_id": tid, "matter_id": mid}
     return 200, {"ok": True, "tenant_id": tid, "matter_id": mid, "selectedStage": next_code, "state": state}

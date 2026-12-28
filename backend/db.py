@@ -3546,14 +3546,15 @@ def _read_state(
 
 
 _QUOTE_APPROVAL_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
+_PROTECTED_DOWNSTREAM_GATES = frozenset({"02", "02c", "03-m2", "04"})
+_ALLOWED_CLIENT_HOLD_VERDICTS = frozenset({"HELD", "HOLD", "PARITY_HOLD"})
 
 
 def is_quote_gate_cleared(state: dict[str, Any]) -> bool:
     """Return True only when persisted server state clears the 03-M1 commercial quote brake."""
     gates = state.get("gates") if isinstance(state.get("gates"), dict) else {}
     m1_verdict = str(gates.get("03-m1") or "UNAPPROVED").strip().upper()
-    pricing_tier = str(state.get("pricing_tier") or "PARTNER_25").strip().upper()
-    return m1_verdict in _QUOTE_APPROVAL_VERDICTS or pricing_tier == "PILOT_ZERO"
+    return m1_verdict in _QUOTE_APPROVAL_VERDICTS
 
 
 def quote_brake_error(
@@ -3567,7 +3568,7 @@ def quote_brake_error(
     pricing_tier = str(state.get("pricing_tier") or "PARTNER_25").strip()
     mid = str(state.get("matter_id") or "").strip()
     message = detail or (
-        "03-M1 Commercial Quote Gate must be APPROVED (or persisted pricing_tier PILOT_ZERO) "
+        "03-M1 Commercial Quote Gate must be APPROVED or PILOT_ZERO "
         f"before transitioning to Stage {target_stage}."
     )
     return {
@@ -3689,6 +3690,7 @@ def update_state(
     *,
     create_if_missing: bool = False,
     allow_quote_approval: bool = False,
+    allow_protected_gates: bool = False,
 ) -> dict[str, Any]:
     tid = validate_tenant_id(tenant_id)
     raw_mid = body.get("matter_id")
@@ -3830,11 +3832,19 @@ def update_state(
         if isinstance(body.get("gates"), dict):
             for stage_code, verdict in body["gates"].items():
                 code_str = str(stage_code)
+                code_norm = code_str.strip().lower()
                 verdict_str = str(verdict)
+                verdict_norm = verdict_str.strip().upper()
                 if (
-                    code_str == "03-m1"
-                    and verdict_str.strip().upper() in _QUOTE_APPROVAL_VERDICTS
+                    code_norm == "03-m1"
+                    and verdict_norm in _QUOTE_APPROVAL_VERDICTS
                     and not allow_quote_approval
+                ):
+                    continue
+                if (
+                    code_norm in _PROTECTED_DOWNSTREAM_GATES
+                    and verdict_norm not in _ALLOWED_CLIENT_HOLD_VERDICTS
+                    and not (allow_protected_gates or allow_quote_approval)
                 ):
                     continue
                 if is_pg:
