@@ -447,3 +447,87 @@ def test_stage03_html_and_js_payment_controls_contract() -> None:
     assert "function refreshStage03PaymentUI" in core_js
     assert "include_payment_link" in actions_js
     assert "/api/stage03m2/payment-status" in actions_js
+
+
+def test_stage03m2_invoice_state_aware_balance_link_and_paid_skip(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST /api/stage03m2/invoice selects deposit, balance, or skips when PAID based on payment_status."""
+    _stub_typst_and_gmail(monkeypatch)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_internal_key")
+
+    captured: list[dict[str, list[str]]] = []
+
+    def fake_urlopen(req: Any, timeout: float = 15.0) -> _FakeUrlopenResp:
+        qs = urllib.parse.parse_qs((req.data or b"").decode("utf-8"))
+        captured.append(qs)
+        idx = len(captured)
+        return _FakeUrlopenResp(
+            {"id": f"cs_test_state_{idx}", "url": f"https://checkout.stripe.com/c/pay/cs_test_state_{idx}"}
+        )
+
+    monkeypatch.setattr(billing.urllib.request, "urlopen", fake_urlopen)
+
+    mid = "MAT-20261228-050"
+    _seed_stage03m2_ready_matter("internal", mid, isolated=False, deposit_type="percent", deposit_value=25.0)
+
+    # 1. UNPAID with 25% deposit ($250 deposit / $750 balance) -> deposit link + Pay Online (Deposit)
+    h_unpaid = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_unpaid,
+        "/api/stage03m2/invoice",
+        {"matter_id": mid, "include_payment_link": True},
+    )
+    assert h_unpaid.status_code == 200
+    assert len(captured) == 1
+    assert captured[0]["line_items[0][price_data][unit_amount]"] == ["25000"]
+    assert captured[0]["metadata[payment_kind]"] == ["deposit"]
+    assert "Pay Online (Deposit): https://checkout.stripe.com/c/pay/cs_test_state_1" in h_unpaid.payload["draft"]["body"]
+
+    # 2. Mark DEPOSIT_PAID -> invoice link charges balance_due ($750) with payment_kind="balance" and Pay Online (Balance)
+    h_mark_dep = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_mark_dep,
+        "/api/stage03m2/payment-status",
+        {"matter_id": mid, "payment_status": "DEPOSIT_PAID"},
+    )
+    assert h_mark_dep.status_code == 200
+
+    h_bal = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_bal,
+        "/api/stage03m2/invoice",
+        {"matter_id": mid, "include_payment_link": True},
+    )
+    assert h_bal.status_code == 200
+    assert h_bal.payload["payment_status"] == "DEPOSIT_PAID"
+    assert h_bal.payload["payment_link"]["ok"] is True
+    assert h_bal.payload["payment_link"]["payment_kind"] == "balance"
+    assert len(captured) == 2
+    assert captured[1]["line_items[0][price_data][unit_amount]"] == ["75000"]
+    assert captured[1]["metadata[payment_kind]"] == ["balance"]
+    assert "(Balance)" in captured[1]["line_items[0][price_data][product_data][name]"][0]
+    assert "Pay Online (Balance): https://checkout.stripe.com/c/pay/cs_test_state_2" in h_bal.payload["draft"]["body"]
+
+    # 3. Mark PAID -> skips Stripe session creation and returns SKIPPED_ALREADY_PAID
+    h_mark_paid = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_mark_paid,
+        "/api/stage03m2/payment-status",
+        {"matter_id": mid, "payment_status": "PAID"},
+    )
+    assert h_mark_paid.status_code == 200
+
+    h_paid = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_paid,
+        "/api/stage03m2/invoice",
+        {"matter_id": mid, "include_payment_link": True},
+    )
+    assert h_paid.status_code == 200
+    assert h_paid.payload["payment_status"] == "PAID"
+    assert h_paid.payload["payment_link"]["ok"] is False
+    assert h_paid.payload["payment_link"]["status"] == "SKIPPED_ALREADY_PAID"
+    assert "Pay Online" not in h_paid.payload["draft"]["body"]
+    assert len(captured) == 2
+

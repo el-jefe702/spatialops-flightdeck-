@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 import io
 import json
 import mimetypes
@@ -1771,4 +1773,249 @@ def test_newly_wrapped_creation_and_typst_routes_enforce_quotas_and_exempt_inter
         headers={"Authorization": "Bearer billing-rbac-admin-token", "X-Tenant-Id": "internal"},
     )
     assert code_int2 == 201, f"Internal import should ignore unrelated active FieldIT matter: {body_int2}"
+
+
+def test_invoice_checkout_webhook_reconciles_matter_without_mutating_subscriptions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_invoice_reconcile_secret"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_760_000_000.0
+
+    # Seed existing SaaS subscription on acme-it that must remain untouched
+    db.upsert_subscription(
+        "acme-it",
+        "fieldit_pro",
+        stripe_customer_id="cus_saas_keep",
+        stripe_subscription_id="sub_saas_keep",
+        status="active",
+        seat_count=5,
+        active_seats=2,
+        provisioned=True,
+    )
+    sub_before = db.get_subscription("acme-it")
+    assert sub_before is not None
+
+    # Seed matters on acme-it and other-tenant
+    mid_main = "MAT-20261228-101"
+    db.create_matter("acme-it", matter_id=mid_main, entity="FieldIT", isolated=False)
+    db.update_state(
+        "acme-it",
+        {
+            "matter_id": mid_main,
+            "pricing_tier": "FULL",
+            "full_value_usd": 1000.0,
+            "quote_usd": 1000.0,
+            "deposit_type": "percent",
+            "deposit_value": 25.0,
+        },
+    )
+
+    mid_other = "MAT-20261228-102"
+    db.create_matter("other-tenant", matter_id=mid_other, entity="FieldIT", isolated=False)
+
+    mid_full = "MAT-20261228-103"
+    db.create_matter("acme-it", matter_id=mid_full, entity="FieldIT", isolated=False)
+    db.update_state(
+        "acme-it",
+        {
+            "matter_id": mid_full,
+            "pricing_tier": "FULL",
+            "full_value_usd": 800.0,
+            "quote_usd": 800.0,
+            "deposit_type": "percent",
+            "deposit_value": 50.0,
+        },
+    )
+
+    def _send_evt(event_obj: Dict[str, Any], ts: float = now) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(event_obj, separators=(",", ":")).encode("utf-8")
+        digest = hmac.new(
+            secret.encode("utf-8"),
+            f"{int(ts)}.".encode("utf-8") + raw,
+            hashlib.sha256,
+        ).hexdigest()
+        sig = f"t={int(ts)},v1={digest}"
+        return billing.handle_webhook(raw, sig, now=ts)
+
+    # 1. Paid deposit checkout -> DEPOSIT_PAID, deposit_paid_at set, subscription untouched
+    deposit_evt = {
+        "id": "evt_inv_deposit_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_inv_dep_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid_main,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid_main,
+                    "payment_kind": "deposit",
+                },
+            }
+        },
+    }
+    code, res = _send_evt(deposit_evt, now)
+    assert code == 200
+    assert res["ok"] is True
+    assert res["handled"] is True
+    assert res["subscription"] is None
+    assert res["matter_payment"]["updated"] is True
+    assert res["matter_payment"]["payment_status"] == "DEPOSIT_PAID"
+    assert res["matter_payment"]["deposit_paid_at"].endswith("Z")
+    assert res["matter_payment"]["paid_at"] == ""
+
+    st_dep = db.get_state("acme-it", mid_main)
+    assert st_dep["payment_status"] == "DEPOSIT_PAID"
+    assert st_dep["deposit_paid_at"] == res["matter_payment"]["deposit_paid_at"]
+    assert st_dep["paid_at"] == ""
+    dep_ts = st_dep["deposit_paid_at"]
+
+    sub_after_dep = db.get_subscription("acme-it")
+    assert sub_after_dep == sub_before
+
+    # 2. Replay same event_id -> 409, no DB mutation
+    code_rep, res_rep = _send_evt(deposit_evt, now + 5)
+    assert code_rep == 409
+    assert res_rep["error"] == "replayed_stripe_event"
+    assert db.get_state("acme-it", mid_main)["payment_status"] == "DEPOSIT_PAID"
+    assert db.get_subscription("acme-it") == sub_before
+
+    # 3. Unpaid/pending mode="payment" checkout -> ignored, no matter or subscription mutation
+    unpaid_evt = {
+        "id": "evt_inv_unpaid_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_inv_unpaid_1",
+                "mode": "payment",
+                "payment_status": "unpaid",
+                "client_reference_id": mid_main,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid_main,
+                    "payment_kind": "balance",
+                },
+            }
+        },
+    }
+    code_u, res_u = _send_evt(unpaid_evt, now + 10)
+    assert code_u == 200
+    assert res_u["handled"] is False
+    assert res_u["matter_payment"] is None
+    assert res_u["subscription"] is None
+    assert db.get_state("acme-it", mid_main)["payment_status"] == "DEPOSIT_PAID"
+    assert db.get_subscription("acme-it") == sub_before
+
+    # 4. Cross-tenant tenant_id/matter_id mismatch -> never updates other tenant's matter
+    cross_evt = {
+        "id": "evt_inv_cross_tenant_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_inv_cross_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid_other,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid_other,
+                    "payment_kind": "full",
+                },
+            }
+        },
+    }
+    code_x, res_x = _send_evt(cross_evt, now + 15)
+    assert code_x == 200
+    assert res_x["matter_payment"]["updated"] is False
+    assert res_x["matter_payment"]["reason"] == "matter_not_found"
+    st_other = db.get_state("other-tenant", mid_other)
+    assert st_other["payment_status"] == "UNPAID"
+    assert st_other["paid_at"] == ""
+
+    # 5. Paid balance checkout -> PAID, paid_at recorded, deposit_paid_at preserved
+    balance_evt = {
+        "id": "evt_inv_balance_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_inv_bal_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid_main,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid_main,
+                    "payment_kind": "balance",
+                },
+            }
+        },
+    }
+    code_b, res_b = _send_evt(balance_evt, now + 20)
+    assert code_b == 200
+    assert res_b["matter_payment"]["updated"] is True
+    assert res_b["matter_payment"]["payment_status"] == "PAID"
+    st_paid = db.get_state("acme-it", mid_main)
+    assert st_paid["payment_status"] == "PAID"
+    assert st_paid["deposit_paid_at"] == dep_ts
+    assert st_paid["paid_at"].endswith("Z")
+    paid_ts = st_paid["paid_at"]
+    assert db.get_subscription("acme-it") == sub_before
+
+    # 6. Out-of-order deposit webhook on PAID matter -> never downgrades PAID
+    late_dep_evt = {
+        "id": "evt_inv_deposit_late",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_inv_dep_late",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid_main,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid_main,
+                    "payment_kind": "deposit",
+                },
+            }
+        },
+    }
+    code_ld, res_ld = _send_evt(late_dep_evt, now + 25)
+    assert code_ld == 200
+    assert res_ld["matter_payment"]["updated"] is False
+    assert res_ld["matter_payment"]["payment_status"] == "PAID"
+    st_still_paid = db.get_state("acme-it", mid_main)
+    assert st_still_paid["payment_status"] == "PAID"
+    assert st_still_paid["paid_at"] == paid_ts
+
+    # 7. Full payment on UNPAID matter with deposit_due > 0 -> PAID and backfills deposit_paid_at
+    full_evt = {
+        "id": "evt_inv_full_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_inv_full_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid_full,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid_full,
+                    "payment_kind": "full",
+                },
+            }
+        },
+    }
+    code_f, res_f = _send_evt(full_evt, now + 30)
+    assert code_f == 200
+    assert res_f["matter_payment"]["updated"] is True
+    assert res_f["matter_payment"]["payment_status"] == "PAID"
+    st_full = db.get_state("acme-it", mid_full)
+    assert st_full["payment_status"] == "PAID"
+    assert st_full["paid_at"].endswith("Z")
+    assert st_full["deposit_paid_at"] == st_full["paid_at"]
+    assert db.get_subscription("acme-it") == sub_before
+
 

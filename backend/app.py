@@ -299,6 +299,80 @@ def handle_internal_billing_sync(
         )
     event_type = str(payload.get("event_type") or "subscription.synced").strip() or "subscription.synced"
 
+    if isinstance(payload.get("matter_payment"), dict):
+        mp = payload["matter_payment"]
+        matter_id = str(mp.get("matter_id") or "").strip()
+        if not matter_id:
+            return (
+                400,
+                {
+                    "ok": False,
+                    "error": "missing_matter_id",
+                    "message": "matter_payment.matter_id is required for invoice payment reconciliation.",
+                },
+            )
+        payment_kind = str(mp.get("payment_kind") or "full").strip().lower() or "full"
+        if payment_kind not in ("deposit", "balance", "full"):
+            return (
+                400,
+                {
+                    "ok": False,
+                    "error": "invalid_payment_kind",
+                    "message": f"Unsupported payment_kind: {payment_kind!r}",
+                    "allowed": ["balance", "deposit", "full"],
+                },
+            )
+        checkout_payment_status = str(mp.get("payment_status") or "").strip().lower()
+        matter_payment_update: dict[str, Any] | None = None
+        if checkout_payment_status == "paid":
+            matter_payment_update = {
+                "matter_id": matter_id,
+                "payment_kind": payment_kind,
+                "payment_status": checkout_payment_status,
+                "stripe_session_id": str(mp.get("stripe_session_id") or "").strip(),
+                "paid_at": str(mp.get("paid_at") or "").strip() or db.utc_now(),
+            }
+        payload_sha = hashlib.sha256(raw_body).hexdigest()
+        try:
+            with STATE_LOCK:
+                result = db.apply_stripe_webhook_event(
+                    event_id=event_id,
+                    event_type=event_type,
+                    tenant_id=tenant_id,
+                    payload_sha256=payload_sha,
+                    subscription_updates=None,
+                    matter_payment_update=matter_payment_update,
+                )
+        except ValueError as exc:
+            return 400, {"ok": False, "error": "invalid_billing_payload", "message": str(exc)}
+
+        if result.get("deduplicated"):
+            return (
+                409,
+                {
+                    "ok": False,
+                    "error": "replayed_event_id",
+                    "deduplicated": True,
+                    "event_id": event_id,
+                    "first_seen_at": result.get("first_seen_at"),
+                    "message": "Billing sync event_id was already processed.",
+                },
+            )
+
+        matter_payment_res = result.get("matter_payment")
+        return (
+            200,
+            {
+                "ok": True,
+                "applied": bool(isinstance(matter_payment_res, dict) and matter_payment_res.get("updated")),
+                "event_id": event_id,
+                "tenant_id": tenant_id,
+                "event_type": event_type,
+                "subscription": None,
+                "matter_payment": matter_payment_res,
+            },
+        )
+
     sub_in = payload.get("subscription") if isinstance(payload.get("subscription"), dict) else payload
     status = str(sub_in.get("status") or "").strip().lower()
     if status not in ALLOWED_SUBSCRIPTION_STATUSES:
