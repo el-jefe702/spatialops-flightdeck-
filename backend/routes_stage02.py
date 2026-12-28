@@ -465,7 +465,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             local_mdir = None if doc_helpers.is_s3_enabled() else doc_helpers.matter_dir(tenant_id, mid)
             for _out_name in (spec_name, bom_name, scad_name, svg_name):
-                doc_helpers.matter_object_key(mid, _out_name)
+                doc_helpers.matter_object_key(mid, _out_name, tenant_id=tenant_id)
                 if local_mdir is not None:
                     doc_helpers.safe_join(local_mdir, _out_name)
         except ValueError:
@@ -521,7 +521,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             final_spec_md = strip_forbidden_markers(spec_md)
             if is_whitelabel:
                 final_spec_md = branding.scrub_parent_brands(final_spec_md)
-            doc_helpers.put_matter_text(mid, spec_name, final_spec_md, content_type="text/markdown; charset=utf-8")
+            doc_helpers.put_matter_text(
+                mid, spec_name, final_spec_md, tenant_id=tenant_id, content_type="text/markdown; charset=utf-8"
+            )
             gen = ctx.data.setdefault("generated", [])
             if spec_name not in gen:
                 gen.append(spec_name)
@@ -581,7 +583,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             csv_buf = io.StringIO()
             writer = csv.writer(csv_buf)
             writer.writerows(rows)
-            doc_helpers.put_matter_text(mid, bom_name, csv_buf.getvalue(), content_type="text/csv; charset=utf-8")
+            doc_helpers.put_matter_text(
+                mid, bom_name, csv_buf.getvalue(), tenant_id=tenant_id, content_type="text/csv; charset=utf-8"
+            )
             gen = ctx.data.setdefault("generated", [])
             if bom_name not in gen:
                 gen.append(bom_name)
@@ -653,8 +657,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
   <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {esc_arch} ({esc_rev})</text>
 </svg>"""
-                doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
-                doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
+                doc_helpers.put_matter_text(
+                    mid, scad_name, scad_src, tenant_id=tenant_id, content_type="text/plain; charset=utf-8"
+                )
+                doc_helpers.put_matter_text(
+                    mid, svg_name, svg_src, tenant_id=tenant_id, content_type="image/svg+xml"
+                )
                 gen = ctx.data.setdefault("generated", [])
                 for nm in (scad_name, svg_name):
                     if nm not in gen:
@@ -803,15 +811,15 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         svg_name = f"{slug}_LaserLayout_{new_rev}.svg"
 
         # Locate prior .scad artifact (current revision first, else latest .scad in matter workspace)
-        prev_scad_src = doc_helpers.get_matter_text(mid, f"{slug}_Parametric_{cur_rev}.scad") or ""
+        prev_scad_src = doc_helpers.get_matter_text(mid, f"{slug}_Parametric_{cur_rev}.scad", tenant_id=tenant_id) or ""
         if not prev_scad_src:
             scad_items = [
-                it for it in doc_helpers.list_matter_objects(mid)
+                it for it in doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
                 if str(it.get("name") or "").lower().endswith(".scad")
             ]
             scad_items.sort(key=lambda it: str(it.get("updated_at") or ""), reverse=True)
             if scad_items:
-                prev_scad_src = doc_helpers.get_matter_text(mid, str(scad_items[0]["name"])) or ""
+                prev_scad_src = doc_helpers.get_matter_text(mid, str(scad_items[0]["name"]), tenant_id=tenant_id) or ""
 
         brief_l = f"{brief} {nick}".lower()
         tree_markers = ("ring_dish_base", "trunk_half_2d", "jewelry tree")
@@ -957,8 +965,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
 </svg>"""
 
         try:
-            doc_helpers.put_matter_text(mid, scad_name, scad_src, content_type="text/plain; charset=utf-8")
-            doc_helpers.put_matter_text(mid, svg_name, svg_src, content_type="image/svg+xml")
+            doc_helpers.put_matter_text(
+                mid, scad_name, scad_src, tenant_id=tenant_id, content_type="text/plain; charset=utf-8"
+            )
+            doc_helpers.put_matter_text(
+                mid, svg_name, svg_src, tenant_id=tenant_id, content_type="image/svg+xml"
+            )
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -992,7 +1004,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             new_quote_val = cur_quote_val
 
         # Carry forward latest Spec (.md) with revision feedback entry if one exists
-        prev_spec_name, prev_spec_raw = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=cur_rev)
+        prev_spec_name, prev_spec_raw = doc_helpers.resolve_and_get_matter_text(
+            mid, slug, "Spec", ".md", rev=cur_rev, tenant_id=tenant_id
+        )
         if prev_spec_raw is not None:
             spec_name = f"{slug}_Spec_{new_rev}.md"
             prev_spec_text = prev_spec_raw.rstrip()
@@ -1009,7 +1023,11 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 new_spec_text = prev_spec_text + "\n\n## Revision Log\n\n" + rev_entry
             try:
                 doc_helpers.put_matter_text(
-                    mid, spec_name, strip_forbidden_markers(new_spec_text), content_type="text/plain; charset=utf-8"
+                    mid,
+                    spec_name,
+                    strip_forbidden_markers(new_spec_text),
+                    tenant_id=tenant_id,
+                    content_type="text/plain; charset=utf-8",
                 )
             except ValueError:
                 self._send_json(400, {"error": "invalid_path"})
@@ -1017,7 +1035,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             generated.append(spec_name)
 
         # Carry forward latest BOM (.csv), upserting overage row and syncing totals if one exists
-        prev_bom_name, prev_bom_raw = doc_helpers.resolve_and_get_matter_text(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
+        prev_bom_name, prev_bom_raw = doc_helpers.resolve_and_get_matter_text(
+            mid, slug, "BOM_Pricing", ".csv", rev=cur_rev, tenant_id=tenant_id
+        )
         if prev_bom_raw is not None:
             bom_name = f"{slug}_BOM_Pricing_{new_rev}.csv"
             synced_bom = _sync_bom_csv_text_for_revision(
@@ -1030,7 +1050,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
             try:
                 doc_helpers.put_matter_text(
-                    mid, bom_name, synced_bom, content_type="text/csv; charset=utf-8"
+                    mid, bom_name, synced_bom, tenant_id=tenant_id, content_type="text/csv; charset=utf-8"
                 )
             except ValueError:
                 self._send_json(400, {"error": "invalid_path"})

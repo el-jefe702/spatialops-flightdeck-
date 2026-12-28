@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - package-style import fallback
 from doc_helpers import (
     ensure_within_data_dir,
     matter_dir,
+    merge_tenant_template_defaults,
     safe_join,
     safe_slug,
     strip_forbidden_markers,
@@ -144,7 +145,12 @@ def compile_print_pack(
     )
     effective_slug = brand.get("tenant_slug") or tenant_slug
 
-    sanitized = sanitize_print_pack_payload(raw_payload, white_label=effective_wl, escape_typst=False)
+    merged_payload = merge_tenant_template_defaults(
+        raw_payload,
+        tenant_id,
+        template_name=entry["key"],
+    )
+    sanitized = sanitize_print_pack_payload(merged_payload, white_label=effective_wl, escape_typst=False)
 
     eff_mode = str(output_mode or sanitized.get("output_mode") or "digital").strip().lower()
     if eff_mode not in VALID_OUTPUT_MODES:
@@ -331,6 +337,15 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
+def _request_tenant_slug(handler: Any) -> str | None:
+    headers = getattr(handler, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
+    slug = str(raw).strip().lower()
+    return slug or None
+
+
 def _redact_http_item(item: dict[str, Any]) -> dict[str, Any]:
     """Strip absolute server filesystem paths from a single print-pack HTTP response object."""
     redacted = dict(item)
@@ -419,6 +434,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     brand_override = body.get("brand_override")
     white_label = bool(body.get("white_label", False))
     creation_ts = body.get("creation_timestamp")
+    tenant_slug = tenant_slug or _request_tenant_slug(handler)
     strict_warnings_opt = body.get("strict_warnings")
 
     if path == "/api/print-pack/compile":

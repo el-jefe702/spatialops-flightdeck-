@@ -636,13 +636,24 @@ def handle_post_branding(
     if resource == "generative" and len(parts) == 5:
         if not db.require_write(handler):
             return True
-        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        ok, principal = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
         if not ok:
             return True
         action = parts[4]
         actor = _resolve_actor(handler)
 
         if action == "consent":
+            if principal.role not in {db.ROLE_INTERNAL_ADMIN, db.ROLE_TENANT_ADMIN}:
+                handler._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_ADMIN_ONLY",
+                        "message": "Changing tenant cloud-egress consent requires tenant_admin or internal_admin role.",
+                        "role": principal.role,
+                        "tenant_id": principal.tenant_id,
+                    },
+                )
+                return True
             raw_consent = body.get("cloud_egress_consent")
             if not isinstance(raw_consent, bool):
                 handler._send_json(
