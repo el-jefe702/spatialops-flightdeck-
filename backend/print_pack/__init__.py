@@ -21,10 +21,12 @@ except ImportError:  # pragma: no cover - package-style import fallback
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
     from backend import typst_runner  # type: ignore[no-redef]
 from doc_helpers import (
+    ensure_within_data_dir,
     matter_dir,
     safe_join,
     safe_slug,
     strip_forbidden_markers,
+    tenant_dir,
     typst_escape,
     validate_matter_id,
 )
@@ -112,14 +114,14 @@ def compile_print_pack(
     entity: str = "SpatialOps",
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     output_mode: str | None = None,
     page_size: str | None = None,
     creation_timestamp: Any | None = None,
     created_at: Any | None = None,
     typst_bin: str = "typst",
     project_root: str | None = None,
-    tenant_id: str | None = None,
-    tenant_slug: str | None = None,
     build_log_path: str | None = None,
     strict_warnings: bool | None = None,
     meta_path: str | None = None,
@@ -259,12 +261,12 @@ def compile_print_pack_batch(
     entity: str = "SpatialOps",
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     creation_timestamp: Any | None = None,
     created_at: Any | None = None,
     typst_bin: str = "typst",
     project_root: str | None = None,
-    tenant_id: str | None = None,
-    tenant_slug: str | None = None,
     strict_warnings: bool | None = None,
 ) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
@@ -329,44 +331,67 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
-def _request_tenant_slug(handler: Any, body: dict[str, Any] | None = None) -> str | None:
-    headers = getattr(handler, "headers", None)
-    raw: Any = ""
-    if headers is not None:
-        raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
-    if not str(raw).strip() and isinstance(body, dict):
-        raw = body.get("tenant_slug") or ""
-    slug = str(raw).strip().lower()
-    return slug or None
+def _redact_http_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Strip absolute server filesystem paths from a single print-pack HTTP response object."""
+    redacted = dict(item)
+    redacted.pop("pdf_path", None)
+    redacted.pop("meta_path", None)
+    redacted.pop("build_log_path", None)
+    return redacted
+
+
+def _redact_http_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Strip absolute server filesystem paths from compile or batch HTTP response payloads."""
+    redacted = _redact_http_item(result)
+    items = redacted.get("items")
+    if isinstance(items, list):
+        redacted["items"] = [
+            _redact_http_item(item) if isinstance(item, dict) else item for item in items
+        ]
+    return redacted
 
 
 def _resolve_output_target(
     handler: Any, body: dict[str, Any]
-) -> tuple[str, str, str | None, str | None]:
-    """Resolve (output_dir, entity, created_at, tenant_id) from optional matter_id or standalone request."""
-    is_wl = bool(body.get("white_label", False)) or bool(_request_tenant_slug(handler, body))
+) -> tuple[str, str, str | None, str | None, str | None] | None:
+    """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) with tenant, matter, and avenue authorization.
+
+    Returns None when an authorization/not-found response has already been sent to the handler.
+    """
+    headers = getattr(handler, "headers", None)
+    header_slug = (
+        str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
+        if headers is not None and hasattr(headers, "get")
+        else ""
+    )
+    body_slug = str(body.get("tenant_slug") or "").strip().lower() if isinstance(body, dict) else ""
+    tenant_slug = header_slug or body_slug or None
+    is_wl = bool(body.get("white_label", False)) or bool(tenant_slug)
     default_entity = "it_whitelabel" if is_wl else "SpatialOps"
+
+    tenant_id = db.resolve_request_tenant_id(handler, body=body)
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
-        tenant_id = db.resolve_request_tenant_id(handler, body=body)
         mid = validate_matter_id(raw_mid)
+        ok_access, scoped_mid = db.check_matter_access(handler, mid)
+        if not ok_access:
+            return None
+        resolved_mid = scoped_mid or mid
         with db.STATE_LOCK:
-            state = db.get_state(tenant_id, mid)
-        out_dir = matter_dir(tenant_id, mid)
+            state = db.get_state(tenant_id, resolved_mid)
         entity = str(body.get("entity") or state.get("entity") or default_entity)
-        return out_dir, entity, state.get("created_at"), tenant_id
+        if not db.require_avenue_access(handler, entity):
+            return None
+        out_dir = matter_dir(tenant_id, resolved_mid)
+        return out_dir, entity, state.get("created_at"), tenant_id, tenant_slug
 
-    try:
-        resolved_tid: str | None = db.resolve_request_tenant_id(handler, body=body)
-    except ValueError as exc:
-        if str(exc).startswith("missing_tenant_id"):
-            resolved_tid = None
-        else:
-            raise
-    out_dir = safe_join(db.DATA_DIR, "print_pack")
-    os.makedirs(out_dir, exist_ok=True)
     entity = str(body.get("entity") or default_entity)
-    return out_dir, entity, None, resolved_tid
+    if not db.require_avenue_access(handler, entity):
+        return None
+    tdir = tenant_dir(tenant_id, create=True)
+    out_dir = ensure_within_data_dir(safe_join(tdir, "print_pack"), base_dir=tdir)
+    os.makedirs(out_dir, exist_ok=True)
+    return out_dir, entity, None, tenant_id, tenant_slug
 
 
 def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> bool:
@@ -374,8 +399,11 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     if path not in ("/api/print-pack/compile", "/api/print-pack/batch"):
         return False
 
+    if not db.require_write(handler):
+        return True
+
     try:
-        out_dir, entity, created_at, tenant_id = _resolve_output_target(handler, body)
+        target = _resolve_output_target(handler, body)
     except LookupError:
         req_mid = str(body.get("matter_id") or "").strip() or None
         handler._send_json(404, {"status": "ERROR", "error": "matter_not_found", "matter_id": req_mid})
@@ -384,35 +412,58 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         handler._send_json(400, {"status": "ERROR", "error": str(exc)})
         return True
 
+    if target is None:
+        return True
+    out_dir, entity, created_at, tenant_id, tenant_slug = target
+
     brand_override = body.get("brand_override")
     white_label = bool(body.get("white_label", False))
     creation_ts = body.get("creation_timestamp")
-    tenant_slug = _request_tenant_slug(handler, body)
     strict_warnings_opt = body.get("strict_warnings")
 
     if path == "/api/print-pack/compile":
+        import template_schemas
+
         t_key = str(body.get("template") or body.get("template_key") or "").strip()
         payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
         output_mode = body.get("output_mode")
         page_size = body.get("page_size")
         try:
             entry = resolve_template_entry(t_key)
-            eff_mode = str(output_mode or payload.get("output_mode") or "digital").strip().lower()
+            canonical_name = f"print_pack_{entry['key']}"
+            merged_payload = template_schemas.load_merged_tenant_payload(
+                tenant_id or tenant_slug,
+                canonical_name,
+                payload,
+            )
+            schema_errors = template_schemas.validate_template_payload(canonical_name, merged_payload)
+            if schema_errors:
+                handler._send_json(
+                    422,
+                    {
+                        "status": "ERROR",
+                        "error": "schema_validation_failed",
+                        "template": canonical_name,
+                        "errors": schema_errors,
+                    },
+                )
+                return True
+            eff_mode = str(output_mode or merged_payload.get("output_mode") or "digital").strip().lower()
             prefix = safe_slug(str(body.get("filename_prefix") or f"print_pack_{entry['key']}_{eff_mode}"))
             out_pdf = safe_join(out_dir, f"{prefix}.pdf")
             result = compile_print_pack(
                 entry["key"],
-                payload,
+                merged_payload,
                 out_pdf,
                 entity=entity,
                 brand_override=brand_override,
                 white_label=white_label,
+                tenant_id=tenant_id,
+                tenant_slug=tenant_slug,
                 output_mode=output_mode,
                 page_size=page_size,
                 creation_timestamp=creation_ts,
                 created_at=created_at,
-                tenant_id=tenant_id,
-                tenant_slug=tenant_slug,
                 strict_warnings=strict_warnings_opt,
             )
         except LookupError as exc:
@@ -428,11 +479,18 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             handler._send_json(500, {"status": "ERROR", "error": str(exc)})
             return True
 
-        handler._send_json(200, result)
+        handler._send_json(200, _redact_http_result(result))
         return True
 
     # POST /api/print-pack/batch
     items = body.get("items")
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, dict):
+                item_entity = item.get("entity")
+                if item_entity is not None and str(item_entity).strip() != "":
+                    if not db.require_avenue_access(handler, str(item_entity)):
+                        return True
     try:
         result = compile_print_pack_batch(
             items if isinstance(items, list) else [],
@@ -440,10 +498,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             entity=entity,
             brand_override=brand_override,
             white_label=white_label,
-            creation_timestamp=creation_ts,
-            created_at=created_at,
             tenant_id=tenant_id,
             tenant_slug=tenant_slug,
+            creation_timestamp=creation_ts,
+            created_at=created_at,
             strict_warnings=strict_warnings_opt,
         )
     except LookupError as exc:
@@ -459,5 +517,5 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         handler._send_json(500, {"status": "ERROR", "error": str(exc)})
         return True
 
-    handler._send_json(200, result)
+    handler._send_json(200, _redact_http_result(result))
     return True

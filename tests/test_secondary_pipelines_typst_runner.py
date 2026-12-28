@@ -230,8 +230,10 @@ def test_strict_warnings_fails_all_six_pipelines(
         {
             "matter_id": mid,
             "pricing_tier": "PILOT_ZERO",
-            "gates": {"01": "PASS", "02": "FILES_PRODUCED", "02c": "PASS"},
+            "gates": {"01": "PASS", "02": "FILES_PRODUCED", "02c": "PASS", "03-m1": "PILOT_ZERO"},
         },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
     )
 
     # 1. Dynamic template
@@ -308,8 +310,10 @@ def test_tenant_brands_header_override_propagates_across_all_six_pipelines(
         {
             "matter_id": mid,
             "pricing_tier": "PILOT_ZERO",
-            "gates": {"01": "PASS", "02": "FILES_PRODUCED", "02c": "PASS"},
+            "gates": {"01": "PASS", "02": "FILES_PRODUCED", "02c": "PASS", "03-m1": "PILOT_ZERO"},
         },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
     )
 
     def _assert_last_cmd_has_tenant_brand() -> None:
@@ -389,11 +393,14 @@ def test_print_pack_resolve_output_target_and_helpers_tokens(
 ) -> None:
     _init_temp_env(monkeypatch, tmp_path)
     h = _FakeHandler("/api/print-pack/compile", headers={"X-Tenant-Id": "acme-partner"})
-    out_dir, entity, created_at, tenant_id = print_pack._resolve_output_target(
+    target = print_pack._resolve_output_target(
         h,
         {"white_label": True},
     )
+    assert target is not None
+    out_dir, entity, created_at, tenant_id, tenant_slug = target
     assert tenant_id == "acme-partner"
+    assert tenant_slug is None
     assert entity == "it_whitelabel"
     assert created_at is None
     assert os.path.isdir(out_dir)
@@ -522,8 +529,10 @@ def test_stage03m2_whitelabel_invoice_scrubs_client_and_payment_fields(
         {
             "matter_id": mid,
             "pricing_tier": "PILOT_ZERO",
-            "gates": {"01": "PASS", "02": "FILES_PRODUCED", "02c": "PASS"},
+            "gates": {"01": "PASS", "02": "FILES_PRODUCED", "02c": "PASS", "03-m1": "PILOT_ZERO"},
         },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
     )
 
     h = _FakeHandler("/api/stage03m2/invoice", headers={"X-Tenant-Id": "internal"})

@@ -11,7 +11,8 @@
     { key: '01', short: '01 Lock Gate', label: 'Stage 01 · Pre-Work Lock Gate', actionLabel: 'Lock Pre-Work Specs' },
     { key: '02', short: '02 Build', label: 'Stage 02 · Build & Doc Executor', actionLabel: 'Generate Deliverable Spec' },
     { key: '02c', short: '02c Docs', label: 'Stage 02c · Pre-Compile QA & PDF', actionLabel: 'Compile Typst Deliverable PDF' },
-    { key: '03-m1', short: '03 Quote', label: 'Stage 03 · Quote & Invoice', actionLabel: 'Calculate Quote Estimate' },
+    { key: '03-m1', short: '03-M1 Quote', label: 'Stage 03-M1 · Quote Approval', actionLabel: 'Approve Quote & Unlock 02' },
+    { key: '03-m2', short: '03-M2 Invoice', label: 'Stage 03-M2 · Invoice & Draft', actionLabel: 'Generate & Stage Invoice' },
     { key: '04', short: '04 Catalog', label: 'Stage 04 · Drive & Qdrant Catalog', actionLabel: 'Commit Catalog Package' },
     { key: '05', short: '05 Audit', label: 'Stage 05 · RSI Self-Improvement', actionLabel: 'Run RSI Audit' }
   ];
@@ -20,8 +21,11 @@
     { value: 'SpatialOps', label: 'SpatialOps', sub: 'Internal / Client', defaultIsolated: false },
     { value: 'SLCreations', label: 'SLCreations', sub: 'CAD / Fabrication', defaultIsolated: false },
     { value: 'Defiant Fungi', label: 'Defiant Fungi', sub: 'Mycology Ops', defaultIsolated: false },
+    { value: 'Client', label: 'Client', sub: 'CLIENT-ISOLATED', defaultIsolated: true },
     { value: 'FieldIT-WhiteLabel', label: 'FieldIT White-Label', sub: 'CLIENT-ISOLATED', defaultIsolated: true }
   ];
+
+  var DELIVERABLE_PREVIEW_LIMIT = 8;
 
   var state = {
     view: 'home',
@@ -34,6 +38,7 @@
     intakeIsolated: true,
     intakeWorkOrderMode: false,
     files: [],
+    showAllFiles: false,
     photoUploading: false,
     photoPreviewCache: {},
     photoBlobUrls: {},
@@ -41,6 +46,21 @@
     whoami: null,
     inTelegram: false
   };
+
+  function isForcedIsolatedEntity(entityVal) {
+    var ent = TMA_ENTITIES.find(function (e) { return e.value === entityVal; });
+    return Boolean(ent && ent.defaultIsolated);
+  }
+
+  function isWhiteLabelSession() {
+    return Boolean(
+      typeof document !== 'undefined' &&
+      document &&
+      document.documentElement &&
+      document.documentElement.dataset &&
+      document.documentElement.dataset.whiteLabelTenant
+    );
+  }
 
   function $(id) {
     return document.getElementById(id);
@@ -110,6 +130,24 @@
   }
 
   function tmaApiFetch(url, options) {
+    var rawMode = Boolean(options && options.rawResponse);
+    if (rawMode) {
+      var rawOpts = Object.assign({}, options || {});
+      delete rawOpts.rawResponse;
+      var rawHeaders = Object.assign({}, rawOpts.headers || {});
+      if (typeof globalScope.withTenantHeaders === 'function') {
+        rawHeaders = globalScope.withTenantHeaders(rawHeaders);
+      }
+      var rawTg = getTg();
+      if (rawTg && typeof rawTg.initData === 'string' && rawTg.initData.length > 0 && !rawHeaders['X-Telegram-Init-Data']) {
+        rawHeaders['X-Telegram-Init-Data'] = rawTg.initData;
+      }
+      rawOpts.headers = rawHeaders;
+      if (typeof globalScope.authFetch === 'function') {
+        return globalScope.authFetch(url, rawOpts);
+      }
+      return fetch(url, rawOpts);
+    }
     if (typeof globalScope.apiFetch === 'function') {
       return globalScope.apiFetch(url, options).then(function (res) {
         var parsed = res && typeof res === 'object' ? res : { ok: false, status: 0, data: null };
@@ -144,6 +182,9 @@
     }
     var opts = Object.assign({}, options || {});
     var headers = Object.assign({}, opts.headers || {});
+    if (typeof globalScope.withTenantHeaders === 'function') {
+      headers = globalScope.withTenantHeaders(headers);
+    }
     var tg = getTg();
     if (tg && typeof tg.initData === 'string' && tg.initData.length > 0) {
       headers['X-Telegram-Init-Data'] = tg.initData;
@@ -207,7 +248,7 @@
     }
     if (conflictVal) {
       conflictVal.textContent = hasConflict
-        ? ('STATE_CONFLICT' + (pendingCount > 0 ? (' (' + pendingCount + ' queued)') : ''))
+        ? ('Review required' + (pendingCount > 0 ? (' (' + pendingCount + ' queued)') : ''))
         : 'None';
     }
     if (statusReviewBtn) {
@@ -219,8 +260,8 @@
     return hasConflict;
   }
 
-  function openTmaConflictModal(triggerEl) {
-    var mid = getTmaActiveMatterId();
+  function openTmaConflictModal(triggerEl, matterIdOverride) {
+    var mid = normalizeMatterId(matterIdOverride) || getTmaActiveMatterId();
     if (typeof globalScope.openConflictResolutionModal !== 'function') {
       showTmaToast('Conflict review modal unavailable', 'error');
       return Promise.resolve({ action: 'unavailable', matterId: mid });
@@ -254,7 +295,8 @@
 
   function normalizeStageKey(stage) {
     var s = String(stage || '00').trim().toLowerCase();
-    if (s === '03' || s === '03-m2' || s === '03-m1') return '03-m1';
+    if (s === '03' || s === '03-m1') return '03-m1';
+    if (s === '03-m2') return '03-m2';
     if (s === '01b') return '01';
     if (s === '02b') return '02';
     for (var i = 0; i < TMA_STAGES.length; i++) {
@@ -273,6 +315,7 @@
       '02': '/stage_02_build_doc_executor_02b/code.html',
       '02c': '/stage_02c_pre_compile_qa_colab_status/code.html',
       '03-m1': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1',
+      '03-m2': '/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2',
       '04': '/stage_04_drive_catalog_architect/code.html',
       '05': '/stage_05_self_improvement_architect/code.html'
     };
@@ -295,7 +338,11 @@
     }
     var headerSub = $('tma-header-matter');
     if (headerSub) {
-      headerSub.textContent = mid ? (mid + ' · Stage ' + state.selectedStage.toUpperCase()) : 'FlightDeck Mobile Command';
+      if (mid) {
+        headerSub.textContent = mid + ' · Stage ' + state.selectedStage.toUpperCase();
+      } else if (!isWhiteLabelSession()) {
+        headerSub.textContent = 'FlightDeck Mobile Command';
+      }
     }
   }
 
@@ -376,7 +423,11 @@
     document.querySelectorAll('.tma-tab[data-view]').forEach(function (btn) {
       var active = btn.dataset.view === normalized;
       btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-selected', String(active));
+      if (active) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
     });
 
     if (!o.silent) haptic('light');
@@ -450,6 +501,9 @@
 
       btn.addEventListener('click', function () {
         haptic('light');
+        if (state.activeMatterId !== mid) {
+          state.showAllFiles = false;
+        }
         state.activeMatterId = mid;
         state.activeMatter = m;
         state.selectedStage = normalizeStageKey(m.selectedStage || '00');
@@ -499,8 +553,8 @@
       .catch(function (err) {
         console.warn('[tma] loadMatters failed:', err);
         var errStatus = err && typeof err.status === 'number' ? err.status : 0;
-        var isAuthErr = errStatus === 401 || errStatus === 403 || /\bHTTP\s+(401|403)\b/.test(String((err && err.message) || ''));
-        if (countEl && !state.matters.length) {
+        var isAuthErr = errStatus === 401 || errStatus === 403 || /\b(?:HTTP\s+)?(401|403)\b/.test(String((err && err.message) || ''));
+        if (countEl && (!state.matters.length || isAuthErr)) {
           countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
         }
         if (listEl && !state.matters.length) {
@@ -508,8 +562,8 @@
           var msg = document.createElement('div');
           msg.className = 'tma-mono tma-muted';
           msg.textContent = isAuthErr
-            ? 'Authentication required to load matters (' + (err && err.message ? err.message : 'HTTP 403') + '). Check Diagnostics tab.'
-            : 'Unable to load matters (' + ((err && err.message) || 'offline') + '). Check Diagnostics tab.';
+            ? 'Authentication required. Use Sign In / Token above to load matters.'
+            : ('Unable to load matters (' + (err && err.message ? err.message : 'network error') + '). Check Diagnostics tab.');
           listEl.appendChild(msg);
         }
         return [];
@@ -650,7 +704,8 @@
         none.textContent = 'No deliverables generated yet. Run Stage 02 Build or 02c Docs compile.';
         filesWrap.appendChild(none);
       } else {
-        state.files.slice(0, 20).forEach(function (f) {
+        var visibleFiles = state.showAllFiles ? state.files : state.files.slice(0, DELIVERABLE_PREVIEW_LIMIT);
+        visibleFiles.forEach(function (f) {
           var fname = typeof f === 'string' ? f : (f.name || f.filename || '');
           if (!fname) return;
           var row = document.createElement('div');
@@ -660,21 +715,111 @@
           nameSpan.className = 'tma-file-name';
           nameSpan.textContent = fname;
 
-          var dlLink = document.createElement('a');
-          dlLink.className = 'tma-btn tma-btn-compact';
-          dlLink.href = '/api/stage02/file?matter_id=' + encodeURIComponent(state.activeMatterId) + '&name=' + encodeURIComponent(fname) + '&download=1';
-          dlLink.target = '_blank';
-          dlLink.rel = 'noopener';
-          dlLink.textContent = fname.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Open';
+          var dlBtn = document.createElement('button');
+          dlBtn.type = 'button';
+          dlBtn.className = 'tma-btn tma-btn-compact';
+          dlBtn.dataset.deliverableName = fname;
+          dlBtn.textContent = fname.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Open';
+          dlBtn.addEventListener('click', function () {
+            downloadDeliverable(fname, dlBtn);
+          });
 
           row.appendChild(nameSpan);
-          row.appendChild(dlLink);
+          row.appendChild(dlBtn);
           filesWrap.appendChild(row);
         });
+
+        if (state.files.length > DELIVERABLE_PREVIEW_LIMIT) {
+          var remainingCount = state.files.length - DELIVERABLE_PREVIEW_LIMIT;
+          var toggleBtn = document.createElement('button');
+          toggleBtn.id = 'tma-btn-toggle-deliverables';
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'tma-btn tma-btn-compact tma-btn-full';
+          toggleBtn.textContent = state.showAllFiles
+            ? 'Show Fewer Deliverables'
+            : ('Show All ' + state.files.length + ' Deliverables (' + remainingCount + ' more)');
+          toggleBtn.addEventListener('click', function () {
+            haptic('light');
+            state.showAllFiles = !state.showAllFiles;
+            renderPipelineView();
+          });
+          filesWrap.appendChild(toggleBtn);
+        }
       }
     }
 
     updateDesktopLinks();
+  }
+
+  function downloadDeliverable(fname, triggerBtn) {
+    var mid = normalizeMatterId(state.activeMatterId);
+    if (!mid || !fname) {
+      showTmaToast('Select a matter deliverable to download', 'error');
+      return Promise.resolve();
+    }
+    var rawUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(fname) + '&download=1';
+    var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawUrl) : rawUrl;
+    var origLabel = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Loading…';
+    }
+    haptic('light');
+
+    return tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          throw new Error('HTTP ' + (res ? res.status : 'network'));
+        }
+        if (typeof res.blob === 'function') {
+          return res.blob();
+        }
+        if (typeof res.text === 'function') {
+          return res.text().then(function (txt) {
+            return typeof Blob === 'function' ? new Blob([txt]) : { text: txt };
+          });
+        }
+        return null;
+      })
+      .then(function (blob) {
+        if (!blob) {
+          throw new Error('Empty file response');
+        }
+        if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined' && document.body) {
+          var objectUrl = URL.createObjectURL(blob);
+          var anchor = document.createElement('a');
+          anchor.href = objectUrl;
+          anchor.download = fname;
+          anchor.style.display = 'none';
+          document.body.appendChild(anchor);
+          if (typeof anchor.click === 'function') {
+            anchor.click();
+          }
+          if (anchor.parentElement && typeof anchor.parentElement.removeChild === 'function') {
+            anchor.parentElement.removeChild(anchor);
+          }
+          setTimeout(function () {
+            try {
+              if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(objectUrl);
+            } catch (err) {
+              console.warn('[tma] revokeObjectURL failed:', err);
+            }
+          }, 1500);
+        }
+        showTmaToast('Downloaded ' + fname, 'ok');
+        return true;
+      })
+      .catch(function (err) {
+        console.warn('[tma] deliverable download failed:', err);
+        showTmaToast('Download failed: ' + (err && err.message ? err.message : 'network error'), 'error');
+        return false;
+      })
+      .finally(function () {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origLabel || (fname.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Open');
+        }
+      });
   }
 
   function isReferencePhotoFile(fileEntry) {
@@ -879,8 +1024,9 @@
       return;
     }
 
-    var fileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(filename);
-    tmaApiFetch(fileUrl)
+    var rawFileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(filename);
+    var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawFileUrl) : rawFileUrl;
+    tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
       .then(function (r) {
         if (!r.ok) return null;
         return r.blob();
@@ -1079,11 +1225,24 @@
     var notesEl = $('tma-stage-action-notes');
     var notes = notesEl ? notesEl.value.trim() : '';
     var btn = $('tma-btn-run-stage-action');
-    if (btn) btn.disabled = true;
+    var stg = state.selectedStage;
+    var activeMeta = TMA_STAGES.find(function (s) { return s.key === stg; }) || TMA_STAGES[0];
+    var origBtnText = btn ? btn.textContent : activeMeta.actionLabel;
+    var tg = getTg();
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Running ' + activeMeta.short + '…';
+    }
+    if (tg && tg.MainButton && typeof tg.MainButton.showProgress === 'function') {
+      try {
+        tg.MainButton.showProgress(true);
+      } catch (err) {
+        console.warn('[tma] MainButton.showProgress failed:', err);
+      }
+    }
     haptic('light');
 
     var reqPromise;
-    var stg = state.selectedStage;
     if (stg === '00') {
       reqPromise = tmaApiFetch('/api/state', {
         method: 'POST',
@@ -1119,10 +1278,32 @@
         body: JSON.stringify({ matter_id: mid })
       });
     } else if (stg === '03-m1') {
-      reqPromise = tmaApiFetch('/api/stage03m1/estimate', {
+      var approvePayload = { matter_id: mid };
+      if (state.activeMatter) {
+        if (state.activeMatter.pricing_tier) approvePayload.pricing_tier = state.activeMatter.pricing_tier;
+        if (state.activeMatter.full_value_usd != null) approvePayload.full_value_usd = state.activeMatter.full_value_usd;
+        if (state.activeMatter.overhead_floor_usd != null) approvePayload.overhead_floor_usd = state.activeMatter.overhead_floor_usd;
+        if (state.activeMatter.quote_usd != null) approvePayload.quote_usd = state.activeMatter.quote_usd;
+      }
+      if (notes) approvePayload.event = notes;
+      reqPromise = tmaApiFetch('/api/stage03m1/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matter_id: mid })
+        body: JSON.stringify(approvePayload)
+      });
+    } else if (stg === '03-m2') {
+      var invoicePayload = { matter_id: mid };
+      if (state.activeMatter) {
+        if (state.activeMatter.pricing_tier) invoicePayload.pricing_tier = state.activeMatter.pricing_tier;
+        if (state.activeMatter.full_value_usd != null) invoicePayload.full_value_usd = state.activeMatter.full_value_usd;
+        if (state.activeMatter.overhead_floor_usd != null) invoicePayload.overhead_floor_usd = state.activeMatter.overhead_floor_usd;
+        if (state.activeMatter.quote_usd != null) invoicePayload.quote_usd = state.activeMatter.quote_usd;
+      }
+      if (notes) invoicePayload.notes = notes;
+      reqPromise = tmaApiFetch('/api/stage03m2/invoice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(invoicePayload)
       });
     } else if (stg === '04') {
       reqPromise = tmaApiFetch('/api/stage04/commit', {
@@ -1144,7 +1325,10 @@
           showTmaToast(r.errorMessage || 'Offline · queued for sync', 'ok');
           return null;
         }
-        return r.json().catch(function () { return {}; }).then(function (data) {
+        return r.json().catch(function (err) {
+          console.warn('[tma] stage action response json parse failed:', err);
+          return {};
+        }).then(function (data) {
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
           }
@@ -1157,7 +1341,17 @@
         showTmaToast('Stage action failed: ' + err.message, 'error');
       })
       .finally(function () {
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = origBtnText || activeMeta.actionLabel;
+        }
+        if (tg && tg.MainButton && typeof tg.MainButton.hideProgress === 'function') {
+          try {
+            tg.MainButton.hideProgress();
+          } catch (err) {
+            console.warn('[tma] MainButton.hideProgress failed:', err);
+          }
+        }
       });
   }
 
@@ -1231,9 +1425,23 @@
 
   function renderIntakeControls() {
     var grid = $('tma-entity-grid');
+    var wlActive = isWhiteLabelSession();
+    var entitiesToShow = wlActive
+      ? TMA_ENTITIES.filter(function (ent) {
+          if (globalScope.FlightDeckBranding && typeof globalScope.FlightDeckBranding.containsParentBrand === 'function') {
+            return !globalScope.FlightDeckBranding.containsParentBrand(ent.value);
+          }
+          return ent.defaultIsolated;
+        })
+      : TMA_ENTITIES;
+
+    if (wlActive && !entitiesToShow.some(function (e) { return e.value === state.intakeEntity; })) {
+      state.intakeEntity = entitiesToShow.length ? entitiesToShow[0].value : 'FieldIT-WhiteLabel';
+    }
+
     if (grid) {
       grid.textContent = '';
-      TMA_ENTITIES.forEach(function (ent) {
+      entitiesToShow.forEach(function (ent) {
         var btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'tma-entity-btn' + (state.intakeEntity === ent.value ? ' is-active' : '');
@@ -1252,7 +1460,7 @@
         btn.addEventListener('click', function () {
           haptic('light');
           state.intakeEntity = ent.value;
-          if (ent.value === 'FieldIT-WhiteLabel') {
+          if (ent.defaultIsolated) {
             state.intakeIsolated = true;
           }
           renderIntakeControls();
@@ -1264,7 +1472,7 @@
 
     var isoBadge = $('tma-intake-iso-badge');
     var isoToggle = $('tma-btn-toggle-isolation');
-    var forcedIso = state.intakeEntity === 'FieldIT-WhiteLabel' || state.intakeWorkOrderMode;
+    var forcedIso = isForcedIsolatedEntity(state.intakeEntity) || state.intakeWorkOrderMode;
     if (forcedIso) {
       state.intakeIsolated = true;
     }
@@ -1298,7 +1506,7 @@
 
     var payload = {
       entity: state.intakeEntity,
-      isolated: state.intakeEntity === 'FieldIT-WhiteLabel' ? true : Boolean(state.intakeIsolated),
+      isolated: isForcedIsolatedEntity(state.intakeEntity) ? true : Boolean(state.intakeIsolated),
       nickname: nickname || (state.intakeWorkOrderMode ? 'FieldIT Work Order (00b)' : 'New Matter'),
       intake_summary: scope || nickname,
       selectedStage: '00'
@@ -1454,6 +1662,9 @@
       matterSel.addEventListener('change', function () {
         var mid = normalizeMatterId(matterSel.value);
         if (mid) {
+          if (state.activeMatterId !== mid) {
+            state.showAllFiles = false;
+          }
           state.activeMatterId = mid;
           loadMatterDetail(mid);
           syncUrlState();
@@ -1532,7 +1743,7 @@
     var isoToggle = $('tma-btn-toggle-isolation');
     if (isoToggle) {
       isoToggle.addEventListener('click', function () {
-        if (state.intakeEntity === 'FieldIT-WhiteLabel' || state.intakeWorkOrderMode) return;
+        if (isForcedIsolatedEntity(state.intakeEntity) || state.intakeWorkOrderMode) return;
         haptic('light');
         state.intakeIsolated = !state.intakeIsolated;
         renderIntakeControls();
@@ -1588,22 +1799,42 @@
 
         var replayPromise = typeof globalScope.replayOfflineQueue === 'function'
           ? globalScope.replayOfflineQueue()
-          : Promise.resolve({ replayed: 0, remaining: 0 });
+          : Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, conflicts: 0, remaining: 0 });
 
         Promise.all([flushPromise, replayPromise])
           .then(function (results) {
-            var flushRes = results[0];
-            var activeConflict = mid && typeof globalScope.getMatterConflict === 'function'
-              ? globalScope.getMatterConflict(mid)
+            var flushRes = results[0] || {};
+            var replayRes = results[1] || {};
+            var replayConflicts = Number(replayRes.conflicts) || 0;
+            var conflictMid = (replayRes && replayRes.conflictMatterId) || mid;
+            var activeConflict = conflictMid && typeof globalScope.getMatterConflict === 'function'
+              ? globalScope.getMatterConflict(conflictMid)
               : null;
             renderConflictUi();
-            if ((flushRes && flushRes.status === 'conflict') || activeConflict) {
-              openTmaConflictModal(syncBtn);
+            if ((flushRes && flushRes.status === 'conflict') || replayConflicts > 0 || activeConflict) {
+              openTmaConflictModal(syncBtn, conflictMid);
               runDiagnostics();
               return;
             }
-            if (flushRes && (flushRes.status === 'offline' || flushRes.status === 'pending')) {
-              showTmaToast('Sync incomplete — edits remain queued offline', 'error');
+            var droppedAuth = Number(replayRes.droppedAuth) || 0;
+            var droppedClientError = Number(replayRes.droppedClientError) || 0;
+            var flushRemaining = Number(flushRes.remaining) || 0;
+            var replayRemaining = Number(replayRes.remaining) || 0;
+            var totalRemaining = flushRemaining + replayRemaining;
+            if (droppedAuth > 0 || droppedClientError > 0) {
+              var issueParts = [];
+              if (droppedAuth > 0) issueParts.push(droppedAuth + ' dropped (auth required)');
+              if (droppedClientError > 0) issueParts.push(droppedClientError + ' rejected by server');
+              if (totalRemaining > 0) issueParts.push(totalRemaining + ' remaining');
+              showTmaToast('Sync failed: ' + issueParts.join(', '), 'error');
+              runDiagnostics();
+              return;
+            }
+            if ((flushRes && (flushRes.status === 'offline' || flushRes.status === 'pending')) || totalRemaining > 0) {
+              showTmaToast(
+                'Sync incomplete — ' + (totalRemaining > 0 ? (totalRemaining + ' edit(s)') : 'edits') + ' remain queued offline',
+                'error'
+              );
               runDiagnostics();
               return;
             }
@@ -1683,6 +1914,16 @@
     }
 
     bindEvents();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('flightdeck:auth-retry', function () {
+        loadMatters();
+        if (state.view === 'pipeline' && state.activeMatterId) {
+          loadMatterDetail(state.activeMatterId);
+        } else if (state.view === 'status') {
+          runDiagnostics();
+        }
+      });
+    }
     if (typeof globalScope.subscribeSyncStatus === 'function') {
       globalScope.subscribeSyncStatus(function (syncStatus) {
         renderConflictUi(syncStatus);

@@ -20,6 +20,7 @@ import db
 import doc_helpers
 import job_runner
 import ollama_helpers
+from request_helpers import resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from svg_sanitizer import sanitize_svg
 from doc_helpers import (
@@ -38,15 +39,6 @@ ALLOWED_SAVE_EXTS = {
 MAX_STAGE02_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
 
 
-def _request_tenant_slug(self: Any) -> str | None:
-    headers = getattr(self, "headers", None)
-    if headers is None:
-        return None
-    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
-    slug = str(raw).strip().lower()
-    return slug or None
-
-
 def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
     """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
     raw = str(hex_color or "").strip().lstrip("#")
@@ -61,12 +53,17 @@ def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BD
     return f"[{r}, {g}, {b}, {round(float(alpha), 2)}]"
 
 
-def _svg_brand_palette(entity: str, tenant_slug: str | None = None) -> dict[str, str]:
+def _svg_brand_palette(
+    entity: str,
+    tenant_slug: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, str]:
     """Return SVG/CAD colors and display label driven by backend/branding.py per avenue or tenant."""
     try:
         brand = branding.load_brand(
             entity,
             white_label=bool(tenant_slug),
+            tenant_id=tenant_id,
             tenant_slug=tenant_slug,
         )
     except (ValueError, LookupError):
@@ -317,26 +314,6 @@ def _build_jewelry_tree_svg(
 </svg>"""
 
 
-def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
-    raw = body.get("matter_id")
-    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
-        return True, None
-    try:
-        return True, validate_matter_id(raw)
-    except ValueError:
-        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
-        return False, None
-
-
-def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
-    try:
-        return db.resolve_request_tenant_id(self, body=body)
-    except ValueError as exc:
-        err_code = str(exc).split(":", 1)[0]
-        self._send_json(400, {"error": err_code, "message": str(exc)})
-        return None
-
-
 def _sync_bom_csv_text_for_revision(
     src_text: str,
     overage_count: int,
@@ -415,10 +392,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -448,14 +425,16 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
+        if not ok_brand_scope:
+            return True
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
                 brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
             else:
                 entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key)
+                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
         except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
@@ -611,7 +590,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_cad(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
+            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug, tenant_id=brand_tenant_id)
             esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
@@ -695,7 +674,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             if cad_used:
                 state_update["cad_archetype"] = cad_used
             with STATE_LOCK:
-                updated_state = db.update_state(tenant_id, state_update)
+                updated_state = db.update_state(tenant_id, state_update, allow_protected_gates=True)
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
 
@@ -719,13 +698,17 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         steps.append(("state_update", "Update Matter State & Gate 02", _step_state_update))
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="02",
-                steps=steps,
-                finalize_fn=_finalize_stage02,
-                initial_data={"generated": [], "cad_archetype_used": None},
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="02",
+                    steps=steps,
+                    finalize_fn=_finalize_stage02,
+                    initial_data={"generated": [], "cad_archetype_used": None},
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 
@@ -750,10 +733,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -778,14 +761,16 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
+        if not ok_brand_scope:
+            return True
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
                 brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
             else:
                 entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key)
+                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
         except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
@@ -841,7 +826,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         cad_archetype_used: str | None = None
         cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
+        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug, tenant_id=brand_tenant_id)
         esc_nick = _svg_esc(display_nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
@@ -1007,8 +992,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             new_quote_val = cur_quote_val
 
         # Carry forward latest Spec (.md) with revision feedback entry if one exists
-        prev_spec_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "Spec", ".md", rev=cur_rev)
-        prev_spec_raw = doc_helpers.get_matter_text(mid, prev_spec_name) if prev_spec_name else None
+        prev_spec_name, prev_spec_raw = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=cur_rev)
         if prev_spec_raw is not None:
             spec_name = f"{slug}_Spec_{new_rev}.md"
             prev_spec_text = prev_spec_raw.rstrip()
@@ -1033,8 +1017,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             generated.append(spec_name)
 
         # Carry forward latest BOM (.csv), upserting overage row and syncing totals if one exists
-        prev_bom_name = doc_helpers.resolve_matter_artifact_name(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
-        prev_bom_raw = doc_helpers.get_matter_text(mid, prev_bom_name) if prev_bom_name else None
+        prev_bom_name, prev_bom_raw = doc_helpers.resolve_and_get_matter_text(mid, slug, "BOM_Pricing", ".csv", rev=cur_rev)
         if prev_bom_raw is not None:
             bom_name = f"{slug}_BOM_Pricing_{new_rev}.csv"
             synced_bom = _sync_bom_csv_text_for_revision(
@@ -1071,7 +1054,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["cad_archetype"] = cad_archetype_used
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, rev_state_update)
+                state = db.update_state(tenant_id, rev_state_update, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1101,10 +1084,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -1212,6 +1195,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "gates": {"02": "FILES_PRODUCED"},
                         "event": f"Stage 02 saved {safe_name} ({size} bytes)",
                     },
+                    allow_protected_gates=True,
                 )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})

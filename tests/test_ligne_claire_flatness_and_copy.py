@@ -67,12 +67,20 @@ def test_launchpad_index_html_is_flat_and_uses_overflow_menu_and_plain_copy() ->
     pipeline_html = (DASHBOARD_DIR / "pipeline.html").read_text(encoding="utf-8")
     assert "MAT-20261216-001" not in pipeline_html
 
-    # Onboarding & Billing consolidated into a compact hidden modal
+    # Setup & Billing consolidated into a compact hidden two-tab modal with single topbar trigger
     assert 'id="onboarding-billing-modal"' in html
     assert 'aria-controls="onboarding-billing-modal"' in html
     assert 'id="onboarding-dismiss-btn"' in html
-    assert 'id="first-run-checklist"' in html
-    assert 'id="launchpad-onboarding-card"' in html
+    assert 'id="tab-getting-started"' in html
+    assert 'id="tab-fieldit-billing"' in html
+    assert 'id="panel-getting-started"' in html
+    assert 'id="panel-fieldit-billing"' in html
+    assert 'id="onboarding-steps-list"' in html
+    assert 'id="billing-onboarding-panel"' in html
+    assert 'id="first-run-checklist"' not in html
+    assert 'id="launchpad-onboarding-card"' not in html
+    assert 'id="onboarding-restore-btn"' not in html
+    assert 'id="launchpad-archived"' not in html
 
     # entitySelect declared before applyDefaultLaunchpadIdentity / applyTenantBrandToLaunchpad
     entity_decl_pos = html.find("const entitySelect = document.getElementById('new-matter-entity');")

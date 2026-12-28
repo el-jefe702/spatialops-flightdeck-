@@ -547,8 +547,8 @@ def test_launchpad_hint_and_url_routing_in_index_html() -> None:
     assert "Ctrl/Cmd+Enter</kbd>" in index_html
     assert "Cmd/Ctrl+K</kbd>" in index_html
     assert "[ENTER] Launch" not in index_html
-    assert '<script src="/assets/flightdeck-core.js?v=2"></script>' in index_html
-    assert '<script src="/assets/flightdeck-actions.js?v=2"></script>' in index_html
+    assert '<script src="/assets/flightdeck-core.js?v=3"></script>' in index_html
+    assert '<script src="/assets/flightdeck-actions.js?v=3"></script>' in index_html
     assert "STAGE_ROUTES['0' + k]" in index_html
     assert "STAGE_ROUTES[k]" not in index_html
     assert "function buildMatterUrl(" in core_js
@@ -621,7 +621,7 @@ def test_launchpad_wires_command_palette_without_shell_chrome_and_skips_duplicat
 def test_launchpad_alt_stage_shortcuts_resolve_zero_padded_routes_with_selected_matter() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
     marker = "document.addEventListener('keydown', function (e) {"
-    end_idx = index_html.index("      // Compact \"More\" overflow menu")
+    end_idx = index_html.index('// Compact "More" overflow menu')
     start_idx = index_html.rindex(marker, 0, end_idx)
     handler_snippet = index_html[start_idx:end_idx]
 

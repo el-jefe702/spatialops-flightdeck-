@@ -86,10 +86,10 @@ def test_write_helpers_execute_begin_immediate(
     orig_get_conn = db.get_conn
 
     @contextmanager
-    def tracing_get_conn() -> Iterator[sqlite3.Connection]:
+    def tracing_get_conn(db_path: str | None = None, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
         batch: list[str] = []
         traced_batches.append(batch)
-        with orig_get_conn() as conn:
+        with orig_get_conn(db_path, readonly=readonly) as conn:
             conn.set_trace_callback(batch.append)
             yield conn
 
@@ -555,10 +555,10 @@ def test_all_protected_write_helpers_execute_begin_immediate_first(
     orig_get_conn = db.get_conn
 
     @contextmanager
-    def tracing_get_conn() -> Iterator[sqlite3.Connection]:
+    def tracing_get_conn(db_path: str | None = None, *, readonly: bool = False) -> Iterator[sqlite3.Connection]:
         batch: list[str] = []
         traced_batches.append(batch)
-        with orig_get_conn() as conn:
+        with orig_get_conn(db_path, readonly=readonly) as conn:
             conn.set_trace_callback(batch.append)
             yield conn
 

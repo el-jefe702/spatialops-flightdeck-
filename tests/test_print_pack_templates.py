@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import zlib
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +19,15 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = REPO_ROOT / "backend"
-for _p in (BACKEND_DIR,):
+for _p in (REPO_ROOT, BACKEND_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 import db  # noqa: E402
 import doc_helpers  # noqa: E402
 import print_pack  # noqa: E402
+import typst_runner  # noqa: E402
+from backend import app as flightdeck_app  # noqa: E402
 
 TYPST_AVAILABLE = shutil.which("typst") is not None
 PARENT_BRAND_TOKENS = ("spatialops", "slcreations", "defiant fungi", "defiant_fungi")
@@ -42,7 +47,14 @@ EXAMPLE_TEMPLATE_MAP = [
 
 
 class _FakeHandler:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        tenant_id: str | None = "internal",
+        principal: db.AuthPrincipal | None = None,
+    ) -> None:
+        self.headers: dict[str, str] = {"X-Tenant-Id": tenant_id} if tenant_id is not None else {}
+        if principal is not None:
+            self.principal = principal
         self.status_code: int | None = None
         self.payload: dict[str, Any] = {}
 
@@ -402,5 +414,407 @@ def test_batch_compile_api_route_generates_all_pdfs_and_sidecars(
     assert handler.payload["count"] == 4
     for item in handler.payload["items"]:
         assert item["warnings"] == []
-        assert Path(item["pdf_path"]).is_file()
-        assert Path(item["meta_path"]).is_file()
+        assert "pdf_path" not in item
+        assert "meta_path" not in item
+        assert (data_dir / "tenants" / "internal" / "print_pack" / item["pdf_file"]).is_file()
+        assert (data_dir / "tenants" / "internal" / "print_pack" / item["meta_file"]).is_file()
+
+
+# ----------------------------------------------------------------------------
+# RBAC, Avenue Authorization, Tenant Isolation & Path Redaction Tests
+# ----------------------------------------------------------------------------
+
+
+def _stub_typst_compile(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]] | None = None) -> None:
+    """Stub typst_runner.subprocess.run so compile/batch API tests run without typst binary."""
+
+    def _fake_run(
+        cmd: list[str],
+        capture_output: bool = True,
+        text: bool = True,
+        check: bool = False,
+        **kwargs: Any,
+    ) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (test)\n", stderr="")
+        if calls is not None:
+            calls.append(list(cmd))
+        out_pdf = Path(cmd[-1])
+        out_pdf.parent.mkdir(parents=True, exist_ok=True)
+        # Embed output path token so cross-tenant overwrite is detectable via file contents
+        marker = out_pdf.parent.parent.name
+        out_pdf.write_bytes(f"%PDF-1.4\n% tenant={marker} file={out_pdf.name}\n%%EOF\n".encode("utf-8"))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(typst_runner.subprocess, "run", _fake_run)
+
+
+def _init_rbac_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.reset_init_state()
+    db.init_db()
+    return data_dir
+
+
+def _assert_no_server_paths(obj: Any, data_dir: Path) -> None:
+    """Recursively verify no pdf_path/meta_path keys or DATA_DIR prefixes leak in JSON."""
+    data_dir_str = str(data_dir.resolve())
+    if isinstance(obj, dict):
+        assert "pdf_path" not in obj
+        assert "meta_path" not in obj
+        for val in obj.values():
+            _assert_no_server_paths(val, data_dir)
+    elif isinstance(obj, list):
+        for item in obj:
+            _assert_no_server_paths(item, data_dir)
+    elif isinstance(obj, str):
+        assert not obj.startswith(data_dir_str), f"Leaked server path: {obj!r}"
+        assert str(data_dir) not in obj, f"Leaked server path: {obj!r}"
+
+
+def test_print_pack_viewer_blocked_with_403_and_templates_still_readable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_rbac_db(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    _stub_typst_compile(monkeypatch, calls)
+
+    viewer = db.AuthPrincipal(
+        user_id="viewer-alpha",
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_VIEWER,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    h_get = _FakeHandler(tenant_id="alpha", principal=viewer)
+    assert print_pack.handle_get_print_pack(h_get, "/api/print-pack/templates") is True
+    assert h_get.status_code == 200
+
+    h_compile = _FakeHandler(tenant_id="alpha", principal=viewer)
+    assert print_pack.handle_post_print_pack(
+        h_compile,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "entity": "FieldIT"},
+    ) is True
+    assert h_compile.status_code == 403
+    assert h_compile.payload["error"] == "FORBIDDEN_READ_ONLY"
+
+    h_batch = _FakeHandler(tenant_id="alpha", principal=viewer)
+    assert print_pack.handle_post_print_pack(
+        h_batch,
+        "/api/print-pack/batch",
+        {"entity": "FieldIT", "items": [{"template": "datasheet"}]},
+    ) is True
+    assert h_batch.status_code == 403
+    assert h_batch.payload["error"] == "FORBIDDEN_READ_ONLY"
+    assert calls == []
+
+
+def test_print_pack_standalone_isolates_tenants_redacts_paths_and_fails_closed_missing_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    _stub_typst_compile(monkeypatch)
+
+    # Admin standalone request without tenant_id fails closed with 400 missing_tenant_id
+    h_missing = _FakeHandler(tenant_id=None)
+    print_pack.handle_post_print_pack(
+        h_missing,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "entity": "SpatialOps"},
+    )
+    assert h_missing.status_code == 400
+    assert h_missing.payload["error"] == "missing_tenant_id"
+
+    alpha_op = db.AuthPrincipal(
+        user_id="op-alpha",
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+    beta_op = db.AuthPrincipal(
+        user_id="op-beta",
+        tenant_id="beta",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # Mismatched tenant_id in body fails closed with 400 tenant_id_mismatch
+    h_mismatch = _FakeHandler(tenant_id="alpha", principal=alpha_op)
+    print_pack.handle_post_print_pack(
+        h_mismatch,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "entity": "FieldIT", "tenant_id": "beta"},
+    )
+    assert h_mismatch.status_code == 400
+    assert h_mismatch.payload["error"] == "tenant_id_mismatch"
+
+    # Two tenants compile with identical filename_prefix="shared_canary" -> isolated directories
+    h_alpha = _FakeHandler(tenant_id="alpha", principal=alpha_op)
+    print_pack.handle_post_print_pack(
+        h_alpha,
+        "/api/print-pack/compile",
+        {
+            "template": "datasheet",
+            "entity": "FieldIT",
+            "white_label": True,
+            "filename_prefix": "shared_canary",
+            "creation_timestamp": 0,
+        },
+    )
+    assert h_alpha.status_code == 200
+    assert h_alpha.payload["pdf_file"] == "shared_canary.pdf"
+    assert h_alpha.payload["meta_file"] == "shared_canary.meta.json"
+    _assert_no_server_paths(h_alpha.payload, data_dir)
+
+    h_beta = _FakeHandler(tenant_id="beta", principal=beta_op)
+    print_pack.handle_post_print_pack(
+        h_beta,
+        "/api/print-pack/compile",
+        {
+            "template": "datasheet",
+            "entity": "FieldIT",
+            "white_label": True,
+            "filename_prefix": "shared_canary",
+            "creation_timestamp": 0,
+        },
+    )
+    assert h_beta.status_code == 200
+    assert h_beta.payload["pdf_file"] == "shared_canary.pdf"
+    assert h_beta.payload["meta_file"] == "shared_canary.meta.json"
+    _assert_no_server_paths(h_beta.payload, data_dir)
+
+    alpha_pdf = data_dir / "tenants" / "alpha" / "print_pack" / "shared_canary.pdf"
+    beta_pdf = data_dir / "tenants" / "beta" / "print_pack" / "shared_canary.pdf"
+    assert alpha_pdf.is_file()
+    assert beta_pdf.is_file()
+    assert b"tenant=alpha" in alpha_pdf.read_bytes()
+    assert b"tenant=beta" in beta_pdf.read_bytes()
+    assert not (data_dir / "print_pack").exists()
+
+
+def test_print_pack_avenue_and_matter_authorization_including_batch_precheck(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    _stub_typst_compile(monkeypatch, calls)
+
+    alpha_spatial_mid = "MAT-20261226-901"
+    alpha_fieldit_mid = "MAT-20261226-902"
+    beta_fieldit_mid = "MAT-20261226-903"
+    db.create_matter("alpha", alpha_spatial_mid, entity="SpatialOps", nickname="Alpha Spatial")
+    db.create_matter("alpha", alpha_fieldit_mid, entity="FieldIT", nickname="Alpha FieldIT")
+    db.create_matter("beta", beta_fieldit_mid, entity="FieldIT", nickname="Beta FieldIT")
+
+    alpha_fieldit_op = db.AuthPrincipal(
+        user_id="op-alpha-fieldit",
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # 1. Targeting a SpatialOps matter in the same tenant -> 403
+    h_spatial_matter = _FakeHandler(tenant_id="alpha", principal=alpha_fieldit_op)
+    print_pack.handle_post_print_pack(
+        h_spatial_matter,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "matter_id": alpha_spatial_mid, "entity": "SpatialOps"},
+    )
+    assert h_spatial_matter.status_code == 403
+
+    # 2. Targeting own FieldIT matter with unauthorized entity override -> 403
+    h_entity_override = _FakeHandler(tenant_id="alpha", principal=alpha_fieldit_op)
+    print_pack.handle_post_print_pack(
+        h_entity_override,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "matter_id": alpha_fieldit_mid, "entity": "SpatialOps"},
+    )
+    assert h_entity_override.status_code == 403
+    assert h_entity_override.payload["error"] == "FORBIDDEN_AVENUE"
+
+    # 3. Targeting a cross-tenant FieldIT matter -> 403
+    h_cross_tenant = _FakeHandler(tenant_id="alpha", principal=alpha_fieldit_op)
+    print_pack.handle_post_print_pack(
+        h_cross_tenant,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "matter_id": beta_fieldit_mid, "entity": "FieldIT"},
+    )
+    assert h_cross_tenant.status_code == 403
+    assert h_cross_tenant.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 4. Standalone request targeting unauthorized avenue -> 403 and creates no files
+    h_standalone_denied = _FakeHandler(tenant_id="alpha", principal=alpha_fieldit_op)
+    print_pack.handle_post_print_pack(
+        h_standalone_denied,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "entity": "SpatialOps"},
+    )
+    assert h_standalone_denied.status_code == 403
+    assert h_standalone_denied.payload["error"] == "FORBIDDEN_AVENUE"
+
+    # 5. Batch request where item #2 has unauthorized entity -> 403 before item #1 compiles
+    h_batch_denied = _FakeHandler(tenant_id="alpha", principal=alpha_fieldit_op)
+    print_pack.handle_post_print_pack(
+        h_batch_denied,
+        "/api/print-pack/batch",
+        {
+            "entity": "FieldIT",
+            "items": [
+                {"template": "datasheet", "entity": "FieldIT", "filename_prefix": "should_not_exist"},
+                {"template": "workbook", "entity": "SpatialOps", "filename_prefix": "denied_item"},
+            ],
+        },
+    )
+    assert h_batch_denied.status_code == 403
+    assert h_batch_denied.payload["error"] == "FORBIDDEN_AVENUE"
+    assert calls == []
+    assert not (data_dir / "tenants" / "alpha" / "print_pack" / "should_not_exist.pdf").exists()
+
+    # 6. Authorized FieldIT batch compiles and redacts paths
+    h_batch_ok = _FakeHandler(tenant_id="alpha", principal=alpha_fieldit_op)
+    print_pack.handle_post_print_pack(
+        h_batch_ok,
+        "/api/print-pack/batch",
+        {
+            "entity": "FieldIT",
+            "white_label": True,
+            "items": [
+                {"template": "datasheet", "filename_prefix": "batch_a"},
+                {"template": "workbook", "entity": "FieldIT", "filename_prefix": "batch_b"},
+            ],
+        },
+    )
+    assert h_batch_ok.status_code == 200
+    assert h_batch_ok.payload["count"] == 2
+    _assert_no_server_paths(h_batch_ok.payload, data_dir)
+    assert (data_dir / "tenants" / "alpha" / "print_pack" / "batch_a.pdf").is_file()
+    assert (data_dir / "tenants" / "alpha" / "print_pack" / "batch_b.pdf").is_file()
+
+
+def test_print_pack_http_end_to_end_rbac_and_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    _stub_typst_compile(monkeypatch)
+    monkeypatch.setenv("FLIGHTDECK_AUTH_TOKEN", "admin-secret-token")
+
+    alpha_viewer = db.create_tenant_api_key(
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_VIEWER,
+        allowed_avenues=("FieldIT",),
+        label="alpha-viewer",
+    )
+    beta_viewer = db.create_tenant_api_key(
+        tenant_id="beta",
+        role=db.ROLE_TENANT_VIEWER,
+        allowed_avenues=("FieldIT",),
+        label="beta-viewer",
+    )
+    alpha_op = db.create_tenant_api_key(
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        label="alpha-fieldit-op",
+    )
+    beta_op = db.create_tenant_api_key(
+        tenant_id="beta",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        label="beta-fieldit-op",
+    )
+
+    spatialops_mid = "MAT-20261226-950"
+    db.create_matter("alpha", spatialops_mid, entity="SpatialOps", nickname="SpatialOps Matter")
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _post(path: str, body: dict[str, Any], api_key: str) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=json.dumps(body).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                },
+            )
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # 1. tenant_viewer gets 403 on compile and batch
+        st_v1, _ = _post(
+            "/api/print-pack/compile",
+            {"template": "datasheet", "entity": "FieldIT"},
+            alpha_viewer["api_key"],
+        )
+        assert st_v1 == 403
+
+        st_v2, _ = _post(
+            "/api/print-pack/batch",
+            {"entity": "FieldIT", "items": [{"template": "datasheet"}]},
+            beta_viewer["api_key"],
+        )
+        assert st_v2 == 403
+
+        # 2. Standalone compile isolates per tenant and does not leak absolute paths
+        st_a, resp_a = _post(
+            "/api/print-pack/compile",
+            {
+                "template": "datasheet",
+                "entity": "FieldIT",
+                "white_label": True,
+                "filename_prefix": "shared_canary",
+                "creation_timestamp": 0,
+            },
+            alpha_op["api_key"],
+        )
+        st_b, resp_b = _post(
+            "/api/print-pack/compile",
+            {
+                "template": "datasheet",
+                "entity": "FieldIT",
+                "white_label": True,
+                "filename_prefix": "shared_canary",
+                "creation_timestamp": 0,
+            },
+            beta_op["api_key"],
+        )
+        assert st_a == 200
+        assert st_b == 200
+        _assert_no_server_paths(resp_a, data_dir)
+        _assert_no_server_paths(resp_b, data_dir)
+        assert (data_dir / "tenants" / "alpha" / "print_pack" / "shared_canary.pdf").is_file()
+        assert (data_dir / "tenants" / "beta" / "print_pack" / "shared_canary.pdf").is_file()
+        assert b"tenant=alpha" in (data_dir / "tenants" / "alpha" / "print_pack" / "shared_canary.pdf").read_bytes()
+        assert b"tenant=beta" in (data_dir / "tenants" / "beta" / "print_pack" / "shared_canary.pdf").read_bytes()
+
+        # 3. Avenue-restricted operator gets 403 targeting a SpatialOps matter
+        st_av, _ = _post(
+            "/api/print-pack/compile",
+            {"template": "datasheet", "matter_id": spatialops_mid, "entity": "SpatialOps"},
+            alpha_op["api_key"],
+        )
+        assert st_av == 403
+    finally:
+        server.shutdown()
+        server.server_close()
