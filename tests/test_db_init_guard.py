@@ -1,6 +1,8 @@
 """Regression tests for path-keyed SQLite init_db guard and write connection reuse."""
 from __future__ import annotations
 
+import inspect
+import re
 import sqlite3
 import sys
 from contextlib import contextmanager
@@ -175,3 +177,74 @@ def test_failed_init_db_does_not_cache_path(
     assert state["matter_id"] is None
     assert state["empty"] is True
     assert attempts["n"] == 2
+
+
+def _extract_create_table_columns(sql_text: str, table_name: str) -> set[str]:
+    pattern = re.compile(
+        rf"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+{re.escape(table_name)}\s*\((.*?)\)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    match = pattern.search(sql_text)
+    assert match is not None, f"CREATE TABLE IF NOT EXISTS {table_name} not found"
+    body = match.group(1)
+    constraint_prefixes = ("PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT")
+    columns: set[str] = set()
+    for raw_line in body.splitlines():
+        line = re.sub(r"--.*$", "", raw_line).strip().rstrip(",")
+        if not line:
+            continue
+        first_token = line.split()[0].strip('"`[]')
+        if first_token.upper() in constraint_prefixes:
+            continue
+        columns.add(first_token)
+    return columns
+
+
+def _extract_alter_add_columns(sql_text: str, table_name: str) -> set[str]:
+    pattern = re.compile(
+        rf"ALTER\s+TABLE\s+{re.escape(table_name)}\s+ADD\s+COLUMN\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+        re.IGNORECASE,
+    )
+    return {m.group(1) for m in pattern.finditer(sql_text)}
+
+
+def test_tenant_brands_schema_parity_across_postgres_and_sqlite() -> None:
+    expected_website_columns = {
+        "website_enabled",
+        "site_title",
+        "site_description",
+        "base_url",
+        "index_body",
+        "site_enabled",
+        "site_config_json",
+    }
+
+    init_rls_sql = (REPO_ROOT / "deploy" / "postgres" / "init-rls.sql").read_text(encoding="utf-8")
+    pg_schema_sql = "\n".join(db._POSTGRES_SCHEMA_STATEMENTS)
+    sqlite_init_src = inspect.getsource(db._init_sqlite_db)
+
+    init_rls_cols = _extract_create_table_columns(init_rls_sql, "tenant_brands")
+    pg_schema_cols = _extract_create_table_columns(pg_schema_sql, "tenant_brands")
+    sqlite_cols = _extract_create_table_columns(sqlite_init_src, "tenant_brands")
+
+    assert init_rls_cols == pg_schema_cols, (
+        f"init-rls.sql vs _POSTGRES_SCHEMA_STATEMENTS column mismatch: "
+        f"missing={pg_schema_cols - init_rls_cols}, extra={init_rls_cols - pg_schema_cols}"
+    )
+    assert pg_schema_cols == sqlite_cols, (
+        f"_POSTGRES_SCHEMA_STATEMENTS vs _init_sqlite_db column mismatch: "
+        f"missing={sqlite_cols - pg_schema_cols}, extra={pg_schema_cols - sqlite_cols}"
+    )
+    assert expected_website_columns <= init_rls_cols
+
+    init_rls_alters = _extract_alter_add_columns(init_rls_sql, "tenant_brands")
+    pg_schema_alters = _extract_alter_add_columns(pg_schema_sql, "tenant_brands")
+
+    assert expected_website_columns <= init_rls_alters, (
+        f"init-rls.sql missing idempotent ALTER TABLE statements for: "
+        f"{expected_website_columns - init_rls_alters}"
+    )
+    assert expected_website_columns <= pg_schema_alters, (
+        f"_POSTGRES_SCHEMA_STATEMENTS missing idempotent ALTER TABLE statements for: "
+        f"{expected_website_columns - pg_schema_alters}"
+    )

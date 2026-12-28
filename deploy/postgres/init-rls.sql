@@ -234,10 +234,24 @@ CREATE TABLE IF NOT EXISTS tenant_brands (
     font_body TEXT NOT NULL,
     font_mono TEXT NOT NULL,
     font_caption TEXT NOT NULL,
+    website_enabled INTEGER NOT NULL DEFAULT 0,
+    site_title TEXT NOT NULL DEFAULT '',
+    site_description TEXT NOT NULL DEFAULT '',
+    base_url TEXT NOT NULL DEFAULT '',
+    index_body TEXT NOT NULL DEFAULT '',
     studio_kit_json TEXT NOT NULL DEFAULT '',
+    site_enabled INTEGER NOT NULL DEFAULT 0,
+    site_config_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS website_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_title TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_description TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS base_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS index_body TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_config_json TEXT NOT NULL DEFAULT '{}';
 
 -- 8c2. Tenant-scoped Typst template onboarding defaults
 CREATE TABLE IF NOT EXISTS tenant_template_defaults (
