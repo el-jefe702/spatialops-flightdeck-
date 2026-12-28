@@ -1005,7 +1005,7 @@ def publish_tenant_brand(
                 icon_fh.flush()
                 os.fsync(icon_fh.fileno())
 
-        release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}"
+        release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}-{os.urandom(4).hex()}"
         release_dir = os.path.join(releases_root, release_name)
         os.chmod(stage_dir, 0o755)
         os.rename(stage_dir, release_dir)
