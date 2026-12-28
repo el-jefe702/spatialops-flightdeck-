@@ -24,10 +24,12 @@ import urllib.request
 from typing import Any
 
 try:
+    import brand_publisher
     from colab_cad_client import open_no_redirects, sanitize_error_text
     from doc_helpers import safe_join
     from whitelabel import engine as tb
 except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import brand_publisher  # type: ignore[no-redef]
     from backend.colab_cad_client import open_no_redirects, sanitize_error_text  # type: ignore[no-redef]
     from backend.doc_helpers import safe_join  # type: ignore[no-redef]
     from backend.whitelabel import engine as tb  # type: ignore[no-redef]
@@ -160,7 +162,8 @@ def set_tenant_egress_consent(
         "updated_at": _utc_now(),
         "updated_by": actor,
     }
-    _write_json_atomic(_consent_path(clean_slug), record)
+    with brand_publisher.tenant_lock(clean_slug):
+        _write_json_atomic(_consent_path(clean_slug), record)
     return record
 
 
@@ -382,19 +385,6 @@ def generate_staged_draft(
     )
 
     # 6. Write candidate file and provenance sidecar ONLY to tenant staging folder.
-    sdir = _staging_dir(clean_slug)
-    os.makedirs(sdir, exist_ok=True)
-    for old_ext in (".svg", ".png", ".webp"):
-        old_path = _draft_file_path(clean_slug, clean_slot, old_ext)
-        if os.path.isfile(old_path):
-            os.remove(old_path)
-
-    draft_path = _draft_file_path(clean_slug, clean_slot, ext)
-    tmp_draft = draft_path + ".tmp"
-    with open(tmp_draft, "wb") as fh:
-        fh.write(clean_bytes)
-    os.replace(tmp_draft, draft_path)
-
     prompt_hash = hashlib.sha256(scrubbed_prompt.encode("utf-8")).hexdigest()
     asset_sha256 = hashlib.sha256(clean_bytes).hexdigest()
     now_iso = _utc_now()
@@ -415,7 +405,20 @@ def generate_staged_draft(
         "approved_at": None,
         "preview_url": f"/api/tenants/{clean_slug}/generative/drafts/{clean_slot}/preview",
     }
-    _write_json_atomic(_provenance_path(clean_slug, clean_slot), provenance)
+    with brand_publisher.tenant_lock(clean_slug):
+        sdir = _staging_dir(clean_slug)
+        os.makedirs(sdir, exist_ok=True)
+        for old_ext in (".svg", ".png", ".webp"):
+            old_path = _draft_file_path(clean_slug, clean_slot, old_ext)
+            if os.path.isfile(old_path):
+                os.remove(old_path)
+
+        draft_path = _draft_file_path(clean_slug, clean_slot, ext)
+        tmp_draft = draft_path + ".tmp"
+        with open(tmp_draft, "wb") as fh:
+            fh.write(clean_bytes)
+        os.replace(tmp_draft, draft_path)
+        _write_json_atomic(_provenance_path(clean_slug, clean_slot), provenance)
     return provenance
 
 
@@ -481,44 +484,45 @@ def approve_and_freeze_draft(
     if not actor:
         raise ValueError("approved_by operator identifier is required to approve a generative draft.")
 
-    raw_bytes, content_type, filename = resolve_staged_draft(clean_slug, clean_slot)
+    with brand_publisher.tenant_lock(clean_slug):
+        raw_bytes, content_type, filename = resolve_staged_draft(clean_slug, clean_slot)
 
-    # Validate & sanitize through engine checks and persist immutable SHA-256 bytes.
-    asset_meta = tb.save_tenant_asset(
-        clean_slug,
-        clean_slot,
-        filename,
-        content_type,
-        raw_bytes,
-    )
+        # Validate & sanitize through engine checks and persist immutable SHA-256 bytes.
+        asset_meta = tb.save_tenant_asset(
+            clean_slug,
+            clean_slot,
+            filename,
+            content_type,
+            raw_bytes,
+        )
 
-    existing_prov = _load_provenance(clean_slug, clean_slot) or {
-        "slug": clean_slug,
-        "slot": clean_slot,
-        "provider": "gemini",
-        "model": resolve_gemini_image_model(),
-        "prompt_hash": "",
-        "created_at": _utc_now(),
-    }
-    now_iso = _utc_now()
-    updated_prov = dict(existing_prov)
-    updated_prov.update({
-        "filename": asset_meta["filename"],
-        "content_type": asset_meta["content_type"],
-        "bytes": asset_meta["bytes"],
-        "sha256": asset_meta["sha256"],
-        "status": "approved",
-        "approved_by": actor,
-        "approved_at": now_iso,
-        "frozen_asset_url": asset_meta["url"],
-    })
-    _write_json_atomic(_provenance_path(clean_slug, clean_slot), updated_prov)
+        existing_prov = _load_provenance(clean_slug, clean_slot) or {
+            "slug": clean_slug,
+            "slot": clean_slot,
+            "provider": "gemini",
+            "model": resolve_gemini_image_model(),
+            "prompt_hash": "",
+            "created_at": _utc_now(),
+        }
+        now_iso = _utc_now()
+        updated_prov = dict(existing_prov)
+        updated_prov.update({
+            "filename": asset_meta["filename"],
+            "content_type": asset_meta["content_type"],
+            "bytes": asset_meta["bytes"],
+            "sha256": asset_meta["sha256"],
+            "status": "approved",
+            "approved_by": actor,
+            "approved_at": now_iso,
+            "frozen_asset_url": asset_meta["url"],
+        })
+        _write_json_atomic(_provenance_path(clean_slug, clean_slot), updated_prov)
 
-    # Remove temporary draft file now that immutable asset bytes are frozen in assets/.
-    for ext in (".svg", ".png", ".webp"):
-        cand = _draft_file_path(clean_slug, clean_slot, ext)
-        if os.path.isfile(cand):
-            os.remove(cand)
+        # Remove temporary draft file now that immutable asset bytes are frozen in assets/.
+        for ext in (".svg", ".png", ".webp"):
+            cand = _draft_file_path(clean_slug, clean_slot, ext)
+            if os.path.isfile(cand):
+                os.remove(cand)
 
     return asset_meta, updated_prov
 
@@ -529,16 +533,17 @@ def reject_staged_draft(slug: str, slot: str) -> dict[str, Any]:
     clean_slot = _validate_slot(slot)
     removed = False
 
-    for ext in (".svg", ".png", ".webp"):
-        cand = _draft_file_path(clean_slug, clean_slot, ext)
-        if os.path.isfile(cand):
-            os.remove(cand)
-            removed = True
+    with brand_publisher.tenant_lock(clean_slug):
+        for ext in (".svg", ".png", ".webp"):
+            cand = _draft_file_path(clean_slug, clean_slot, ext)
+            if os.path.isfile(cand):
+                os.remove(cand)
+                removed = True
 
-    ppath = _provenance_path(clean_slug, clean_slot)
-    if os.path.isfile(ppath):
-        os.remove(ppath)
-        removed = True
+        ppath = _provenance_path(clean_slug, clean_slot)
+        if os.path.isfile(ppath):
+            os.remove(ppath)
+            removed = True
 
     if not removed:
         raise LookupError(f"No staged draft found to reject for tenant '{clean_slug}', slot '{clean_slot}'.")

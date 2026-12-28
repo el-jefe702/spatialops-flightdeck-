@@ -7,6 +7,8 @@ brand.css, site.webmanifest, favicon.svg, index.html, brand.json, and logo asset
 """
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import html
@@ -19,6 +21,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 from typing import Any
 
@@ -41,6 +44,51 @@ DEFAULT_DASHBOARD_DIR = os.environ.get(
 DEFAULT_SUBDOMAIN_BASE = os.environ.get(
     "FLIGHTDECK_SUBDOMAIN_BASE", "fieldit.app"
 ).strip().lstrip(".") or "fieldit.app"
+
+# Lightweight stdlib per-tenant lock registry keyed by validated tenant slug.
+# Lock acquisition order invariant: callers MUST always acquire tenant_lock()
+# OUTSIDE db.STATE_LOCK and NEVER acquire tenant_lock() while holding db.STATE_LOCK.
+_TENANT_LOCKS_GUARD = threading.Lock()
+_TENANT_LOCKS: dict[str, threading.Lock] = {}
+_HELD_TENANT_LOCKS = threading.local()
+
+
+def get_tenant_lock(subdomain_slug: str) -> threading.Lock:
+    """Return the process-wide threading.Lock for a validated tenant slug."""
+    slug = db.validate_tenant_slug(subdomain_slug)
+    with _TENANT_LOCKS_GUARD:
+        lock = _TENANT_LOCKS.get(slug)
+        if lock is None:
+            lock = threading.Lock()
+            _TENANT_LOCKS[slug] = lock
+        return lock
+
+
+@contextmanager
+def tenant_lock(subdomain_slug: str) -> Iterator[str]:
+    """Serialize mutating disk and publish operations for a single tenant.
+
+    Re-entrant per thread so nested operations (e.g. build_and_publish_tenant_site
+    calling publish_tenant_site -> publish_tenant_brand, or approve_and_freeze_draft
+    calling save_tenant_asset) never self-deadlock while concurrent threads for the
+    same tenant serialize cleanly and different tenants execute in parallel.
+    """
+    slug = db.validate_tenant_slug(subdomain_slug)
+    held: set[str] | None = getattr(_HELD_TENANT_LOCKS, "slugs", None)
+    if held is None:
+        held = set()
+        _HELD_TENANT_LOCKS.slugs = held
+    if slug in held:
+        yield slug
+        return
+    lock = get_tenant_lock(slug)
+    lock.acquire()
+    held.add(slug)
+    try:
+        yield slug
+    finally:
+        held.discard(slug)
+        lock.release()
 
 
 def get_tenants_output_dir() -> str:
@@ -896,154 +944,156 @@ def publish_tenant_brand(
 ) -> dict[str, Any]:
     """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
     slug = db.validate_tenant_slug(subdomain_slug)
-    row = db.get_tenant_brand(slug)
-    if row is None:
-        raise LookupError(f"Tenant brand not found in database: {slug!r}")
+    with tenant_lock(slug):
+        with db.STATE_LOCK:
+            row = db.get_tenant_brand(slug)
+        if row is None:
+            raise LookupError(f"Tenant brand not found in database: {slug!r}")
 
-    tenant_id = str(row.get("tenant_id") or slug).strip() or slug
-    validated = branding.validate_tenant_brand_config(
-        slug, row, source=f"tenant_brands:{slug}"
-    )
-    resolved_logo = branding._resolve_logo_path(validated["logo_path"], tenant_slug=slug)
-    if validated["logo_path"] and not resolved_logo:
-        raise ValueError(
-            f"Configured tenant logo {validated['logo_path']!r} not found inside tenant upload store"
+        tenant_id = str(row.get("tenant_id") or slug).strip() or slug
+        validated = branding.validate_tenant_brand_config(
+            slug, row, source=f"tenant_brands:{slug}"
         )
-
-    site_enabled = bool(row.get("site_enabled"))
-    if site_source_dir is not None and not site_enabled:
-        raise ValueError(
-            f"Static website is disabled for tenant {slug!r}; enable site_enabled before publishing."
-        )
-
-    tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
-    releases_root = os.path.join(tenants_root, ".releases")
-    os.makedirs(releases_root, exist_ok=True)
-
-    dash_root = os.path.abspath(dashboard_dir or DEFAULT_DASHBOARD_DIR)
-    page_templates: dict[str, str] = {}
-    for rel_page in TENANT_HTML_PAGES:
-        tpl_path = os.path.join(dash_root, rel_page)
-        with open(tpl_path, "r", encoding="utf-8") as fh:
-            page_templates[rel_page] = fh.read()
-
-    stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=releases_root)
-    release_dir = ""
-    try:
-        logo_url = ""
-        if resolved_logo:
-            ext = os.path.splitext(resolved_logo)[1].lower()
-            if ext not in _ALLOWED_LOGO_EXTS:
-                raise ValueError(f"Unsupported tenant logo extension: {ext!r}")
-            logo_name = f"logo{ext}"
-            brand_assets_dir = os.path.join(stage_dir, "brand")
-            os.makedirs(brand_assets_dir, exist_ok=True)
-            shutil.copy2(resolved_logo, os.path.join(brand_assets_dir, logo_name))
-            logo_url = f"/brand/{logo_name}"
-
-        bundle_hash = hashlib.sha256()
-        site_files: list[str] = []
-        effective_site_src = site_source_dir
-        if effective_site_src is None and site_enabled:
-            existing_site_dir = os.path.join(tenants_root, slug, "site")
-            if os.path.isdir(existing_site_dir) and not os.path.islink(existing_site_dir):
-                effective_site_src = existing_site_dir
-        if effective_site_src is not None:
-            site_files = _stage_validated_site_tree(
-                effective_site_src,
-                os.path.join(stage_dir, "site"),
-                bundle_hash,
+        resolved_logo = branding._resolve_logo_path(validated["logo_path"], tenant_slug=slug)
+        if validated["logo_path"] and not resolved_logo:
+            raise ValueError(
+                f"Configured tenant logo {validated['logo_path']!r} not found inside tenant upload store"
             )
 
-        css_content = render_tenant_brand_css(slug, validated, logo_url=logo_url)
-        manifest_content = render_tenant_manifest(slug, validated, logo_url=logo_url)
-        favicon_svg = render_tenant_favicon_svg(slug, validated)
-        pwa_icons = render_tenant_pwa_icons(validated, resolved_logo=resolved_logo)
-        public_meta = _build_public_meta(
-            slug,
-            validated,
-            logo_url,
-            tenant_id=tenant_id,
-            site_enabled=site_enabled,
-            site_published=bool(site_files),
-        )
-        meta_json = json.dumps(public_meta, indent=2) + "\n"
-        _assert_clean_output(meta_json, f"{slug}/brand.json")
+        site_enabled = bool(row.get("site_enabled"))
+        if site_source_dir is not None and not site_enabled:
+            raise ValueError(
+                f"Static website is disabled for tenant {slug!r}; enable site_enabled before publishing."
+            )
 
-        files_to_write: dict[str, str] = {
-            "brand.css": css_content,
-            "site.webmanifest": manifest_content,
-            "favicon.svg": favicon_svg,
-            "brand.json": meta_json,
-        }
-        for rel_page, tpl_html in page_templates.items():
-            files_to_write[rel_page] = render_tenant_html(
+        tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
+        releases_root = os.path.join(tenants_root, ".releases")
+        os.makedirs(releases_root, exist_ok=True)
+
+        dash_root = os.path.abspath(dashboard_dir or DEFAULT_DASHBOARD_DIR)
+        page_templates: dict[str, str] = {}
+        for rel_page in TENANT_HTML_PAGES:
+            tpl_path = os.path.join(dash_root, rel_page)
+            with open(tpl_path, "r", encoding="utf-8") as fh:
+                page_templates[rel_page] = fh.read()
+
+        stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=releases_root)
+        release_dir = ""
+        try:
+            logo_url = ""
+            if resolved_logo:
+                ext = os.path.splitext(resolved_logo)[1].lower()
+                if ext not in _ALLOWED_LOGO_EXTS:
+                    raise ValueError(f"Unsupported tenant logo extension: {ext!r}")
+                logo_name = f"logo{ext}"
+                brand_assets_dir = os.path.join(stage_dir, "brand")
+                os.makedirs(brand_assets_dir, exist_ok=True)
+                shutil.copy2(resolved_logo, os.path.join(brand_assets_dir, logo_name))
+                logo_url = f"/brand/{logo_name}"
+
+            bundle_hash = hashlib.sha256()
+            site_files: list[str] = []
+            effective_site_src = site_source_dir
+            if effective_site_src is None and site_enabled:
+                existing_site_dir = os.path.join(tenants_root, slug, "site")
+                if os.path.isdir(existing_site_dir) and not os.path.islink(existing_site_dir):
+                    effective_site_src = existing_site_dir
+            if effective_site_src is not None:
+                site_files = _stage_validated_site_tree(
+                    effective_site_src,
+                    os.path.join(stage_dir, "site"),
+                    bundle_hash,
+                )
+
+            css_content = render_tenant_brand_css(slug, validated, logo_url=logo_url)
+            manifest_content = render_tenant_manifest(slug, validated, logo_url=logo_url)
+            favicon_svg = render_tenant_favicon_svg(slug, validated)
+            pwa_icons = render_tenant_pwa_icons(validated, resolved_logo=resolved_logo)
+            public_meta = _build_public_meta(
                 slug,
                 validated,
-                tpl_html,
-                logo_url=logo_url,
+                logo_url,
                 tenant_id=tenant_id,
-                page_name=rel_page,
+                site_enabled=site_enabled,
+                site_published=bool(site_files),
             )
-        for rel_name, text in sorted(files_to_write.items()):
-            encoded = text.encode("utf-8")
-            bundle_hash.update(rel_name.encode("utf-8"))
-            bundle_hash.update(encoded)
-            out_path = os.path.join(stage_dir, rel_name)
-            os.makedirs(os.path.dirname(out_path), exist_ok=True)
-            with open(out_path, "wb") as out_fh:
-                out_fh.write(encoded)
-                out_fh.flush()
-                os.fsync(out_fh.fileno())
+            meta_json = json.dumps(public_meta, indent=2) + "\n"
+            _assert_clean_output(meta_json, f"{slug}/brand.json")
 
-        for icon_name, icon_bytes in sorted(pwa_icons.items()):
-            bundle_hash.update(icon_name.encode("utf-8"))
-            bundle_hash.update(icon_bytes)
-            icon_path = os.path.join(stage_dir, icon_name)
-            with open(icon_path, "wb") as icon_fh:
-                icon_fh.write(icon_bytes)
-                icon_fh.flush()
-                os.fsync(icon_fh.fileno())
+            files_to_write: dict[str, str] = {
+                "brand.css": css_content,
+                "site.webmanifest": manifest_content,
+                "favicon.svg": favicon_svg,
+                "brand.json": meta_json,
+            }
+            for rel_page, tpl_html in page_templates.items():
+                files_to_write[rel_page] = render_tenant_html(
+                    slug,
+                    validated,
+                    tpl_html,
+                    logo_url=logo_url,
+                    tenant_id=tenant_id,
+                    page_name=rel_page,
+                )
+            for rel_name, text in sorted(files_to_write.items()):
+                encoded = text.encode("utf-8")
+                bundle_hash.update(rel_name.encode("utf-8"))
+                bundle_hash.update(encoded)
+                out_path = os.path.join(stage_dir, rel_name)
+                os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                with open(out_path, "wb") as out_fh:
+                    out_fh.write(encoded)
+                    out_fh.flush()
+                    os.fsync(out_fh.fileno())
 
-        release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}-{os.urandom(4).hex()}"
-        release_dir = os.path.join(releases_root, release_name)
-        os.chmod(stage_dir, 0o755)
-        os.rename(stage_dir, release_dir)
-        stage_dir = ""
+            for icon_name, icon_bytes in sorted(pwa_icons.items()):
+                bundle_hash.update(icon_name.encode("utf-8"))
+                bundle_hash.update(icon_bytes)
+                icon_path = os.path.join(stage_dir, icon_name)
+                with open(icon_path, "wb") as icon_fh:
+                    icon_fh.write(icon_bytes)
+                    icon_fh.flush()
+                    os.fsync(icon_fh.fileno())
 
-        target_link = os.path.join(tenants_root, slug)
-        _atomic_swap_symlink(target_link, release_dir)
-        _prune_old_releases(releases_root, slug, release_name)
-        published_at = _format_utc_mtime(os.path.join(target_link, "brand.css"))
+            release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}-{os.urandom(4).hex()}"
+            release_dir = os.path.join(releases_root, release_name)
+            os.chmod(stage_dir, 0o755)
+            os.rename(stage_dir, release_dir)
+            stage_dir = ""
 
-        published_files = sorted(
-            list(files_to_write.keys())
-            + list(pwa_icons.keys())
-            + ([logo_url.lstrip("/")] if logo_url else [])
-            + site_files
-        )
-        return {
-            "status": "published",
-            "published": True,
-            "subdomain_slug": slug,
-            "tenant_id": tenant_id,
-            "subdomain_url": build_subdomain_url(slug),
-            "bundle_path": target_link,
-            "release_path": release_dir,
-            "logo_url": logo_url or "/favicon.svg",
-            "files": published_files,
-            "site_published": bool(site_files),
-            "site_files": site_files,
-            "site_preview_path": "/site/" if site_files else "",
-            "sha256": bundle_hash.hexdigest(),
-            "published_at": published_at,
-        }
-    except Exception:
-        if stage_dir and os.path.isdir(stage_dir):
-            shutil.rmtree(stage_dir, ignore_errors=True)
-        if release_dir and os.path.isdir(release_dir):
-            shutil.rmtree(release_dir, ignore_errors=True)
-        raise
+            target_link = os.path.join(tenants_root, slug)
+            _atomic_swap_symlink(target_link, release_dir)
+            _prune_old_releases(releases_root, slug, release_name)
+            published_at = _format_utc_mtime(os.path.join(target_link, "brand.css"))
+
+            published_files = sorted(
+                list(files_to_write.keys())
+                + list(pwa_icons.keys())
+                + ([logo_url.lstrip("/")] if logo_url else [])
+                + site_files
+            )
+            return {
+                "status": "published",
+                "published": True,
+                "subdomain_slug": slug,
+                "tenant_id": tenant_id,
+                "subdomain_url": build_subdomain_url(slug),
+                "bundle_path": target_link,
+                "release_path": release_dir,
+                "logo_url": logo_url or "/favicon.svg",
+                "files": published_files,
+                "site_published": bool(site_files),
+                "site_files": site_files,
+                "site_preview_path": "/site/" if site_files else "",
+                "sha256": bundle_hash.hexdigest(),
+                "published_at": published_at,
+            }
+        except Exception:
+            if stage_dir and os.path.isdir(stage_dir):
+                shutil.rmtree(stage_dir, ignore_errors=True)
+            if release_dir and os.path.isdir(release_dir):
+                shutil.rmtree(release_dir, ignore_errors=True)
+            raise
 
 
 def publish_tenant_site(
@@ -1123,7 +1173,8 @@ def get_tenant_publish_status(
     published_files.extend(sorted(site_files))
 
     status = "stale"
-    row = db.get_tenant_brand(slug)
+    with db.STATE_LOCK:
+        row = db.get_tenant_brand(slug)
     if row is not None:
         try:
             validated = branding.validate_tenant_brand_config(
@@ -1187,8 +1238,10 @@ def publish_all_tenant_brands(
     dashboard_dir: str | None = None,
 ) -> list[dict[str, Any]]:
     """Publish static bundles for all rows currently stored in tenant_brands."""
+    with db.STATE_LOCK:
+        rows = db.list_tenant_brands()
     results: list[dict[str, Any]] = []
-    for row in db.list_tenant_brands():
+    for row in rows:
         results.append(
             publish_tenant_brand(
                 row["subdomain_slug"],
