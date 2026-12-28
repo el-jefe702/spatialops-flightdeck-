@@ -1,0 +1,892 @@
+"""Regression tests for Branding Studio draft restore, blank tenant reset,
+asset status sync, fail-closed Launchpad redirect guard, zero-egress Generate Draft
+disabling, busy button states, and debounced monotonic generative status reloads."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ASSETS_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
+NODE_BIN = shutil.which("node")
+
+
+def _run_node(script: str) -> dict:
+    assert NODE_BIN is not None, "node runtime is required for frontend JS unit tests"
+    res = subprocess.run(
+        [NODE_BIN, "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"Node script failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+    return json.loads(res.stdout.strip().splitlines()[-1])
+
+
+_HARNESS = f"""
+const fs = require('fs');
+const vm = require('vm');
+const ASSETS = {json.dumps(str(ASSETS_DIR))};
+
+function makeClassList(el) {{
+  return {{
+    add(...cls) {{
+      const set = new Set((el.className || '').split(/\\s+/).filter(Boolean));
+      cls.forEach(c => set.add(c));
+      el.className = Array.from(set).join(' ');
+    }},
+    remove(...cls) {{
+      const set = new Set((el.className || '').split(/\\s+/).filter(Boolean));
+      cls.forEach(c => set.delete(c));
+      el.className = Array.from(set).join(' ');
+    }},
+    toggle(c, force) {{
+      const has = this.contains(c);
+      const want = force === undefined ? !has : Boolean(force);
+      if (want) this.add(c); else this.remove(c);
+      return want;
+    }},
+    contains(c) {{
+      return (el.className || '').split(/\\s+/).includes(c);
+    }}
+  }};
+}}
+
+function createStyle() {{
+  const props = {{}};
+  return {{
+    backgroundImage: '',
+    backgroundColor: '',
+    color: '',
+    borderColor: '',
+    fontFamily: '',
+    setProperty(k, v) {{ props[k] = String(v); }},
+    getPropertyValue(k) {{ return props[k] || ''; }}
+  }};
+}}
+
+function createElement(tag, id) {{
+  const el = {{
+    tagName: String(tag).toUpperCase(),
+    id: id || '',
+    className: '',
+    value: '',
+    href: '',
+    src: '',
+    type: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    selected: false,
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentElement: null,
+    listeners: {{}},
+    style: createStyle(),
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] !== undefined ? this.attributes[k] : null; }},
+    removeAttribute(k) {{ delete this.attributes[k]; }},
+    appendChild(child) {{
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }},
+    remove() {{
+      if (this.parentElement) {{
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      }}
+    }},
+    addEventListener(evt, fn) {{
+      if (!this.listeners[evt]) this.listeners[evt] = [];
+      this.listeners[evt].push(fn);
+    }},
+    dispatch(evt, eventObj) {{
+      const fns = this.listeners[evt] || [];
+      fns.forEach(fn => fn.call(this, Object.assign({{ currentTarget: this, target: this, preventDefault() {{}}, stopPropagation() {{}} }}, eventObj || {{}})));
+    }},
+    click() {{ this.dispatch('click'); }}
+  }};
+  el.classList = makeClassList(el);
+  let _text = '';
+  Object.defineProperty(el, 'textContent', {{
+    configurable: true,
+    get() {{ return _text; }},
+    set(v) {{ _text = String(v == null ? '' : v); this.children = []; }}
+  }});
+  return el;
+}}
+
+function createStudioEnv(opts) {{
+  const options = opts || {{}};
+  const storage = Object.assign({{}}, options.initialStorage || {{}});
+  const byId = {{}};
+  function add(tag, id, init) {{
+    const el = createElement(tag, id);
+    if (init) Object.assign(el, init);
+    byId[id] = el;
+    return el;
+  }}
+
+  add('select', 'saved-tenants-select', {{ value: '' }});
+  add('a', 'btn-return-launchpad', {{ href: '/' }});
+  add('a', 'btn-open-tma', {{ href: '/tma.html' }});
+  add('button', 'btn-save-draft', {{ textContent: 'Save Draft' }});
+  add('button', 'btn-export-kit', {{ textContent: 'Export Manifest JSON' }});
+  add('button', 'btn-export-brand-kit-pdf', {{ textContent: 'Preview / Download Brand Kit PDF' }});
+  add('button', 'btn-save-kit', {{ textContent: 'Save Brand Kit' }});
+  add('button', 'btn-apply-launchpad', {{ textContent: 'Apply & Open Launchpad →' }});
+  add('div', 'brand-status-banner', {{ hidden: true }});
+
+  add('input', 'input-brand-name', {{ value: 'Apex Field Systems' }});
+  add('input', 'input-slug', {{ value: 'apex-field' }});
+  add('input', 'input-workspace-title', {{ value: 'OPERATIONS COMMAND' }});
+  add('input', 'input-domain', {{ value: 'ops.apexfield.example' }});
+  add('input', 'input-tagline', {{ value: 'Deterministic Field Engineering · Isolated Partner Dispatch' }});
+  add('input', 'input-footer-label', {{ value: 'Apex Field Systems · Private White-Label Workspace' }});
+  add('input', 'input-support-label', {{ value: 'noc@apexfield.example' }});
+
+  add('div', 'emblem-style-chips');
+  add('div', 'backdrop-style-chips');
+  add('span', 'asset-status-mark', {{ textContent: 'Using generated geometric SVG emblem' }});
+  add('span', 'asset-status-logo', {{ textContent: 'Using generated SVG wordmark' }});
+  add('span', 'asset-status-hero_graphic', {{ textContent: 'Using generated schematic SVG backdrop' }});
+  add('input', 'upload-mark', {{ value: '' }});
+  add('input', 'upload-logo', {{ value: '' }});
+  add('input', 'upload-hero_graphic', {{ value: '' }});
+
+  add('span', 'gen-consent-pill', {{ textContent: 'ZERO-EGRESS BLOCKED' }});
+  add('p', 'gen-policy-notice');
+  add('input', 'toggle-gen-consent', {{ type: 'checkbox', checked: false }});
+  add('select', 'gen-asset-slot', {{ value: 'mark' }});
+  add('input', 'gen-prompt-input', {{ value: '' }});
+  add('button', 'btn-gen-draft', {{ textContent: 'Generate Draft' }});
+  add('div', 'gen-draft-review', {{ hidden: true }});
+  add('img', 'gen-draft-preview-img');
+  add('span', 'gen-provenance-badge');
+  add('span', 'gen-provenance-hash');
+  add('span', 'gen-provenance-meta');
+  add('button', 'btn-gen-approve', {{ textContent: 'Approve & Freeze' }});
+  add('button', 'btn-gen-reject', {{ textContent: 'Reject Draft' }});
+  add('div', 'gen-frozen-note', {{ hidden: true }});
+
+  add('div', 'preset-cards-grid');
+  add('input', 'color-primary', {{ value: '#38BDF8' }});
+  add('input', 'hex-primary', {{ value: '#38BDF8' }});
+  add('input', 'color-secondary', {{ value: '#818CF8' }});
+  add('input', 'hex-secondary', {{ value: '#818CF8' }});
+  add('input', 'color-canvas', {{ value: '#0B0D14' }});
+  add('input', 'hex-canvas', {{ value: '#0B0D14' }});
+  add('input', 'color-surface', {{ value: '#111827' }});
+  add('input', 'hex-surface', {{ value: '#111827' }});
+  add('select', 'select-font-display', {{ value: 'Space Grotesk' }});
+  add('select', 'select-font-body', {{ value: 'Inter' }});
+  add('span', 'wcag-summary-pill');
+  add('div', 'wcag-checks-grid');
+
+  add('span', 'preview-slug-badge', {{ textContent: 'apex-field' }});
+  add('div', 'live-preview-frame');
+  add('img', 'pv-favicon-img');
+  add('span', 'pv-header-workspace', {{ textContent: 'OPERATIONS COMMAND' }});
+  add('span', 'pv-header-brand', {{ textContent: 'APEX FIELD SYSTEMS' }});
+  add('div', 'pv-hero-banner');
+  add('img', 'pv-emblem-img');
+  add('h3', 'pv-hero-title', {{ textContent: 'Apex Field Systems' }});
+  add('span', 'pv-hero-workspace', {{ textContent: 'OPERATIONS COMMAND' }});
+  add('p', 'pv-hero-tagline');
+  add('img', 'pv-card-motif-img');
+  add('span', 'pv-footer-label');
+  add('span', 'pv-support-label');
+  add('img', 'pv-wordmark-img');
+
+  const body = createElement('body');
+  body.dataset.brandingStudio = 'true';
+  const documentElement = createElement('html');
+
+  const locationObj = {{
+    pathname: '/branding.html',
+    search: options.search || '',
+    hostname: 'localhost',
+    href: 'http://localhost/branding.html' + (options.search || '')
+  }};
+
+  const localStorageObj = {{
+    getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
+    setItem(k, v) {{ storage[k] = String(v); }},
+    removeItem(k) {{ delete storage[k]; }}
+  }};
+
+  const timers = [];
+  let nextTimerId = 1;
+  const fakeSetTimeout = (fn, ms) => {{
+    const id = nextTimerId++;
+    timers.push({{ id, fn, ms, cleared: false }});
+    return id;
+  }};
+  const fakeClearTimeout = (id) => {{
+    const t = timers.find(x => x.id === id);
+    if (t) t.cleared = true;
+  }};
+
+  const documentObj = {{
+    readyState: 'complete',
+    body,
+    documentElement,
+    head: createElement('head'),
+    createElement(tag) {{ return createElement(tag); }},
+    getElementById(id) {{ return byId[id] || null; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    addEventListener() {{}}
+  }};
+
+  const sandbox = {{
+    console: {{ log() {{}}, warn() {{}}, error() {{}} }},
+    URLSearchParams,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    localStorage: localStorageObj,
+    document: documentObj,
+    location: locationObj,
+    apiFetch: options.apiFetch || (async () => ({{ ok: true, status: 200, data: {{}} }})),
+    fetch: async () => ({{ ok: false, status: 404, json: async () => null }}),
+    Promise,
+    Date,
+    Object,
+    Array,
+    String,
+    Boolean,
+    Number,
+    JSON,
+    RegExp,
+    Error,
+    encodeURIComponent,
+    decodeURIComponent
+  }};
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-branding.js', 'utf8'), ctx, {{ filename: 'flightdeck-branding.js' }});
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-branding-ui.js', 'utf8'), ctx, {{ filename: 'flightdeck-branding-ui.js' }});
+
+  async function flushMicrotasks(rounds = 8) {{
+    for (let i = 0; i < rounds; i++) {{
+      await new Promise(resolve => setImmediate(resolve));
+    }}
+  }}
+
+  async function flushTimers() {{
+    const pending = timers.splice(0, timers.length);
+    for (const t of pending) {{
+      if (!t.cleared) t.fn();
+    }}
+    await flushMicrotasks();
+  }}
+
+  return {{ sandbox, byId, storage, locationObj, flushMicrotasks, flushTimers, timers }};
+}}
+"""
+
+
+def test_draft_save_and_reload_restores_fields_and_status_banner() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const apiFetch = async (url) => {
+    if (url === '/api/branding/presets') {
+      return { ok: true, status: 200, data: { presets: [], emblem_styles: ['compass-grid', 'hex-frame'], backdrop_styles: ['coordinate-grid', 'blueprint-datum'] } };
+    }
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [] } };
+    if (url === '/api/tenants/preview') {
+      return { ok: true, status: 200, data: { brand_kit: { slug: 'aurora-ops', identity: { brand_name: 'Aurora Ops', workspace_title: 'GRID OPS', tagline: 'Autonomous Field Telemetry', footer_label: 'Aurora Ops · Isolated', support_label: 'noc@aurora.example' }, tokens: { accent_primary: '#10B981' }, visuals: { asset_urls: {} }, generated_svgs: {} } } };
+    }
+    if (url.includes('/generative/status')) {
+      return { ok: true, status: 200, data: { cloud_egress_consent: false, model: 'gemini-2.5-flash-image', drafts: {} } };
+    }
+    return { ok: false, status: 404, data: null };
+  };
+
+  // Session 1: edit fields and click Save Draft
+  const env1 = createStudioEnv({ apiFetch });
+  await env1.flushMicrotasks();
+  env1.byId['input-slug'].value = 'aurora-ops';
+  env1.byId['input-brand-name'].value = 'Aurora Ops';
+  env1.byId['input-workspace-title'].value = 'GRID OPS';
+  env1.byId['input-domain'].value = 'grid.aurora.example';
+  env1.byId['input-tagline'].value = 'Autonomous Field Telemetry';
+  env1.byId['input-footer-label'].value = 'Aurora Ops · Isolated';
+  env1.byId['input-support-label'].value = 'noc@aurora.example';
+  env1.byId['hex-primary'].value = '#10B981';
+  env1.byId['hex-secondary'].value = '#2DD4BF';
+  env1.byId['hex-canvas'].value = '#090E11';
+  env1.byId['hex-surface'].value = '#101B21';
+  env1.byId['select-font-display'].value = 'Barlow';
+  env1.byId['select-font-body'].value = 'Lora';
+  // Click emblem/backdrop chips to change visuals
+  env1.byId['emblem-style-chips'].children[1].click();
+  env1.byId['backdrop-style-chips'].children[1].click();
+
+  env1.byId['btn-save-draft'].click();
+  const savedStorage = Object.assign({}, env1.storage);
+
+  // Inject consent: true into saved draft to verify zero-egress guardrail ignores it
+  const draftObj = JSON.parse(savedStorage['flightdeck_brand_draft_v1']);
+  draftObj.generative = { consent: true };
+  savedStorage['flightdeck_brand_draft_v1'] = JSON.stringify(draftObj);
+
+  // Session 2: reload without ?tenant=
+  const env2 = createStudioEnv({ apiFetch, initialStorage: savedStorage });
+  await env2.flushMicrotasks();
+
+  console.log(JSON.stringify({
+    slug: env2.byId['input-slug'].value,
+    brandName: env2.byId['input-brand-name'].value,
+    workspaceTitle: env2.byId['input-workspace-title'].value,
+    domain: env2.byId['input-domain'].value,
+    tagline: env2.byId['input-tagline'].value,
+    footerLabel: env2.byId['input-footer-label'].value,
+    supportLabel: env2.byId['input-support-label'].value,
+    primary: env2.byId['hex-primary'].value,
+    secondary: env2.byId['hex-secondary'].value,
+    canvas: env2.byId['hex-canvas'].value,
+    surface: env2.byId['hex-surface'].value,
+    fontDisplay: env2.byId['select-font-display'].value,
+    fontBody: env2.byId['select-font-body'].value,
+    activeEmblem: env2.byId['emblem-style-chips'].children.find(c => c.classList.contains('is-active')).textContent,
+    activeBackdrop: env2.byId['backdrop-style-chips'].children.find(c => c.classList.contains('is-active')).textContent,
+    bannerHidden: env2.byId['brand-status-banner'].hidden,
+    bannerText: env2.byId['brand-status-banner'].textContent,
+    consentChecked: env2.byId['toggle-gen-consent'].checked,
+    genBtnDisabled: env2.byId['btn-gen-draft'].disabled
+  }));
+})();
+"""
+    )
+    assert out["slug"] == "aurora-ops"
+    assert out["brandName"] == "Aurora Ops"
+    assert out["workspaceTitle"] == "GRID OPS"
+    assert out["domain"] == "grid.aurora.example"
+    assert out["tagline"] == "Autonomous Field Telemetry"
+    assert out["footerLabel"] == "Aurora Ops · Isolated"
+    assert out["supportLabel"] == "noc@aurora.example"
+    assert out["primary"] == "#10B981"
+    assert out["secondary"] == "#2DD4BF"
+    assert out["canvas"] == "#090E11"
+    assert out["surface"] == "#101B21"
+    assert out["fontDisplay"] == "Barlow"
+    assert out["fontBody"] == "Lora"
+    assert out["activeEmblem"] == "hex-frame"
+    assert out["activeBackdrop"] == "blueprint-datum"
+    assert out["bannerHidden"] is False
+    assert "draft" in out["bannerText"].lower()
+    assert out["consentChecked"] is False
+    assert out["genBtnDisabled"] is True
+
+
+def test_parent_brand_draft_rejected_and_tenant_fallback_matches_slug() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const apiFetch = async (url) => {
+    if (url === '/api/branding/presets') return { ok: true, status: 200, data: { presets: [] } };
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [] } };
+    if (url.endsWith('/brand')) return { ok: false, status: 404, data: { error: 'tenant_not_found' } };
+    if (url.includes('/generative/status')) return { ok: true, status: 200, data: { cloud_egress_consent: false, drafts: {} } };
+    return { ok: true, status: 200, data: {} };
+  };
+
+  // 1. Tainted draft with parent brand name must be rejected
+  const tainted = createStudioEnv({
+    apiFetch,
+    initialStorage: {
+      flightdeck_brand_draft_v1: JSON.stringify({
+        slug: 'clean-slug',
+        identity: { brand_name: 'SpatialOps Partner' }
+      })
+    }
+  });
+  await tainted.flushMicrotasks();
+
+  // 2. ?tenant=northwind-it fails server fetch -> falls back to matching local draft
+  const matched = createStudioEnv({
+    apiFetch,
+    search: '?tenant=northwind-it',
+    initialStorage: {
+      flightdeck_brand_draft_v1: JSON.stringify({
+        slug: 'northwind-it',
+        identity: { brand_name: 'Northwind Offline Draft' }
+      })
+    }
+  });
+  await matched.flushMicrotasks();
+
+  // 3. ?tenant=other-co fails server fetch -> does NOT hydrate mismatched draft
+  const mismatched = createStudioEnv({
+    apiFetch,
+    search: '?tenant=other-co',
+    initialStorage: {
+      flightdeck_brand_draft_v1: JSON.stringify({
+        slug: 'northwind-it',
+        identity: { brand_name: 'Northwind Offline Draft' }
+      })
+    }
+  });
+  await mismatched.flushMicrotasks();
+
+  console.log(JSON.stringify({
+    taintedBrand: tainted.byId['input-brand-name'].value,
+    matchedBrand: matched.byId['input-brand-name'].value,
+    matchedSlug: matched.byId['input-slug'].value,
+    matchedBanner: matched.byId['brand-status-banner'].textContent,
+    mismatchedBrand: mismatched.byId['input-brand-name'].value
+  }));
+})();
+"""
+    )
+    assert out["taintedBrand"] == "Apex Field Systems"
+    assert out["matchedBrand"] == "Northwind Offline Draft"
+    assert out["matchedSlug"] == "northwind-it"
+    assert "draft" in out["matchedBanner"].lower()
+    assert out["mismatchedBrand"] == "Apex Field Systems"
+
+
+def test_load_tenant_syncs_asset_labels_and_blank_select_resets_studio() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const savedKit = {
+    slug: 'meridian-ops',
+    identity: {
+      brand_name: 'Meridian Operations',
+      workspace_title: 'DISPATCH HUB',
+      tagline: 'Isolated Grid Dispatch',
+      domain: 'ops.meridian.example',
+      footer_label: 'Meridian Ops',
+      support_label: 'noc@meridian.example'
+    },
+    theme: {
+      preset_id: 'emerald-avionics',
+      primary: '#34D399',
+      secondary: '#2DD4BF',
+      canvas: '#090E11',
+      surface: '#101B21',
+      font_display: 'Barlow',
+      font_body: 'Inter'
+    },
+    visuals: {
+      emblem_style: 'hex-frame',
+      backdrop_style: 'blueprint-datum',
+      asset_urls: {
+        mark: '/api/tenants/meridian-ops/assets/mark',
+        logo: '/api/tenants/meridian-ops/assets/logo',
+        hero_graphic: '/api/tenants/meridian-ops/assets/hero_graphic'
+      }
+    },
+    tokens: { accent_primary: '#34D399' },
+    generated_svgs: {}
+  };
+
+  const apiFetch = async (url) => {
+    if (url === '/api/branding/presets') return { ok: true, status: 200, data: { presets: [] } };
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [{ slug: 'meridian-ops', brand_name: 'Meridian Operations' }] } };
+    if (url === '/api/tenants/meridian-ops/brand') return { ok: true, status: 200, data: savedKit };
+    if (url === '/api/tenants/meridian-ops/generative/status') {
+      return { ok: true, status: 200, data: { cloud_egress_consent: true, model: 'gemini-2.5-flash-image', drafts: { mark: { status: 'staged', sha256: 'abcdef1234567890' } } } };
+    }
+    if (url === '/api/tenants/apex-field/generative/status') {
+      return { ok: true, status: 200, data: { cloud_egress_consent: false, model: 'gemini-2.5-flash-image', drafts: {} } };
+    }
+    return { ok: true, status: 200, data: {} };
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+
+  // Select saved tenant
+  env.byId['saved-tenants-select'].value = 'meridian-ops';
+  env.byId['saved-tenants-select'].dispatch('change');
+  await env.flushMicrotasks();
+
+  const loaded = {
+    slug: env.byId['input-slug'].value,
+    brand: env.byId['input-brand-name'].value,
+    previewBadge: env.byId['preview-slug-badge'].textContent,
+    markStatus: env.byId['asset-status-mark'].textContent,
+    logoStatus: env.byId['asset-status-logo'].textContent,
+    heroStatus: env.byId['asset-status-hero_graphic'].textContent,
+    consent: env.byId['toggle-gen-consent'].checked,
+    reviewHidden: env.byId['gen-draft-review'].hidden
+  };
+
+  // Select blank "New White-Label Tenant…" option
+  env.byId['saved-tenants-select'].value = '';
+  env.byId['saved-tenants-select'].dispatch('change');
+  await env.flushMicrotasks();
+
+  const reset = {
+    slug: env.byId['input-slug'].value,
+    brand: env.byId['input-brand-name'].value,
+    previewBadge: env.byId['preview-slug-badge'].textContent,
+    markStatus: env.byId['asset-status-mark'].textContent,
+    logoStatus: env.byId['asset-status-logo'].textContent,
+    heroStatus: env.byId['asset-status-hero_graphic'].textContent,
+    consent: env.byId['toggle-gen-consent'].checked,
+    genBtnDisabled: env.byId['btn-gen-draft'].disabled,
+    reviewHidden: env.byId['gen-draft-review'].hidden
+  };
+
+  console.log(JSON.stringify({ loaded, reset }));
+})();
+"""
+    )
+    loaded = out["loaded"]
+    assert loaded["slug"] == "meridian-ops"
+    assert loaded["brand"] == "Meridian Operations"
+    assert loaded["previewBadge"] == "meridian-ops"
+    assert "Custom asset active" in loaded["markStatus"]
+    assert "Custom asset active" in loaded["logoStatus"]
+    assert "Custom asset active" in loaded["heroStatus"]
+    assert loaded["consent"] is True
+    assert loaded["reviewHidden"] is False
+
+    reset = out["reset"]
+    assert reset["slug"] == "apex-field"
+    assert reset["brand"] == "Apex Field Systems"
+    assert reset["previewBadge"] == "apex-field"
+    assert reset["markStatus"] == "Using generated geometric SVG emblem"
+    assert reset["logoStatus"] == "Using generated SVG wordmark"
+    assert reset["heroStatus"] == "Using generated schematic SVG backdrop"
+    assert reset["consent"] is False
+    assert reset["genBtnDisabled"] is True
+    assert reset["reviewHidden"] is True
+
+
+def test_apply_launchpad_fail_closed_on_missing_slug_422_and_network_error() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  let mode = '422';
+  const apiFetch = async (url, opts) => {
+    if (url === '/api/branding/presets') return { ok: true, status: 200, data: { presets: [] } };
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [] } };
+    if (url.includes('/generative/status')) return { ok: true, status: 200, data: { cloud_egress_consent: false, drafts: {} } };
+    if (url.endsWith('/brand') && opts && opts.method === 'POST') {
+      if (mode === '422') return { ok: false, status: 422, data: { message: 'Validation failed: invalid slug' } };
+      if (mode === 'network') throw new Error('Network down');
+      if (mode === 'ok') return { ok: true, status: 200, data: { brand_kit: { slug: 'verified-co', identity: { brand_name: 'Verified Co' }, tokens: {}, visuals: { asset_urls: {} }, generated_svgs: {} } } };
+    }
+    return { ok: true, status: 200, data: {} };
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+  const initialHref = env.locationObj.href;
+
+  // 1. Missing slug
+  env.byId['input-slug'].value = '';
+  env.byId['btn-apply-launchpad'].click();
+  await env.flushMicrotasks();
+  const missingSlug = {
+    hrefUnchanged: env.locationObj.href === initialHref,
+    activeTenant: env.storage['flightdeck_active_tenant_v1'] || '',
+    bannerHidden: env.byId['brand-status-banner'].hidden,
+    bannerText: env.byId['brand-status-banner'].textContent
+  };
+
+  // 2. HTTP 422
+  env.byId['input-slug'].value = 'bad-co';
+  mode = '422';
+  env.byId['btn-apply-launchpad'].click();
+  await env.flushMicrotasks();
+  const err422 = {
+    hrefUnchanged: env.locationObj.href === initialHref,
+    activeTenant: env.storage['flightdeck_active_tenant_v1'] || '',
+    bannerHidden: env.byId['brand-status-banner'].hidden,
+    bannerText: env.byId['brand-status-banner'].textContent
+  };
+
+  // 3. Network error
+  mode = 'network';
+  env.byId['btn-apply-launchpad'].click();
+  await env.flushMicrotasks();
+  const errNet = {
+    hrefUnchanged: env.locationObj.href === initialHref,
+    activeTenant: env.storage['flightdeck_active_tenant_v1'] || '',
+    bannerHidden: env.byId['brand-status-banner'].hidden,
+    bannerText: env.byId['brand-status-banner'].textContent
+  };
+
+  // 4. Success redirects and sets active tenant
+  env.byId['input-slug'].value = 'verified-co';
+  mode = 'ok';
+  env.byId['btn-apply-launchpad'].click();
+  await env.flushMicrotasks();
+  const success = {
+    href: env.locationObj.href,
+    activeTenant: env.storage['flightdeck_active_tenant_v1'] || ''
+  };
+
+  console.log(JSON.stringify({ missingSlug, err422, errNet, success }));
+})();
+"""
+    )
+    assert out["missingSlug"]["hrefUnchanged"] is True
+    assert out["missingSlug"]["activeTenant"] == ""
+    assert out["missingSlug"]["bannerHidden"] is False
+    assert "slug" in out["missingSlug"]["bannerText"].lower()
+
+    assert out["err422"]["hrefUnchanged"] is True
+    assert out["err422"]["activeTenant"] == ""
+    assert out["err422"]["bannerHidden"] is False
+    assert "Validation failed" in out["err422"]["bannerText"]
+
+    assert out["errNet"]["hrefUnchanged"] is True
+    assert out["errNet"]["activeTenant"] == ""
+    assert out["errNet"]["bannerHidden"] is False
+    assert "draft" in out["errNet"]["bannerText"].lower()
+
+    assert out["success"]["href"] == "/?tenant=verified-co"
+    assert out["success"]["activeTenant"] == "verified-co"
+
+
+def test_zero_egress_disable_and_busy_states_for_mutating_actions() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const deferreds = {};
+  function defer(key) {
+    let resolve;
+    const promise = new Promise(r => { resolve = r; });
+    deferreds[key] = resolve;
+    return promise;
+  }
+
+  const apiFetch = (url, opts) => {
+    if (url === '/api/branding/presets') return Promise.resolve({ ok: true, status: 200, data: { presets: [] } });
+    if (url === '/api/tenants') return Promise.resolve({ ok: true, status: 200, data: { tenants: [] } });
+    if (url.includes('/generative/status')) return Promise.resolve({ ok: true, status: 200, data: { cloud_egress_consent: false, drafts: {} } });
+    if (url.endsWith('/brand') && opts && opts.method === 'POST') return defer('save');
+    if (url.endsWith('/generative/consent')) return Promise.resolve({ ok: true, status: 200, data: { consent: { cloud_egress_consent: true } } });
+    if (url.endsWith('/generative/draft')) return defer('gen');
+    if (url.endsWith('/generative/approve')) return defer('approve');
+    if (url.endsWith('/generative/reject')) return defer('reject');
+    return Promise.resolve({ ok: true, status: 200, data: {} });
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+
+  // Zero-egress initially disables #btn-gen-draft
+  const initialGen = {
+    disabled: env.byId['btn-gen-draft'].disabled,
+    ariaDisabled: env.byId['btn-gen-draft'].getAttribute('aria-disabled')
+  };
+
+  // Busy state during saveBrandKit()
+  env.byId['btn-save-kit'].click();
+  const duringSave = {
+    saveDisabled: env.byId['btn-save-kit'].disabled,
+    saveBusy: env.byId['btn-save-kit'].getAttribute('aria-busy'),
+    saveText: env.byId['btn-save-kit'].textContent,
+    applyDisabled: env.byId['btn-apply-launchpad'].disabled,
+    applyBusy: env.byId['btn-apply-launchpad'].getAttribute('aria-busy')
+  };
+  deferreds.save({ ok: false, status: 500, data: { message: 'Server error' } });
+  await env.flushMicrotasks();
+  const afterSave = {
+    saveDisabled: env.byId['btn-save-kit'].disabled,
+    saveBusy: env.byId['btn-save-kit'].getAttribute('aria-busy'),
+    saveText: env.byId['btn-save-kit'].textContent,
+    applyDisabled: env.byId['btn-apply-launchpad'].disabled
+  };
+
+  // Toggle consent on -> enables #btn-gen-draft
+  env.byId['toggle-gen-consent'].checked = true;
+  env.byId['toggle-gen-consent'].dispatch('change');
+  await env.flushMicrotasks();
+  const afterConsent = {
+    disabled: env.byId['btn-gen-draft'].disabled,
+    ariaDisabled: env.byId['btn-gen-draft'].getAttribute('aria-disabled')
+  };
+
+  // Busy state during generateStagedDraft()
+  env.byId['gen-prompt-input'].value = 'geometric avionics emblem';
+  env.byId['btn-gen-draft'].click();
+  const duringGen = {
+    disabled: env.byId['btn-gen-draft'].disabled,
+    busy: env.byId['btn-gen-draft'].getAttribute('aria-busy'),
+    text: env.byId['btn-gen-draft'].textContent
+  };
+  deferreds.gen({ ok: true, status: 200, data: { draft: { status: 'staged', sha256: '1234567890abcdef' } } });
+  await env.flushMicrotasks();
+  const afterGen = {
+    disabled: env.byId['btn-gen-draft'].disabled,
+    busy: env.byId['btn-gen-draft'].getAttribute('aria-busy'),
+    text: env.byId['btn-gen-draft'].textContent
+  };
+
+  // Busy state during approveAndFreezeDraft()
+  env.byId['btn-gen-approve'].click();
+  const duringApprove = {
+    approveDisabled: env.byId['btn-gen-approve'].disabled,
+    approveBusy: env.byId['btn-gen-approve'].getAttribute('aria-busy'),
+    approveText: env.byId['btn-gen-approve'].textContent,
+    rejectDisabled: env.byId['btn-gen-reject'].disabled
+  };
+  deferreds.approve({ ok: true, status: 200, data: { provenance: { status: 'approved', sha256: '1234567890abcdef' } } });
+  await env.flushMicrotasks();
+  const afterApprove = {
+    approveDisabled: env.byId['btn-gen-approve'].disabled,
+    approveBusy: env.byId['btn-gen-approve'].getAttribute('aria-busy'),
+    approveText: env.byId['btn-gen-approve'].textContent,
+    rejectDisabled: env.byId['btn-gen-reject'].disabled
+  };
+
+  // Busy state during rejectStagedDraft()
+  env.byId['btn-gen-reject'].click();
+  const duringReject = {
+    rejectDisabled: env.byId['btn-gen-reject'].disabled,
+    rejectBusy: env.byId['btn-gen-reject'].getAttribute('aria-busy'),
+    rejectText: env.byId['btn-gen-reject'].textContent,
+    approveDisabled: env.byId['btn-gen-approve'].disabled
+  };
+  deferreds.reject({ ok: true, status: 200, data: { rejected: true } });
+  await env.flushMicrotasks();
+  const afterReject = {
+    rejectDisabled: env.byId['btn-gen-reject'].disabled,
+    rejectBusy: env.byId['btn-gen-reject'].getAttribute('aria-busy'),
+    rejectText: env.byId['btn-gen-reject'].textContent,
+    approveDisabled: env.byId['btn-gen-approve'].disabled
+  };
+
+  console.log(JSON.stringify({
+    initialGen, duringSave, afterSave, afterConsent,
+    duringGen, afterGen, duringApprove, afterApprove, duringReject, afterReject
+  }));
+})();
+"""
+    )
+    assert out["initialGen"] == {"disabled": True, "ariaDisabled": "true"}
+    assert out["duringSave"]["saveDisabled"] is True
+    assert out["duringSave"]["saveBusy"] == "true"
+    assert out["duringSave"]["saveText"] == "Saving…"
+    assert out["duringSave"]["applyDisabled"] is True
+    assert out["duringSave"]["applyBusy"] == "true"
+    assert out["afterSave"] == {
+        "saveDisabled": False,
+        "saveBusy": None,
+        "saveText": "Save Brand Kit",
+        "applyDisabled": False,
+    }
+    assert out["afterConsent"] == {"disabled": False, "ariaDisabled": "false"}
+    assert out["duringGen"] == {"disabled": True, "busy": "true", "text": "Generating…"}
+    assert out["afterGen"] == {"disabled": False, "busy": None, "text": "Generate Draft"}
+    assert out["duringApprove"] == {
+        "approveDisabled": True,
+        "approveBusy": "true",
+        "approveText": "Approving…",
+        "rejectDisabled": True,
+    }
+    assert out["afterApprove"] == {
+        "approveDisabled": False,
+        "approveBusy": None,
+        "approveText": "Approve & Freeze",
+        "rejectDisabled": False,
+    }
+    assert out["duringReject"] == {
+        "rejectDisabled": True,
+        "rejectBusy": "true",
+        "rejectText": "Rejecting…",
+        "approveDisabled": True,
+    }
+    assert out["afterReject"] == {
+        "rejectDisabled": False,
+        "rejectBusy": None,
+        "rejectText": "Reject Draft",
+        "approveDisabled": False,
+    }
+
+
+def test_slug_edit_debounces_generative_status_and_discards_stale_responses() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const statusResolvers = {};
+  const statusCalls = [];
+
+  const apiFetch = (url) => {
+    if (url === '/api/branding/presets') return Promise.resolve({ ok: true, status: 200, data: { presets: [] } });
+    if (url === '/api/tenants') return Promise.resolve({ ok: true, status: 200, data: { tenants: [] } });
+    if (url.includes('/generative/status')) {
+      statusCalls.push(url);
+      if (url.includes('slug-a') || url.includes('slug-b')) {
+        return new Promise(resolve => { statusResolvers[url] = resolve; });
+      }
+      return Promise.resolve({ ok: true, status: 200, data: { cloud_egress_consent: false, drafts: {} } });
+    }
+    return Promise.resolve({ ok: true, status: 200, data: {} });
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+
+  // Edit slug to slug-a and flush debounce timer -> fires request A
+  env.byId['input-slug'].value = 'slug-a';
+  env.byId['input-slug'].dispatch('input');
+  await env.flushTimers();
+
+  // Before request A resolves, edit slug to slug-b and flush debounce timer -> fires request B
+  env.byId['input-slug'].value = 'slug-b';
+  env.byId['input-slug'].dispatch('input');
+  await env.flushTimers();
+
+  // Request B resolves first with consent = false
+  statusResolvers['/api/tenants/slug-b/generative/status']({
+    ok: true,
+    status: 200,
+    data: { cloud_egress_consent: false, model: 'model-b', drafts: {} }
+  });
+  await env.flushMicrotasks();
+
+  // Stale Request A resolves later with consent = true -> must be discarded!
+  statusResolvers['/api/tenants/slug-a/generative/status']({
+    ok: true,
+    status: 200,
+    data: { cloud_egress_consent: true, model: 'model-a', drafts: {} }
+  });
+  await env.flushMicrotasks();
+
+  const afterStaleA = {
+    consentChecked: env.byId['toggle-gen-consent'].checked,
+    genBtnDisabled: env.byId['btn-gen-draft'].disabled,
+    consentPill: env.byId['gen-consent-pill'].textContent
+  };
+
+  // Clearing slug disables #btn-gen-draft immediately
+  env.byId['input-slug'].value = '';
+  env.byId['input-slug'].dispatch('input');
+  const afterClear = {
+    genBtnDisabled: env.byId['btn-gen-draft'].disabled,
+    ariaDisabled: env.byId['btn-gen-draft'].getAttribute('aria-disabled')
+  };
+
+  console.log(JSON.stringify({ statusCalls, afterStaleA, afterClear }));
+})();
+"""
+    )
+    assert "/api/tenants/slug-a/generative/status" in out["statusCalls"]
+    assert "/api/tenants/slug-b/generative/status" in out["statusCalls"]
+    assert out["afterStaleA"]["consentChecked"] is False
+    assert out["afterStaleA"]["genBtnDisabled"] is True
+    assert out["afterStaleA"]["consentPill"] == "ZERO-EGRESS BLOCKED"
+    assert out["afterClear"] == {"genBtnDisabled": True, "ariaDisabled": "true"}
