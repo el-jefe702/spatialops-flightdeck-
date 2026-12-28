@@ -765,6 +765,8 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_description TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS base_url TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS index_body TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_enabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_config_json TEXT NOT NULL DEFAULT '{}'",
     """
     CREATE TABLE IF NOT EXISTS tenant_template_defaults (
         tenant_id TEXT NOT NULL,
