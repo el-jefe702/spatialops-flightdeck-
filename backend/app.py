@@ -63,6 +63,7 @@ _BILLABLE_STAGE_ROUTES: dict[str, tuple[str, str, str]] = {
     "/api/stage02/revise": ("mutation", "02", "stage02_revise"),
     "/api/stage02/save": ("mutation", "02", "stage02_save"),
     "/api/stage02c/compile": ("compile", "02c", "typst_compile"),
+    "/api/stage02c/compile-site": ("compile", "02c", "typst_compile"),
     "/api/stage03m1/estimate": ("mutation", "03-m1", "stage03m1_estimate"),
     "/api/stage03m2/invoice": ("compile", "03-m2", "invoice_compile"),
     "/api/stage04/commit": ("mutation", "04", "stage04_commit"),

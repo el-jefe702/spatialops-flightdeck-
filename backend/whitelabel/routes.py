@@ -7,6 +7,7 @@ from typing import Any
 
 import brand_publisher
 import db
+import ollama_helpers
 import zola_runner
 from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
@@ -130,6 +131,8 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
                 "backdrop_styles": list(tb.ALLOWED_BACKDROP_STYLES),
                 "fonts": {k: list(v) for k, v in tb.ALLOWED_FONTS.items()},
                 "allowed_asset_slots": sorted(tb.ALLOWED_ASSET_SLOTS),
+                "document_schemas": list(tb.RENDERABLE_DOCUMENT_SCHEMAS),
+                "default_document_schemas": list(tb.DEFAULT_DOCUMENT_SCHEMAS),
                 "neutral_default": default_kit,
             },
             send_body=send_body,
@@ -276,13 +279,150 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
     return False
 
 
+def _handle_onboarding_assist(
+    handler: Any,
+    slug: str,
+    body: dict[str, Any],
+    qs: dict[str, Any] | None = None,
+) -> bool:
+    """Handle POST /api/tenants/<slug>/onboarding/assist via local zero-egress Ollama."""
+    if not db.require_write(handler):
+        return True
+    ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+    if not ok:
+        return True
+
+    try:
+        clean_slug = tb.validate_tenant_slug(slug)
+    except ValueError as exc:
+        handler._send_json(422, {"error": "invalid_tenant_slug", "message": str(exc)})
+        return True
+
+    summary = str(body.get("summary") or "").strip()
+    brand_name = str(body.get("brand_name") or "").strip()
+    industry = str(body.get("industry") or "").strip()
+    for field_name, val in (("summary", summary), ("brand_name", brand_name), ("industry", industry)):
+        if val and tb.contains_parent_brand(val):
+            handler._send_json(
+                422,
+                {
+                    "error": "parent_brand_forbidden",
+                    "message": f"Field '{field_name}' contains a restricted parent-brand identifier.",
+                },
+            )
+            return True
+
+    fallback = tb.build_onboarding_assist_fallback(
+        clean_slug,
+        summary=summary,
+        brand_name=brand_name,
+        industry=industry,
+    )
+
+    system_prompt = (
+        "You are a white-label brand onboarding assistant. Given a short business summary, "
+        "return ONLY a JSON object with keys: brand_name, workspace_title, tagline, footer_label, "
+        "support_label, legal_entity, industry, core_services, brand_tone, recommended_preset, "
+        "recommended_schemas. Keep values concise and professional. Never mention any parent platform "
+        "names. Valid recommended_preset values: arctic-telemetry, emerald-avionics, amber-dispatch, "
+        "cobalt-precision, crimson-ops. Valid recommended_schemas values: discovery_brief, quote_sow, "
+        "field_runsheet, handoff_signoff, qa_audit_certificate, letterhead, whitelabel_brand_kit, "
+        "print_pack_brochure, print_pack_datasheet, print_pack_cards, print_pack_workbook."
+    )
+    user_prompt = (
+        f"Tenant slug: {clean_slug}\n"
+        f"Brand name hint: {brand_name or '(derive from summary or slug)'}\n"
+        f"Industry hint: {industry or '(infer from summary)'}\n"
+        f"Business summary: {summary or 'Independent field engineering and technical operations partner.'}\n"
+        "Respond with valid JSON only."
+    )
+
+    res = ollama_helpers.ollama_chat(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.25,
+        num_predict=512,
+        timeout=8.0,
+        format_mode="json",
+        source="api/tenants/onboarding/assist",
+    )
+
+    if not res.get("ok"):
+        handler._send_json(
+            200,
+            {
+                "ok": True,
+                "slug": clean_slug,
+                "source": "fallback",
+                "degraded": True,
+                "circuit_open": bool(res.get("circuit_open")),
+                "suggestions": fallback,
+                "rejected_fields": [],
+                "message": "Local Ollama unavailable; applied deterministic white-label suggestions.",
+            },
+        )
+        return True
+
+    raw_content = str(res.get("content") or "").strip()
+    parsed: Any = None
+    try:
+        parsed = json.loads(raw_content)
+    except (json.JSONDecodeError, TypeError):
+        start = raw_content.find("{")
+        end = raw_content.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(raw_content[start : end + 1])
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+
+    if not isinstance(parsed, dict):
+        handler._send_json(
+            200,
+            {
+                "ok": True,
+                "slug": clean_slug,
+                "source": "fallback",
+                "degraded": True,
+                "circuit_open": False,
+                "suggestions": fallback,
+                "rejected_fields": [],
+                "message": "Local Ollama returned non-JSON output; applied deterministic white-label suggestions.",
+            },
+        )
+        return True
+
+    sanitized, rejected_fields = tb.sanitize_onboarding_suggestions(parsed, fallback)
+    handler._send_json(
+        200,
+        {
+            "ok": True,
+            "slug": clean_slug,
+            "source": "ollama",
+            "degraded": False,
+            "circuit_open": False,
+            "model": str(res.get("model") or ""),
+            "suggestions": sanitized,
+            "rejected_fields": rejected_fields,
+            "message": (
+                "AI dossier suggestions generated via local Ollama."
+                if not rejected_fields
+                else "AI dossier suggestions generated (restricted brand terms filtered)."
+            ),
+        },
+    )
+    return True
+
+
 def handle_post_branding(
     handler: Any,
     path: str,
     body: dict[str, Any],
     qs: dict[str, Any] | None = None,
 ) -> bool:
-    """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, /assets, /site/build, and /generative/*."""
+    """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, /assets, /site/build, /generative/*, and /onboarding/assist."""
     if qs is None:
         raw_url = str(getattr(handler, "path", path) or path)
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_url).query)
@@ -308,6 +448,9 @@ def handle_post_branding(
         return False
 
     parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+    if len(parts) == 5 and parts[3] == "onboarding" and parts[4] == "assist":
+        return _handle_onboarding_assist(handler, parts[2], body, qs=qs)
+
     if len(parts) == 5 and parts[3] == "site" and parts[4] == "build":
         if not db.require_write(handler):
             return True
@@ -418,6 +561,17 @@ def handle_post_branding(
         if not ok:
             return True
         slot = str(body.get("slot") or "").strip().lower()
+        action = str(body.get("action") or "").strip().lower()
+        if action == "remove":
+            try:
+                with STATE_LOCK:
+                    res_meta = tb.remove_tenant_asset(slug, slot)
+            except ValueError as exc:
+                handler._send_json(422, {"error": "invalid_asset_remove", "message": str(exc)})
+                return True
+            handler._send_json(200, {"ok": True, "asset": res_meta})
+            return True
+
         filename = str(body.get("filename") or f"{slot}.svg").strip()
         content_type = str(body.get("content_type") or "").strip()
         svg_text = body.get("svg_text")

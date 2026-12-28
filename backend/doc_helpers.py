@@ -1,6 +1,6 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import copy, csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, subprocess, threading
+import copy, csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -2152,6 +2152,7 @@ def build_handoff_signoff_payload(
         self_generated = {
             f"{mid}_HandoffSignOff_{rev}.pdf",
             f"{mid}_HandoffSignOff_{rev}.meta.json",
+            f"{mid}_HandoffSignOff_{rev}_build_log.json",
         }
         tid = str(state.get("tenant_id") or db.INTERNAL_TENANT_ID)
         try:
@@ -2275,8 +2276,17 @@ def compile_lifecycle_template(
     copy_to_dir: str | None = None,
     input_mode: str = "payload",
     stamp_image: str | None = None,
+    build_log_path: str | None = None,
+    strict_warnings: bool | None = None,
+    binary: str = "typst",
+    meta_path: str | None = None,
 ) -> dict[str, Any]:
     """Compile one of the three client-lifecycle Typst 0.15.1 templates and emit a `.meta.json` sidecar."""
+    try:
+        import typst_runner as _typst_runner
+    except ImportError:  # pragma: no cover - package-style import fallback
+        from backend import typst_runner as _typst_runner  # type: ignore[no-redef]
+
     if template_name not in LIFECYCLE_TEMPLATES:
         raise ValueError(
             f"Unsupported lifecycle template {template_name!r}; expected one of {sorted(LIFECYCLE_TEMPLATES)}"
@@ -2295,6 +2305,7 @@ def compile_lifecycle_template(
         tenant_id=tenant_id,
         tenant_slug=tenant_slug,
     )
+    effective_slug = brand.get("tenant_slug") or tenant_slug
     build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
         created_at, override=creation_timestamp_override
     )
@@ -2343,52 +2354,49 @@ def compile_lifecycle_template(
                 compile_assets[stamp_typst_path] = resolved_stamp
             extra_inputs["stamp_image"] = stamp_typst_path
 
-    if (
-        input_mode == "payload_file"
-        and payload_file
-        and not payload
-        and not effective_white_label
-        and not has_tenant_defaults
-    ):
-        if branding.is_within_typst_root(payload_file):
-            payload_typst_path = branding.typst_asset_path(payload_file)
-            compile_assets[payload_typst_path] = payload_file
-            extra_inputs["payload_file"] = payload_typst_path
-        else:
-            staged_rel = "/inputs/payload.json"
-            compile_assets[staged_rel] = payload_file
-            extra_inputs["payload_file"] = staged_rel
-    elif merged_payload:
-        extra_inputs["payload"] = json.dumps(merged_payload, sort_keys=True, ensure_ascii=False)
-
-    os.makedirs(os.path.dirname(os.path.abspath(output_pdf)), exist_ok=True)
-    meta_path = (
-        output_pdf[:-4] + ".meta.json"
-        if output_pdf.lower().endswith(".pdf")
-        else output_pdf + ".meta.json"
+    out_pdf_abs = os.path.abspath(output_pdf)
+    os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
+    out_meta_path = (
+        os.path.abspath(meta_path)
+        if meta_path
+        else _typst_runner.sidecar_meta_path(output_pdf)
     )
+    default_build_log = (
+        out_pdf_abs[:-4] + "_build_log.json"
+        if out_pdf_abs.lower().endswith(".pdf")
+        else out_pdf_abs + "_build_log.json"
+    )
+    out_build_log_abs = os.path.abspath(build_log_path or default_build_log)
 
-    with branding.prepare_typst_compile(
-        typ_path,
-        output_pdf,
-        brand["entity"],
-        white_label=effective_white_label,
-        creation_timestamp=build_ts_epoch,
-        assets=compile_assets or None,
-        tenant_id=tenant_id,
-        tenant_slug=tenant_slug or brand.get("tenant_slug"),
-        extra_inputs=extra_inputs or None,
-    ) as cmd:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    with tempfile.TemporaryDirectory(prefix="flightdeck_lifecycle_payload_") as payload_tmp_dir:
+        if input_mode == "payload_file" and (payload_file or merged_payload):
+            staged_payload_abs = os.path.join(payload_tmp_dir, "payload.json")
+            with open(staged_payload_abs, "w", encoding="utf-8") as pfh:
+                json.dump(merged_payload, pfh, indent=2, sort_keys=True, ensure_ascii=False)
+            staged_rel = "/inputs/payload.json"
+            compile_assets[staged_rel] = staged_payload_abs
+            extra_inputs["payload_file"] = staged_rel
+        elif merged_payload:
+            extra_inputs["payload"] = json.dumps(merged_payload, sort_keys=True, ensure_ascii=False)
 
-    if proc.returncode != 0:
-        err_detail = (proc.stderr or proc.stdout or f"typst exited with code {proc.returncode}").strip()
-        raise RuntimeError(f"Typst compile failed for {spec['template_rel']}: {err_detail}")
+        compile_res = _typst_runner.compile_typst(
+            typ_path,
+            output_pdf,
+            brand["entity"],
+            white_label=effective_white_label,
+            build_log_path=out_build_log_abs,
+            strict_warnings=strict_warnings,
+            creation_timestamp=build_ts_epoch,
+            binary=binary,
+            assets=compile_assets or None,
+            tenant_id=tenant_id,
+            tenant_slug=effective_slug,
+            extra_inputs=extra_inputs or None,
+        )
 
-    stderr_text = (proc.stderr or "").strip()
-    warnings = [line.strip() for line in stderr_text.splitlines() if line.strip()]
-    pdf_bytes = os.path.getsize(output_pdf)
-    pdf_sha256 = runner_utils.sha256_file(output_pdf)
+    warnings = list(compile_res.warnings)
+    pdf_bytes = compile_res.pdf_bytes
+    pdf_sha256 = compile_res.pdf_sha256
     compiled_at = db.utc_now()
     pdf_name = os.path.basename(output_pdf)
 
@@ -2406,26 +2414,36 @@ def compile_lifecycle_template(
         "pdf_bytes": pdf_bytes,
         "build_timestamp": build_ts_iso,
         "creation_timestamp": build_ts_epoch,
+        "typst_version": compile_res.typst_version,
     }
-    with open(meta_path, "w", encoding="utf-8") as mf:
+    os.makedirs(os.path.dirname(os.path.abspath(out_meta_path)), exist_ok=True)
+    with open(out_meta_path, "w", encoding="utf-8") as mf:
         json.dump(meta_payload, mf, indent=2)
 
     if copy_to_dir:
         os.makedirs(copy_to_dir, exist_ok=True)
         shutil.copy2(output_pdf, os.path.join(copy_to_dir, pdf_name))
-        shutil.copy2(meta_path, os.path.join(copy_to_dir, os.path.basename(meta_path)))
+        shutil.copy2(out_meta_path, os.path.join(copy_to_dir, os.path.basename(out_meta_path)))
+        if os.path.isfile(out_build_log_abs):
+            shutil.copy2(
+                out_build_log_abs,
+                os.path.join(copy_to_dir, os.path.basename(out_build_log_abs)),
+            )
 
     return {
         "status": "PASS",
         "exit_code": 0,
         "template": spec["template_rel"],
         "stage": spec["stage"],
+        "typst_version": compile_res.typst_version,
         "brand": brand["entity"],
         "white_label": effective_white_label,
         "pdf_file": pdf_name,
         "pdf_path": output_pdf,
-        "meta_file": os.path.basename(meta_path),
-        "meta_path": meta_path,
+        "meta_file": os.path.basename(out_meta_path),
+        "meta_path": out_meta_path,
+        "build_log": os.path.basename(out_build_log_abs),
+        "build_log_path": out_build_log_abs,
         "pdf_bytes": pdf_bytes,
         "pdf_sha256": pdf_sha256,
         "compiled_at": compiled_at,
