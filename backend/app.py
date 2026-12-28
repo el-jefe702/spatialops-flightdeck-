@@ -846,12 +846,13 @@ def request_n8n_billing_session(
 
 
 def reset_jwks_cache() -> None:
-    """Clear all cached JWKS entries (Cloudflare Access and OIDC)."""
+    """Clear all cached JWKS entries (Cloudflare Access and OIDC) and OIDC discovery metadata."""
     with _JWKS_LOCK:
         _JWKS_CACHE["url"] = ""
         _JWKS_CACHE["expires_at"] = 0.0
         _JWKS_CACHE["keys"] = []
         _JWKS_CACHE_BY_URL.clear()
+    auth.reset_oidc_discovery_cache()
 
 
 def reset_cf_jwks_cache() -> None:
@@ -1434,9 +1435,7 @@ def verify_oidc_jwt(
     (default 900s / 15 min), and tenant/role/avenue claims.
     """
     issuer = os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
-    jwks_url = os.environ.get("OIDC_JWKS_URL", "").strip()
-    if not jwks_url and issuer:
-        jwks_url = f"{issuer}/.well-known/jwks.json"
+    jwks_url = auth.resolve_oidc_jwks_url(issuer)
     expected_auds = [
         a.strip() for a in os.environ.get("OIDC_AUDIENCE", "").split(",") if a.strip()
     ]
@@ -1472,11 +1471,210 @@ def verify_oidc_jwt(
     return True, principal, ""
 
 
+_OIDC_PROXY_ALLOWED_GRANTS = frozenset({"authorization_code", "refresh_token"})
+_OIDC_PROXY_MAX_BODY_BYTES = 16384
+
+
+def _derive_request_origin(headers: Any) -> str:
+    """Derive the browser/request origin (scheme://host[:port]) from request headers."""
+    origin = db.get_header_ci(headers, "Origin").strip().rstrip("/")
+    if origin:
+        parsed_o = urllib.parse.urlsplit(origin)
+        if parsed_o.scheme in ("http", "https") and parsed_o.netloc:
+            return f"{parsed_o.scheme}://{parsed_o.netloc}"
+    host = (
+        db.get_header_ci(headers, "X-Forwarded-Host").split(",", 1)[0].strip()
+        or db.get_header_ci(headers, "Host").strip()
+    )
+    if not host:
+        return ""
+    proto = db.get_header_ci(headers, "X-Forwarded-Proto").split(",", 1)[0].strip().lower()
+    if proto not in ("http", "https"):
+        proto = "http" if host.startswith(("127.0.0.1", "localhost", "[::1]")) else "https"
+    return f"{proto}://{host}"
+
+
+def _proxy_oidc_token_request(raw_body: bytes) -> tuple[int, dict[str, Any]]:
+    """Forward whitelisted PKCE form grants strictly to the server-configured OIDC token URL."""
+    if not auth.is_oidc_configured():
+        return (
+            503,
+            {
+                "error": "OIDC_NOT_CONFIGURED",
+                "error_description": "OIDC token proxy is not configured.",
+            },
+        )
+    upstream_url = auth.resolve_oidc_token_url()
+    parsed_upstream = urllib.parse.urlsplit(upstream_url)
+    if not upstream_url or parsed_upstream.scheme not in ("http", "https") or not parsed_upstream.netloc:
+        return (
+            503,
+            {
+                "error": "OIDC_NOT_CONFIGURED",
+                "error_description": "Upstream OIDC token endpoint is not configured.",
+            },
+        )
+    if len(raw_body) > _OIDC_PROXY_MAX_BODY_BYTES:
+        return (
+            413,
+            {
+                "error": "payload_too_large",
+                "error_description": "OIDC token request body exceeds maximum size.",
+            },
+        )
+    try:
+        form_text = raw_body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        print(f"[flightdeck-api] OIDC token proxy invalid UTF-8: {exc}", file=sys.stderr, flush=True)
+        return (
+            400,
+            {
+                "error": "invalid_request",
+                "error_description": "Request body must be valid UTF-8 form data.",
+            },
+        )
+    form = urllib.parse.parse_qs(form_text, keep_blank_values=False)
+
+    def _first(key: str) -> str:
+        vals = form.get(key)
+        return str(vals[0]).strip() if vals else ""
+
+    grant_type = _first("grant_type")
+    if grant_type not in _OIDC_PROXY_ALLOWED_GRANTS:
+        return (
+            400,
+            {
+                "error": "unsupported_grant_type",
+                "error_description": "Only authorization_code and refresh_token grants are supported.",
+            },
+        )
+
+    configured_client_id = os.environ.get("OIDC_CLIENT_ID", "").strip()
+    req_client_id = _first("client_id")
+    if configured_client_id and req_client_id and req_client_id != configured_client_id:
+        return (
+            400,
+            {
+                "error": "invalid_client",
+                "error_description": "client_id does not match configured OIDC client.",
+            },
+        )
+    effective_client_id = req_client_id or configured_client_id
+    if not effective_client_id:
+        return (
+            400,
+            {
+                "error": "invalid_request",
+                "error_description": "client_id is required.",
+            },
+        )
+
+    forward_params: dict[str, str] = {
+        "grant_type": grant_type,
+        "client_id": effective_client_id,
+    }
+    if grant_type == "authorization_code":
+        code = _first("code")
+        code_verifier = _first("code_verifier")
+        redirect_uri = _first("redirect_uri")
+        if not code or not code_verifier or not redirect_uri:
+            return (
+                400,
+                {
+                    "error": "invalid_request",
+                    "error_description": "authorization_code grant requires code, code_verifier, and redirect_uri.",
+                },
+            )
+        forward_params["code"] = code
+        forward_params["code_verifier"] = code_verifier
+        forward_params["redirect_uri"] = redirect_uri
+    else:
+        refresh_token = _first("refresh_token")
+        if not refresh_token:
+            return (
+                400,
+                {
+                    "error": "invalid_request",
+                    "error_description": "refresh_token grant requires refresh_token.",
+                },
+            )
+        forward_params["refresh_token"] = refresh_token
+        scope = _first("scope")
+        if scope:
+            forward_params["scope"] = scope
+
+    encoded = urllib.parse.urlencode(forward_params).encode("utf-8")
+    req = urllib.request.Request(
+        upstream_url,
+        data=encoded,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "SpatialOpsFlightDeck/1.2",
+        },
+        method="POST",
+    )
+    timeout = ollama_helpers.parse_timeout_env("OIDC_TOKEN_TIMEOUT", 10.0)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_resp = resp.read().decode("utf-8", errors="replace")
+            status_code = int(getattr(resp, "status", 200) or 200)
+    except urllib.error.HTTPError as exc:
+        err_raw = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        try:
+            err_payload = json.loads(err_raw) if err_raw else {}
+        except json.JSONDecodeError as parse_exc:
+            print(
+                f"[flightdeck-api] OIDC token proxy upstream error JSON parse failed: {parse_exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            err_payload = {}
+        if not isinstance(err_payload, dict) or not err_payload:
+            err_payload = {
+                "error": "oidc_upstream_error",
+                "error_description": f"Upstream OIDC token endpoint returned HTTP {exc.code}.",
+            }
+        return int(exc.code), err_payload
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(
+            f"[flightdeck-api] OIDC token proxy upstream unreachable: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return (
+            502,
+            {
+                "error": "oidc_upstream_unreachable",
+                "error_description": "Unable to reach upstream OIDC token endpoint.",
+            },
+        )
+
+    try:
+        parsed_resp = json.loads(raw_resp) if raw_resp else None
+    except json.JSONDecodeError as exc:
+        print(
+            f"[flightdeck-api] OIDC token proxy invalid JSON response: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        parsed_resp = None
+    if not isinstance(parsed_resp, dict):
+        return (
+            502,
+            {
+                "error": "oidc_invalid_response",
+                "error_description": "Upstream OIDC token endpoint returned invalid JSON.",
+            },
+        )
+    return status_code, parsed_resp
+
+
 def check_request_auth(headers: Any, path: str) -> AuthResult:
     """Fail-closed authentication & route-level RBAC guard for /api/* routes returning AuthResult (with .principal).
 
     Authentication succeeds when any of the following holds:
-      1. Path is /api/health or /api/auth/config (unauthenticated liveness / public OIDC config).
+      1. Path is /api/health, /api/auth/config, or /api/auth/oidc/token (unauthenticated liveness / public OIDC config & token proxy).
       2. X-FlightDeck-Token or Authorization: Bearer <token> matches an active, unexpired
          SHA-256 hashed key in SQLite tenant_api_keys (constant-time comparison).
       3. FLIGHTDECK_API_TOKEN is configured and matches X-FlightDeck-Token or
@@ -1492,7 +1690,7 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
          are unset AND bound to loopback.
     """
     clean_path = (path or "").split("?", 1)[0]
-    if clean_path in {"/api/health", "/api/auth/config", "/api/billing/webhook"}:
+    if clean_path in {"/api/health", "/api/auth/config", "/api/auth/oidc/token", "/api/billing/webhook"}:
         return AuthResult(True, 200, {}, None)
 
     def _enforce_route_rbac(principal: AuthPrincipal) -> AuthResult:
@@ -2062,7 +2260,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/auth/config":
-            auth_cfg = auth.get_public_oidc_config()
+            auth_cfg = auth.get_public_oidc_config(request_origin=_derive_request_origin(self.headers))
             auth_cfg["cf_access_allow_unmapped_admin"] = is_cf_access_unmapped_admin_enabled()
             self._send_json(200, auth_cfg, send_body=send_body)
             return
@@ -2219,6 +2417,13 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         self.auth_principal = auth_res.principal
         if not ok:
             self._send_json(code, err)
+            return
+        if path == "/api/auth/oidc/token":
+            raw_body = self._read_raw_body()
+            if raw_body is None:
+                return
+            status_code, result = _proxy_oidc_token_request(raw_body)
+            self._send_json(status_code, result)
             return
         # Stripe webhook MUST verify HMAC-SHA256 on exact raw request bytes before JSON parsing.
         if path == "/api/billing/webhook":

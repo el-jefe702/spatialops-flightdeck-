@@ -52,10 +52,12 @@
       },
       "redirectUris": [
         "https://fd.defiantfungi.com/*",
+        "https://*.fieldit.app/*",
         "http://127.0.0.1:8726/*"
       ],
       "webOrigins": [
         "https://fd.defiantfungi.com",
+        "https://*.fieldit.app",
         "http://127.0.0.1:8726"
       ],
       "protocolMappers": [
