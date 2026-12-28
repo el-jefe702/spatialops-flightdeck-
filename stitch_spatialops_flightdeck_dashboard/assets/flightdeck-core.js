@@ -473,6 +473,18 @@ function ensureIdempotencyKeyHeader(headersObj) {
   return key;
 }
 
+const _AUTH_401_MSG = 'Session expired — sign in or enter an API token. Unsynced local changes are preserved.';
+const _TMA_401_MSG = 'Telegram session expired. Reopen FlightDeck from Telegram — unsynced local changes are preserved.';
+
+function _stripStaleAuthHeaders(headers) {
+  const clean = normalizeRequestHeaders(headers);
+  Object.keys(clean).forEach((k) => {
+    const l = String(k).toLowerCase();
+    if (l === 'authorization' || l === 'x-flightdeck-token' || l === 'x-telegram-init-data') delete clean[k];
+  });
+  return clean;
+}
+
 function clearTenantState(tenantId) {
   const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
   _inMemoryState = null;
@@ -668,7 +680,7 @@ function _retryOfflineMutationForce(matterId, conflict) {
       emitSyncStatusChange();
       return { status: 'synced', remaining: 0, lastResponse: null };
     }
-    const headers = normalizeRequestHeaders(mut.headers || {});
+    const headers = _stripStaleAuthHeaders(mut.headers || {});
     const headerKeys = Object.keys(headers);
     for (let i = 0; i < headerKeys.length; i++) {
       if (headerKeys[i].toLowerCase() === 'idempotency-key') {
@@ -685,10 +697,10 @@ function _retryOfflineMutationForce(matterId, conflict) {
       nextBody = JSON.stringify(cloned);
     }
 
-    const reqOpts = {
+    const reqOpts = _buildAuthFetchOptions({
       method: mut.method || 'POST',
       headers: headers
-    };
+    });
     if (nextBody !== undefined) {
       reqOpts.body = nextBody;
     }
@@ -746,11 +758,12 @@ function _retryOfflineMutationForce(matterId, conflict) {
 function replayOfflineQueue(tenantId) {
   const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
   if (!tid || !getIndexedDBRef() || _replayingQueue) {
-    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, conflicts: 0, conflictMatterId: '', remaining: 0 });
+    return Promise.resolve({ replayed: 0, droppedAuth: 0, pausedAuth: false, droppedClientError: 0, conflicts: 0, conflictMatterId: '', remaining: 0 });
   }
   _replayingQueue = true;
   let replayed = 0;
   let droppedAuth = 0;
+  let pausedAuth = false;
   let droppedClientError = 0;
   let conflicts = 0;
   let conflictMatterId = '';
@@ -769,13 +782,8 @@ function replayOfflineQueue(tenantId) {
           if (itemMatterKey && haltedMatters[itemMatterKey]) {
             return undefined;
           }
-          const reqOpts = {
-            method: item.method || 'POST',
-            headers: item.headers || {}
-          };
-          if (item.body !== undefined) {
-            reqOpts.body = item.body;
-          }
+          const reqOpts = _buildAuthFetchOptions({ method: item.method || 'POST', headers: _stripStaleAuthHeaders(item.headers || {}) });
+          if (item.body !== undefined) reqOpts.body = item.body;
           return authFetch(item.url, reqOpts)
             .then(function (r) {
               const status = Number(r && r.status) || 0;
@@ -783,13 +791,23 @@ function replayOfflineQueue(tenantId) {
                 replayed += 1;
                 return deleteOfflineMutation(item.id, tid);
               }
-              if (status === 401 || status === 403) {
+              if (status === 401) {
+                pausedAuth = true;
+                stopped = true;
+                clearAuthCredentials();
+                return _readResponsePayloadSafe(r).then((data) => {
+                  const rawMsg = extractApiErrorMessage(data, 401, isTelegramAuthError(401, data) ? _TMA_401_MSG : _AUTH_401_MSG);
+                  if (typeof showAuthNotification === 'function') showAuthNotification(401, rawMsg, data);
+                  if (!authPrompted) { authPrompted = true; emitAuthRequiredEvent(401, item.url); }
+                });
+              }
+              if (status === 403) {
                 droppedAuth += 1;
                 return deleteOfflineMutation(item.id, tid).then(function () {
                   if (!authPrompted) {
                     authPrompted = true;
                     if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
-                      showToast('Session expired — please sign in again to continue.', 'error', { persist: true });
+                      showToast('Permission denied (HTTP 403) — queued action could not be authorized.', 'error', { persist: true });
                     }
                     emitAuthRequiredEvent(status, item.url);
                   }
@@ -865,6 +883,7 @@ function replayOfflineQueue(tenantId) {
       return {
         replayed: replayed,
         droppedAuth: droppedAuth,
+        pausedAuth: pausedAuth,
         droppedClientError: droppedClientError,
         conflicts: conflicts,
         conflictMatterId: conflictMatterId,
@@ -874,7 +893,7 @@ function replayOfflineQueue(tenantId) {
     .catch(function (err) {
       _replayingQueue = false;
       console.warn('[flightdeck] replayOfflineQueue failed:', err);
-      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, conflicts: conflicts, conflictMatterId: conflictMatterId, remaining: 0 };
+      return { replayed: replayed, droppedAuth: droppedAuth, pausedAuth: pausedAuth, droppedClientError: droppedClientError, conflicts: conflicts, conflictMatterId: conflictMatterId, remaining: 0 };
     });
 }
 
@@ -2325,13 +2344,13 @@ function _formatAuthNotificationText(status, rawMessage, data) {
   const errCode = data && typeof data.error === 'string' ? data.error.trim().toUpperCase() : '';
   const cleanRaw = String(rawMessage || '').trim();
   const isVerbose = errCode === 'CF_ACCESS_REQUIRED' || /Verified OIDC JWT|Cloudflare Access|X-FlightDeck-Token|Authorization:\s*Bearer|FLIGHTDECK_API_TOKEN|Telegram initData|scoped API key|Local auth opt-out/i.test(cleanRaw);
+  const appendPreserved = (msg) => (/unsynced local changes|local changes are preserved|changes are preserved/i.test(cleanRaw) ? msg : msg + (/[.!?]$/.test(msg) ? ' ' : '. ') + 'Unsynced local changes are preserved.');
   if (isTelegramAuthError(status, data)) {
+    if (status === 401) return cleanRaw && !isVerbose && cleanRaw.length <= 120 ? appendPreserved(cleanRaw) : _TMA_401_MSG;
     return cleanRaw && !isVerbose && cleanRaw.length <= 120 ? cleanRaw : 'Telegram session expired or unauthorized. Reopen FlightDeck from Telegram.';
   }
   const isBranding = Boolean(typeof document !== 'undefined' && document.body && document.body.dataset && document.body.dataset.brandingStudio);
-  if (status === 401) {
-    return cleanRaw && cleanRaw.length <= 110 && !isVerbose ? cleanRaw : 'Session expired — sign in or enter an API token.';
-  }
+  if (status === 401) return cleanRaw && cleanRaw.length <= 110 && !isVerbose ? appendPreserved(cleanRaw) : _AUTH_401_MSG;
   if (data && (data.error === 'FORBIDDEN_ADMIN_ONLY' || data.error === 'FORBIDDEN_TENANT_SCOPE') && cleanRaw && cleanRaw.length <= 120) return cleanRaw;
   if (cleanRaw && cleanRaw.length <= 110 && !isVerbose) return cleanRaw;
   return isBranding ? 'Sign in required — previewing locally with procedural SVGs.' : 'Sign in required — sign in or enter an API token.';
@@ -2396,6 +2415,7 @@ function _mountAuthNotificationSlot() {
     tokenInput.value = '';
     _authBannerDismissedKey = '';
     hideAuthNotification(false);
+    if (typeof fetchWhoAmI === 'function') fetchWhoAmI().catch((err) => console.warn('[flightdeck]', err));
     if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       try {
         const retryEvent = typeof CustomEvent === 'function' ? new CustomEvent('flightdeck:auth-retry', { detail: { hasToken: true } }) : (typeof Event === 'function' ? new Event('flightdeck:auth-retry') : null);
@@ -2515,12 +2535,8 @@ function _handleNonOidcAuthStatus(res) {
     : 'Request failed';
   let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
   if (status === 401) {
-    clearAuthSession();
-    if (!data || (!data.message && !data.error)) {
-      errorMessage = isTelegramAuthError(status, data)
-        ? fallbackMsg
-        : 'Session expired or API key revoked (HTTP 401). Please re-authenticate.';
-    }
+    clearAuthCredentials();
+    if (!data || (!data.message && !data.error)) errorMessage = isTelegramAuthError(status, data) ? _TMA_401_MSG : _AUTH_401_MSG;
     errorMessage = showAuthNotification(401, errorMessage, data);
   } else if (status === 403) {
     if (!data || (!data.message && !data.error)) {
@@ -2595,7 +2611,7 @@ function getAuthSession() {
   return null;
 }
 
-function clearAuthSession() {
+function clearAuthCredentials() {
   _memoryAuthToken = '';
   _memoryAuthSession = null;
   if (typeof window !== 'undefined' && 'FLIGHTDECK_AUTH_TOKEN' in window) {
@@ -2610,6 +2626,10 @@ function clearAuthSession() {
       console.warn('[flightdeck]', err);
     }
   }
+}
+
+function clearAuthSession() {
+  clearAuthCredentials();
   try {
     clearTenantState();
   } catch (err) {
@@ -2671,27 +2691,81 @@ function withApiAuthHeaders(options) {
   return opts;
 }
 
+function _normWhoAmI(data) {
+  let tid = normalizeTenantId((data && (data.tenant_id || data.tenant_slug)) || '');
+  if (tid === 'spatialops-internal') tid = 'internal';
+  const uid = data && typeof data === 'object' ? String(data.user_id || data.sub || data.email || '').trim().toLowerCase() : '';
+  return { tid, uid };
+}
+function _parseOwner(o, fallbackTid) {
+  if (!o || typeof o !== 'object' || (!o.tenant_id && !o.user_id)) return null;
+  return { tenant_id: normalizeTenantId(o.tenant_id || fallbackTid || ''), user_id: String(o.user_id || '').trim().toLowerCase() };
+}
+function _readGlobalMeta() {
+  try {
+    const raw = typeof window !== 'undefined' && window && window.localStorage && window.localStorage.getItem(SYNC_META_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (err) { console.warn('[flightdeck]', err); return {}; }
+}
+function getStoredAuthOwner(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  return (tid ? _parseOwner((readSyncMetaMap(tid) || {}).__auth_owner__, tid) : null) || _parseOwner(_readGlobalMeta().__auth_owner__, '');
+}
+function setStoredAuthOwner(owner, tenantId) {
+  if (!owner || typeof owner !== 'object') return;
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : normalizeTenantId(owner.tenant_id || getActiveTenantId());
+  const norm = { tenant_id: tid, user_id: String(owner.user_id || '').trim().toLowerCase(), updated_at: new Date().toISOString() };
+  if (tid) { const m = readSyncMetaMap(tid); m.__auth_owner__ = norm; writeSyncMetaMap(m, tid); }
+  try {
+    if (typeof window !== 'undefined' && window && window.localStorage) {
+      const g = _readGlobalMeta();
+      g.__auth_owner__ = norm;
+      window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(g));
+    }
+  } catch (err) { console.warn('[flightdeck]', err); }
+}
+function _resumePreservedQueuesAfterAuth(tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  const tasks = [];
+  if (typeof flushOfflineQueue === 'function') {
+    const map = readOutboxMap(tid);
+    if (Object.keys(map).some((k) => Array.isArray(map[k]) && map[k].length > 0)) {
+      tasks.push(Promise.resolve().then(() => flushOfflineQueue()).catch((err) => console.warn('[flightdeck]', err)));
+    }
+  }
+  if (tid && typeof replayOfflineQueue === 'function' && getIndexedDBRef()) {
+    tasks.push(Promise.resolve().then(() => replayOfflineQueue(tid)).catch((err) => console.warn('[flightdeck]', err)));
+  }
+  return tasks.length ? Promise.all(tasks) : Promise.resolve();
+}
 function fetchWhoAmI() {
-  return apiFetch('/api/auth/whoami').then(function (res) {
-    if (res.ok && res.data && typeof res.data === 'object') {
+  return apiFetch('/api/auth/whoami').then((res) => {
+    if (!res || !res.ok || !res.data || typeof res.data !== 'object') return res;
+    const { tid: resolvedTid, uid: resolvedUserId } = _normWhoAmI(res.data);
+    const prevTid = getActiveTenantId();
+    const prevOwner = getStoredAuthOwner(prevTid || resolvedTid);
+    const hasPrev = Boolean(prevOwner && (prevOwner.tenant_id || prevOwner.user_id));
+    const mismatch = Boolean(hasPrev && ((prevOwner.tenant_id && resolvedTid && prevOwner.tenant_id !== resolvedTid) || ((prevOwner.user_id || resolvedUserId) && prevOwner.user_id !== resolvedUserId)));
+    const finalize = () => {
       _memoryAuthSession = res.data;
-      let resolvedTid = normalizeTenantId(res.data.tenant_id || res.data.tenant_slug || '');
-      if (resolvedTid === 'spatialops-internal') {
-        resolvedTid = 'internal';
-      }
-      if (resolvedTid) {
-        setActiveTenantId(resolvedTid);
-      }
+      if (resolvedTid) setActiveTenantId(resolvedTid);
+      const activeTid = resolvedTid || getActiveTenantId();
+      setStoredAuthOwner({ tenant_id: activeTid, user_id: resolvedUserId }, activeTid);
       const ss = _safeSessionStorage();
       if (ss) {
-        try {
-          ss.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(res.data));
-        } catch (err) {
-          console.warn('[flightdeck] failed to persist auth session:', err);
-        }
+        try { ss.setItem(AUTH_SESSION_STORAGE_KEY, JSON.stringify(res.data)); }
+        catch (err) { console.warn('[flightdeck]', err); }
       }
+      if (typeof hideAuthNotification === 'function' && hasActiveAuthBanner()) hideAuthNotification(false);
+      return hasPrev && !mismatch ? _resumePreservedQueuesAfterAuth(activeTid).then(() => res) : res;
+    };
+    if (mismatch) {
+      return Promise.resolve(clearTenantState((prevOwner && prevOwner.tenant_id) || prevTid || resolvedTid))
+        .catch((err) => console.warn('[flightdeck]', err))
+        .then(finalize);
     }
-    return res;
+    return finalize();
   });
 }
 
@@ -2699,7 +2773,9 @@ if (typeof window !== 'undefined') {
   window.getAuthToken = getAuthToken;
   window.setAuthToken = setAuthToken;
   window.getAuthSession = getAuthSession;
+  window.clearAuthCredentials = clearAuthCredentials;
   window.clearAuthSession = clearAuthSession;
+  window.getStoredAuthOwner = getStoredAuthOwner;
   window.fetchWhoAmI = fetchWhoAmI;
 }
 
@@ -3655,6 +3731,14 @@ function flushOutbox(matterId, options) {
         console.warn('[flightdeck] /api/state sync failed (queued for retry):', res.status, res.errorMessage);
         _scheduleOutboxBackoff(mid, attempts);
         finalStatus = (isBrowserOffline() || res.status === 0) ? 'offline' : 'pending';
+        return Promise.resolve();
+      }
+
+      if (res.status === 401) {
+        console.warn('[flightdeck] /api/state paused (HTTP 401):', res.errorMessage);
+        if (typeof isTelegramAuthError === 'function' && isTelegramAuthError(res.status, res.data) && typeof document !== 'undefined') showToast(res.errorMessage || _TMA_401_MSG, 'error');
+        finalStatus = 'auth_required';
+        emitSyncStatusChange();
         return Promise.resolve();
       }
 

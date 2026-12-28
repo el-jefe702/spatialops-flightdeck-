@@ -947,6 +947,7 @@ sandbox.showAuthNotification = (status, msg, data) => {{
 
   const who = await sandbox.fetchWhoAmI();
   const cachedSession = sandbox.getAuthSession();
+  sandbox.saveLocalOnly({{ matter_id: 'MAT-20261226-011', entity: 'FieldIT' }});
 
   const res403 = await sandbox.apiFetch('/api/rsi/status');
   const tokenAfter403 = sandbox.getAuthToken();
@@ -954,7 +955,10 @@ sandbox.showAuthNotification = (status, msg, data) => {{
   const res401 = await sandbox.apiFetch('/api/matters');
   const tokenAfter401 = sandbox.getAuthToken();
   const sessionAfter401 = sandbox.getAuthSession();
-  const localStateAfter401 = localStore['spatialops_flightdeck_state_v1'] || null;
+  const localStateAfter401 = localStore['flightdeck_state_v2:tenant-fieldit-ui'] || null;
+
+  sandbox.clearAuthSession();
+  const localStateAfterSignOut = localStore['flightdeck_state_v2:tenant-fieldit-ui'] || null;
 
   process.stdout.write(JSON.stringify({{
     fetchCalls,
@@ -966,6 +970,7 @@ sandbox.showAuthNotification = (status, msg, data) => {{
     tokenAfter401,
     sessionAfter401,
     localStateAfter401,
+    localStateAfterSignOut,
     toasts,
     authNotices
   }}) + '\\n');
@@ -987,16 +992,18 @@ sandbox.showAuthNotification = (status, msg, data) => {{
     assert "internal_admin" in out["res403"]["errorMessage"]
     assert out["tokenAfter403"] == "fd_live_test_scoped_token_12345"
 
-    # HTTP 401 clears token, session, and stale local state
+    # HTTP 401 clears token and session while preserving local state; explicit sign-out wipes local state
     assert out["res401"]["ok"] is False
     assert out["res401"]["status"] == 401
     assert out["tokenAfter401"] == ""
     assert out["sessionAfter401"] is None
-    assert out["localStateAfter401"] is None
+    assert out["localStateAfter401"] is not None
+    assert out["localStateAfterSignOut"] is None
     assert len(out["toasts"]) == 0
     assert len(out["authNotices"]) == 2
     assert out["authNotices"][0]["status"] == 403
     assert out["authNotices"][1]["status"] == 401
+    assert "preserved" in out["authNotices"][1]["rendered"].lower()
 
 
 # ---------------------------------------------------------------------------

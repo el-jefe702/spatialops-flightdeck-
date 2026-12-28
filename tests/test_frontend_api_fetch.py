@@ -929,6 +929,7 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
   const winListeners = {};
   const authEvents = [];
 
+  let authExpired = true;
   const fetchImpl = async (url, opts) => {
     if (!onlineMode) {
       throw new Error('network offline');
@@ -939,7 +940,7 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
       idemKey: opts.headers && opts.headers['Idempotency-Key'],
       body: opts.body
     });
-    if (url === '/api/auth-expired') {
+    if (url === '/api/auth-expired' && authExpired) {
       return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'unauthorized' }) };
     }
     if (url === '/api/forbidden') {
@@ -985,13 +986,20 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
 
   const pendingBefore = await sandbox.getPendingMutationCount();
 
-  // Go online and fire the window 'online' event -> FIFO replay
+  // Go online and fire the window 'online' event -> FIFO replay pauses on HTTP 401
   onlineMode = true;
   sandbox.navigator.onLine = true;
   (winListeners.online || []).forEach(fn => fn());
   await new Promise(r => setTimeout(r, 40));
 
-  const pendingAfter = await sandbox.getPendingMutationCount();
+  const pendingAfter401 = await sandbox.getPendingMutationCount();
+  const authEventsAfter401 = authEvents.slice();
+
+  // Simulate re-authentication and resume replay -> q2 succeeds, q3 (403) is dropped, q4 succeeds
+  authExpired = false;
+  await sandbox.replayOfflineQueue();
+
+  const pendingAfterResume = await sandbox.getPendingMutationCount();
   const toast = doc.getElementById('flightdeck-toast');
 
   process.stdout.write(JSON.stringify({
@@ -1000,8 +1008,10 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
     q2Key: q2.idempotencyKey,
     q4Key: q4.idempotencyKey,
     pendingBefore,
-    pendingAfter,
+    pendingAfter401,
+    pendingAfterResume,
     replayedCalls,
+    authEventsAfter401,
     authEvents,
     toastText: toast ? toast.textContent : '',
     toastTone: toast ? toast.dataset.tone : ''
@@ -1015,19 +1025,23 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
     assert out["q4Key"].startswith("fd-")
     assert out["q1Key"] != out["q4Key"]
     assert out["pendingBefore"] == 4
-    assert out["pendingAfter"] == 0
+    assert out["pendingAfter401"] == 3
+    assert out["pendingAfterResume"] == 0
 
-    # Strict FIFO order with preserved Idempotency-Key headers
+    # Strict FIFO order with preserved Idempotency-Key headers (q2 retried after 401 pause)
     urls = [c["url"] for c in out["replayedCalls"]]
-    assert urls == ["/api/state", "/api/auth-expired", "/api/forbidden", "/api/state"]
+    assert urls == ["/api/state", "/api/auth-expired", "/api/auth-expired", "/api/forbidden", "/api/state"]
     assert out["replayedCalls"][0]["idemKey"] == out["q1Key"]
     assert out["replayedCalls"][1]["idemKey"] == "custom-idem-2"
-    assert out["replayedCalls"][3]["idemKey"] == out["q4Key"]
+    assert out["replayedCalls"][2]["idemKey"] == "custom-idem-2"
+    assert out["replayedCalls"][4]["idemKey"] == out["q4Key"]
 
-    # 401/403 dropped and prompted re-authentication
-    assert len(out["authEvents"]) == 1
-    assert out["authEvents"][0]["status"] == 401
-    assert "sign in" in out["toastText"].lower()
+    # 401 paused replay and emitted auth-required once; 403 dropped and emitted auth-required + toast
+    assert len(out["authEventsAfter401"]) == 1
+    assert out["authEventsAfter401"][0]["status"] == 401
+    assert len(out["authEvents"]) == 2
+    assert out["authEvents"][1]["status"] == 403
+    assert "403" in out["toastText"]
     assert out["toastTone"] == "error"
 
 
