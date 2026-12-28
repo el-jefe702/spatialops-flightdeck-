@@ -134,7 +134,7 @@
 
                   <div class="flex items-center justify-between gap-sm pt-sm border-t border-outline-variant">
                     <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">CONST: 0 LOCKED</span>
-                    <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" onclick="toggleJsonPreview();">Canonical JSON</button>
+                    <button type="button" id="toggle-json-00" class="font-mono text-mono-sm text-primary hover:underline" aria-controls="json-preview-00" aria-expanded="false" onclick="toggleJsonPreview();">Canonical JSON</button>
                   </div>
 
                   <pre id="json-preview-00" hidden tabindex="0" role="region" aria-label="Stage 00 canonical JSON preview" class="p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words">{
@@ -492,7 +492,11 @@
 
       function toggleJsonPreview() {
         const el = document.getElementById('json-preview-00');
-        if (el) el.hidden = !el.hidden;
+        const btn = document.getElementById('toggle-json-00');
+        if (el) {
+          el.hidden = !el.hidden;
+          if (btn) btn.setAttribute('aria-expanded', String(!el.hidden));
+        }
       }
       window.toggleJsonPreview = toggleJsonPreview;
 
