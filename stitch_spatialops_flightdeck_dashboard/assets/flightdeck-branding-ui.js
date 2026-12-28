@@ -85,13 +85,6 @@
         backdrop_style: 'coordinate-grid',
         custom_assets: {}
       },
-      website: {
-        enabled: false,
-        site_title: '',
-        base_url: '',
-        description: '',
-        contact_email: ''
-      },
       sharedDefaults: {
         issuer_line: '',
         signatory_name: '',
@@ -104,6 +97,7 @@
         title: 'Apex Field Systems — Field Services',
         description: 'Deterministic Field Engineering · Isolated Partner Dispatch',
         base_url: '',
+        contact_email: '',
         index_body: '## Apex Field Systems\n\nDeterministic field engineering, structured cabling, and verifiable handoff packages.',
         extra_pages: [
           {
@@ -208,7 +202,6 @@
       },
       enabledTemplates: [],
       sharedDefaults: Object.assign({}, DEFAULT_STUDIO_STATE.sharedDefaults),
-      website: Object.assign({}, DEFAULT_STUDIO_STATE.website),
       site: cloneDefaultSiteState(),
       document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
       latestKit: null,
@@ -467,24 +460,6 @@
     if (banner) banner.hidden = true;
   }
 
-  function showSiteBuildStatus(msg, isError) {
-    const el = $('site-build-status');
-    if (!el) return;
-    el.hidden = false;
-    el.textContent = msg;
-    el.style.borderColor = isError ? '#FF5449' : '#22C55E';
-    el.style.color = isError ? '#FCA5A5' : '#BBF7D0';
-  }
-
-  function syncWebsiteVisibility() {
-    const toggle = $('toggle-website-enabled');
-    const panel = $('website-fields-panel');
-    const enabled = Boolean(toggle && toggle.checked);
-    state.website.website_enabled = enabled;
-    if (toggle) toggle.setAttribute('aria-expanded', String(enabled));
-    if (panel) panel.hidden = !enabled;
-  }
-
   function buildSubdomainUrl(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     return clean ? ('https://' + clean + '.fieldit.app') : '';
@@ -614,36 +589,41 @@
       backdrop_style: (kit.visuals && kit.visuals.backdrop_style) || DEFAULT_STUDIO_STATE.visuals.backdrop_style,
       custom_assets: Object.assign({}, (kit.visuals && kit.visuals.custom_assets) || {})
     };
-    state.website = Object.assign({}, DEFAULT_STUDIO_STATE.website, kit.website || {});
     if (Array.isArray(kit.document_schemas)) {
       state.document_schemas = kit.document_schemas.slice();
     }
     if (kit.current_step) {
       state.currentStep = Math.max(1, Math.min(5, Number(kit.current_step) || 1));
     }
+    const rawWeb = (kit.website && typeof kit.website === 'object') ? kit.website : {};
     if (kit.site && typeof kit.site === 'object') {
       state.site = Object.assign({
         enabled: false,
         title: '',
         description: '',
-        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
+        base_url: rawWeb.base_url || kit.base_url || '',
+        contact_email: rawWeb.contact_email || '',
         index_body: '',
         extra_pages: cloneDefaultSiteState().extra_pages,
         last_build: null
       }, kit.site);
       if (!state.site.base_url) {
-        state.site.base_url = (kit.website && kit.website.base_url) || kit.base_url || '';
+        state.site.base_url = rawWeb.base_url || kit.base_url || '';
+      }
+      if (!state.site.contact_email) {
+        state.site.contact_email = rawWeb.contact_email || '';
       }
       if (!kit.site.last_build) {
         state.site.last_build = null;
       }
     } else {
       state.site = {
-        enabled: Boolean((kit.website && kit.website.website_enabled) || kit.website_enabled),
-        title: (kit.website && kit.website.site_title) || kit.site_title || '',
-        description: (kit.website && kit.website.site_description) || kit.site_description || '',
-        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
-        index_body: (kit.website && kit.website.index_body) || kit.index_body || '',
+        enabled: Boolean(rawWeb.enabled || rawWeb.website_enabled || kit.website_enabled),
+        title: rawWeb.site_title || kit.site_title || '',
+        description: rawWeb.site_description || rawWeb.description || kit.site_description || '',
+        base_url: rawWeb.base_url || kit.base_url || '',
+        contact_email: rawWeb.contact_email || '',
+        index_body: rawWeb.index_body || kit.index_body || '',
         extra_pages: cloneDefaultSiteState().extra_pages,
         last_build: null
       };
@@ -676,7 +656,6 @@
     state.visuals = fresh.visuals;
     state.enabledTemplates = fresh.enabledTemplates;
     state.sharedDefaults = fresh.sharedDefaults;
-    state.website = fresh.website;
     state.site = fresh.site;
     state.document_schemas = fresh.document_schemas;
     state.latestKit = null;
@@ -785,7 +764,7 @@
   }
 
   function updateSiteToggleUi() {
-    const toggle = $('toggle-site-enabled');
+    const toggle = $('toggle-zola-website');
     const pill = $('site-enabled-pill');
     const hint = $('site-subdomain-hint');
     const enabled = Boolean(toggle && toggle.checked);
@@ -795,7 +774,7 @@
     }
     if (hint) {
       const slugVal = ($('input-slug') && $('input-slug').value.trim().toLowerCase()) || state.slug || 'partner';
-      hint.textContent = slugVal + '.fieldit.app/site/';
+      hint.textContent = 'https://' + slugVal + '.fieldit.app/site/';
     }
   }
 
@@ -874,22 +853,17 @@
     state.schemas.site_cta = val('input-site-cta').trim();
 
     const zolaToggle = $('toggle-zola-website');
-    state.website.enabled = Boolean(zolaToggle && zolaToggle.checked);
-    state.website.site_title = val('input-zola-site-title').trim();
-    state.website.base_url = val('input-site-base-url').trim();
-    state.website.description = val('input-zola-site-description').trim();
-    state.website.contact_email = val('input-site-contact-email').trim();
-
-    const toggleEl = $('toggle-site-enabled');
-    if (toggleEl) {
-      state.site.enabled = Boolean(toggleEl.checked);
+    if (zolaToggle) {
+      state.site.enabled = Boolean(zolaToggle.checked);
     }
-    const titleEl = $('input-site-title');
+    const titleEl = $('input-zola-site-title');
     if (titleEl) state.site.title = (titleEl.value || '').trim();
-    const descEl = $('input-site-description');
-    if (descEl) state.site.description = (descEl.value || '').trim();
-    const baseUrlEl = $('input-base-url');
+    const baseUrlEl = $('input-site-base-url');
     if (baseUrlEl) state.site.base_url = (baseUrlEl.value || '').trim();
+    const descEl = $('input-zola-site-description');
+    if (descEl) state.site.description = (descEl.value || '').trim();
+    const contactEmailEl = $('input-site-contact-email');
+    if (contactEmailEl) state.site.contact_email = (contactEmailEl.value || '').trim();
     const bodyEl = $('input-site-index-body');
     if (bodyEl) state.site.index_body = (bodyEl.value || '').trim();
 
@@ -1032,23 +1006,14 @@
     setVal('input-site-cta', state.schemas.site_cta);
 
     const zolaToggle = $('toggle-zola-website');
-    if (zolaToggle) zolaToggle.checked = Boolean(state.website && state.website.enabled);
-    setVal('input-zola-site-title', state.website && state.website.site_title);
-    setVal('input-site-base-url', state.website && state.website.base_url);
-    setVal('input-zola-site-description', state.website && state.website.description);
-    setVal('input-site-contact-email', state.website && state.website.contact_email);
-    syncZolaFieldsVisibility();
-
-    const toggleEl = $('toggle-site-enabled');
-    if (toggleEl) toggleEl.checked = Boolean(state.site && state.site.enabled);
-    const titleEl = $('input-site-title');
-    if (titleEl) titleEl.value = (state.site && state.site.title) || '';
-    const descEl = $('input-site-description');
-    if (descEl) descEl.value = (state.site && state.site.description) || '';
-    const baseUrlEl = $('input-base-url');
-    if (baseUrlEl) baseUrlEl.value = (state.site && state.site.base_url) || '';
+    if (zolaToggle) zolaToggle.checked = Boolean(state.site && state.site.enabled);
+    setVal('input-zola-site-title', state.site && state.site.title);
+    setVal('input-site-base-url', state.site && state.site.base_url);
+    setVal('input-zola-site-description', state.site && state.site.description);
+    setVal('input-site-contact-email', state.site && state.site.contact_email);
     const bodyEl = $('input-site-index-body');
     if (bodyEl) bodyEl.value = (state.site && state.site.index_body) || '';
+    syncZolaFieldsVisibility();
 
     const pagesBySlug = {};
     ((state.site && state.site.extra_pages) || []).forEach(function (p) {
@@ -1137,21 +1102,25 @@
     }
 
     if (stepNum === 4) {
-      if (state.website.enabled) {
-        const siteTitle = state.website.site_title || state.identity.brand_name;
+      if (state.site.enabled) {
+        const siteTitle = state.site.title || state.identity.brand_name;
         if (!siteTitle) {
           return 'Site Title is required when Zola Website provisioning is enabled.';
         }
         const siteFields = [
-          ['Site Title', state.website.site_title],
-          ['Site Base URL', state.website.base_url],
-          ['Site Description', state.website.description],
-          ['Site Contact Email', state.website.contact_email]
+          ['Site Title', state.site.title],
+          ['Site Base URL', state.site.base_url],
+          ['Site Description', state.site.description],
+          ['Site Contact Email', state.site.contact_email],
+          ['Landing Page Markdown', state.site.index_body]
         ];
         for (let i = 0; i < siteFields.length; i++) {
           if (FB.containsParentBrand(siteFields[i][1])) {
             return siteFields[i][0] + ' contains a restricted parent-brand identifier.';
           }
+        }
+        if (containsScriptMarkup(JSON.stringify(state.site))) {
+          return 'Raw <script> tags or javascript: URIs are forbidden in static website pages.';
         }
       }
       return '';
@@ -1233,8 +1202,8 @@
     ]));
 
     host.appendChild(buildCard('Website & Schemas', [
-      ['Zola Website', state.website.enabled ? 'Enabled' : 'Disabled'],
-      ['Site Title', state.website.enabled ? (state.website.site_title || state.identity.brand_name) : '—'],
+      ['Zola Website', state.site.enabled ? 'Enabled' : 'Disabled'],
+      ['Site Title', state.site.enabled ? (state.site.title || state.identity.brand_name) : '—'],
       ['Typst Schemas', String((state.document_schemas || []).length) + ' enabled'],
       ['Selected', (state.document_schemas || []).join(', ') || 'None']
     ]));
@@ -1271,6 +1240,16 @@
     panels.forEach(function (p) {
       p.hidden = Number(p.dataset.stepPanel) !== step;
     });
+
+    const templatesTab = $('tab-templates');
+    if (templatesTab) {
+      templatesTab.classList.remove('is-active');
+      templatesTab.setAttribute('aria-selected', 'false');
+    }
+    const templatesPanel = $('panel-templates');
+    if (templatesPanel) {
+      templatesPanel.hidden = true;
+    }
 
     const pct = Math.round((step / 5) * 100);
     const fill = $('wizard-progress-fill');
@@ -1772,6 +1751,15 @@
 
   function buildRequestPayload() {
     readFormIntoState();
+    const canonicalSite = {
+      enabled: Boolean(state.site.enabled),
+      title: state.site.title || '',
+      description: state.site.description || '',
+      base_url: state.site.base_url || '',
+      contact_email: state.site.contact_email || '',
+      index_body: state.site.index_body || '',
+      extra_pages: (state.site.extra_pages || []).map(function (p) { return Object.assign({}, p); })
+    };
     return {
       slug: state.slug || 'partner-preview',
       isolated: state.isolation_mode === 'CLIENT-ISOLATED',
@@ -1786,23 +1774,16 @@
         custom_assets: Object.assign({}, state.visuals.custom_assets || {})
       },
       website: {
-        enabled: Boolean(state.website.enabled || state.site.enabled),
-        website_enabled: Boolean(state.website.enabled || state.site.enabled),
-        site_title: state.website.site_title || state.site.title || '',
-        site_description: state.website.description || state.site.description || '',
-        description: state.website.description || state.site.description || '',
-        base_url: state.website.base_url || state.site.base_url || '',
-        index_body: state.site.index_body || '',
-        contact_email: state.website.contact_email || ''
+        enabled: canonicalSite.enabled,
+        website_enabled: canonicalSite.enabled,
+        site_title: canonicalSite.title,
+        site_description: canonicalSite.description,
+        description: canonicalSite.description,
+        base_url: canonicalSite.base_url,
+        index_body: canonicalSite.index_body,
+        contact_email: canonicalSite.contact_email
       },
-      site: {
-        enabled: Boolean(state.site.enabled),
-        title: state.site.title,
-        description: state.site.description,
-        base_url: state.site.base_url || '',
-        index_body: state.site.index_body,
-        extra_pages: (state.site.extra_pages || []).map(function (p) { return Object.assign({}, p); })
-      },
+      site: canonicalSite,
       document_schemas: (state.document_schemas || []).slice(),
       current_step: state.currentStep
     };
@@ -1859,11 +1840,22 @@
         custom_assets: Object.assign({}, draft.visuals.custom_assets || {})
       };
     }
-    if (draft.website && typeof draft.website === 'object') {
-      state.website = Object.assign({}, makeDefaultState().website, draft.website);
-    }
+    const draftWeb = (draft.website && typeof draft.website === 'object') ? draft.website : null;
     if (draft.site && typeof draft.site === 'object') {
       state.site = Object.assign(cloneDefaultSiteState(), draft.site);
+      if (draftWeb) {
+        if (!state.site.base_url && draftWeb.base_url) state.site.base_url = draftWeb.base_url;
+        if (!state.site.contact_email && draftWeb.contact_email) state.site.contact_email = draftWeb.contact_email;
+      }
+    } else if (draftWeb) {
+      state.site = Object.assign(cloneDefaultSiteState(), {
+        enabled: Boolean(draftWeb.enabled || draftWeb.website_enabled),
+        title: draftWeb.site_title || '',
+        description: draftWeb.site_description || draftWeb.description || '',
+        base_url: draftWeb.base_url || '',
+        contact_email: draftWeb.contact_email || '',
+        index_body: draftWeb.index_body || ''
+      });
     }
     if (Array.isArray(draft.document_schemas)) {
       state.document_schemas = draft.document_schemas.slice();
@@ -1963,6 +1955,7 @@
       FB.containsParentBrand(JSON.stringify(payload.dossier)) ||
       FB.containsParentBrand(JSON.stringify(payload.schemas)) ||
       FB.containsParentBrand(JSON.stringify(payload.website)) ||
+      FB.containsParentBrand(JSON.stringify(payload.site)) ||
       FB.containsParentBrand(payload.slug)
     ) {
       showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
@@ -2113,65 +2106,6 @@
       return 'Raster image exceeds the 2 MiB limit (' + (file.size / (1024 * 1024)).toFixed(2) + ' MiB).';
     }
     return '';
-  }
-
-  function buildTenantSite() {
-    const payload = buildRequestPayload();
-    if (!payload.slug) {
-      showStatus('Tenant slug is required before building a static site.', true);
-      return Promise.resolve(null);
-    }
-    if (!payload.website.website_enabled) {
-      showSiteBuildStatus('Enable the Static Website toggle before triggering a site build.', true);
-      return Promise.resolve(null);
-    }
-    const btn = $('btn-build-site');
-    if (btn) btn.disabled = true;
-    showSiteBuildStatus('Saving brand kit and compiling Zola 0.23.6 site…', false);
-
-    return saveBrandKit()
-      .then(function (kit) {
-        if (!kit) {
-          showSiteBuildStatus('Site build aborted: save brand kit failed validation.', true);
-          return null;
-        }
-        return apiFetch('/api/tenants/' + encodeURIComponent(kit.slug) + '/site/build', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ website: payload.website })
-        }).then(function (res) {
-          if (!res || !res.ok) {
-            const data = (res && res.data) || {};
-            const statusTag = data.status ? '[' + data.status + '] ' : '';
-            const detail = data.error || data.message || (res && res.errorMessage) || 'Static site build failed.';
-            const hint = data.hint ? ' — ' + data.hint : '';
-            showSiteBuildStatus(statusTag + detail + hint, true);
-            showStatus(statusTag + detail, true);
-            return null;
-          }
-          const d = res.data || {};
-          const shaShort = d.manifest_sha256 ? String(d.manifest_sha256).slice(0, 16) + '…' : 'n/a';
-          const summary =
-            'VERIFIED · ' +
-            (d.file_count || 0) +
-            ' files (' +
-            (d.total_bytes || 0) +
-            ' B) · Zola ' +
-            (d.zola_version || '0.23.6') +
-            ' · manifest sha256: ' +
-            shaShort;
-          showSiteBuildStatus(summary, false);
-          showStatus('Compiled verified static site for "' + kit.slug + '" (' + (d.file_count || 0) + ' files).', false);
-          return d;
-        });
-      })
-      .catch(function () {
-        showSiteBuildStatus('Unable to reach backend API for static site build.', true);
-        return null;
-      })
-      .finally(function () {
-        if (btn) btn.disabled = false;
-      });
   }
 
   function publishSubdomain() {
@@ -3414,24 +3348,20 @@
       });
     });
 
-    ['tab-website', 'tab-templates'].forEach(function (extraTabId) {
-      const extraTab = $(extraTabId);
-      if (extraTab) {
-        extraTab.addEventListener('click', function () {
-          const allTabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
-          allTabs.forEach(function (t) {
-            const active = t.id === extraTabId;
-            t.classList.toggle('is-active', active);
-            t.setAttribute('aria-selected', String(active));
-            const panel = $('panel-' + t.dataset.tab);
-            if (panel) panel.hidden = !active;
-          });
-          if (extraTabId === 'tab-templates') {
-            loadSavedTemplateDefaults();
-          }
+    const templatesTab = $('tab-templates');
+    if (templatesTab) {
+      templatesTab.addEventListener('click', function () {
+        const allTabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
+        allTabs.forEach(function (t) {
+          const active = t.id === 'tab-templates';
+          t.classList.toggle('is-active', active);
+          t.setAttribute('aria-selected', String(active));
+          const panel = $('panel-' + t.dataset.tab);
+          if (panel) panel.hidden = !active;
         });
-      }
-    });
+        loadSavedTemplateDefaults();
+      });
+    }
 
     const pageTabs = Array.from(document.querySelectorAll('[data-site-page]'));
     pageTabs.forEach(function (ptab) {
@@ -3879,7 +3809,10 @@
       'select-font-display', 'select-font-body', 'select-font-mono',
       'input-website-url', 'input-doc-issuer', 'select-doc-template', 'input-doc-footer-note', 'input-site-cta',
       'input-zola-site-title', 'input-site-base-url', 'input-zola-site-description', 'input-site-contact-email',
-      'input-site-title', 'input-site-description', 'input-base-url', 'input-site-index-body', 'input-index-body'
+      'input-site-index-body',
+      'site-page-services-title', 'site-page-services-desc', 'site-page-services-body',
+      'site-page-contact-title', 'site-page-contact-desc', 'site-page-contact-body',
+      'site-page-terms-title', 'site-page-terms-desc', 'site-page-terms-body'
     ].forEach(function (id) {
       const el = $(id);
       if (el) {
@@ -3914,10 +3847,23 @@
     if (zolaToggle) {
       zolaToggle.addEventListener('change', function () {
         syncZolaFieldsVisibility();
+        updateSiteToggleUi();
         readFormIntoState();
+        setDirty(true);
         scheduleDraftSave();
       });
     }
+
+    ['services', 'contact', 'terms'].forEach(function (pageSlug) {
+      const enEl = $('site-page-' + pageSlug + '-enabled');
+      if (enEl) {
+        enEl.addEventListener('change', function () {
+          readFormIntoState();
+          setDirty(true);
+          scheduleDraftSave();
+        });
+      }
+    });
 
     const slugInput = $('input-slug');
     if (slugInput) {
@@ -3987,10 +3933,6 @@
       saveKitBtn.addEventListener('click', function () { saveBrandKit(); });
     }
 
-    const toggleSite = $('toggle-site-enabled');
-    if (toggleSite) {
-      toggleSite.addEventListener('change', updateSiteToggleUi);
-    }
     if (slugEl) {
       slugEl.addEventListener('input', updateSiteToggleUi);
     }

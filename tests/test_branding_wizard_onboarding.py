@@ -790,3 +790,463 @@ run().catch(err => {{ console.error(err); process.exit(1); }});
         "urlAriaBusy": None,
     }
 
+
+def test_unified_5_step_wizard_tabs_and_single_site_surface() -> None:
+    import re as _re
+
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+    branding_ui_js = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").read_text(encoding="utf-8")
+
+    # 1. Exactly 5 numbered wizard steps with unique badges 1..5 and zero duplicate 4. or 5. prefixes
+    tablist_match = _re.search(
+        r'<div class="fd-brand-tabs fd-step-progress"[^>]*>(.*?)</div>',
+        branding_html,
+        _re.DOTALL,
+    )
+    assert tablist_match is not None, "Missing wizard tablist"
+    tablist_html = tablist_match.group(1)
+
+    step_tabs = _re.findall(
+        r'<button[^>]*\bid="(tab-[^"]+)"[^>]*data-step="(\d+)"[^>]*>(.*?)</button>',
+        tablist_html,
+        _re.DOTALL,
+    )
+    assert [(tid, step) for tid, step, _ in step_tabs] == [
+        ("tab-identity", "1"),
+        ("tab-visuals", "2"),
+        ("tab-theme", "3"),
+        ("tab-schemas", "4"),
+        ("tab-review", "5"),
+    ]
+    step_titles = [
+        _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", body)).strip()
+        for _, _, body in step_tabs
+    ]
+    assert step_titles == [
+        "1 1. Business Profile",
+        "2 2. Brand Kit &amp; Logos",
+        "3 3. Theme &amp; Typography",
+        "4 4. Website &amp; Schemas",
+        "5 5. Review &amp; Publish",
+    ]
+    # Zero duplicate 4. or 5. prefixes anywhere inside the tablist
+    assert len(_re.findall(r"\b4\.\s", tablist_html)) == 1
+    assert len(_re.findall(r"\b5\.\s", tablist_html)) == 1
+
+    # 2. Duplicate tab-website, panel-website, and toggle-site-enabled are removed
+    for removed_id in ('id="tab-website"', 'id="panel-website"', 'id="toggle-site-enabled"'):
+        assert removed_id not in branding_html
+
+    # 3. tab-templates is an unnumbered secondary utility tab ("Templates & PDF Preview")
+    tpl_tab_match = _re.search(
+        r'<button[^>]*\bid="tab-templates"[^>]*>(.*?)</button>',
+        tablist_html,
+        _re.DOTALL,
+    )
+    assert tpl_tab_match is not None, "Missing #tab-templates"
+    tpl_label = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", tpl_tab_match.group(1))).strip()
+    assert tpl_label == "Templates &amp; PDF Preview"
+    assert not _re.match(r"^\d+\.", tpl_label)
+
+    # 4. Unified Zola controls live inside #panel-schemas under #zola-site-fields
+    schemas_match = _re.search(
+        r'<div id="panel-schemas"[^>]*>(.*?)<!-- STEP 5: REVIEW',
+        branding_html,
+        _re.DOTALL,
+    )
+    assert schemas_match is not None, "Missing #panel-schemas"
+    schemas_html = schemas_match.group(1)
+    assert 'id="toggle-zola-website"' in schemas_html
+    assert 'id="zola-site-fields"' in schemas_html
+    zola_fields_html = schemas_html.split('id="zola-site-fields"', 1)[1]
+    for required_id in (
+        'id="input-zola-site-title"',
+        'id="input-site-base-url"',
+        'id="input-zola-site-description"',
+        'id="input-site-contact-email"',
+        'id="input-site-index-body"',
+        'id="site-subtab-services"',
+        'id="site-subtab-contact"',
+        'id="site-subtab-terms"',
+        'id="site-page-panel-services"',
+        'id="site-page-panel-contact"',
+        'id="site-page-panel-terms"',
+        'id="btn-build-site"',
+        'id="site-build-result"',
+        'id="site-preview-link"',
+    ):
+        assert required_id in zola_fields_html, f"Missing {required_id} inside #zola-site-fields"
+
+    # 5. Dead buildTenantSite() and split state.website removed; zero .innerHTML
+    assert "buildTenantSite" not in branding_ui_js
+    assert "state.website" not in branding_ui_js
+    assert ".innerHTML" not in branding_ui_js
+
+
+def test_unified_site_state_runtime_toggle_build_and_templates_tab() -> None:
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+
+    branding_js_path = (DASHBOARD_DIR / "assets" / "flightdeck-branding.js").resolve()
+    branding_ui_path = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").resolve()
+
+    harness = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const brandingSrc = fs.readFileSync({json.dumps(str(branding_js_path))}, 'utf8');
+const brandingUiSrc = fs.readFileSync({json.dumps(str(branding_ui_path))}, 'utf8');
+
+function makeClassList(el) {{
+  const set = new Set();
+  return {{
+    add(...cls) {{ cls.forEach(c => set.add(c)); el.className = Array.from(set).join(' '); }},
+    remove(...cls) {{ cls.forEach(c => set.delete(c)); el.className = Array.from(set).join(' '); }},
+    toggle(c, force) {{
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c); else set.delete(c);
+      el.className = Array.from(set).join(' ');
+      return next;
+    }},
+    contains(c) {{ return set.has(c); }}
+  }};
+}}
+
+function createEl(tag, id, init) {{
+  const listeners = {{}};
+  const attrs = {{}};
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id: id || '',
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: '',
+    className: '',
+    dataset: {{}},
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    children: [],
+    options: [],
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    hasAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    addEventListener(type, fn) {{ (listeners[type] = listeners[type] || []).push(fn); }},
+    dispatch(type, extra) {{
+      const ev = Object.assign({{ type, target: el, preventDefault() {{}} }}, extra || {{}});
+      (listeners[type] || []).forEach(fn => fn(ev));
+    }},
+    click() {{ this.dispatch('click'); }},
+    focus() {{}},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }}
+  }};
+  el.classList = makeClassList(el);
+  if (init) Object.assign(el, init);
+  return el;
+}}
+
+function flushMicrotasks() {{
+  return new Promise(r => setImmediate(r)).then(() => new Promise(r => setImmediate(r)));
+}}
+
+async function run() {{
+  const byId = {{}};
+  const add = (tag, id, init) => (byId[id] = createEl(tag, id, init));
+
+  // Wizard tabs & panels
+  const stepTabs = [
+    add('button', 'tab-identity', {{ dataset: {{ tab: 'identity', step: '1' }} }}),
+    add('button', 'tab-visuals', {{ dataset: {{ tab: 'visuals', step: '2' }} }}),
+    add('button', 'tab-theme', {{ dataset: {{ tab: 'theme', step: '3' }} }}),
+    add('button', 'tab-schemas', {{ dataset: {{ tab: 'schemas', step: '4' }} }}),
+    add('button', 'tab-review', {{ dataset: {{ tab: 'review', step: '5' }} }})
+  ];
+  const templatesTab = add('button', 'tab-templates', {{ dataset: {{ tab: 'templates' }} }});
+  const stepPanels = [
+    add('div', 'panel-identity', {{ dataset: {{ stepPanel: '1' }}, hidden: false }}),
+    add('div', 'panel-visuals', {{ dataset: {{ stepPanel: '2' }}, hidden: true }}),
+    add('div', 'panel-theme', {{ dataset: {{ stepPanel: '3' }}, hidden: true }}),
+    add('div', 'panel-schemas', {{ dataset: {{ stepPanel: '4' }}, hidden: true }}),
+    add('div', 'panel-review', {{ dataset: {{ stepPanel: '5' }}, hidden: true }})
+  ];
+  const templatesPanel = add('div', 'panel-templates', {{ hidden: true }});
+
+  // Identity + Theme required inputs
+  add('select', 'saved-tenants-select', {{ value: '' }});
+  add('input', 'input-brand-name', {{ value: 'Apex Field Systems' }});
+  add('input', 'input-slug', {{ value: 'apex-field' }});
+  add('input', 'input-workspace-title', {{ value: 'OPERATIONS COMMAND' }});
+  add('input', 'input-domain', {{ value: 'ops.apexfield.example' }});
+  add('input', 'input-tagline', {{ value: 'Deterministic Field Engineering' }});
+  add('input', 'input-footer-label', {{ value: 'Apex Field Systems · Private Workspace' }});
+  add('input', 'input-support-label', {{ value: 'noc@apexfield.example' }});
+  add('input', 'hex-primary', {{ value: '#38BDF8' }});
+  add('input', 'hex-secondary', {{ value: '#818CF8' }});
+  add('input', 'hex-canvas', {{ value: '#0B0D14' }});
+  add('input', 'hex-surface', {{ value: '#111827' }});
+
+  // Unified Step 4 Zola controls
+  add('input', 'toggle-zola-website', {{ type: 'checkbox', checked: false }});
+  add('div', 'zola-site-fields', {{ hidden: true }});
+  add('span', 'site-enabled-pill', {{ textContent: 'DISABLED' }});
+  add('span', 'site-subdomain-hint', {{ textContent: 'https://apex-field.fieldit.app/site/' }});
+  add('input', 'input-zola-site-title', {{ value: 'Apex Field Systems Portal' }});
+  add('input', 'input-site-base-url', {{ value: 'https://ops.apexfield.example' }});
+  add('input', 'input-zola-site-description', {{ value: '24/7 field operations portal' }});
+  add('input', 'input-site-contact-email', {{ value: 'noc@apexfield.example' }});
+  add('textarea', 'input-site-index-body', {{ value: '# Apex Field Systems\\n\\nTelemetry & Dispatch.' }});
+  add('button', 'btn-build-site', {{ textContent: 'Build & Publish Site' }});
+  add('div', 'site-build-result', {{ hidden: true }});
+  add('span', 'site-build-summary');
+  add('a', 'site-preview-link');
+  add('div', 'site-build-meta');
+  add('div', 'brand-status-banner', {{ hidden: true }});
+
+  const apiCalls = [];
+  const storage = {{}};
+  const makeStorage = () => ({{
+    getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
+    setItem(k, v) {{ storage[k] = String(v); }},
+    removeItem(k) {{ delete storage[k]; }}
+  }});
+
+  const ctx = {{
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    Promise,
+    Date,
+    Math,
+    JSON,
+    encodeURIComponent,
+    decodeURIComponent,
+    localStorage: makeStorage(),
+    sessionStorage: makeStorage(),
+    document: {{
+      readyState: 'complete',
+      body: {{ dataset: {{ brandingStudio: 'true' }}, appendChild() {{}} }},
+      documentElement: {{ dataset: {{}}, style: {{ setProperty() {{}} }} }},
+      getElementById(id) {{ return byId[id] || null; }},
+      createElement(tag) {{ return createEl(tag, ''); }},
+      querySelector() {{ return null; }},
+      querySelectorAll(sel) {{
+        if (sel === '.fd-brand-tab[data-step]') return stepTabs;
+        if (sel === '.fd-brand-tab[data-tab]') return stepTabs.concat([templatesTab]);
+        if (sel === '[data-step-panel]') return stepPanels;
+        return [];
+      }},
+      addEventListener() {{}}
+    }},
+    window: {{
+      location: {{ pathname: '/branding.html', href: 'http://localhost/branding.html', search: '', hash: '' }},
+      addEventListener() {{}},
+      FlightDeckCore: {{
+        apiFetch(url, opts) {{
+          const method = (opts && opts.method) || 'GET';
+          const body = opts && opts.body ? JSON.parse(opts.body) : null;
+          apiCalls.push({{ url, method, body }});
+          if (url.endsWith('/brand') && method === 'POST') {{
+            return Promise.resolve({{
+              ok: true,
+              status: 200,
+              data: {{
+                brand_kit: {{
+                  slug: body.slug,
+                  identity: body.identity,
+                  theme: body.theme,
+                  visuals: body.visuals || {{}},
+                  site: body.site,
+                  website: body.website,
+                  tokens: {{}}
+                }}
+              }}
+            }});
+          }}
+          if (url.endsWith('/site/build') && method === 'POST') {{
+            return Promise.resolve({{
+              ok: true,
+              status: 200,
+              data: {{
+                zola_version: '0.23.6',
+                manifest_sha256: '0123456789abcdef0123456789abcdef',
+                file_count: 6,
+                pages: ['/', '/services/', '/contact/', '/terms/'],
+                published: {{ site_published: true }},
+                preview_url: 'https://apex-field.fieldit.app/site/'
+              }}
+            }});
+          }}
+          return Promise.resolve({{ ok: true, status: 200, data: {{}} }});
+        }}
+      }}
+    }}
+  }};
+  ctx.window.document = ctx.document;
+  ctx.window.localStorage = ctx.localStorage;
+  ctx.window.sessionStorage = ctx.sessionStorage;
+  ctx.apiFetch = ctx.window.FlightDeckCore.apiFetch;
+  ctx.window.apiFetch = ctx.apiFetch;
+  ctx.self = ctx.window;
+
+  vm.createContext(ctx);
+  vm.runInContext(brandingSrc, ctx);
+  vm.runInContext(brandingUiSrc, ctx);
+  await flushMicrotasks();
+
+  const beforeToggle = {{
+    fieldsHidden: byId['zola-site-fields'].hidden,
+    pillText: byId['site-enabled-pill'].textContent
+  }};
+
+  // Enable #toggle-zola-website in Step 4 and immediately click Build & Publish Site
+  byId['toggle-zola-website'].checked = true;
+  byId['toggle-zola-website'].dispatch('change');
+  byId['input-zola-site-title'].value = 'Apex Field Systems Portal';
+  byId['input-site-base-url'].value = 'https://ops.apexfield.example';
+  byId['input-zola-site-description'].value = '24/7 field operations portal';
+  byId['input-site-contact-email'].value = 'noc@apexfield.example';
+  byId['input-site-index-body'].value = '# Apex Field Systems\\n\\nTelemetry & Dispatch.';
+
+  const afterToggle = {{
+    fieldsHidden: byId['zola-site-fields'].hidden,
+    pillText: byId['site-enabled-pill'].textContent
+  }};
+
+  apiCalls.length = 0;
+  byId['btn-build-site'].click();
+  await flushMicrotasks();
+
+  const brandSaveCall = apiCalls.find(c => c.method === 'POST' && c.url.endsWith('/brand'));
+  const siteBuildCall = apiCalls.find(c => c.method === 'POST' && c.url.endsWith('/site/build'));
+
+  // Switch to unnumbered Templates utility tab, then return to Step 4
+  byId['tab-templates'].click();
+  const onTemplates = {{
+    templatesHidden: byId['panel-templates'].hidden,
+    schemasHidden: byId['panel-schemas'].hidden,
+    templatesActive: byId['tab-templates'].classList.contains('is-active')
+  }};
+  byId['tab-schemas'].click();
+  const backToStep4 = {{
+    templatesHidden: byId['panel-templates'].hidden,
+    schemasHidden: byId['panel-schemas'].hidden,
+    templatesActive: byId['tab-templates'].classList.contains('is-active')
+  }};
+
+  console.log(JSON.stringify({{
+    beforeToggle,
+    afterToggle,
+    brandSaveBody: brandSaveCall ? brandSaveCall.body : null,
+    siteBuildUrl: siteBuildCall ? siteBuildCall.url : null,
+    siteBuildBody: siteBuildCall ? siteBuildCall.body : null,
+    resultHidden: byId['site-build-result'].hidden,
+    onTemplates,
+    backToStep4
+  }}));
+}}
+
+run().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+    res = subprocess.run([node_bin, "-e", harness], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node harness failed: {res.stderr or res.stdout}"
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+
+    assert out["beforeToggle"] == {"fieldsHidden": True, "pillText": "DISABLED"}
+    assert out["afterToggle"] == {"fieldsHidden": False, "pillText": "ENABLED"}
+
+    # Build & Publish Site succeeds on first click after toggling #toggle-zola-website
+    assert out["siteBuildUrl"] == "/api/tenants/apex-field/site/build"
+    assert out["siteBuildBody"]["publish"] is True
+    assert out["siteBuildBody"]["site"]["enabled"] is True
+    assert out["siteBuildBody"]["site"]["contact_email"] == "noc@apexfield.example"
+    assert out["resultHidden"] is False
+
+    # buildRequestPayload() emits agreeing site and website objects
+    saved = out["brandSaveBody"]
+    assert saved["site"]["enabled"] is True
+    assert saved["website"]["enabled"] is True
+    assert saved["website"]["website_enabled"] is True
+    assert saved["site"]["title"] == saved["website"]["site_title"] == "Apex Field Systems Portal"
+    assert saved["site"]["description"] == saved["website"]["site_description"] == "24/7 field operations portal"
+    assert saved["site"]["base_url"] == saved["website"]["base_url"] == "https://ops.apexfield.example"
+    assert saved["site"]["contact_email"] == saved["website"]["contact_email"] == "noc@apexfield.example"
+
+    # Templates utility tab opens and cleanly hides when returning to Step 4
+    assert out["onTemplates"] == {"templatesHidden": False, "schemasHidden": True, "templatesActive": True}
+    assert out["backToStep4"] == {"templatesHidden": True, "schemasHidden": False, "templatesActive": False}
+
+
+def test_backend_reconciles_conflicting_site_and_website_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+
+    # 1. Both keys present with conflicting values -> canonical `site` wins and reconciles `website`
+    payload_enable = {
+        "slug": "harbor-grid",
+        "identity": {
+            "brand_name": "Harbor Grid Systems",
+            "workspace_title": "HARBOR COMMAND",
+            "tagline": "Coastal Telemetry & Field Dispatch",
+            "domain": "ops.harborgrid.example",
+            "footer_label": "Harbor Grid Systems · Private Workspace",
+            "support_label": "ops@harborgrid.example",
+        },
+        "site": {
+            "enabled": True,
+            "title": "Harbor Grid Portal",
+            "description": "Canonical site description",
+            "base_url": "https://portal.harborgrid.example",
+            "contact_email": "noc@harborgrid.example",
+            "index_body": "# Harbor Grid\n\nLive operations portal.",
+        },
+        "website": {
+            "enabled": False,
+            "website_enabled": False,
+            "site_title": "Stale Legacy Title",
+            "site_description": "Stale legacy description",
+            "base_url": "https://stale.harborgrid.example",
+            "contact_email": "stale@harborgrid.example",
+        },
+    }
+    h1 = _DummyHandler("/api/tenants/harbor-grid/brand")
+    assert routes_branding.handle_post_branding(h1, "/api/tenants/harbor-grid/brand", payload_enable) is True
+    assert h1.status_code == 200
+    kit1 = h1.json_body["brand_kit"]
+    assert kit1["site"]["enabled"] is True
+    assert kit1["website"]["enabled"] is True
+    assert kit1["website"]["website_enabled"] is True
+    assert kit1["website_enabled"] is True
+    assert kit1["site"]["title"] == kit1["website"]["site_title"] == kit1["site_title"] == "Harbor Grid Portal"
+    assert (
+        kit1["site"]["description"]
+        == kit1["website"]["site_description"]
+        == kit1["website"]["description"]
+        == kit1["site_description"]
+        == "Canonical site description"
+    )
+    assert kit1["site"]["base_url"] == kit1["website"]["base_url"] == kit1["base_url"] == "https://portal.harborgrid.example"
+    assert kit1["site"]["contact_email"] == kit1["website"]["contact_email"] == "noc@harborgrid.example"
+
+    # 2. Disabling via `site.enabled = False` overrides stale `website.enabled = True`
+    payload_disable = dict(payload_enable)
+    payload_disable["site"] = dict(payload_enable["site"], enabled=False)
+    payload_disable["website"] = dict(payload_enable["website"], enabled=True, website_enabled=True)
+    h2 = _DummyHandler("/api/tenants/harbor-grid/brand")
+    assert routes_branding.handle_post_branding(h2, "/api/tenants/harbor-grid/brand", payload_disable) is True
+    assert h2.status_code == 200
+    kit2 = h2.json_body["brand_kit"]
+    assert kit2["site"]["enabled"] is False
+    assert kit2["website"]["enabled"] is False
+    assert kit2["website"]["website_enabled"] is False
+    assert kit2["website_enabled"] is False
+
+
