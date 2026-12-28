@@ -193,17 +193,22 @@ def _make_branding_meta(
     pdf_name: str,
     pdf_bytes_data: bytes,
     *,
+    tenant_id: str = "internal",
     brand: str = "spatialops",
+    typst_version: str = "typst 0.15.1",
 ) -> dict[str, Any]:
     return {
+        "tenant_id": tenant_id,
         "template": "executive_brief.typ",
         "pdf": pdf_name,
+        "pdf_file": pdf_name,
         "matter_id": mid,
         "compiled_at": "2026-12-26T12:00:00Z",
         "pdf_sha256": hashlib.sha256(pdf_bytes_data).hexdigest(),
         "pdf_bytes": len(pdf_bytes_data),
         "brand": brand,
         "white_label": False,
+        "typst_version": typst_version,
     }
 
 
@@ -253,7 +258,7 @@ def test_verify_matter_pdf_sidecars_supports_both_naming_conventions_and_returns
     assert by_name[pdf_b_name]["pdf_sha256"] == hashlib.sha256(pdf_b_data).hexdigest()
     assert by_name[pdf_b_name]["pdf_bytes"] == len(pdf_b_data)
     assert by_name[pdf_b_name]["brand"] == "spatialops"
-    assert by_name[pdf_b_name]["typst_version"] is None
+    assert by_name[pdf_b_name]["typst_version"] == "typst 0.15.1"
     assert by_name[pdf_b_name]["verified"] is True
     assert by_name[pdf_b_name]["data"] == pdf_b_data
 
@@ -322,9 +327,19 @@ def test_verify_matter_pdf_sidecars_passes_when_matter_has_no_pdfs(
             "Byte length mismatch",
         ),
         (
+            "missing_matter_id",
+            lambda m: json.dumps({k: v for k, v in m.items() if k != "matter_id"}).encode("utf-8"),
+            "missing required matter_id",
+        ),
+        (
             "mismatched_matter_id",
             lambda m: json.dumps({**m, "matter_id": "MAT-20261226-999"}).encode("utf-8"),
             "matter_id mismatch",
+        ),
+        (
+            "missing_tenant_id",
+            lambda m: json.dumps({k: v for k, v in m.items() if k != "tenant_id"}).encode("utf-8"),
+            "missing required tenant_id",
         ),
         (
             "mismatched_tenant_id",
@@ -349,12 +364,22 @@ def test_verify_matter_pdf_sidecars_passes_when_matter_has_no_pdfs(
         (
             "missing_typst_version_for_stage02c",
             lambda m: json.dumps({k: v for k, v in m.items() if k != "typst_version"}).encode("utf-8"),
-            "missing required typst_version for stage 02c",
+            "missing required typst_version",
+        ),
+        (
+            "missing_typst_version_non_02c",
+            lambda m: json.dumps({k: v for k, v in m.items() if k != "typst_version"} | {"stage": "03-m2"}).encode("utf-8"),
+            "missing required typst_version",
         ),
         (
             "blank_typst_version_for_stage02c",
             lambda m: json.dumps({**m, "typst_version": "   "}).encode("utf-8"),
-            "missing required typst_version for stage 02c",
+            "missing required typst_version",
+        ),
+        (
+            "unpinned_typst_version",
+            lambda m: json.dumps({**m, "typst_version": "typst 0.14.0"}).encode("utf-8"),
+            "typst_version mismatch",
         ),
         (
             "invalid_typst_version_non_02c",

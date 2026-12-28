@@ -10,8 +10,10 @@ from typing import Any
 
 try:
     import doc_helpers
+    import typst_runner
 except ImportError:  # pragma: no cover - package-style import fallback
     from backend import doc_helpers  # type: ignore[no-redef]
+    from backend import typst_runner  # type: ignore[no-redef]
 
 CAD_TEMPLATE_MISMATCH_MARKER = "Parametric Enclosure / Mounting Plate"
 CAD_NON_BOX_KEYWORDS: tuple[str, ...] = (
@@ -312,28 +314,6 @@ def verify_pdf_sidecars(
                 extra={"file": fname},
             )
 
-        if meta.get("tenant_id") != tenant_id or meta.get("matter_id") != mid:
-            raise BundleIntegrityError(
-                "sidecar_integrity_error",
-                f"Sidecar metadata tenant_id/matter_id mismatch in {fname}",
-                extra={"file": fname},
-            )
-
-        exp_sha = meta.get("pdf_sha256")
-        exp_bytes = meta.get("pdf_bytes")
-        if (
-            not isinstance(exp_sha, str)
-            or not _SHA256_HEX_RE.fullmatch(exp_sha.strip().lower())
-            or isinstance(exp_bytes, bool)
-            or not isinstance(exp_bytes, int)
-            or exp_bytes < 0
-        ):
-            raise BundleIntegrityError(
-                "sidecar_integrity_error",
-                f"Invalid pdf_sha256 or pdf_bytes in sidecar {fname}",
-                extra={"file": fname},
-            )
-
         target_pdf = _resolve_sidecar_target_pdf(fname, meta)
         target_entry = flat_by_name.get(target_pdf)
         if target_entry is None:
@@ -344,10 +324,19 @@ def verify_pdf_sidecars(
             )
 
         pdf_data, actual_sha = target_entry
-        if actual_sha != exp_sha.strip().lower() or len(pdf_data) != exp_bytes:
+        ok_sc, _sc_info, sc_err = typst_runner.validate_pdf_sidecar(
+            meta,
+            sidecar_name=fname,
+            pdf_name=target_pdf,
+            pdf_data=pdf_data,
+            matter_id=mid,
+            tenant_id=tenant_id,
+            actual_sha256=actual_sha,
+        )
+        if not ok_sc:
             raise BundleIntegrityError(
                 "sidecar_integrity_error",
-                f"SHA-256 or byte-length mismatch between {fname} and {target_pdf}",
+                sc_err or f"Sidecar verification failed for {fname}",
                 extra={"file": fname, "target_pdf": target_pdf},
             )
         verified_count += 1

@@ -988,20 +988,23 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     scope="workspace",
                 )
             compiled_at = db.utc_now()
-            meta_payload = {
-                "tenant_id": tenant_id,
-                "matter_id": mid,
-                "revision": rev,
-                "stage": "02c",
-                "brand": brand["entity"],
-                "pdf_file": pdf_name,
-                "pdf_bytes": pdf_bytes,
-                "pdf_sha256": pdf_sha256,
-                "compiled_at": compiled_at,
-                "build_timestamp": build_ts_iso,
-                "typst_version": result.typst_version,
-                "creation_timestamp": build_ts_epoch,
-            }
+            meta_payload = typst_runner.build_sidecar_metadata(
+                pdf_name,
+                pdf_bytes=pdf_bytes,
+                pdf_sha256=pdf_sha256,
+                typst_version=result.typst_version,
+                brand=brand["entity"],
+                white_label=white_label,
+                tenant_id=tenant_id,
+                matter_id=mid,
+                compiled_at=compiled_at,
+                build_timestamp=build_ts_iso,
+                creation_timestamp=build_ts_epoch,
+                extra={
+                    "revision": rev,
+                    "stage": "02c",
+                },
+            )
             meta_json = json.dumps(meta_payload, indent=2)
             doc_helpers.put_matter_text(
                 mid, meta_name, meta_json, tenant_id=tenant_id, content_type="application/json; charset=utf-8", scope="root"
@@ -1684,20 +1687,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
 
         compiled_at = staged_at_now
-        meta_payload = {
-            "tenant_id": tenant_id,
-            "matter_id": mid,
-            "revision": rev,
-            "stage": "03-m2",
-            "brand": brand["entity"],
-            "pdf_file": inv_pdf_name,
-            "pdf_bytes": pdf_bytes,
-            "pdf_sha256": pdf_sha256,
-            "compiled_at": compiled_at,
-            "build_timestamp": build_ts_iso,
-            "staged_at": staged_at_now,
-            "creation_timestamp": build_ts_epoch,
-        }
+        meta_payload = typst_runner.build_sidecar_metadata(
+            inv_pdf_name,
+            pdf_bytes=pdf_bytes,
+            pdf_sha256=pdf_sha256,
+            typst_version=result.typst_version,
+            brand=brand["entity"],
+            white_label=white_label,
+            tenant_id=tenant_id,
+            matter_id=mid,
+            compiled_at=compiled_at,
+            build_timestamp=build_ts_iso,
+            creation_timestamp=build_ts_epoch,
+            extra={
+                "revision": rev,
+                "stage": "03-m2",
+                "staged_at": staged_at_now,
+            },
+        )
         doc_helpers.put_matter_text(
             mid,
             inv_meta_name,
@@ -2570,24 +2577,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             meta_name = os.path.basename(meta_path)
             build_log_name = os.path.basename(build_log_path)
 
-            meta_payload: dict[str, Any] = {
-                "tenant_id": tenant_id,
-                "template": "letterhead",
-                "matter_id": mid or None,
-                "revision": rev,
-                "brand": brand["entity"],
-                "white_label": white_label,
-                "pdf": pdf_name,
-                "pdf_file": pdf_name,
-                "pdf_bytes": pdf_bytes,
-                "pdf_sha256": pdf_sha256,
-                "compiled_at": compiled_at,
-                "build_timestamp": build_ts_iso,
-                "creation_timestamp": build_ts_epoch,
-                "typst_version": ver,
-            }
-            with open(meta_path, "w", encoding="utf-8") as mf:
-                json.dump(meta_payload, mf, indent=2)
+            meta_payload = typst_runner.build_sidecar_metadata(
+                pdf_path,
+                pdf_bytes=pdf_bytes,
+                pdf_sha256=pdf_sha256,
+                typst_version=ver,
+                brand=brand["entity"],
+                white_label=white_label,
+                tenant_id=tenant_id,
+                matter_id=mid if matter_scoped else None,
+                compiled_at=compiled_at,
+                build_timestamp=build_ts_iso,
+                creation_timestamp=build_ts_epoch,
+                extra={
+                    "template": "letterhead",
+                    "revision": rev,
+                },
+            )
+            typst_runner.write_sidecar_metadata(meta_path, meta_payload)
 
             pdf_url = ""
             if matter_scoped and mdir:

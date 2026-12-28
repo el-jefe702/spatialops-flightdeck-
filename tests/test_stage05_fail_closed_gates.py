@@ -121,9 +121,8 @@ def _write_pdf_and_sidecar(
         "pdf_file": pdf_name,
         "pdf_bytes": len(pdf_bytes),
         "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+        "typst_version": "typst 0.15.1",
     }
-    if stage == "02c":
-        meta["typst_version"] = "typst 0.15.1"
     doc_helpers.put_matter_text(
         matter_id,
         meta_name,
@@ -396,6 +395,7 @@ def test_stage05_bundle_returns_409_on_tampered_pdf_or_bad_sidecar(
                 "pdf_file": f"{mid}_Invoice_v1.1.pdf",
                 "pdf_bytes": 12,
                 "pdf_sha256": "a" * 64,
+                "typst_version": "typst 0.15.1",
             }
         ),
         tenant_id="internal",

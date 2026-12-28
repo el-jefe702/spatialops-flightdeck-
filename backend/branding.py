@@ -1335,25 +1335,24 @@ def compile_dynamic_template(
     compiled_at = _db.utc_now()
     pdf_name = os.path.basename(out_pdf_abs)
 
-    meta_payload: dict[str, Any] = {
-        "template": spec["filename"],
-        "pdf": pdf_name,
-        "compiled_at": compiled_at,
-        "pdf_sha256": pdf_sha256,
-        "pdf_bytes": pdf_bytes,
-        "brand": brand["entity"],
-        "white_label": effective_white_label,
-        "build_timestamp": build_ts_iso,
-        "creation_timestamp": build_ts_epoch,
-        "typst_version": compile_res.typst_version,
-        "warnings": warnings,
-    }
-    if matter_id:
-        meta_payload["matter_id"] = matter_id
-
-    os.makedirs(os.path.dirname(out_meta_abs), exist_ok=True)
-    with open(out_meta_abs, "w", encoding="utf-8") as mfh:
-        json.dump(meta_payload, mfh, indent=2)
+    meta_payload = _typst_runner.build_sidecar_metadata(
+        out_pdf_abs,
+        pdf_bytes=pdf_bytes,
+        pdf_sha256=pdf_sha256,
+        typst_version=compile_res.typst_version,
+        brand=brand["entity"],
+        white_label=effective_white_label,
+        tenant_id=tenant_id,
+        matter_id=matter_id,
+        compiled_at=compiled_at,
+        build_timestamp=build_ts_iso,
+        creation_timestamp=build_ts_epoch,
+        extra={
+            "template": spec["filename"],
+            "warnings": warnings,
+        },
+    )
+    _typst_runner.write_sidecar_metadata(out_meta_abs, meta_payload)
 
     return {
         "status": "PASS",

@@ -127,6 +127,7 @@ def compile_print_pack(
     white_label: bool = False,
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
+    matter_id: str | None = None,
     output_mode: str | None = None,
     page_size: str | None = None,
     creation_timestamp: Any | None = None,
@@ -225,26 +226,27 @@ def compile_print_pack(
     compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pdf_name = os.path.basename(out_pdf_abs)
 
-    meta_payload = {
-        "template": entry["template_file"],
-        "template_key": entry["key"],
-        "pdf": pdf_name,
-        "pdf_file": pdf_name,
-        "pdf_bytes": pdf_bytes,
-        "pdf_sha256": pdf_sha256,
-        "compiled_at": compiled_at,
-        "build_timestamp": build_ts_iso,
-        "creation_timestamp": build_ts_epoch,
-        "typst_version": compile_res.typst_version,
-        "output_mode": eff_mode,
-        "page_size": eff_size,
-        "brand": brand["entity"],
-        "white_label": effective_wl,
-        "warnings": warnings,
-    }
-    os.makedirs(os.path.dirname(out_meta_abs), exist_ok=True)
-    with open(out_meta_abs, "w", encoding="utf-8") as mf:
-        json.dump(meta_payload, mf, indent=2)
+    meta_payload = typst_runner.build_sidecar_metadata(
+        out_pdf_abs,
+        pdf_bytes=pdf_bytes,
+        pdf_sha256=pdf_sha256,
+        typst_version=compile_res.typst_version,
+        brand=brand["entity"],
+        white_label=effective_wl,
+        tenant_id=tenant_id,
+        matter_id=matter_id,
+        compiled_at=compiled_at,
+        build_timestamp=build_ts_iso,
+        creation_timestamp=build_ts_epoch,
+        extra={
+            "template": entry["template_file"],
+            "template_key": entry["key"],
+            "output_mode": eff_mode,
+            "page_size": eff_size,
+            "warnings": warnings,
+        },
+    )
+    typst_runner.write_sidecar_metadata(out_meta_abs, meta_payload)
 
     return {
         "status": "PASS",
@@ -279,6 +281,7 @@ def compile_print_pack_batch(
     white_label: bool = False,
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
+    matter_id: str | None = None,
     creation_timestamp: Any | None = None,
     created_at: Any | None = None,
     typst_bin: str = "typst",
@@ -318,6 +321,7 @@ def compile_print_pack_batch(
             project_root=project_root,
             tenant_id=item.get("tenant_id", tenant_id),
             tenant_slug=item.get("tenant_slug", tenant_slug),
+            matter_id=matter_id if matter_id is not None else item.get("matter_id"),
             strict_warnings=item.get("strict_warnings", strict_warnings),
         )
         results.append(res)
@@ -376,10 +380,30 @@ def _redact_http_result(result: dict[str, Any]) -> dict[str, Any]:
     return redacted
 
 
+class _PrintPackOutputTarget(tuple):
+    """5-tuple (output_dir, entity, created_at, tenant_id, tenant_slug) carrying resolved matter_id."""
+
+    matter_id: str | None
+
+    def __new__(
+        cls,
+        output_dir: str,
+        entity: str,
+        created_at: str | None,
+        tenant_id: str | None,
+        tenant_slug: str | None,
+        *,
+        matter_id: str | None = None,
+    ) -> _PrintPackOutputTarget:
+        obj = super().__new__(cls, (output_dir, entity, created_at, tenant_id, tenant_slug))
+        obj.matter_id = matter_id
+        return obj
+
+
 def _resolve_output_target(
     handler: Any, body: dict[str, Any]
-) -> tuple[str, str, str | None, str | None, str | None] | None:
-    """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) with tenant, matter, and avenue authorization.
+) -> _PrintPackOutputTarget | None:
+    """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) with resolved matter_id attribute.
 
     Returns None when an authorization/not-found response has already been sent to the handler.
     """
@@ -411,7 +435,14 @@ def _resolve_output_target(
         if not db.require_avenue_access(handler, entity):
             return None
         out_dir = matter_dir(tenant_id, resolved_mid)
-        return out_dir, entity, state.get("created_at"), tenant_id, tenant_slug
+        return _PrintPackOutputTarget(
+            out_dir,
+            entity,
+            state.get("created_at"),
+            tenant_id,
+            tenant_slug,
+            matter_id=resolved_mid,
+        )
 
     entity = str(body.get("entity") or default_entity)
     if not db.require_avenue_access(handler, entity):
@@ -419,7 +450,14 @@ def _resolve_output_target(
     tdir = tenant_dir(tenant_id, create=True)
     out_dir = ensure_within_data_dir(safe_join(tdir, "print_pack"), base_dir=tdir)
     os.makedirs(out_dir, exist_ok=True)
-    return out_dir, entity, None, tenant_id, tenant_slug
+    return _PrintPackOutputTarget(
+        out_dir,
+        entity,
+        None,
+        tenant_id,
+        tenant_slug,
+        matter_id=None,
+    )
 
 
 def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> bool:
@@ -443,6 +481,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     if target is None:
         return True
     out_dir, entity, created_at, tenant_id, tenant_slug = target
+    resolved_matter_id = getattr(target, "matter_id", None)
 
     brand_override = body.get("brand_override")
     white_label = resolve_effective_white_label(
@@ -496,6 +535,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 white_label=white_label,
                 tenant_id=tenant_id,
                 tenant_slug=tenant_slug,
+                matter_id=resolved_matter_id,
                 output_mode=output_mode,
                 page_size=page_size,
                 creation_timestamp=creation_ts,
@@ -559,6 +599,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             white_label=white_label,
             tenant_id=tenant_id,
             tenant_slug=tenant_slug,
+            matter_id=resolved_matter_id,
             creation_timestamp=creation_ts,
             created_at=created_at,
             strict_warnings=strict_warnings_opt,
