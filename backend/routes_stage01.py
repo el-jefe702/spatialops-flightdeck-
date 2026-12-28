@@ -926,14 +926,34 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             tenant_id = resolve_tenant_or_400(self, body=body)
             if tenant_id is None:
                 return True
+        effective_tid = tenant_id if tenant_id is not None else db.DEFAULT_TENANT_ID
         ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
-        cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
-        max_mut = max(1, min(int(body.get("max_mutations", 2) or 2), 5))
-        approve_mut = bool(body.get("approve_mutations", False))
+
+        def _parse_bounded_int(param_name: str, default_val: int) -> int:
+            raw_val = body.get(param_name, default_val) if isinstance(body, dict) else default_val
+            if raw_val is None or raw_val == "":
+                return default_val
+            if isinstance(raw_val, bool):
+                raise ValueError(f"{param_name} must be an integer, not boolean")
+            if isinstance(raw_val, int):
+                parsed = raw_val
+            elif isinstance(raw_val, str) and raw_val.strip().lstrip("+-").isdigit():
+                parsed = int(raw_val.strip())
+            else:
+                raise ValueError(f"{param_name} must be an integer")
+            return max(1, min(parsed, 5))
+
         try:
-            stage_branch = rsi.validate_stage_branch(body.get("stage_branch"))
+            cycles = _parse_bounded_int("cycles", 1)
+            max_mut = _parse_bounded_int("max_mutations", 2)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_parameter", "message": str(exc)})
+            return True
+        approve_mut = bool(body.get("approve_mutations", False)) if isinstance(body, dict) else False
+        try:
+            stage_branch = rsi.validate_stage_branch(body.get("stage_branch") if isinstance(body, dict) else None)
         except ValueError as exc:
             self._send_json(400, {"error": "invalid_stage_branch", "message": str(exc)})
             return True
@@ -951,11 +971,11 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if valid_mid is not None:
             try:
                 with STATE_LOCK:
-                    db.get_state(tenant_id, valid_mid)
+                    db.get_state(effective_tid, valid_mid)
             except LookupError:
-                self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+                self._send_json(404, {"error": "matter_not_found", "tenant_id": effective_tid, "matter_id": valid_mid})
                 return True
-        is_async = bool(body.get("async", False))
+        is_async = bool(body.get("async", False)) if isinstance(body, dict) else False
         if not is_async:
             runs = []
             with RSI_LOCK:
@@ -995,12 +1015,12 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                         break
                 status = rsi.get_rsi_status()
             state = None
-            if tenant_id is not None:
+            if tenant_id is not None or valid_mid is not None:
                 try:
                     with STATE_LOCK:
-                        state = db.get_state(tenant_id, valid_mid)
+                        state = db.get_state(effective_tid, valid_mid)
                 except LookupError:
-                    self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": valid_mid})
+                    self._send_json(404, {"error": "matter_not_found", "tenant_id": effective_tid, "matter_id": valid_mid})
                     return True
             self._send_json(200, {"runs": runs, "rsi": status, "state": state})
             return True
@@ -1030,10 +1050,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _finalize_rsi(ctx: job_runner.JobContext) -> dict[str, Any]:
             status = rsi.get_rsi_status()
             state = None
-            if tenant_id is not None:
+            if tenant_id is not None or valid_mid is not None:
                 try:
                     with STATE_LOCK:
-                        state = db.get_state(tenant_id, valid_mid)
+                        state = db.get_state(effective_tid, valid_mid)
                 except LookupError:
                     state = None
             return {"runs": ctx.data.get("runs", []), "rsi": status, "state": state}
@@ -1049,6 +1069,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 steps=steps,
                 finalize_fn=_finalize_rsi,
                 initial_data={"runs": [], "converged": False},
+                tenant_id=effective_tid,
             )
         except job_runner.JobCapacityError as exc:
             self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})

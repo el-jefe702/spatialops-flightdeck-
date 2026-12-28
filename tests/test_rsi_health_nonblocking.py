@@ -770,3 +770,113 @@ def test_rsi_status_does_not_hold_state_lock_on_default_or_refresh(
     # 3. Verify backend/routes_get.py only defines a single GET /api/rsi/status handler
     routes_src = (REPO_ROOT / "backend" / "routes_get.py").read_text(encoding="utf-8")
     assert routes_src.count('if path == "/api/rsi/status":') == 1
+
+
+def test_post_rsi_run_validates_params_matter_without_tenant_hint_and_async_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import db
+    import routes_stage01
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_DATABASE_URL", raising=False)
+    db.reset_init_state()
+    db.init_db()
+
+    mid = "MAT-20261228-001"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="RSI Run Matter")
+
+    monkeypatch.setattr(db, "require_admin", lambda handler: True)
+    monkeypatch.setattr(
+        rsi,
+        "run_single_generation",
+        lambda **kwargs: {
+            "generation": 1,
+            "audit_cycle": 1,
+            "score_before": 95.0,
+            "score_after": 95.0,
+            "applied_mutations": [],
+        },
+    )
+    monkeypatch.setattr(rsi, "get_rsi_status", lambda: {"generation": 1, "current_score": 95.0})
+
+    class _FakeRsiHandler:
+        def __init__(self) -> None:
+            self.headers: dict[str, str] = {}
+            self.path = "/api/rsi/run"
+            self.status_code: int | None = None
+            self.payload: Any = None
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.payload = payload
+
+    # 1. Invalid cycles / max_mutations return HTTP 400 instead of 500
+    for bad_body in (
+        {"cycles": "abc"},
+        {"cycles": True},
+        {"max_mutations": "nope"},
+        {"max_mutations": False},
+    ):
+        h_bad = _FakeRsiHandler()
+        routes_stage01.handle_post_stage01(h_bad, "/api/rsi/run", bad_body)
+        assert h_bad.status_code == 400
+        assert h_bad.payload["error"] == "invalid_parameter"
+
+    # 2. matter_id without tenant hint succeeds and resolves DEFAULT_TENANT_ID state
+    h_ok = _FakeRsiHandler()
+    routes_stage01.handle_post_stage01(h_ok, "/api/rsi/run", {"matter_id": mid, "cycles": "1"})
+    assert h_ok.status_code == 200
+    assert h_ok.payload["state"]["matter_id"] == mid
+
+    # 3. Async /api/rsi/run forwards tenant_id to job_runner.start_job
+    captured_start: dict[str, Any] = {}
+
+    def _fake_start_job(**kwargs: Any) -> dict[str, Any]:
+        captured_start.update(kwargs)
+        return {"job_id": "job_rsi_test", "status": "queued"}
+
+    monkeypatch.setattr(routes_stage01.job_runner, "start_job", _fake_start_job)
+    h_async = _FakeRsiHandler()
+    routes_stage01.handle_post_stage01(
+        h_async, "/api/rsi/run", {"tenant_id": "internal", "matter_id": mid, "cycles": 1, "async": True}
+    )
+    assert h_async.status_code == 202
+    assert captured_start["tenant_id"] == "internal"
+
+
+def test_rsi_snapshot_and_rollback_restore_sqlite_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sqlite3
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "flightdeck.db"
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("CREATE TABLE triage_items (id TEXT PRIMARY KEY, status TEXT)")
+        conn.execute("INSERT INTO triage_items (id, status) VALUES ('TRIAGE-P1-001', 'OPEN')")
+        conn.commit()
+
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    monkeypatch.setattr(rsi, "_resolve_sqlite_db_path", lambda: str(db_file))
+    monkeypatch.setattr(rsi, "html_files", lambda: [])
+
+    backup_dir = tmp_path / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    rsi.snapshot_targets(str(backup_dir))
+
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("UPDATE triage_items SET status = 'HARDENED' WHERE id = 'TRIAGE-P1-001'")
+        conn.commit()
+
+    rsi.rollback_targets(str(backup_dir))
+
+    with sqlite3.connect(db_file) as conn:
+        row = conn.execute("SELECT status FROM triage_items WHERE id = 'TRIAGE-P1-001'").fetchone()
+    assert row is not None and row[0] == "OPEN"

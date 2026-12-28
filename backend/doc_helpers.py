@@ -2545,6 +2545,14 @@ def verify_matter_pdf_sidecars(
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     objects = list_matter_objects(mid, tenant_id=tid)
+    object_names = {str(item.get("name") or "") for item in objects if item.get("name")}
+    pdf_items = [
+        item
+        for item in objects
+        if (fname := str(item.get("name") or ""))
+        and not is_blocked_db_file(fname)
+        and fname.lower().endswith(".pdf")
+    ]
 
     def _fail(pdf_file: str, sidecar: str | None, detail: str) -> dict[str, Any]:
         return {
@@ -2555,16 +2563,43 @@ def verify_matter_pdf_sidecars(
             "detail": detail,
         }
 
-    verified_records: list[dict[str, Any]] = []
-    for item in objects:
-        fname = str(item.get("name") or "")
-        if not fname or is_blocked_db_file(fname) or not fname.lower().endswith(".pdf"):
-            continue
-
+    def _safe_get_bytes(obj_name: str) -> tuple[bytes | None, ValueError | None]:
         try:
-            pdf_data = get_matter_bytes(mid, fname, tenant_id=tid)
+            return get_matter_bytes(mid, obj_name, tenant_id=tid), None
         except ValueError as exc:
-            return False, [], _fail(fname, None, f"Invalid PDF object path {fname}: {exc}")
+            return None, exc
+
+    # Select fetch targets once from listed objects (avoiding 404 probes for absent sidecar names)
+    fetch_targets: list[str] = []
+    seen_targets: set[str] = set()
+    for item in pdf_items:
+        fname = str(item["name"])
+        if fname not in seen_targets:
+            seen_targets.add(fname)
+            fetch_targets.append(fname)
+        stem_meta = f"{fname[:-4]}.meta.json"
+        full_meta = f"{fname}.meta.json"
+        for cand_meta in (stem_meta, full_meta):
+            if cand_meta in object_names and cand_meta not in seen_targets:
+                seen_targets.add(cand_meta)
+                fetch_targets.append(cand_meta)
+
+    fetched_map: dict[str, tuple[bytes | None, ValueError | None]] = {}
+    if fetch_targets:
+        if is_s3_enabled() and len(fetch_targets) > 1:
+            with ThreadPoolExecutor(max_workers=min(_S3_DEFAULT_MAX_WORKERS, len(fetch_targets))) as pool:
+                for target_name, res in zip(fetch_targets, pool.map(_safe_get_bytes, fetch_targets)):
+                    fetched_map[target_name] = res
+        else:
+            for target_name in fetch_targets:
+                fetched_map[target_name] = _safe_get_bytes(target_name)
+
+    verified_records: list[dict[str, Any]] = []
+    for item in pdf_items:
+        fname = str(item["name"])
+        pdf_data, pdf_err = fetched_map[fname]
+        if pdf_err is not None:
+            return False, [], _fail(fname, None, f"Invalid PDF object path {fname}: {pdf_err}")
         if pdf_data is None:
             return False, [], _fail(fname, None, f"Missing PDF object in storage: {fname}")
 
@@ -2573,9 +2608,10 @@ def verify_matter_pdf_sidecars(
         sidecar_name: str | None = None
         raw_meta: bytes | None = None
         for cand_meta in (stem_meta, full_meta):
-            try:
-                cand_bytes = get_matter_bytes(mid, cand_meta, tenant_id=tid)
-            except ValueError:
+            if cand_meta not in object_names:
+                continue
+            cand_bytes, cand_err = fetched_map.get(cand_meta, (None, None))
+            if cand_err is not None:
                 cand_bytes = None
             if cand_bytes is not None:
                 sidecar_name = cand_meta
@@ -2623,6 +2659,7 @@ def verify_matter_pdf_sidecars(
                 "typst_version": sc_info["typst_version"],
                 "verified": True,
                 "data": pdf_data,
+                "meta_data": raw_meta,
             }
         )
 

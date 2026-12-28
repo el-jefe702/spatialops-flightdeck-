@@ -247,6 +247,23 @@ EOF
 
 - In `.github/workflows/release.yml`, `build-and-verify` builds from the extracted deterministic release tarball (`${VERIFY_DIR}/spatialops-flightdeck-${TAG}`) with `docker buildx build --cache-from type=gha --cache-to type=gha,mode=max --load`, then mounts `${{ github.workspace }}:/workspace:ro` read-only to execute the Typst and Zola test/parity gates before uploading the release artifact.
 
+### 7. n8n Workflow Drift & Guard Check (`n8n-drift-check` job)
+
+```bash
+python scripts/lint_n8n_workflows.py n8n --repo-root .
+python scripts/check_n8n_drift.py n8n --repo-root .
+```
+
+- Verifies n8n Code v2 syntax/patterns and enforces workflow inventory, schema, secret hygiene, HTTP resilience, and tenant isolation guards.
+
+### 8. Zola 0.23.6 Site Build & Scrub Parity Gate (`zola-site-parity` job)
+
+```bash
+ZOLA_BIN=/path/to/zola python scripts/verify_zola_site_parity.py
+```
+
+- Builds the pinned Zola `0.23.6` white-label static sites (`ZOLA_SOURCE_SHA256` `193db594222cd9c1097387ce17272cbbe672c3a894c263f6f4c436a7fedb379f`), runs parent-mark scrub verification, and asserts deterministic output manifests.
+
 ## CI Guardrails
 
 - Keep job IDs (`test`, `lint`, `n8n-drift-check`, `zola-site-parity`, `docker-build`, `postgres-s3-integration`) stable so they can be used as required status checks.

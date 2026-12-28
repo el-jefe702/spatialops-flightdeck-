@@ -740,7 +740,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         if s3_mode:
             doc_helpers.ensure_s3_bucket()
 
-        cached_flat_bytes: dict[str, bytes] = {}
+        cached_flat_bytes: dict[str, bytes] = {
+            str(rec["sidecar"]): bytes(rec["meta_data"])
+            for rec in verified_pdfs
+            if rec.get("sidecar") and isinstance(rec.get("meta_data"), (bytes, bytearray))
+        }
         manifest_names_by_rev = {
             site_rev: doc_helpers.site_manifest_filename(mid, site_rev)
             for site_rev in all_site_revs

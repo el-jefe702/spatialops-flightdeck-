@@ -592,3 +592,37 @@ def test_stage_guards_artifact_precondition_reuse_for_other_route(
     assert payload["error"] == "PDF_INTEGRITY_FAILED"
     assert payload["pdf_file"] == pdf_name
     assert payload["blocking_gate"]["stage"] == "05"
+
+
+def test_verify_matter_pdf_sidecars_skips_missing_probes_and_bundle_reuses_meta_bytes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Confirm verify_matter_pdf_sidecars skips absent candidate probes and bundle reuses meta_data bytes."""
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261226-114"
+    _enable_stage05_gates("internal", mid, entity="SpatialOps", isolated=False)
+
+    pdf_name = f"{mid}_PrintPack_v1.1.pdf"
+    pdf_data = b"%PDF-1.7 cached sidecar bundle check"
+    full_meta_name = f"{pdf_name}.meta.json"
+    stem_meta_name = f"{mid}_PrintPack_v1.1.meta.json"
+    meta = _make_branding_meta(mid, pdf_name, pdf_data, brand="spatialops")
+
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_data, tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_text(mid, full_meta_name, json.dumps(meta), tenant_id="internal", scope="workspace")
+
+    seen_reads: list[str] = []
+    real_get = doc_helpers.get_matter_bytes
+
+    def _spy_get(matter_id: str, filename: str, *, tenant_id: str | None = None) -> bytes | None:
+        seen_reads.append(filename)
+        return real_get(matter_id, filename, tenant_id=tenant_id)
+
+    monkeypatch.setattr(doc_helpers, "get_matter_bytes", _spy_get)
+
+    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
+    routes_get.handle_get(h)
+    assert h.status_code == 200
+    assert stem_meta_name not in seen_reads, f"Unexpected probe for absent stem sidecar: {seen_reads}"
+    assert seen_reads.count(pdf_name) == 1
+    assert seen_reads.count(full_meta_name) == 1

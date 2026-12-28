@@ -1589,6 +1589,20 @@ def verify_invariants() -> tuple[bool, str]:
     return True, "All structural & offline sovereignty invariants verified"
 
 
+def _copy_sqlite_snapshot(src_path: str, dst_path: str) -> None:
+    """Copy a SQLite database safely across WAL mode using sqlite3 online backup."""
+    src_conn = sqlite3.connect(src_path, timeout=5.0)
+    try:
+        dst_conn = sqlite3.connect(dst_path, timeout=5.0)
+        try:
+            src_conn.backup(dst_conn)
+            dst_conn.commit()
+        finally:
+            dst_conn.close()
+    finally:
+        src_conn.close()
+
+
 def snapshot_targets(backup_dir: str) -> None:
     for p in html_files():
         rel = os.path.relpath(p, PROJECT_DIR)
@@ -1602,6 +1616,12 @@ def snapshot_targets(backup_dir: str) -> None:
         shutil.copy2(sec_path, os.path.join(backup_dir, "nginx-security-headers.conf"))
     if os.path.exists(STATE_PATH):
         shutil.copy2(STATE_PATH, os.path.join(backup_dir, "pipeline_state.json"))
+    db_path = _resolve_sqlite_db_path()
+    if os.path.isfile(db_path):
+        try:
+            _copy_sqlite_snapshot(db_path, os.path.join(backup_dir, "flightdeck.db"))
+        except (sqlite3.Error, OSError) as exc:
+            print(f"[flightdeck-rsi] Failed to snapshot SQLite {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
 def rollback_targets(backup_dir: str) -> None:
@@ -1619,6 +1639,13 @@ def rollback_targets(backup_dir: str) -> None:
     b_st = os.path.join(backup_dir, "pipeline_state.json")
     if os.path.exists(b_st):
         shutil.copy2(b_st, STATE_PATH)
+    b_db = os.path.join(backup_dir, "flightdeck.db")
+    db_path = _resolve_sqlite_db_path()
+    if os.path.isfile(b_db):
+        try:
+            _copy_sqlite_snapshot(b_db, db_path)
+        except (sqlite3.Error, OSError) as exc:
+            print(f"[flightdeck-rsi] Failed to roll back SQLite {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
 def _default_ledger() -> dict[str, Any]:
