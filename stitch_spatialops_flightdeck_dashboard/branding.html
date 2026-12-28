@@ -137,6 +137,9 @@
           <button type="button" role="tab" id="tab-templates" aria-selected="false" aria-controls="panel-templates" data-tab="templates" class="fd-brand-tab">
             4. Typst Templates &amp; Defaults
           </button>
+          <button type="button" role="tab" id="tab-website" aria-selected="false" aria-controls="panel-website" data-tab="website" class="fd-brand-tab">
+            5. Static Website
+          </button>
         </div>
 
         <!-- PANEL 1: IDENTITY -->
@@ -464,6 +467,157 @@
                 Save Template Defaults
               </button>
             </div>
+          </div>
+        </div>
+
+        <!-- PANEL 5: STATIC WEBSITE BUILDER (ZOLA MULTI-PAGE) -->
+        <div id="panel-website" role="tabpanel" aria-labelledby="tab-website" hidden class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 p-3 rounded bg-[#0B0A10] fd-hairline-border">
+            <label class="flex items-center cursor-pointer" style="gap: 0.65rem;">
+              <input id="toggle-site-enabled" type="checkbox" class="shrink-0 rounded border-[#334155] bg-[#0F172A] text-[#00F2FF]" />
+              <span class="flex flex-col">
+                <span class="font-mono text-xs font-semibold text-[#F8FAFC]">Enable White-Label Static Website (Zola 0.23.6)</span>
+                <span class="font-mono text-[10px] text-[#94A3B8]">Zero-JS static site published atomically under <span id="site-subdomain-hint" class="text-[#7DD3FC]">apex-field.fieldit.app/site/</span></span>
+              </span>
+            </label>
+            <span id="site-enabled-pill" class="fd-wcag-badge is-fail">DISABLED</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Title (Home)</span>
+              <input id="input-site-title" type="text" maxlength="120" value="Apex Field Systems — Field Services" placeholder="Partner Site Title" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Description</span>
+              <input id="input-site-description" type="text" maxlength="240" value="Deterministic Field Engineering · Isolated Partner Dispatch" placeholder="Concise site summary" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+          </div>
+
+          <label class="flex flex-col gap-1">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Base URL (HTTPS, Optional)</span>
+            <input id="input-base-url" name="base_url" type="url" maxlength="200" value="" placeholder="https://ops.partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
+          </label>
+
+          <label class="flex flex-col gap-1">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Landing Page Markdown (Home)</span>
+            <textarea id="input-site-index-body" rows="3" maxlength="20000" placeholder="Markdown content for the home page (zero <script> tags, zero parent marks)…" class="fd-input px-3 py-2 font-mono text-xs">## Apex Field Systems
+
+Deterministic field engineering, structured cabling, and verifiable handoff packages.</textarea>
+          </label>
+
+          <!-- Multi-page extra_pages editor: Services, Contact, Terms -->
+          <div class="flex flex-col gap-3 pt-2 fd-hairline-t">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Additional Site Pages (extra_pages)</span>
+              <div class="fd-style-chip-row" role="tablist" aria-label="Additional site pages">
+                <button type="button" role="tab" id="site-subtab-services" data-site-page="services" aria-selected="true" aria-controls="site-page-panel-services" class="fd-style-chip is-active">Services</button>
+                <button type="button" role="tab" id="site-subtab-contact" data-site-page="contact" aria-selected="false" aria-controls="site-page-panel-contact" class="fd-style-chip">Contact</button>
+                <button type="button" role="tab" id="site-subtab-terms" data-site-page="terms" aria-selected="false" aria-controls="site-page-panel-terms" class="fd-style-chip">Terms</button>
+              </div>
+            </div>
+
+            <!-- Services Page -->
+            <div id="site-page-panel-services" role="tabpanel" aria-labelledby="site-subtab-services" class="flex flex-col gap-2.5 p-3 rounded bg-[#0B0A10] fd-hairline-border">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-xs font-semibold text-[#7DD3FC]">/site/services/</span>
+                <label class="flex items-center gap-1.5 font-mono text-[11px] text-[#CBD5E1] cursor-pointer">
+                  <input id="site-page-services-enabled" type="checkbox" checked />
+                  <span>Include Services page</span>
+                </label>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Page Title</span>
+                  <input id="site-page-services-title" type="text" maxlength="120" value="Services" class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Page Description</span>
+                  <input id="site-page-services-desc" type="text" maxlength="240" value="On-site infrastructure dispatch and engineering capabilities." class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+                </label>
+              </div>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Services Markdown Body</span>
+                <textarea id="site-page-services-body" rows="4" maxlength="20000" class="fd-input px-2.5 py-1.5 font-mono text-xs">## Core Field Services
+
+- Structured cabling and rack integration
+- Network cutover and hardware staging
+- As-built verification and handoff packages</textarea>
+              </label>
+            </div>
+
+            <!-- Contact Page -->
+            <div id="site-page-panel-contact" role="tabpanel" aria-labelledby="site-subtab-contact" hidden class="flex flex-col gap-2.5 p-3 rounded bg-[#0B0A10] fd-hairline-border">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-xs font-semibold text-[#7DD3FC]">/site/contact/</span>
+                <label class="flex items-center gap-1.5 font-mono text-[11px] text-[#CBD5E1] cursor-pointer">
+                  <input id="site-page-contact-enabled" type="checkbox" checked />
+                  <span>Include Contact page</span>
+                </label>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Page Title</span>
+                  <input id="site-page-contact-title" type="text" maxlength="120" value="Contact" class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Page Description</span>
+                  <input id="site-page-contact-desc" type="text" maxlength="240" value="Dispatch desk and partner engineering inquiries." class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+                </label>
+              </div>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Contact Markdown Body</span>
+                <textarea id="site-page-contact-body" rows="4" maxlength="20000" class="fd-input px-2.5 py-1.5 font-mono text-xs">## Dispatch &amp; Support
+
+Reach our operations desk at **noc@apexfield.example** for scheduling and dispatch requests.</textarea>
+              </label>
+            </div>
+
+            <!-- Terms Page -->
+            <div id="site-page-panel-terms" role="tabpanel" aria-labelledby="site-subtab-terms" hidden class="flex flex-col gap-2.5 p-3 rounded bg-[#0B0A10] fd-hairline-border">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-xs font-semibold text-[#7DD3FC]">/site/terms/</span>
+                <label class="flex items-center gap-1.5 font-mono text-[11px] text-[#CBD5E1] cursor-pointer">
+                  <input id="site-page-terms-enabled" type="checkbox" checked />
+                  <span>Include Terms page</span>
+                </label>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Page Title</span>
+                  <input id="site-page-terms-title" type="text" maxlength="120" value="Terms" class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+                </label>
+                <label class="flex flex-col gap-1">
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Page Description</span>
+                  <input id="site-page-terms-desc" type="text" maxlength="240" value="Service terms, SLA scope, and data isolation policy." class="fd-input px-2.5 py-1.5 font-mono text-xs" />
+                </label>
+              </div>
+              <label class="flex flex-col gap-1">
+                <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Terms Markdown Body</span>
+                <textarea id="site-page-terms-body" rows="4" maxlength="20000" class="fd-input px-2.5 py-1.5 font-mono text-xs">## Terms of Service
+
+All engagements are governed by the signed Statement of Work and client-isolated artifact retention policies.</textarea>
+              </label>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-2 fd-hairline-t">
+            <p class="font-mono text-[10px] text-[#94A3B8]">
+              Strict sanitization: raw &lt;script&gt; tags and parent-brand marks are rejected before atomic publish.
+            </p>
+            <button id="btn-build-site" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+              Build &amp; Publish Site
+            </button>
+          </div>
+
+          <div id="site-build-result" hidden class="flex flex-col gap-2 p-3 rounded bg-[#0B0A10] fd-hairline-border font-mono text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span id="site-build-summary" class="text-[#4ADE80]">Site compiled &amp; published</span>
+              <a id="site-preview-link" href="https://apex-field.fieldit.app/site/" target="_blank" rel="noopener noreferrer" class="text-[#00F2FF] underline">
+                Open Live Preview →
+              </a>
+            </div>
+            <div id="site-build-meta" class="text-[11px] text-[#94A3B8]"></div>
           </div>
         </div>
 

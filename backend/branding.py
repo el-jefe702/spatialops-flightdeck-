@@ -231,7 +231,22 @@ def validate_tenant_brand_config(
     candidate = {
         k: v
         for k, v in data.items()
-        if k not in ("subdomain_slug", "tenant_id", "logo_mime", "studio_kit_json", "created_at", "updated_at")
+        if k not in (
+            "subdomain_slug",
+            "tenant_id",
+            "logo_mime",
+            "studio_kit_json",
+            "website_enabled",
+            "site_title",
+            "site_description",
+            "base_url",
+            "index_body",
+            "site_enabled",
+            "site_config",
+            "site_config_json",
+            "created_at",
+            "updated_at",
+        )
     }
     unknown = sorted(set(candidate.keys()) - schema_keys)
     if unknown:
@@ -412,9 +427,29 @@ def _resolve_logo_path(
         tenant_resolved = resolve_tenant_logo_path(validated_logo, tenant_id=slug)
         if tenant_resolved:
             return tenant_resolved
+        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", slug, "assets"))
+        wl_cand = os.path.join(wl_assets_dir, filename)
+        if os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
+            return os.path.realpath(wl_cand)
         return ""
     if tenant_id is not None:
-        return resolve_tenant_logo_path(logo, tenant_id=tenant_id)
+        tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=tenant_id)
+        if tenant_resolved:
+            return tenant_resolved
+        db_mod = _get_db_module()
+        tid = db_mod.resolve_brand_tenant_id(tenant_id)
+        try:
+            validated_logo = validate_tenant_logo_path(tid, logo, source=f"tenant:{tid}")
+        except ValueError:
+            return ""
+        if not validated_logo:
+            return ""
+        filename = validated_logo.rsplit("/", 1)[-1]
+        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", tid, "assets"))
+        wl_cand = os.path.join(wl_assets_dir, filename)
+        if os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
+            return os.path.realpath(wl_cand)
+        return ""
     root = os.path.abspath(_PROJECT_ROOT)
     templates_brand_dir = os.path.join(root, "templates", "assets", "brand")
     assets_brand_dir = os.path.join(

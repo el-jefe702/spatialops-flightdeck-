@@ -45,3 +45,60 @@ def request_tenant_slug(handler: Any) -> str | None:
     """Extract normalized lowercase X-Tenant-Slug header from handler, or None if absent."""
     slug = db.get_header_ci(getattr(handler, "headers", None), "X-Tenant-Slug").lower()
     return slug or None
+
+
+def resolve_brand_tenant_scope(
+    handler: Any,
+    body: dict[str, Any] | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """Resolve (ok, tenant_slug, brand_tenant_id) bound to the authenticated principal for non-admins.
+
+    For non-admin callers, any mismatched X-Tenant-Slug header or body.tenant_id is rejected
+    with HTTP 403 FORBIDDEN_TENANT_SCOPE, and tenant_slug/brand_tenant_id are derived
+    exclusively from principal.tenant_id.
+    """
+    principal = db.get_handler_principal(handler)
+    raw_slug = request_tenant_slug(handler)
+    raw_body_tid = (
+        str(body.get("tenant_id") or "").strip()
+        if isinstance(body, dict) and body.get("tenant_id") is not None
+        else ""
+    )
+    if principal.is_admin():
+        return True, raw_slug, (raw_body_tid or None)
+
+    bound_tid = str(principal.tenant_id or "").strip()
+    if not bound_tid:
+        handler._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Authenticated principal is missing a tenant scope.",
+            },
+        )
+        return False, None, None
+
+    if raw_slug and raw_slug.lower() != bound_tid.lower():
+        handler._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Requested tenant slug does not match authenticated tenant.",
+                "tenant_id": bound_tid,
+            },
+        )
+        return False, None, None
+
+    if raw_body_tid and raw_body_tid.lower() != bound_tid.lower():
+        handler._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Requested tenant_id does not match authenticated tenant.",
+                "tenant_id": bound_tid,
+            },
+        )
+        return False, None, None
+
+    derived_slug = bound_tid.lower() if raw_slug else None
+    return True, derived_slug, bound_tid

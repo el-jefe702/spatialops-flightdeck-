@@ -398,6 +398,13 @@ def check_route_preconditions(
                 )
             if gate_code in PROTECTED_DOWNSTREAM_GATES and requested_verdict not in ALLOWED_CLIENT_HOLD_VERDICTS:
                 actual_verdict = str(gates.get(gate_code) or "PENDING").strip() or "PENDING"
+                if (
+                    gate_code == "02"
+                    and actual_verdict.upper() == "PARITY_HOLD"
+                    and requested_verdict == "FILES_PRODUCED"
+                    and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS
+                ):
+                    continue
                 return (
                     False,
                     409,
