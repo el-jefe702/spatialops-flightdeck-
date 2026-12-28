@@ -70,6 +70,17 @@ EXPECTED_WORKFLOW_IDS: dict[str, str] = {
 
 ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
 EXPECTED_ERROR_WORKFLOW_ID = ERROR_WORKFLOW_ID
+TELEGRAM_ROUTER_WORKFLOW_ID = "DZxpSzSI3BSRl6LW"
+TELEGRAM_ROUTER_MATTER_ID_NODES: tuple[str, ...] = (
+    "HTTP /lock",
+    "HTTP /quote",
+    "HTTP /docs",
+    "HTTP /catalog",
+    "HTTP /audit",
+)
+TELEGRAM_ROUTER_MATTER_ID_FORWARD_RE = re.compile(
+    r"\bmatter_id\s*:\s*[^,}]*\$json\.(?:matter_id|matterId)\b"
+)
 BILLING_CHECKOUT_PORTAL_ID = "bChK9pQ2mN7vX4rL"
 BILLING_DUNNING_ID = "bDuN6tW8kP3zY5qM"
 BILLING_STRIPE_WEBHOOK_ID = "bStR4wJ9hC2fV8nK"
@@ -1183,6 +1194,67 @@ def check_n8n_directory(
         _check_billing_http_node(billing_dun, "Dispatch Transactional Billing Notice", dun_src, findings)
         _check_billing_http_node(billing_dun, "Sync Dunning Status to FlightDeck", dun_src, findings)
         _check_billing_tenant_validation(billing_dun, "Evaluate Dunning Stage & Build Reminder", dun_src, findings)
+
+    # Telegram Router (DZxpSzSI3BSRl6LW): enforce matter_id forwarding and explicit JSON content-type
+    telegram_router = by_id.get(TELEGRAM_ROUTER_WORKFLOW_ID)
+    if telegram_router:
+        tg_src = seen_ids[TELEGRAM_ROUTER_WORKFLOW_ID].name
+        for node_name in TELEGRAM_ROUTER_MATTER_ID_NODES:
+            tg_node = _node_by_name(telegram_router, node_name)
+            tg_body = str(((tg_node or {}).get("parameters") or {}).get("jsonBody") or "")
+            if tg_node is None or not TELEGRAM_ROUTER_MATTER_ID_FORWARD_RE.search(tg_body):
+                findings.append(
+                    {
+                        "rule": "telegram-router-missing-matter-id",
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router node '{node_name}' must forward 'matter_id' "
+                            "from $json.matter_id / $json.matterId in jsonBody."
+                        ),
+                    }
+                )
+        for node in telegram_router.get("nodes") or []:
+            if not isinstance(node, dict) or node.get("type") not in HTTP_NODE_TYPES:
+                continue
+            params = node.get("parameters")
+            if not isinstance(params, dict):
+                continue
+            method = str(params.get("method") or "").strip().upper()
+            if method != "POST" or params.get("specifyBody") != "json":
+                continue
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-http-node>")
+            if params.get("contentType") != "json":
+                findings.append(
+                    {
+                        "rule": "telegram-router-missing-json-content-type",
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router POST node '{node_name}' with specifyBody='json' "
+                            f"must set contentType='json' (got {params.get('contentType')!r})."
+                        ),
+                    }
+                )
+            header_params = params.get("headerParameters")
+            headers_list = header_params.get("parameters") if isinstance(header_params, dict) else []
+            if not isinstance(headers_list, list):
+                headers_list = []
+            has_content_type_json = params.get("sendHeaders") is True and any(
+                isinstance(entry, dict)
+                and str(entry.get("name") or "").strip().lower() == "content-type"
+                and "application/json" in str(entry.get("value") or "").strip().lower()
+                for entry in headers_list
+            )
+            if not has_content_type_json:
+                findings.append(
+                    {
+                        "rule": "telegram-router-missing-content-type-header",
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router POST node '{node_name}' with specifyBody='json' "
+                            "must send a 'Content-Type: application/json' header."
+                        ),
+                    }
+                )
 
     # Root-level workflow export drift check
     effective_root = repo_root

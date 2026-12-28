@@ -311,6 +311,7 @@
           "timeout": 60000
         },
         "url": "http://n8n:5678/webhook/wf-00-intake",
+        "contentType": "json",
         "specifyBody": "json",
         "sendBody": true,
         "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
@@ -319,6 +320,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
@@ -361,6 +366,7 @@
         },
         "url": "http://n8n:5678/webhook/wf-00b-fieldit-wo",
         "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, rawText: $json.rawText, userId: $json.userId, username: $json.username, avenue: 'FieldIT', isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "contentType": "json",
         "specifyBody": "json",
         "authentication": "genericCredentialType",
         "method": "POST",
@@ -368,6 +374,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
@@ -464,12 +474,17 @@
         "options": {
           "timeout": 60000
         },
+        "contentType": "json",
         "specifyBody": "json",
         "method": "POST",
         "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
@@ -519,6 +534,7 @@
       "id": "9a4717cf-8eda-4529-9bad-3cccaeb66c22",
       "parameters": {
         "method": "POST",
+        "contentType": "json",
         "specifyBody": "json",
         "options": {
           "timeout": 60000
@@ -531,6 +547,10 @@
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
@@ -576,6 +596,7 @@
       "name": "HTTP /docs",
       "parameters": {
         "authentication": "genericCredentialType",
+        "contentType": "json",
         "specifyBody": "json",
         "sendBody": true,
         "options": {
@@ -583,11 +604,15 @@
         },
         "url": "http://n8n:5678/webhook/wf-02c-docs",
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, matterId: $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
         "method": "POST",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
@@ -621,12 +646,17 @@
     },
     {
       "parameters": {
+        "contentType": "json",
         "specifyBody": "json",
         "genericAuthType": "httpHeaderAuth",
         "authentication": "genericCredentialType",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "X-Tenant-Id",
               "value": "={{ $json.tenant_id }}"
@@ -688,17 +718,22 @@
       "parameters": {
         "url": "http://n8n:5678/webhook/wf-04-catalog",
         "authentication": "genericCredentialType",
-        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: 'CLIENT-ISOLATED', isolated: true, qdrant_768d_indexing: false, allow_qdrant_768d: false }) }}",
         "genericAuthType": "httpHeaderAuth",
         "options": {
           "timeout": 120000
         },
+        "contentType": "json",
         "specifyBody": "json",
         "sendBody": true,
         "method": "POST",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
@@ -745,11 +780,16 @@
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "url": "http://n8n:5678/webhook/wf-05-audit",
-        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'spatialops', source: 'telegram', chatId: $json.chatId, matter_id: $json.matter_id || $json.matterId, args: $json.args, userId: $json.userId, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d }) }}",
+        "contentType": "json",
         "specifyBody": "json",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
             {
               "name": "Accept",
               "value": "application/json"
