@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="{{ get_url(path='site.css') }}" />
 </head>
 <body class="fd-zola-body">
+  <a class="fd-skip-link" href="#main-content">Skip to main content</a>
   <header class="fd-masthead" role="banner">
     <div class="fd-container fd-masthead-inner">
       <div class="fd-brand-lockup">
@@ -35,7 +36,7 @@
     </div>
   </header>
 
-  <main class="fd-container fd-main" role="main">
+  <main id="main-content" tabindex="-1" class="fd-container fd-main" role="main">
     {% block content %}{% endblock content %}
   </main>
 
