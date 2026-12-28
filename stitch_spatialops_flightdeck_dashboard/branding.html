@@ -44,7 +44,7 @@
           <option value="">New White-Label Tenant…</option>
         </select>
       </label>
-      <button id="btn-toggle-assistant" type="button" aria-expanded="true" aria-controls="onboarding-assistant-panel" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer shrink-0">
+      <button id="btn-toggle-assistant" type="button" aria-expanded="false" aria-controls="onboarding-assistant-panel" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer shrink-0">
         AI Assistant
       </button>
       <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] shrink-0">
@@ -53,7 +53,7 @@
       <a id="btn-return-launchpad" href="/" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#CBD5E1] hover:border-[#00F2FF] hover:text-[#F8FAFC] shrink-0">
         ← Return to Launchpad
       </a>
-      <div id="branding-more-wrap" class="fd-overflow-wrap md:hidden shrink-0">
+      <div id="branding-more-wrap" class="fd-overflow-wrap shrink-0">
         <button
           id="branding-more-menu-btn"
           type="button"
@@ -61,12 +61,25 @@
           aria-haspopup="menu"
           aria-expanded="false"
           aria-controls="branding-more-menu"
-          aria-label="More branding studio links"
+          aria-label="More branding studio actions"
         >
           <span>More</span>
           <span aria-hidden="true">▾</span>
         </button>
-        <div id="branding-more-menu" class="fd-overflow-menu" role="menu" hidden></div>
+        <div id="branding-more-menu" class="fd-overflow-menu min-w-[230px]" role="menu" hidden>
+          <button id="btn-save-draft" type="button" role="menuitem" class="fd-overflow-item whitespace-nowrap">
+            Save Draft
+          </button>
+          <button id="btn-export-kit" type="button" role="menuitem" class="fd-overflow-item whitespace-nowrap">
+            Export Manifest JSON
+          </button>
+          <button id="btn-export-brand-kit-pdf" type="button" role="menuitem" class="fd-overflow-item whitespace-nowrap">
+            Preview / Download Brand Kit PDF
+          </button>
+          <button id="btn-reset-draft" type="button" role="menuitem" class="fd-overflow-item fd-overflow-item-danger whitespace-nowrap">
+            Reset Draft
+          </button>
+        </div>
       </div>
     </nav>
   </header>
@@ -90,19 +103,7 @@
           Complete the 5-step guided wizard with conversational AI extraction, human-reviewed diffs, geometric SVG artwork, WCAG AA typography, and document schemas.
         </p>
       </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <button id="btn-save-draft" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#7DD3FC] hover:text-[#F8FAFC] cursor-pointer">
-          Save Draft
-        </button>
-        <button id="btn-reset-draft" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#FCA5A5] hover:border-[#FF5449] hover:text-[#F8FAFC] cursor-pointer">
-          Reset Draft
-        </button>
-        <button id="btn-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
-          Export Manifest JSON
-        </button>
-        <button id="btn-export-brand-kit-pdf" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
-          Preview / Download Brand Kit PDF
-        </button>
+      <div id="branding-header-actions" class="flex flex-wrap items-center gap-2">
         <button id="btn-save-kit" type="button" data-tma-primary-action="Save Brand Kit" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
           Save Brand Kit
         </button>
@@ -122,7 +123,7 @@
     <div id="brand-status-banner" role="status" aria-live="polite" hidden class="px-4 py-2.5 rounded fd-hairline-border bg-[#0F172A] font-mono text-xs text-[#CBD5E1]"></div>
 
     <!-- Workspace Grid: 5-Step Wizard Left, Live Preview Middle, Collapsible AI Assistant Right -->
-    <div id="brand-studio-shell" class="fd-brand-shell has-assistant">
+    <div id="brand-studio-shell" class="fd-brand-shell">
       <!-- COLUMN 1: 5-STEP GUIDED WIZARD -->
       <section aria-label="Brand Kit Configuration Wizard" class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-5 flex flex-col gap-5">
         <!-- Progress Bar & Step Counter -->
@@ -175,25 +176,8 @@
         <!-- Inline Step Validation Error -->
         <div id="wizard-step-error" role="alert" hidden class="fd-wizard-error"></div>
 
-        <!-- STEP 1: BUSINESS PROFILE & LOCAL AI ASSIST -->
+        <!-- STEP 1: BUSINESS PROFILE -->
         <div id="panel-identity" role="tabpanel" aria-labelledby="tab-identity" data-step-panel="1" class="flex flex-col gap-4">
-          <!-- Local Zero-Egress AI Autofill Panel -->
-          <div class="fd-ai-assist-box">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#00F2FF] font-semibold">Local AI Dossier Assist (Zero-Egress Ollama)</span>
-              <span class="font-mono text-[10px] text-[#94A3B8]">Runs locally · Fail-closed brand filter</span>
-            </div>
-            <label for="input-ai-summary" class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] text-[#CBD5E1]">Short Business Summary</span>
-              <textarea id="input-ai-summary" rows="2" maxlength="400" placeholder="e.g., Regional fiber-optic and data center field engineering firm serving healthcare and municipal campuses in the Pacific Northwest." class="fd-input px-3 py-2 font-mono text-xs"></textarea>
-            </label>
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <button id="btn-ai-autofill" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0B0A10] border border-[#00F2FF]/60 font-mono text-xs text-[#C4FAFF] hover:bg-[#00363A] hover:text-[#F8FAFC] cursor-pointer">
-                AI Autofill Dossier
-              </button>
-              <span id="ai-autofill-status" role="status" aria-live="polite" class="font-mono text-[11px] text-[#94A3B8]"></span>
-            </div>
-          </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <label for="input-brand-name" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Brand / Company Name *</span>
@@ -314,8 +298,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <input id="upload-mark" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom brand mark" />
-                <button id="btn-reset-mark" type="button" data-reset-slot="mark" class="fd-btn fd-asset-reset-btn" aria-label="Remove or reset custom brand mark to generated SVG">Remove / Reset</button>
-                <button id="btn-remove-mark" type="button" data-remove-slot="mark" class="fd-btn-danger-ghost">Remove</button>
+                <button id="btn-reset-mark" type="button" data-reset-slot="mark" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom brand mark to generated SVG">Reset to SVG</button>
               </div>
             </div>
 
@@ -326,8 +309,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <input id="upload-logo" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom primary logo" />
-                <button id="btn-reset-logo" type="button" data-reset-slot="logo" class="fd-btn fd-asset-reset-btn" aria-label="Remove or reset custom primary logo to generated SVG">Remove / Reset</button>
-                <button id="btn-remove-logo" type="button" data-remove-slot="logo" class="fd-btn-danger-ghost">Remove</button>
+                <button id="btn-reset-logo" type="button" data-reset-slot="logo" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom primary logo to generated SVG">Reset to SVG</button>
               </div>
             </div>
 
@@ -338,8 +320,7 @@
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <input id="upload-hero_graphic" type="file" accept=".svg,.png,.webp,image/svg+xml,image/png,image/webp" class="font-mono text-[11px] text-[#CBD5E1]" aria-label="Upload custom hero graphic" />
-                <button id="btn-reset-hero_graphic" type="button" data-reset-slot="hero_graphic" class="fd-btn fd-asset-reset-btn" aria-label="Remove or reset custom hero schematic graphic to generated SVG">Remove / Reset</button>
-                <button id="btn-remove-hero_graphic" type="button" data-remove-slot="hero_graphic" class="fd-btn-danger-ghost">Remove</button>
+                <button id="btn-reset-hero_graphic" type="button" data-reset-slot="hero_graphic" class="fd-btn fd-asset-reset-btn" aria-label="Reset custom hero schematic graphic to generated SVG">Reset to SVG</button>
               </div>
             </div>
           </div>
@@ -603,15 +584,9 @@
 
           <div id="wizard-review-summary" class="fd-review-grid"></div>
 
-          <div class="flex flex-wrap items-center gap-2 pt-2 fd-hairline-t">
-            <button id="btn-review-save-draft" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#7DD3FC] hover:text-[#F8FAFC] cursor-pointer">
-              Save Draft
-            </button>
-            <button id="btn-review-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
-              Export Manifest JSON
-            </button>
-            <button id="btn-review-save-kit" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
-              Save Brand Kit
+          <div id="wizard-review-actions" class="flex flex-wrap items-center gap-2 pt-2 fd-hairline-t">
+            <button id="btn-review-publish-subdomain" type="button" class="fd-btn fd-btn-publish px-4 py-1.5 rounded font-display text-xs font-semibold tracking-wide cursor-pointer">
+              Publish Subdomain
             </button>
             <button id="btn-review-apply-launchpad" type="button" class="fd-btn-secondary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
               Apply &amp; Open Launchpad →
@@ -994,7 +969,7 @@ All engagements are governed by the signed Statement of Work and client-isolated
       </section>
 
       <!-- COLUMN 3: COLLAPSIBLE MULTI-TURN AI ONBOARDING ASSISTANT -->
-      <aside id="onboarding-assistant-panel" aria-label="AI Onboarding Assistant" class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-4 fd-assistant-panel fd-brand-sticky">
+      <aside id="onboarding-assistant-panel" aria-label="AI Onboarding Assistant" hidden class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-4 fd-assistant-panel fd-brand-sticky">
         <div class="flex items-center justify-between gap-2 pb-2 fd-hairline-b">
           <div class="flex flex-col gap-0.5 min-w-0">
             <h2 class="font-display text-sm font-bold text-[#F8FAFC] truncate">AI Onboarding Assistant</h2>
@@ -1109,6 +1084,11 @@ All engagements are governed by the signed Statement of Work and client-isolated
       moreBtn.addEventListener('click', function (e) {
         e.stopPropagation();
         setOpen(moreMenu.hidden);
+      });
+      moreMenu.addEventListener('click', function (e) {
+        if (e.target && e.target.closest && e.target.closest('[role="menuitem"]')) {
+          setOpen(false);
+        }
       });
       document.addEventListener('click', function (e) {
         if (!moreMenu.hidden && !moreMenu.contains(e.target) && !moreBtn.contains(e.target)) {

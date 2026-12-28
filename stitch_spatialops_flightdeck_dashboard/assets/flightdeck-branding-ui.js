@@ -226,7 +226,7 @@
       availableSchemas: DEFAULT_DOCUMENT_SCHEMAS.slice(),
       emblemStyles: ['compass-grid', 'hex-frame', 'precision-monogram', 'orbital-aperture', 'isometric-cube'],
       backdropStyles: ['coordinate-grid', 'blueprint-datum', 'circuit-matrix'],
-      assistantOpen: true,
+      assistantOpen: false,
       assistantBusy: false,
       assistantTurns: [],
       templatesCatalog: [],
@@ -537,11 +537,13 @@
       }
     }
 
-    const btn = $('btn-publish-subdomain');
-    if (btn) {
-      btn.disabled = Boolean(state.publish.publishing);
-      btn.textContent = state.publish.publishing ? 'Publishingâ€¦' : 'Publish Subdomain';
-    }
+    ['btn-publish-subdomain', 'btn-review-publish-subdomain'].forEach(function (id) {
+      const btn = $(id);
+      if (btn) {
+        btn.disabled = Boolean(state.publish.publishing);
+        btn.textContent = state.publish.publishing ? 'Publishing…' : 'Publish Subdomain';
+      }
+    });
   }
 
   function showStepError(msg) {
@@ -2020,14 +2022,16 @@
     }
     const payload = buildRequestPayload();
     return withBusyButtons(
-      ['btn-save-kit', 'btn-apply-launchpad', 'btn-review-save-kit', 'btn-review-apply-launchpad'],
+      ['btn-save-kit', 'btn-apply-launchpad', 'btn-review-apply-launchpad'],
       {
         'btn-save-kit': 'Saving…',
         'btn-apply-launchpad': 'Saving…',
-        'btn-review-save-kit': 'Saving…',
         'btn-review-apply-launchpad': 'Saving…'
       },
       function () {
+        const clearedSlotsToRemove = Object.keys(state.clearedSlots || {}).filter(function (slot) {
+          return Boolean(state.clearedSlots[slot]);
+        });
         return apiFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/brand', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -2048,17 +2052,40 @@
               showStatus('Failed to save brand kit.', true);
               return null;
             }
-            renderLivePreview(kit);
-            FB.setActiveTenantSlug(kit.slug);
-            renderPublishStatus((res.data && res.data.publish) || kit, kit.slug);
-            FB.saveLocalDraft(kit, kit.slug);
-            FB.hydrateBrandingStudioChrome(kit);
-            setDirty(false);
-            state.lastSelectedTenant = kit.slug || state.slug;
-            showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
-            loadSavedTenantsList(kit.slug);
-            saveTemplateDefaults(true);
-            return kit;
+            const removalPromises = clearedSlotsToRemove.map(function (slot) {
+              return apiFetch('/api/tenants/' + encodeURIComponent(kit.slug) + '/assets', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ slot: slot, action: 'remove' })
+              })
+                .then(function (rmRes) {
+                  if (rmRes && rmRes.ok) {
+                    delete state.clearedSlots[slot];
+                    if (kit.visuals && kit.visuals.asset_urls) {
+                      delete kit.visuals.asset_urls[slot];
+                    }
+                    if (kit.visuals && kit.visuals.custom_assets) {
+                      delete kit.visuals.custom_assets[slot];
+                    }
+                  }
+                })
+                .catch(function (err) {
+                  console.warn('[branding] failed to remove cleared asset slot "' + slot + '":', err);
+                });
+            });
+            return Promise.all(removalPromises).then(function () {
+              renderLivePreview(kit);
+              FB.setActiveTenantSlug(kit.slug);
+              renderPublishStatus((res.data && res.data.publish) || kit, kit.slug);
+              FB.saveLocalDraft(kit, kit.slug);
+              FB.hydrateBrandingStudioChrome(kit);
+              setDirty(false);
+              state.lastSelectedTenant = kit.slug || state.slug;
+              showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
+              loadSavedTenantsList(kit.slug);
+              saveTemplateDefaults(true);
+              return kit;
+            });
           })
           .catch(function () {
             showStatus('Unable to reach backend API; saved locally as draft instead.', true);
@@ -2159,30 +2186,50 @@
     }
     state.publish.publishing = true;
     renderPublishStatus(state.publish, slug);
-    showStatus('Publishing static subdomain bundle for "' + slug + '"…', false);
 
-    return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand/publish', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
-    })
-      .then(function (res) {
-        state.publish.publishing = false;
-        if (!res || !res.ok || !res.data) {
+    const needsSave = Boolean(
+      state.isDirty ||
+      !state.latestKit ||
+      (state.latestKit.slug && state.latestKit.slug !== slug) ||
+      !state.latestKit.slug
+    );
+    const savePromise = needsSave
+      ? (showStatus('Saving brand kit before publishing "' + slug + '"…', false), saveBrandKit())
+      : Promise.resolve(state.latestKit);
+
+    return savePromise
+      .then(function (savedKit) {
+        if (needsSave && !savedKit) {
+          state.publish.publishing = false;
           renderPublishStatus(state.publish, slug);
-          if (res && res.status === 0) {
-            showStatus('Unable to reach backend API to publish "' + slug + '".', true);
-            return null;
-          }
-          showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to publish tenant subdomain.', true);
+          showStatus('Publish aborted: unable to save pending brand kit changes.', true);
           return null;
         }
-        renderPublishStatus(res.data, res.data.subdomain_slug || slug);
-        const shortHash = res.data.sha256 ? (' (SHA-256 ' + String(res.data.sha256).slice(0, 12) + ')') : '';
-        showStatus('Published subdomain ' + (res.data.subdomain_url || buildSubdomainUrl(slug)) + shortHash + '.', false);
-        return res.data;
+        const publishSlug = (savedKit && savedKit.slug) || slug;
+        showStatus('Publishing static subdomain bundle for "' + publishSlug + '"…', false);
+        return apiFetch('/api/tenants/' + encodeURIComponent(publishSlug) + '/brand/publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        }).then(function (res) {
+          state.publish.publishing = false;
+          if (!res || !res.ok || !res.data) {
+            renderPublishStatus(state.publish, publishSlug);
+            if (res && res.status === 0) {
+              showStatus('Unable to reach backend API to publish "' + publishSlug + '".', true);
+              return null;
+            }
+            showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to publish tenant subdomain.', true);
+            return null;
+          }
+          renderPublishStatus(res.data, res.data.subdomain_slug || publishSlug);
+          const shortHash = res.data.sha256 ? (' (SHA-256 ' + String(res.data.sha256).slice(0, 12) + ')') : '';
+          showStatus('Published subdomain ' + (res.data.subdomain_url || buildSubdomainUrl(publishSlug)) + shortHash + '.', false);
+          return res.data;
+        });
       })
-      .catch(function () {
+      .catch(function (err) {
+        console.warn('[branding] publish subdomain failed:', err);
         state.publish.publishing = false;
         renderPublishStatus(state.publish, slug);
         showStatus('Unable to reach backend API to publish "' + slug + '".', true);
@@ -2207,7 +2254,8 @@
     }
     setDirty(true);
     renderLivePreview(state.latestKit || buildLocalBrandKit(buildRequestPayload()));
-    showStatus('Reset "' + slot + '" slot back to procedural SVG fallback.', false);
+    scheduleDraftSave();
+    showStatus('Reset "' + slot + '" slot to generated SVG. Save Brand Kit to persist removal.', false);
   }
 
   function uploadAsset(slot, file) {
@@ -2291,119 +2339,7 @@
     reader.readAsDataURL(file);
   }
 
-  function removeAsset(slot) {
-    readFormIntoState();
-    const inp = $('upload-' + slot);
-    if (inp) inp.value = '';
-    delete state.customAssetUrls[slot];
-    state.clearedSlots[slot] = true;
-    if (state.visuals && state.visuals.custom_assets) {
-      delete state.visuals.custom_assets[slot];
-    }
-    if (state.latestKit && state.latestKit.visuals && state.latestKit.visuals.asset_urls) {
-      delete state.latestKit.visuals.asset_urls[slot];
-      renderLivePreview(state.latestKit);
-    }
-    updateAssetSlotLabels();
-    scheduleDraftSave();
-
-    if (state.slug && SLUG_RE.test(state.slug)) {
-      apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/assets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slot: slot, action: 'remove' })
-      }).catch(function (err) {
-        console.warn('[branding] failed to remove remote asset slot "' + slot + '":', err);
-      });
-    }
-    showStatus('Reverted "' + slot + '" slot to generated geometric SVG.', false);
-  }
-
-  function clearAssetSlot(slot) {
-    removeAsset(slot);
-  }
-
-  function runAiAutofill() {
-    readFormIntoState();
-    const summaryEl = $('input-ai-summary');
-    const summary = (summaryEl && summaryEl.value || '').trim();
-    const statusEl = $('ai-autofill-status');
-    const btn = $('btn-ai-autofill');
-
-    if (FB.containsParentBrand(summary) || FB.containsParentBrand(state.identity.brand_name)) {
-      showStepError('AI Autofill input contains a restricted parent-brand name. Please remove it and try again.');
-      return;
-    }
-
-    const targetSlug = (state.slug && SLUG_RE.test(state.slug)) ? state.slug : 'partner-ops';
-    if (btn) btn.disabled = true;
-    if (statusEl) statusEl.textContent = 'Querying local Ollama…';
-    clearStepError();
-
-    apiFetch('/api/tenants/' + encodeURIComponent(targetSlug) + '/onboarding/assist', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        summary: summary,
-        brand_name: state.identity.brand_name,
-        industry: state.identity.industry
-      })
-    })
-      .then(function (res) {
-        if (!res || !res.ok || !res.data || !res.data.suggestions) {
-          const msg = (res && res.data && res.data.message) || 'Local AI assist unavailable.';
-          if (statusEl) statusEl.textContent = msg;
-          showStatus(msg, true);
-          return;
-        }
-        const sug = res.data.suggestions;
-        const fields = [
-          'brand_name', 'workspace_title', 'tagline', 'footer_label',
-          'support_label', 'legal_entity', 'industry', 'core_services', 'brand_tone'
-        ];
-        let blocked = 0;
-        fields.forEach(function (k) {
-          const v = sug[k];
-          if (typeof v === 'string' && v.trim()) {
-            if (FB.containsParentBrand(v)) {
-              blocked += 1;
-            } else {
-              state.identity[k] = v.trim();
-            }
-          }
-        });
-        if (sug.recommended_preset && state.presets.some(function (p) { return p.id === sug.recommended_preset; })) {
-          const matched = state.presets.find(function (p) { return p.id === sug.recommended_preset; });
-          if (matched) {
-            state.theme.preset_id = matched.id;
-            state.theme.canvas = matched.canvas;
-            state.theme.surface = matched.surface;
-            state.theme.primary = matched.primary;
-            state.theme.secondary = matched.secondary;
-          }
-        }
-        if (Array.isArray(sug.recommended_schemas) && sug.recommended_schemas.length > 0) {
-          state.document_schemas = sug.recommended_schemas.slice();
-        }
-        writeStateIntoForm();
-        schedulePreview();
-        scheduleDraftSave();
-
-        const note = res.data.source === 'ollama'
-          ? 'Applied local Ollama suggestions for review.'
-          : 'Ollama offline — applied deterministic local suggestions.';
-        const finalMsg = blocked > 0 ? note + ' (' + blocked + ' restricted term(s) filtered)' : note;
-        if (statusEl) statusEl.textContent = finalMsg;
-        showStatus(finalMsg, false);
-      })
-      .catch(function () {
-        if (statusEl) statusEl.textContent = 'AI assist request failed.';
-        showStatus('AI assist request failed.', true);
-      })
-      .finally(function () {
-        if (btn) btn.disabled = false;
-      });
-  }
+  // All AI onboarding suggestions route through Column 3 diff cards (sendAssistantRequest -> applyProposedField).
 
   function exportBrandKit() {
     readFormIntoState();
@@ -2624,13 +2560,17 @@
     const provMeta = $('gen-provenance-meta');
     const frozenNote = $('gen-frozen-note');
 
-    const optedIn = Boolean(state.generative.consent);
+    const isolated = state.isolation_mode === 'CLIENT-ISOLATED';
+    const optedIn = !isolated && Boolean(state.generative.consent);
     const hasSlug = Boolean((state.slug || '').trim());
     const genDraftBtn = $('btn-gen-draft');
-    if (consentToggle) consentToggle.checked = optedIn;
+    if (consentToggle) {
+      consentToggle.checked = optedIn;
+      consentToggle.disabled = isolated;
+    }
     if (genDraftBtn) {
       const isBusy = genDraftBtn.getAttribute('aria-busy') === 'true';
-      const shouldDisable = isBusy || !optedIn || !hasSlug;
+      const shouldDisable = isBusy || isolated || !optedIn || !hasSlug;
       genDraftBtn.disabled = shouldDisable;
       genDraftBtn.setAttribute('aria-disabled', String(shouldDisable));
     }
@@ -2756,6 +2696,12 @@
 
   function setGenerativeConsent(enabled) {
     readFormIntoState();
+    if (state.isolation_mode === 'CLIENT-ISOLATED') {
+      state.generative.consent = false;
+      renderGenerativePanel();
+      showStatus('CLIENT-ISOLATED mode locks cloud generative egress off.', true);
+      return;
+    }
     if (!state.slug) {
       showStatus('Enter a valid tenant slug before changing cloud-egress consent.', true);
       renderGenerativePanel();
@@ -2791,6 +2737,12 @@
   function generateStagedDraft() {
     if (state.generative.busyAction) return Promise.resolve(null);
     readFormIntoState();
+    if (state.isolation_mode === 'CLIENT-ISOLATED') {
+      state.generative.consent = false;
+      renderGenerativePanel();
+      showStatus('CLIENT-ISOLATED mode blocks cloud generative draft requests.', true);
+      return Promise.resolve(null);
+    }
     const slot = ($('gen-asset-slot') && $('gen-asset-slot').value) || 'mark';
     const prompt = ($('gen-prompt-input') && $('gen-prompt-input').value || '').trim();
     if (!state.slug) {
@@ -3006,6 +2958,8 @@
     const geminiToggle = $('toggle-assist-gemini');
     const urlInput = $('input-assist-url');
     const scrapeBtn = $('btn-assist-scrape');
+    const genConsentToggle = $('toggle-gen-consent');
+    const genDraftBtn = $('btn-gen-draft');
     const pvBadge = $('pv-status-badge');
 
     if (badge) {
@@ -3020,10 +2974,22 @@
       geminiToggle.disabled = isolated;
     }
     if (urlInput) {
-      urlInput.disabled = isolated;
+      urlInput.disabled = isolated || Boolean(state.assistantBusy);
       if (isolated) urlInput.value = '';
     }
-    if (scrapeBtn) scrapeBtn.disabled = isolated;
+    if (scrapeBtn) scrapeBtn.disabled = isolated || Boolean(state.assistantBusy);
+    if (isolated) {
+      state.generative.consent = false;
+    }
+    if (genConsentToggle) {
+      if (isolated) genConsentToggle.checked = false;
+      genConsentToggle.disabled = isolated;
+    }
+    if (genDraftBtn && isolated) {
+      genDraftBtn.disabled = true;
+      genDraftBtn.setAttribute('aria-disabled', 'true');
+    }
+    renderGenerativePanel();
     if (pvBadge) pvBadge.textContent = isolated ? '[CLIENT-ISOLATED]' : '[STANDARD]';
   }
 
@@ -3254,6 +3220,36 @@
     host.scrollTop = host.scrollHeight;
   }
 
+  function setAssistantBusy(busy, scrapeOnly) {
+    const isBusy = Boolean(busy);
+    state.assistantBusy = isBusy;
+    const sendBtn = $('btn-assist-send');
+    const scrapeBtn = $('btn-assist-scrape');
+    const promptInput = $('input-assist-prompt');
+    const urlInput = $('input-assist-url');
+
+    [sendBtn, scrapeBtn, promptInput, urlInput].forEach(function (el) {
+      if (!el) return;
+      if (isBusy) {
+        el.disabled = true;
+        el.setAttribute('aria-busy', 'true');
+      } else {
+        el.disabled = false;
+        el.removeAttribute('aria-busy');
+      }
+    });
+
+    if (sendBtn) {
+      sendBtn.textContent = isBusy && !scrapeOnly ? 'Sending…' : 'Send →';
+    }
+    if (scrapeBtn) {
+      scrapeBtn.textContent = isBusy && scrapeOnly ? 'Scraping…' : 'Scrape';
+    }
+    if (!isBusy) {
+      syncAssistantIsolationUI();
+    }
+  }
+
   function sendAssistantRequest(options) {
     if (state.assistantBusy) return;
     readFormIntoState();
@@ -3295,7 +3291,7 @@
       $('input-assist-prompt').value = '';
     }
 
-    state.assistantBusy = true;
+    setAssistantBusy(true, Boolean(opts.scrapeOnly));
     const statusText = $('assistant-status-text');
     if (statusText) statusText.textContent = urlVal ? 'Scraping public site & analyzing…' : 'Generating reviewable proposal…';
 
@@ -3344,7 +3340,8 @@
           proposed_diff: safeDiff
         });
       })
-      .catch(function () {
+      .catch(function (err) {
+        console.warn('[branding] onboarding assistant request failed:', err);
         state.assistantTurns.push({
           role: 'assistant',
           content: 'Error: Unable to reach onboarding assistant endpoint.',
@@ -3352,7 +3349,7 @@
         });
       })
       .finally(function () {
-        state.assistantBusy = false;
+        setAssistantBusy(false, false);
         if (statusText) statusText.textContent = 'Proposals require explicit approval';
         saveAssistantSession();
         renderAssistantMessages();
@@ -3962,35 +3959,18 @@
           }
         });
       }
-      const clearBtn = $('btn-clear-' + slot);
-      if (clearBtn) {
-        clearBtn.addEventListener('click', function () {
-          clearAssetSlot(slot);
-        });
-      }
       const resetBtn = $('btn-reset-' + slot);
       if (resetBtn) {
         resetBtn.addEventListener('click', function () {
           resetAssetSlot(slot);
         });
       }
-      const removeBtn = $('btn-remove-' + slot);
-      if (removeBtn) {
-        removeBtn.addEventListener('click', function () {
-          removeAsset(slot);
-        });
-      }
     });
 
-    const aiBtn = $('btn-ai-autofill');
-    if (aiBtn) {
-      aiBtn.addEventListener('click', runAiAutofill);
+    const saveDraftBtn = $('btn-save-draft');
+    if (saveDraftBtn) {
+      saveDraftBtn.addEventListener('click', function () { saveDraftNow(false); });
     }
-
-    ['btn-save-draft', 'btn-review-save-draft'].forEach(function (id) {
-      const btn = $(id);
-      if (btn) btn.addEventListener('click', function () { saveDraftNow(false); });
-    });
 
     const slugEl = $('input-slug');
     if (slugEl) {
@@ -4002,15 +3982,9 @@
       });
     }
 
-    ['btn-save-kit', 'btn-review-save-kit'].forEach(function (id) {
-      const btn = $(id);
-      if (btn) btn.addEventListener('click', function () { saveBrandKit(); });
-    });
-
-    if ($('btn-review-save')) {
-      $('btn-review-save').addEventListener('click', function () {
-        saveBrandKit();
-      });
+    const saveKitBtn = $('btn-save-kit');
+    if (saveKitBtn) {
+      saveKitBtn.addEventListener('click', function () { saveBrandKit(); });
     }
 
     const toggleSite = $('toggle-site-enabled');
@@ -4027,22 +4001,18 @@
       });
     }
 
-    const publishBtn = $('btn-publish-subdomain');
-    if (publishBtn) {
-      publishBtn.addEventListener('click', function () {
-        publishSubdomain();
-      });
-    }
-
-    ['btn-export-kit', 'btn-review-export-kit'].forEach(function (id) {
+    ['btn-publish-subdomain', 'btn-review-publish-subdomain'].forEach(function (id) {
       const btn = $(id);
-      if (btn) btn.addEventListener('click', exportBrandKit);
+      if (btn) {
+        btn.addEventListener('click', function () {
+          publishSubdomain();
+        });
+      }
     });
 
-    if ($('btn-review-export')) {
-      $('btn-review-export').addEventListener('click', function () {
-        exportBrandKit();
-      });
+    const exportKitBtn = $('btn-export-kit');
+    if (exportKitBtn) {
+      exportKitBtn.addEventListener('click', exportBrandKit);
     }
 
     const brandKitPdfBtn = $('btn-export-brand-kit-pdf');
@@ -4450,7 +4420,7 @@
     renderPublishStatus(state.publish, state.slug);
     syncMatterNavLinks();
     setActiveStep(0);
-    setAssistantOpen(true);
+    setAssistantOpen(false);
     loadTemplatesCatalog();
     renderLivePreview(buildLocalBrandKit(buildRequestPayload()));
     setDirty(false);
