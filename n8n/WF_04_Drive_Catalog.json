@@ -224,6 +224,7 @@
     },
     {
       "retryOnFail": true,
+      "onError": "continueRegularOutput",
       "type": "n8n-nodes-base.googleDrive",
       "id": "2b191c42-a893-4857-bc0a-7f2f874cd8ba",
       "position": [

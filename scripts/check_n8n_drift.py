@@ -8,7 +8,10 @@ Verifies:
 4. No `n8n-nodes-base.httpRequest` node targeting Ollama (`:11434` or `/api/ollama/`) exceeds a 15000ms timeout.
 5. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
    (except fast-fail Ollama `/api/tags` health probes with `onError: "continueRegularOutput"`),
-   bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), and no legacy `continueOnFail`.
+   bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), explicit `onError`
+   (`continueRegularOutput` or `continueErrorOutput`), and no legacy `continueOnFail`.
+   Every `n8n-nodes-base.googleDrive` node also sets explicit `onError`
+   (`continueRegularOutput` or `continueErrorOutput`).
 6. Every non-alert workflow sets `settings.errorWorkflow` to `51wm6aCPgbnUSRSC`.
 7. Required multi-tenant isolation and billing security guards are present in critical workflows:
    - WF_Common_Isolation_Guard (HHsaJGvWPIAg0JIU)
@@ -79,6 +82,15 @@ HTTP_NODE_TYPES: frozenset[str] = frozenset(
     {
         "n8n-nodes-base.httpRequest",
         "n8n-nodes-base.httpRequestTool",
+    }
+)
+
+GOOGLE_DRIVE_NODE_TYPE = "n8n-nodes-base.googleDrive"
+
+ALLOWED_ON_ERROR_MODES: frozenset[str] = frozenset(
+    {
+        "continueRegularOutput",
+        "continueErrorOutput",
     }
 )
 
@@ -315,6 +327,19 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
             }
         )
 
+    on_error = node.get("onError")
+    if on_error not in ALLOWED_ON_ERROR_MODES:
+        findings.append(
+            {
+                "rule": "http-missing-on-error",
+                "source": source,
+                "message": (
+                    f"HTTP node '{node_name}' must set explicit onError in "
+                    f"{sorted(ALLOWED_ON_ERROR_MODES)} (got {on_error!r})."
+                ),
+            }
+        )
+
     return findings
 
 
@@ -429,6 +454,20 @@ def check_n8n_directory(
             params = node.get("parameters")
             if not isinstance(params, dict):
                 params = {}
+
+            if node_type == GOOGLE_DRIVE_NODE_TYPE:
+                on_error = node.get("onError")
+                if on_error not in ALLOWED_ON_ERROR_MODES:
+                    findings.append(
+                        {
+                            "rule": "google-drive-missing-on-error",
+                            "source": path.name,
+                            "message": (
+                                f"Google Drive node '{node_name}' must set explicit onError in "
+                                f"{sorted(ALLOWED_ON_ERROR_MODES)} (got {on_error!r})."
+                            ),
+                        }
+                    )
 
             if node_type in HTTP_NODE_TYPES:
                 url = str(params.get("url") or "")
