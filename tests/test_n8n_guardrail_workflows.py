@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ GUARDRAIL_WORKFLOWS = (
     "WF_01_Lock_Gate_Planner.json",
     "WF_02_Build_Executor.json",
     "WF_03_Rev_Invoicer.json",
+    "WF_04_Drive_Catalog.json",
     "WF_05_RSI_Audit.json",
 )
 
@@ -106,7 +108,12 @@ def test_downstream_stage_workflows_contain_zero_duplicated_isolation_helpers(fi
     for node in wf["nodes"]:
         if node.get("type") == "n8n-nodes-base.code":
             js_code = str(node["parameters"]["jsCode"])
-            for forbidden in ("unwrapPayload", "INTERNAL_TENANT_IDS", "isFieldItToken"):
+            for forbidden in (
+                "unwrapPayload",
+                "INTERNAL_TENANT_IDS",
+                "isFieldItToken",
+                "CANONICAL_MATTER_ID_RE",
+            ):
                 assert forbidden not in js_code, (
                     f"{filename}:{node['name']} must not redefine {forbidden}"
                 )
@@ -262,6 +269,135 @@ def test_guardrail_normalizes_camelcase_matter_id_and_enforces_regex(filename: s
         assert invalid["invalid_matter_id"] is True
         assert invalid["ok"] is False
         assert invalid["error"] == "invalid_matter_id"
+
+
+def test_isolation_guard_client_override_default_entity_omitted_matter_and_tenant_precedence() -> None:
+    # 1. client_name and client override INTERNAL to CLIENT-ISOLATED and block Qdrant
+    for key in ("client_name", "client"):
+        [res] = _run_isolation_guard(
+            [{"tenant_id": "spatialops", "isolation": "INTERNAL", key: "Acme Corp"}]
+        )
+        assert res["ok"] is True
+        assert res["invalid_matter_id"] is False
+        assert res["matter_id"] is None
+        assert "error" not in res
+        assert res["entity"] == "SpatialOps, LLC"
+        assert res["isolation"] == "CLIENT-ISOLATED"
+        assert res["isolated"] is True
+        assert res["qdrant_768d_indexing"] is False
+        assert res["qdrant_collection"] == "BLOCKED"
+
+    # 2. Non-stage caller omitting matter_id receives ok=True, invalid_matter_id=False, default entity
+    [omitted] = _run_isolation_guard([{"tenant_id": "spatialops", "isolation": "INTERNAL"}])
+    assert omitted["ok"] is True
+    assert omitted["rejected"] is False
+    assert omitted["tenant_valid"] is True
+    assert omitted["invalid_matter_id"] is False
+    assert omitted["matter_id"] is None
+    assert omitted["entity"] == "SpatialOps, LLC"
+    assert "error" not in omitted
+
+    # 3. Tenant rejection precedence over invalid matter_id
+    [missing_tenant] = _run_isolation_guard(
+        [{"matter_id": "INVALID-MATTER", "isolation": "INTERNAL"}]
+    )
+    assert missing_tenant["ok"] is False
+    assert missing_tenant["rejected"] is True
+    assert missing_tenant["tenant_valid"] is False
+    assert missing_tenant["error"] == "missing_tenant_id"
+
+    [invalid_tenant] = _run_isolation_guard(
+        [{"tenant_id": "../bad", "matter_id": "INVALID-MATTER", "isolation": "INTERNAL"}]
+    )
+    assert invalid_tenant["ok"] is False
+    assert invalid_tenant["rejected"] is True
+    assert invalid_tenant["tenant_valid"] is False
+    assert invalid_tenant["error"] == "invalid_tenant_id"
+
+
+@pytest.mark.parametrize(
+    ("extra_fields", "expected_matter_id", "expected_invalid", "expected_ok"),
+    [
+        ({"matter_id": "MAT-20261225-042"}, "MAT-20261225-042", False, True),
+        ({"matter_id": "mat-20261225-042"}, "MAT-20261225-042", False, True),
+        ({"matterId": "mat-20261225-043"}, "MAT-20261225-043", False, True),
+        ({"args": "please run mat-20261225-044 asap"}, "MAT-20261225-044", False, True),
+        ({"rawText": "dispatch MAT-20261225-045 today"}, "MAT-20261225-045", False, True),
+        ({}, None, False, True),
+        ({"matter_id": "MAT-2026-1"}, "MAT-2026-1", True, False),
+        ({"matterId": "INVALID-123"}, "INVALID-123", True, False),
+    ],
+)
+def test_stages_01_through_05_produce_identical_matter_id_handling(
+    extra_fields: dict[str, Any],
+    expected_matter_id: str | None,
+    expected_invalid: bool,
+    expected_ok: bool,
+) -> None:
+    payload = {"tenant_id": "spatialops", "isolation": "INTERNAL", **extra_fields}
+    guarded = _run_isolation_guard([payload])
+
+    stage_specific_keys = {"stage", "note", "cad_bom", "client_name"}
+    normalized_outputs: list[dict[str, Any]] = []
+
+    for filename in GUARDRAIL_WORKFLOWS:
+        wf = _load_workflow(filename)
+        js_code = _get_node(wf, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+        [res] = _run_code_node(js_code, guarded)
+
+        assert res["matter_id"] == expected_matter_id
+        assert res["invalid_matter_id"] is expected_invalid
+        assert res["ok"] is expected_ok
+        if expected_invalid:
+            assert res["error"] == "invalid_matter_id"
+        else:
+            assert "error" not in res
+        assert res["stage"] == filename.removesuffix(".json")
+        assert isinstance(res["note"], str) and res["note"]
+        if filename == "WF_02_Build_Executor.json":
+            assert isinstance(res["cad_bom"], dict)
+        if filename == "WF_03_Rev_Invoicer.json":
+            assert res["client_name"] == ""
+
+        normalized_outputs.append(
+            {k: v for k, v in res.items() if k not in stage_specific_keys}
+        )
+
+    for output in normalized_outputs[1:]:
+        assert output == normalized_outputs[0]
+
+
+def test_drift_check_forbids_canonical_matter_id_re_in_downstream_stages(tmp_path: Path) -> None:
+    scripts_dir = str(REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import check_n8n_drift
+
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    for fname in ("WF_02_Build_Executor.json", "WF_04_Drive_Catalog.json"):
+        wf_path = n8n_copy / fname
+        wf_data = json.loads(wf_path.read_text(encoding="utf-8"))
+        guard_node = _get_node(wf_data, "Guardrail & Boundary Check")
+        guard_node["parameters"]["jsCode"] = (
+            "const CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\n"
+            + guard_node["parameters"]["jsCode"]
+        )
+        wf_path.write_text(json.dumps(wf_data, indent=2), encoding="utf-8")
+
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    flagged = {
+        f["source"]
+        for f in findings
+        if f["rule"] == "downstream-duplicate-isolation-helper"
+        and "CANONICAL_MATTER_ID_RE" in f["message"]
+    }
+    assert flagged == {"WF_02_Build_Executor.json", "WF_04_Drive_Catalog.json"}
 
 
 def test_wf02_preserves_all_build_fields_without_forcing_dry_run() -> None:
