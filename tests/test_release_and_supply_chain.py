@@ -92,6 +92,14 @@ def test_release_workflow_permissions_pins_and_steps():
     assert re.search(r"^permissions:\n  contents: read\b", text, re.MULTILINE)
     assert "packages: write" not in text
 
+    # Top-level concurrency queues duplicate tag runs without canceling an active release
+    assert re.search(
+        r"^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}\n"
+        r"  cancel-in-progress: false\s*$",
+        text,
+        re.MULTILINE,
+    )
+
     # Job-scoped permissions on release job
     assert "contents: write" in text
     assert "id-token: write" in text
@@ -100,12 +108,50 @@ def test_release_workflow_permissions_pins_and_steps():
     # Every third-party action is pinned to a full 40-char commit SHA
     uses_lines = _assert_workflow_actions_pinned(WORKFLOW_PATH, min_actions=4)
 
-    # Required actions and tarball/checksum/docker-verify steps
+    # Required actions and tarball/checksum/buildx-verify steps
     assert any(ref.startswith("actions/attest-build-provenance@") for ref in uses_lines)
     assert "SHA256SUMS" in text
     assert "spatialops-flightdeck-${TAG}.tar.gz" in text
-    assert "docker build" in text
+    assert "docker buildx build" in text
+    assert "--cache-from type=gha" in text
+    assert "--cache-to type=gha,mode=max" in text
+    assert "--load" in text
+    assert "spatialops-flightdeck:release-verify" in text
+    assert "${{ github.workspace }}:/workspace:ro" in text
     assert "gh release create" in text
+
+    # Container verification gates run inside build-and-verify before uploading the release bundle
+    jobs = _extract_workflow_jobs(text)
+    build_job = jobs["build-and-verify"]
+    upload_idx = build_job.index("actions/upload-artifact@")
+    pre_upload = build_job[:upload_idx]
+
+    # Do not bundle tests/ or requirements-dev.txt into the release tarball
+    staged_files, staged_dirs = _parse_release_staged_paths(text)
+    assert "requirements-dev.txt" not in staged_files
+    assert "tests" not in staged_dirs
+
+    expected_container_checks = (
+        "typst --version",
+        "0.15.1",
+        "tests/test_doc_helpers.py",
+        "tests/test_letterhead.py",
+        "tests/test_lifecycle_templates.py",
+        "tests/test_pdf_determinism.py",
+        "tests/test_print_pack_templates.py",
+        "tests/test_typst_compile_parity.py",
+        "tests/test_typst_determinism.py",
+        "tests/test_whitelabel_field_qa_templates.py",
+        "scripts/verify_typst_parity.py --strict-warnings",
+        "zola --version",
+        "0.23.6",
+        "tests/test_zola_runner.py",
+        "tests/test_zola_compile_parity.py",
+        "scripts/verify_zola_site_parity.py",
+        "assert skipped == 0",
+    )
+    for token in expected_container_checks:
+        assert token in pre_upload, f"Missing release container verification gate before upload: {token}"
 
 
 def _extract_workflow_jobs(text: str) -> dict[str, str]:

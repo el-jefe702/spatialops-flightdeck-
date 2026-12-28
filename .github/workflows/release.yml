@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-verify:
     name: Build, Checksum, and Verify Docker Image
@@ -62,9 +66,143 @@ jobs:
           VERIFY_DIR="$(mktemp -d)"
           trap 'rm -rf "${VERIFY_DIR}"' EXIT
           tar -xzf "dist/spatialops-flightdeck-${TAG}.tar.gz" -C "${VERIFY_DIR}"
-          docker build \
+          docker buildx build \
+            --cache-from type=gha \
+            --cache-to type=gha,mode=max \
+            --load \
             -t "spatialops-flightdeck:release-verify" \
             "${VERIFY_DIR}/spatialops-flightdeck-${TAG}"
+
+      - name: Run live Typst tests and parity check in container
+        shell: bash
+        run: |
+          docker run --rm -i \
+            --entrypoint sh \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -w /workspace \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            spatialops-flightdeck:release-verify \
+            -es <<'EOF'
+          typst_version="$(typst --version)"
+          echo "Container Typst version: ${typst_version}"
+          case "${typst_version}" in
+            *"0.15.1"*) ;;
+            *)
+              echo "ERROR: Expected Typst 0.15.1, got: ${typst_version}" >&2
+              exit 1
+              ;;
+          esac
+
+          pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
+
+          pytest -v \
+            -o cache_dir=/tmp/pytest_cache \
+            --junitxml=/tmp/typst-junit.xml \
+            tests/test_doc_helpers.py \
+            tests/test_letterhead.py \
+            tests/test_lifecycle_templates.py \
+            tests/test_pdf_determinism.py \
+            tests/test_print_pack_templates.py \
+            tests/test_typst_compile_parity.py \
+            tests/test_typst_determinism.py \
+            tests/test_whitelabel_field_qa_templates.py
+
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("/tmp/typst-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          print(f"Live Typst JUnit summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+          assert tests > 0, "No Typst tests were executed"
+          assert skipped == 0, f"Expected 0 skipped tests in Typst container, got {skipped}"
+          assert failures == 0 and errors == 0, f"Typst tests had failures={failures}, errors={errors}"
+          PY
+
+          python3 scripts/verify_typst_parity.py --strict-warnings > /tmp/typst-parity.json
+          cat /tmp/typst-parity.json
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/typst-parity.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("status") == "PASS", f"Unexpected parity status: {data.get('status')}"
+          fixture_count = int(data.get("fixture_count", 0))
+          deterministic_count = int(data.get("deterministic_count", 0))
+          assert fixture_count >= 10, f"Expected at least 10 fixtures, got {fixture_count}"
+          assert deterministic_count == fixture_count, (
+              f"Expected all {fixture_count} fixtures deterministic, got {deterministic_count}"
+          )
+          total_warnings = sum(int(f.get("warning_count", 0)) for f in (data.get("fixtures") or {}).values())
+          assert total_warnings == 0, f"Expected 0 font/compile warnings, got {total_warnings}"
+          print(f"Parity summary: {data['deterministic_count']}/{data['fixture_count']} deterministic fixtures, {total_warnings} warnings")
+          PY
+          EOF
+
+      - name: Run live Zola tests and 4-brand parity check in container
+        shell: bash
+        run: |
+          docker run --rm -i \
+            --entrypoint sh \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -w /workspace \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            spatialops-flightdeck:release-verify \
+            -es <<'EOF'
+          zola_version="$(zola --version)"
+          echo "Container Zola version: ${zola_version}"
+          case "${zola_version}" in
+            *"0.23.6"*) ;;
+            *)
+              echo "ERROR: Expected Zola 0.23.6, got: ${zola_version}" >&2
+              exit 1
+              ;;
+          esac
+
+          pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
+
+          pytest -v \
+            -o cache_dir=/tmp/pytest_cache \
+            --junitxml=/tmp/zola-junit.xml \
+            tests/test_zola_runner.py \
+            tests/test_zola_compile_parity.py
+
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("/tmp/zola-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          print(f"Live Zola JUnit summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+          assert tests > 0, "No Zola tests were executed"
+          assert skipped == 0, f"Expected 0 skipped tests in Zola container, got {skipped}"
+          assert failures == 0 and errors == 0, f"Zola tests had failures={failures}, errors={errors}"
+          PY
+
+          python3 scripts/verify_zola_site_parity.py > /tmp/zola-parity.json
+          cat /tmp/zola-parity.json
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/zola-parity.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("ok") is True, f"Unexpected Zola parity status: {data.get('ok')}"
+          assert data.get("deterministic") is True, "Expected deterministic Zola parity result"
+          brands = data.get("brands") or {}
+          expected_brands = ("spatialops", "slcreations", "defiant_fungi", "it_whitelabel")
+          for brand_key in expected_brands:
+              assert brand_key in brands, f"Missing brand in parity output: {brand_key}"
+              assert brands[brand_key].get("deterministic") is True, f"Brand {brand_key} not deterministic"
+              assert brands[brand_key].get("manifest_sha256"), f"Missing manifest_sha256 for {brand_key}"
+          print(f"Zola parity summary: {len(brands)} brands verified deterministically")
+          PY
+          EOF
 
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
