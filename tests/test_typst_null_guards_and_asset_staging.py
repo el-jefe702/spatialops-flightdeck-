@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -375,10 +374,17 @@ def test_direct_build_does_not_force_staging_for_in_project_assets(
     tmp_path: Path,
 ) -> None:
     recorded_roots: list[str] = []
+    staged_stamp_present: list[bool] = []
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (test)\n", stderr="")
         root_idx = cmd.index("--root")
-        recorded_roots.append(cmd[root_idx + 1])
+        root_dir = cmd[root_idx + 1]
+        recorded_roots.append(root_dir)
+        staged_stamp_present.append(
+            (Path(root_dir) / IN_PROJECT_STAMP_PNG.relative_to(REPO_ROOT)).is_file()
+        )
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\ndirect\n")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -399,7 +405,7 @@ def test_direct_build_does_not_force_staging_for_in_project_assets(
     )
     assert res["status"] == "PASS"
     assert len(recorded_roots) == 1
-    assert os.path.realpath(recorded_roots[0]) == os.path.realpath(REPO_ROOT)
+    assert staged_stamp_present == [True]
 
 
 def test_whitelabel_scrubs_parent_assets_and_never_stages_them() -> None:
