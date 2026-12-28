@@ -631,4 +631,3 @@ def test_handle_reinject_rejects_cross_entity_reassignment_with_409(
     assert after["quote_usd"] == pytest.approx(before["quote_usd"])
     assert after["full_value_usd"] == pytest.approx(before["full_value_usd"])
     assert after["overhead_floor_usd"] == pytest.approx(before["overhead_floor_usd"])
-
