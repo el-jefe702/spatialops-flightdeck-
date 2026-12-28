@@ -104,6 +104,7 @@ def test_schema_constraints_and_rls_metadata() -> None:
             "events",
             "matter_sequences",
             "tenant_brands",
+            "tenant_template_defaults",
         ]
         for tbl in expected_tables:
             cur.execute(
@@ -297,6 +298,7 @@ def test_two_stateless_instances_share_postgres_and_s3_with_tenant_isolation(
     """Prove artifact upload, list, download, and Stage 05 bundle work across two stateless instances."""
     db.init_db()
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "")
 
     srv_1 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), app_mod.FlightDeckAPIHandler)

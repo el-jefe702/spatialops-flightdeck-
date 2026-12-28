@@ -73,6 +73,7 @@ def test_concurrent_post_matters_allocate_unique_monotonic_ids(
 ) -> None:
     _setup_temp_db(monkeypatch, tmp_path)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     fixed_ts = "2026-12-26T12:00:00Z"
     monkeypatch.setattr(db, "utc_now", lambda: fixed_ts)

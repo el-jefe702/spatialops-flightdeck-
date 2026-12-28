@@ -3,6 +3,98 @@
 
 let __fdPdfPreviewSeq = 0;
 
+function isStage02ParityHeld(state) {
+  const s = state || loadState();
+  const gates = (s && s.gates) || {};
+  return String(gates['02'] || '').trim().toUpperCase() === 'PARITY_HOLD';
+}
+
+function refreshStage02ParityGuardUI(state) {
+  const card = document.getElementById('stage02-parity-guard-card');
+  const toggleBtn = document.getElementById('stage02-parity-hold-toggle');
+  const sendBtn = document.getElementById('stage02-send-02c-btn');
+  if (!card && !toggleBtn && !sendBtn) return;
+
+  const held = isStage02ParityHeld(state);
+  const icon = document.getElementById('stage02-parity-guard-icon');
+  const badge = document.getElementById('stage02-parity-guard-badge');
+  const copy = document.getElementById('stage02-parity-guard-copy');
+  const toggleLabel = document.getElementById('stage02-parity-hold-label');
+  const lockIcon = document.getElementById('stage02-send-02c-lock-icon');
+  const hint = document.getElementById('stage02-send-02c-hint');
+
+  if (card) {
+    card.dataset.parityStatus = held ? 'PARITY_HOLD' : 'MATCH';
+    if (card.classList) {
+      card.classList.toggle('fd-s02-parity-card--held', held);
+      card.classList.toggle('border-warning', held);
+      card.classList.toggle('border-outline-variant', !held);
+    }
+  }
+  if (icon) {
+    icon.hidden = !held;
+  }
+  if (badge) {
+    badge.textContent = held ? 'PARITY HOLD' : '100.0% MATCH';
+    if (badge.classList) {
+      badge.classList.toggle('fd-s02-parity-badge--held', held);
+      badge.classList.toggle('text-warning', held);
+      badge.classList.toggle('text-success', !held);
+    }
+  }
+  if (copy) {
+    if (!copy.dataset.defaultCopy) {
+      copy.dataset.defaultCopy = (copy.textContent || '').trim()
+        || 'Every line item in Sheets, Typst 0.15.1 PDF, and Docs matches the locked 03-M1 Partner (-25%) quote ($3,600.00).';
+    }
+    copy.textContent = held
+      ? 'Parity hold active. Clear the hold after resolving deliverable discrepancies to unlock 02c QA and 03-M2 invoicing.'
+      : copy.dataset.defaultCopy;
+  }
+  if (toggleBtn) {
+    toggleBtn.dataset.parityHold = String(held);
+    toggleBtn.setAttribute('aria-pressed', String(held));
+    if (toggleBtn.classList) {
+      toggleBtn.classList.toggle('fd-s02-parity-toggle--held', held);
+      toggleBtn.classList.toggle('border-warning', held);
+      toggleBtn.classList.toggle('text-warning', held);
+      toggleBtn.classList.toggle('border-secondary', !held);
+      toggleBtn.classList.toggle('text-on-secondary-container', !held);
+      toggleBtn.classList.toggle('bg-surface-container', !held);
+      toggleBtn.classList.toggle('hover:bg-secondary-container', !held);
+    }
+    if (toggleLabel) {
+      toggleLabel.textContent = held ? 'Clear Parity Hold' : 'Flag Parity Drift / Hold';
+    } else {
+      toggleBtn.textContent = held ? 'Clear Parity Hold' : 'Flag Parity Drift / Hold';
+    }
+  }
+  if (sendBtn) {
+    sendBtn.disabled = held;
+    sendBtn.dataset.parityHold = String(held);
+    sendBtn.setAttribute('aria-disabled', String(held));
+    if (sendBtn.classList) {
+      sendBtn.classList.toggle('fd-s02-send-02c-btn--held', held);
+      sendBtn.classList.toggle('bg-primary', !held);
+      sendBtn.classList.toggle('text-on-primary', !held);
+      sendBtn.classList.toggle('border-primary', !held);
+      sendBtn.classList.toggle('hover:bg-on-primary-container', !held);
+      sendBtn.classList.toggle('bg-surface-container', held);
+      sendBtn.classList.toggle('text-on-surface-variant', held);
+      sendBtn.classList.toggle('border-outline-variant', held);
+    }
+    sendBtn.title = held
+      ? 'Clear the Stage 02 parity hold before sending to 02c Pre-Compile QA'
+      : 'Send deliverables to Stage 02c Pre-Compile QA';
+  }
+  if (lockIcon) {
+    lockIcon.hidden = !held;
+  }
+  if (hint) {
+    hint.hidden = !held;
+  }
+}
+
 function normalizeBrandOption(entity) {
   const raw = String(entity || 'SpatialOps').trim().toLowerCase();
   if (raw === 'slcreations' || raw === 'slcreations, llc') return 'SLCreations';
@@ -166,6 +258,150 @@ function formatStagedGmailDraft(draft, fallbackPdf) {
   return lines.join('\n');
 }
 
+function formatCompactBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return Math.round(n / 1024) + ' KB';
+  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+}
+
+function renderStaticSiteOutput(siteBuild, matterId) {
+  const card = document.getElementById('fd-s02c-site-card');
+  if (!card || !siteBuild) return;
+  const statusEl = document.getElementById('fd-s02c-site-status');
+  const filenameEl = document.getElementById('fd-s02c-site-filename');
+  const detailsEl = document.getElementById('fd-s02c-site-details');
+  const logLink = document.getElementById('fd-s02c-site-log-link');
+  const dlLink = document.getElementById('fd-s02c-site-download-link');
+  const mid = matterId || activeMatterId();
+  const isPass = siteBuild.status === 'PASS';
+
+  card.hidden = false;
+  if (isPass) {
+    card.classList.remove('is-error');
+  } else {
+    card.classList.add('is-error');
+  }
+
+  if (statusEl) {
+    statusEl.textContent = isPass ? 'PASS' : 'ERROR';
+    if (isPass) {
+      statusEl.classList.remove('is-error');
+      statusEl.classList.add('is-pass');
+    } else {
+      statusEl.classList.remove('is-pass');
+      statusEl.classList.add('is-error');
+    }
+  }
+
+  if (isPass) {
+    const siteFile = String(siteBuild.site_file || '');
+    if (filenameEl) {
+      filenameEl.textContent = siteFile;
+      filenameEl.hidden = !siteFile;
+    }
+    const parts = [];
+    if (typeof siteBuild.file_count === 'number' && Number.isFinite(siteBuild.file_count)) {
+      parts.push(siteBuild.file_count + (siteBuild.file_count === 1 ? ' file' : ' files'));
+    }
+    const sizeText = formatCompactBytes(siteBuild.site_bytes);
+    if (sizeText) parts.push(sizeText);
+    const rawSha = String(siteBuild.site_sha256 || siteBuild.index_sha256 || '');
+    if (rawSha) parts.push('SHA-256 ' + rawSha.slice(0, 8));
+    if (siteBuild.site_tree_persisted) parts.push('Stage 05 Tree Synced');
+    if (detailsEl) detailsEl.textContent = parts.join(' \u00b7 ');
+
+    if (dlLink) {
+      if (siteBuild.site_url) {
+        const sep = siteBuild.site_url.includes('?') ? '&' : '?';
+        dlLink.href = withTenantUrl(siteBuild.site_url + sep + 'download=1');
+        if (siteFile) dlLink.setAttribute('download', siteFile);
+        dlLink.hidden = false;
+      } else {
+        dlLink.hidden = true;
+      }
+    }
+  } else {
+    if (filenameEl) {
+      filenameEl.textContent = 'Static site build failed';
+      filenameEl.hidden = false;
+    }
+    if (detailsEl) {
+      detailsEl.textContent = String(siteBuild.error || siteBuild.stderr || 'Zola static site build failed.');
+    }
+    if (dlLink) {
+      dlLink.hidden = true;
+    }
+  }
+
+  if (logLink) {
+    if (siteBuild.build_log && mid) {
+      logLink.href = withTenantUrl(
+        '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(siteBuild.build_log)
+      );
+      logLink.hidden = false;
+    } else {
+      logLink.hidden = true;
+    }
+  }
+}
+
+function hydrateExistingStaticSite(files, mid, rev) {
+  if (!Array.isArray(files) || !mid || !document.getElementById('fd-s02c-site-card')) return;
+  const exactZip = mid + '_Site_' + rev + '.zip';
+  let zipMatch = files.find(function (f) { return f && f.name === exactZip; });
+  if (!zipMatch) {
+    const zipPrefix = mid + '_Site_';
+    zipMatch = files.find(function (f) {
+      return f && typeof f.name === 'string' && f.name.startsWith(zipPrefix) && f.name.toLowerCase().endsWith('.zip');
+    });
+  }
+  if (!zipMatch || !zipMatch.name) return;
+
+  const matchedRev = (function () {
+    const prefix = mid + '_Site_';
+    if (zipMatch.name.startsWith(prefix) && zipMatch.name.toLowerCase().endsWith('.zip')) {
+      return zipMatch.name.slice(prefix.length, -4) || rev;
+    }
+    return rev;
+  })();
+
+  const exactLog = mid + '_Site_' + matchedRev + '_build_log.json';
+  const logMatch = files.find(function (f) { return f && f.name === exactLog; }) ||
+    files.find(function (f) {
+      return f && typeof f.name === 'string' && f.name.startsWith(mid + '_Site_') && f.name.endsWith('_build_log.json');
+    });
+  const exactManifest = mid + '_StaticSite_' + matchedRev + '.site_manifest.json';
+  const manifestMatch = files.find(function (f) { return f && f.name === exactManifest; });
+
+  const siteUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(zipMatch.name);
+  const basePayload = {
+    status: 'PASS',
+    site_file: zipMatch.name,
+    site_bytes: zipMatch.bytes,
+    site_url: siteUrl,
+    build_log: logMatch && logMatch.name ? logMatch.name : '',
+    site_tree_persisted: Boolean(manifestMatch)
+  };
+  renderStaticSiteOutput(basePayload, mid);
+
+  if (logMatch && logMatch.name && typeof fetch === 'function') {
+    const logUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(logMatch.name);
+    authFetch(logUrl)
+      .then(function (r) { return r && r.ok && typeof r.json === 'function' ? r.json() : null; })
+      .then(function (logData) {
+        if (!logData || activeMatterId() !== mid) return;
+        const enriched = Object.assign({}, basePayload);
+        if (typeof logData.file_count === 'number') enriched.file_count = logData.file_count;
+        if (typeof logData.index_sha256 === 'string' && logData.index_sha256) enriched.index_sha256 = logData.index_sha256;
+        if (typeof logData.site_sha256 === 'string' && logData.site_sha256) enriched.site_sha256 = logData.site_sha256;
+        renderStaticSiteOutput(enriched, mid);
+      })
+      .catch(function (err) { console.warn('[flightdeck]', err); });
+  }
+}
+
 function hydrateExistingPdfPreview(kind, ids, onFound) {
   const mid = activeMatterId();
   if (!mid || typeof fetch !== 'function') return;
@@ -174,6 +410,9 @@ function hydrateExistingPdfPreview(kind, ids, onFound) {
     .then(function (data) {
       if (!data || !Array.isArray(data.files) || (data.matter_id && data.matter_id !== activeMatterId())) return;
       const rev = String(loadState().revision || 'v1.1');
+      if (kind === 'deliverable') {
+        hydrateExistingStaticSite(data.files, mid, rev);
+      }
       const exactName = kind === 'invoice'
         ? ('INV-' + mid + '_' + rev + '.pdf')
         : (mid + '_Deliverable_' + rev + '.pdf');
@@ -265,30 +504,48 @@ function wireStage02cCompiler() {
 
   const stdoutLog = document.getElementById('qa-stdout-log');
   const exitBadge = document.getElementById('qa-exit-code-badge');
+  const staticSiteToggle = document.getElementById('fd-s02c-static-site-toggle');
 
   window.__fdCompile02c = function (onDone) {
+    const mid = activeMatterId();
+    if (!mid) {
+      showToast('Create or select a matter before compiling deliverables', 'hold');
+      return Promise.resolve(null);
+    }
     const brandSel = brandCtrl.getSelection();
+    const compileStartedAt = Date.now();
+    const includeStaticSite = Boolean(staticSiteToggle && staticSiteToggle.checked);
     return runAsyncStageJob({
       stageKey: 'stage02c-compile',
       title: 'STAGE 02C · PRE-COMPILE QA & TYPST BUILD',
       url: '/api/stage02c/compile',
       body: {
-        matter_id: activeMatterId(),
+        matter_id: mid,
         brand_override: brandSel.brand_override,
-        white_label: brandSel.white_label
+        white_label: brandSel.white_label,
+        include_static_site: includeStaticSite
       },
       lockButtons: [compileBtn],
       triggerBtn: compileBtn,
       timelineId: 'fd-s02c-job-timeline',
       mountAnchor: mountAnchor,
-      startToast: 'Compiling multi-section Deliverable PDF with Typst…',
+      startToast: includeStaticSite
+        ? 'Compiling Deliverable PDF (Typst) and Static Site (Zola)…'
+        : 'Compiling multi-section Deliverable PDF with Typst…',
       onSuccess: function (data) {
+        const durationSec = (Date.now() - compileStartedAt) / 1000;
         if (!data || data.status !== 'PASS') {
           const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
           if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
+          if (typeof hydrateStage02cTelemetry === 'function') {
+            hydrateStage02cTelemetry(nextHold, Object.assign({ status: 'HOLD', duration_sec: durationSec }, data || {}));
+          }
           if (exitBadge) {
             exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
             exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+          }
+          if (data && data.site_build) {
+            renderStaticSiteOutput(data.site_build, activeMatterId());
           }
           if (stdoutLog) stdoutLog.textContent = JSON.stringify(data || {}, null, 2);
           showToast('Typst compile returned HOLD/ERROR', 'hold');
@@ -297,6 +554,9 @@ function wireStage02cCompiler() {
         if (stdoutLog) stdoutLog.textContent = data.stdout || 'Compiled successfully.';
         const nextPass = saveLocalOnly({ gates: { '02c': 'PASS' } });
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextPass);
+        if (typeof hydrateStage02cTelemetry === 'function') {
+          hydrateStage02cTelemetry(nextPass, Object.assign({ duration_sec: durationSec }, data));
+        }
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 0 (PASS)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
@@ -309,16 +569,32 @@ function wireStage02cCompiler() {
             whiteLabel: brandSel.white_label || data.brand === 'it_whitelabel'
           });
         }
-        showToast('Compiled ' + data.pdf_file + ' (' + data.pdf_bytes + ' bytes)', 'ok');
+        if (data.site_build) {
+          renderStaticSiteOutput(data.site_build, activeMatterId());
+          if (data.site_build.status === 'ERROR') {
+            showToast('Compiled ' + data.pdf_file + ' · Static site build warning', 'hold');
+          } else {
+            showToast('Compiled ' + data.pdf_file + ' + ' + (data.site_build.site_file || 'static site'), 'ok');
+          }
+        } else {
+          showToast('Compiled ' + data.pdf_file + ' (' + data.pdf_bytes + ' bytes)', 'ok');
+        }
         if (typeof onDone === 'function') onDone(data);
       },
       onFailure: function (errMsg, jobOrRes) {
+        const durationSec = (Date.now() - compileStartedAt) / 1000;
         const detail = jobOrRes && jobOrRes.result ? jobOrRes.result : (jobOrRes && jobOrRes.data ? jobOrRes.data : { error: errMsg });
         const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
+        if (typeof hydrateStage02cTelemetry === 'function') {
+          hydrateStage02cTelemetry(nextHold, Object.assign({ status: 'HOLD', error: errMsg, duration_sec: durationSec }, detail || {}));
+        }
         if (exitBadge) {
           exitBadge.textContent = 'EXIT CODE: 1 (HOLD)';
           exitBadge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+        }
+        if (detail && detail.site_build) {
+          renderStaticSiteOutput(detail.site_build, activeMatterId());
         }
         if (stdoutLog) stdoutLog.textContent = JSON.stringify(detail, null, 2);
         showToast(errMsg || 'Typst compile returned HOLD/ERROR', 'error');
@@ -346,7 +622,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_00_intake_router_canonical_json')) {
-    mountStage00LiveIntake();
+    if (typeof mountStage00LiveIntake === 'function') {
+      mountStage00LiveIntake();
+    }
     bindButtonByText('Lock Constants & Route to 01', function () {
       const scopeTa = document.getElementById('fd-stage00-scope');
       const patch = { selectedStage: '01', gates: { '00': 'LOCKED' } };
@@ -366,7 +644,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_01_build_solution_planner_01b')) {
-    mountStage01DiscoveryWorkbench();
+    if (typeof mountStage01DiscoveryWorkbench === 'function') {
+      mountStage01DiscoveryWorkbench();
+    }
     const voiceBtn = document.getElementById('voice-interview-btn');
     const transcriptBox = document.getElementById('voice-transcript-box');
     let recognition = null;
@@ -564,13 +844,77 @@ function wireStageFooters() {
                   badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
                 }
               });
-              showToast('Interview extracted & locked FACT-015, FACT-016', 'ok');
+              const updatedState = (res && res.state) ? saveLocalOnly(res.state) : saveLocalOnly({ gates: { '01': 'FACTS_EXTRACTED' } });
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(updatedState);
+              const extractedFacts = Array.isArray(res && res.facts_locked) && res.facts_locked.length
+                ? res.facts_locked.join(', ')
+                : '';
+              showToast(
+                extractedFacts
+                  ? ('Interview extracted & locked ' + extractedFacts)
+                  : 'Voice notes extracted and saved to matter state',
+                'ok'
+              );
             })
             .catch(function (err) {
               if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
               console.warn("[flightdeck]", err);
             });
         }
+      });
+    }
+    const plannerLockSwitch = document.getElementById('planner-lock-switch');
+    if (plannerLockSwitch && !plannerLockSwitch.dataset.fdPersistedWired) {
+      plannerLockSwitch.dataset.fdPersistedWired = 'true';
+      const applyLockVisual = function (checked) {
+        plannerLockSwitch.setAttribute('aria-checked', String(checked));
+        const thumb = plannerLockSwitch.querySelector('.switch-thumb');
+        if (checked) {
+          plannerLockSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+          plannerLockSwitch.classList.add('bg-primary-container', 'border-primary');
+          if (thumb) {
+            thumb.classList.remove('bg-outline', 'translate-x-0.5');
+            thumb.classList.add('bg-primary', 'translate-x-5');
+          }
+        } else {
+          plannerLockSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+          plannerLockSwitch.classList.remove('bg-primary-container', 'border-primary');
+          if (thumb) {
+            thumb.classList.add('bg-outline', 'translate-x-0.5');
+            thumb.classList.remove('bg-primary', 'translate-x-5');
+          }
+        }
+      };
+      plannerLockSwitch.addEventListener('click', function () {
+        const mid = activeMatterId();
+        if (!mid) {
+          showToast('Create or select a matter before changing Pre-Work Lock Gate', 'hold');
+          return;
+        }
+        const prevChecked = plannerLockSwitch.getAttribute('aria-checked') === 'true';
+        const nextChecked = !prevChecked;
+        const prevState = loadState();
+        const prevGate01 = (prevState.gates && prevState.gates['01']) || 'PENDING';
+        const nextGate01 = nextChecked ? 'PREWORK_LOCKED' : 'PENDING';
+        applyLockVisual(nextChecked);
+        plannerLockSwitch.disabled = true;
+        saveState(
+          { gates: { '01': nextGate01 } },
+          nextChecked ? 'Stage 01 Pre-Work Lock enabled' : 'Stage 01 Pre-Work Lock released',
+          {
+            onSuccess: function () {
+              plannerLockSwitch.disabled = false;
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(loadState());
+            },
+            onError: function (res) {
+              plannerLockSwitch.disabled = false;
+              saveLocalOnly({ gates: { '01': prevGate01 } });
+              applyLockVisual(prevChecked);
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(loadState());
+              showToast((res && res.errorMessage) || 'Failed to persist Pre-Work Lock Gate — reverted', 'error');
+            }
+          }
+        );
       });
     }
     bindButtonByText('Lock Pre-Work & Advance to 03-M1', function () {
@@ -603,18 +947,55 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_02_build_doc_executor_02b')) {
-    mountStage02DeliverableWorkbench();
-    bindButtonByText('Flag Parity Drift / Hold', function () {
-      saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
-      showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
-    });
+    if (typeof mountStage02DeliverableWorkbench === 'function') {
+      mountStage02DeliverableWorkbench();
+    }
+    refreshStage02ParityGuardUI(loadState());
+    const handleParityHoldToggle = function () {
+      const held = isStage02ParityHeld(loadState());
+      if (held) {
+        saveState({ gates: { '02': 'FILES_PRODUCED' } }, 'Stage 02 cleared parity hold');
+        showToast('Parity hold cleared · Stage 02 ready for 02c Pre-Compile QA', 'ok');
+      } else {
+        saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
+        showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
+      }
+      refreshStage02ParityGuardUI(loadState());
+    };
+    const parityToggleBtn = document.getElementById('stage02-parity-hold-toggle');
+    if (parityToggleBtn && !parityToggleBtn.dataset.fdWired) {
+      parityToggleBtn.dataset.fdWired = 'true';
+      parityToggleBtn.addEventListener('click', handleParityHoldToggle);
+    } else if (!parityToggleBtn) {
+      bindButtonByText('Flag Parity Drift / Hold', handleParityHoldToggle);
+    }
+
+    const handleSendTo02c = function (e) {
+      const held = isStage02ParityHeld(loadState());
+      if (e && typeof e.preventDefault === 'function') {
+        e.preventDefault();
+      }
+      if (held) {
+        showToast('Parity hold active · clear parity hold before sending to 02c QA', 'hold');
+        return;
+      }
+      saveState({ selectedStage: '02c' }, 'Stage 02 sent deliverables to 02c Pre-Compile QA');
+      navigateTo(STAGE_ROUTES['02c'], 'Advancing to Stage 02c Pre-Compile QA');
+    };
+    const send02cBtn = document.getElementById('stage02-send-02c-btn');
+    if (send02cBtn && !send02cBtn.dataset.fdWired) {
+      send02cBtn.dataset.fdWired = 'true';
+      send02cBtn.addEventListener('click', handleSendTo02c);
+    } else if (!send02cBtn) {
+      bindButtonByText('Send to 02c Pre-Compile QA', handleSendTo02c);
+    }
   }
 
   if (path.includes('stage_02c_pre_compile_qa_colab_status')) {
     wireStage02cCompiler();
     bindButtonByText('Hold Build / Return to 02', function () {
-      saveState({ selectedStage: '02' }, 'Stage 02c returned build to Stage 02');
-      navigateTo(STAGE_ROUTES['02'], 'Returning to Stage 02 Build & Doc Executor');
+      saveState({ selectedStage: '02', gates: { '02c': 'HOLD' } }, 'Stage 02c held build and returned to Stage 02');
+      navigateTo(STAGE_ROUTES['02'], 'Stage 02c QA held · returning to Stage 02 Build & Doc Executor');
     });
     bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
@@ -637,7 +1018,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_03_rev_invoicer_mode_1_mode_2')) {
-    mountStage03QuoteCalculator();
+    if (typeof mountStage03QuoteCalculator === 'function') {
+      mountStage03QuoteCalculator();
+    }
     if (typeof mountStage03ModeSwitcher === 'function') {
       mountStage03ModeSwitcher();
     }
@@ -950,10 +1333,63 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_04_drive_catalog_architect')) {
+    const catalogToggle = document.getElementById('catalog-version-toggle');
+    if (catalogToggle && !catalogToggle.dataset.fdPersistedWired) {
+      catalogToggle.dataset.fdPersistedWired = 'true';
+      const applyCatalogModeVisual = function (mode) {
+        const rev = (loadState().revision) || 'v1.1';
+        catalogToggle.dataset.mode = mode;
+        const lbl = document.getElementById('catalog-version-label');
+        if (lbl) lbl.textContent = 'CATALOG: ' + mode + ' ' + rev;
+      };
+      catalogToggle.addEventListener('click', function () {
+        const mid = activeMatterId();
+        if (!mid) {
+          showToast('Create or select a matter before changing catalog mode', 'hold');
+          return;
+        }
+        const prevMode = catalogToggle.dataset.mode === 'MASTER' ? 'MASTER' : 'DRAFT';
+        const nextMode = prevMode === 'DRAFT' ? 'MASTER' : 'DRAFT';
+        const prevState = loadState();
+        const prevGate04 = (prevState.gates && prevState.gates['04']) || 'DRAFT_V1_1';
+        const nextGate04 = nextMode === 'MASTER' ? 'MASTER_V1_1' : 'DRAFT_V1_1';
+        applyCatalogModeVisual(nextMode);
+        catalogToggle.disabled = true;
+        saveState(
+          { gates: { '04': nextGate04 } },
+          'Stage 04 catalog version set to ' + nextMode,
+          {
+            onSuccess: function () {
+              catalogToggle.disabled = false;
+            },
+            onError: function (res) {
+              catalogToggle.disabled = false;
+              saveLocalOnly({ gates: { '04': prevGate04 } });
+              applyCatalogModeVisual(prevMode);
+              showToast((res && res.errorMessage) || 'Failed to persist catalog mode — reverted', 'error');
+            }
+          }
+        );
+      });
+    }
+
     function refreshStage04FileTree(showFeedback, triggerBtn) {
       const listEl = document.getElementById('stage04-folder-preview-list');
       const countEl = document.getElementById('metric-canonical-index-count');
+      const countSubEl = document.getElementById('metric-canonical-index-sub');
       const mid = activeMatterId();
+      if (!mid) {
+        if (countEl) countEl.textContent = '0 Artifacts';
+        if (countSubEl) countSubEl.textContent = 'PENDING';
+        if (listEl) {
+          listEl.textContent = '';
+          const empty = document.createElement('div');
+          empty.className = 'p-md rounded bg-surface border border-outline-variant text-on-surface-variant';
+          empty.textContent = 'No active matter selected. Create or open a matter to inspect workspace artifacts.';
+          listEl.appendChild(empty);
+        }
+        return Promise.resolve();
+      }
       if (triggerBtn) triggerBtn.disabled = true;
       return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid)).then(function (res) {
         if (triggerBtn) triggerBtn.disabled = false;
@@ -967,6 +1403,9 @@ function wireStageFooters() {
         if (countEl) {
           countEl.textContent = files.length + ' Artifact' + (files.length === 1 ? '' : 's');
         }
+        if (countSubEl) {
+          countSubEl.textContent = files.length > 0 ? 'LIVE WORKSPACE' : 'PENDING';
+        }
         if (listEl) {
           listEl.textContent = '';
           if (!files.length) {
@@ -979,13 +1418,13 @@ function wireStageFooters() {
               const row = document.createElement('div');
               const isDossier = String(f.name || '').toLowerCase().includes('dossier');
               row.className = isDossier
-                ? 'p-md rounded bg-secondary-container border border-secondary flex items-center justify-between gap-sm'
-                : 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
+                ? 'p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm'
+                : 'p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm';
               const link = document.createElement('a');
               link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || ''));
               link.target = '_blank';
               link.rel = 'noopener';
-              link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline truncate';
+              link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline min-w-0 break-words';
               link.textContent = String(f.name || '');
               const rightWrap = document.createElement('div');
               rightWrap.className = 'flex items-center gap-sm shrink-0';
@@ -1042,9 +1481,22 @@ function wireStageFooters() {
         startToast: 'Committing Stage 04 Catalog & Qdrant routing…',
         onSuccess: function (data) {
           const toggle = document.getElementById('catalog-version-toggle');
-          if (toggle && toggle.dataset.mode === 'DRAFT') {
-            toggle.click();
+          const toggleLabel = document.getElementById('catalog-version-label');
+          if (toggle) {
+            toggle.dataset.mode = 'MASTER';
+            if (toggleLabel) toggleLabel.textContent = 'CATALOG: MASTER ' + ((loadState().revision) || 'v1.1');
           }
+          const purgedCount = data && data.manifest && typeof data.manifest.purged_count === 'number'
+            ? data.manifest.purged_count
+            : 0;
+          const purgeCountEl = document.getElementById('metric-purge-count');
+          const purgeBytesEl = document.getElementById('metric-purge-bytes');
+          const purgeBadgeEl = document.getElementById('stage04-purge-badge');
+          if (purgeCountEl) purgeCountEl.textContent = purgedCount + ' File' + (purgedCount === 1 ? '' : 's') + ' Purged';
+          if (purgeBytesEl) purgeBytesEl.textContent = purgedCount > 0 ? 'DEDUPED' : '0 BYTES · CLEAN';
+          if (purgeBadgeEl) purgeBadgeEl.textContent = purgedCount + ' PURGED';
+          const countSubEl = document.getElementById('metric-canonical-index-sub');
+          if (countSubEl) countSubEl.textContent = 'SHA-256 DEDUPED';
           const fw = data && data.manifest ? data.manifest.qdrant_firewall : 'BLOCKED';
           saveState({ selectedStage: '05', gates: { '04': 'COMMITTED_V1_1' } }, 'Stage 04 Catalog v1.1 committed · Qdrant ' + fw);
           navigateTo(STAGE_ROUTES['05'], 'Catalog v1.1 committed (Qdrant 768-D: ' + fw + ') · advancing to Stage 05');
@@ -1057,7 +1509,9 @@ function wireStageFooters() {
   }
 
   if (path.includes('stage_05_self_improvement_architect')) {
-    mountStage05RSIPanel();
+    if (typeof mountStage05RSIPanel === 'function') {
+      mountStage05RSIPanel();
+    }
 
     const freezeSwitch = document.getElementById('freeze-toggle');
     const saved = loadState();
@@ -1088,6 +1542,10 @@ function wireStageFooters() {
         previewBundleBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3"/></svg><span>Preview Bundle</span>';
         previewBundleBtn.addEventListener('click', function () {
           const mid = activeMatterId();
+          if (!mid) {
+            showToast('Create or select a matter before previewing bundle contents', 'hold');
+            return;
+          }
           previewBundleBtn.disabled = true;
           apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
             .then(function (res) {
@@ -1503,6 +1961,11 @@ function wireMatterSwitcher() {
 
   function switchMatter(matter, forceStage00) {
     function commitSwitch() {
+      const prevMid = activeMatterId();
+      if (typeof invalidateMatterReadCache === 'function') {
+        if (prevMid) invalidateMatterReadCache(prevMid);
+        if (matter && matter.matter_id) invalidateMatterReadCache(matter.matter_id);
+      }
       if (window.fdDirtyRegistry) {
         window.fdDirtyRegistry.cancelAllTimers();
       }

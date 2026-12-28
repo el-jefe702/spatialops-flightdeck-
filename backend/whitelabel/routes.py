@@ -5,7 +5,9 @@ import json
 import urllib.parse
 from typing import Any
 
+import brand_publisher
 import db
+import zola_runner
 from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
 from doc_helpers import sanitize_content_disposition_filename
@@ -61,7 +63,7 @@ def _collect_requested_tenants(
     headers = getattr(handler, "headers", None)
     if headers is not None:
         for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
-            hval = db._get_header_ci(headers, hname)
+            hval = db.get_header_ci(headers, hname)
             if hval:
                 found.append(hval)
     if isinstance(body, dict):
@@ -168,12 +170,16 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         try:
             with STATE_LOCK:
                 kit = tb.load_tenant_brand(slug)
+                pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
             return True
         except LookupError as exc:
             handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)}, send_body=send_body)
             return True
+        kit["publish_status"] = pub_info["status"]
+        kit["subdomain_url"] = pub_info["subdomain_url"]
+        kit["publish"] = pub_info
         handler._send_json(200, kit, send_body=send_body)
         return True
 
@@ -219,7 +225,30 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         _send_binary(handler, raw, ctype, "inline", fname, send_body=send_body)
         return True
 
+    if resource == "site" and len(parts) == 4:
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
+        try:
+            with STATE_LOCK:
+                kit = tb.load_tenant_brand(slug)
+        except ValueError as exc:
+            handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
+            return True
+        except LookupError as exc:
+            handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)}, send_body=send_body)
+            return True
+        site_cfg = kit.get("site") or tb.default_site_config(
+            str((kit.get("identity") or {}).get("brand_name") or kit["slug"]),
+            kit["slug"],
+        )
+        handler._send_json(200, {"ok": True, "slug": kit["slug"], "site": site_cfg}, send_body=send_body)
+        return True
+
     if resource == "generative":
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, send_body=send_body)
+        if not ok:
+            return True
         if len(parts) == 4 or (len(parts) == 5 and parts[4] == "status"):
             try:
                 with STATE_LOCK:
@@ -253,11 +282,10 @@ def handle_post_branding(
     body: dict[str, Any],
     qs: dict[str, Any] | None = None,
 ) -> bool:
-    """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, and /assets."""
+    """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, /assets, /site/build, and /generative/*."""
     if qs is None:
         raw_url = str(getattr(handler, "path", path) or path)
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_url).query)
-
     if path == "/api/tenants/preview":
         ok, principal = _enforce_tenant_scope(handler, qs=qs, body=body)
         if not ok:
@@ -280,6 +308,54 @@ def handle_post_branding(
         return False
 
     parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
+    if len(parts) == 5 and parts[3] == "site" and parts[4] == "build":
+        if not db.require_write(handler):
+            return True
+        slug = parts[2]
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
+            return True
+        try:
+            with STATE_LOCK:
+                result = tb.build_and_publish_tenant_site(slug, body)
+        except tb.SiteDisabledError as exc:
+            handler._send_json(409, {"ok": False, "error": "site_disabled", "message": str(exc)})
+            return True
+        except LookupError as exc:
+            handler._send_json(404, {"ok": False, "error": "tenant_not_found", "message": str(exc)})
+            return True
+        except ValueError as exc:
+            handler._send_json(422, {"ok": False, "error": "invalid_site_config", "message": str(exc)})
+            return True
+        except (zola_runner.ZolaUnavailableError, zola_runner.ZolaVersionError) as exc:
+            err_payload = exc.to_error_payload()
+            err_payload.update(
+                {
+                    "ok": False,
+                    "slug": slug,
+                    "error": exc.error_code,
+                    "message": str(exc),
+                    "zola_version": exc.zola_version,
+                }
+            )
+            handler._send_json(503, err_payload)
+            return True
+        except zola_runner.ZolaCompileError as exc:
+            err_payload = exc.to_error_payload()
+            err_payload.update(
+                {
+                    "ok": False,
+                    "slug": slug,
+                    "error": exc.error_code,
+                    "message": str(exc),
+                    "stderr": exc.stderr,
+                }
+            )
+            handler._send_json(422, err_payload)
+            return True
+        handler._send_json(200, result)
+        return True
+
     if len(parts) < 4:
         return False
 
@@ -295,10 +371,44 @@ def handle_post_branding(
         try:
             with STATE_LOCK:
                 kit = tb.save_tenant_brand(slug, body)
+                pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
             handler._send_json(422, {"error": "invalid_brand_kit", "message": str(exc)})
             return True
-        handler._send_json(200, {"ok": True, "brand_kit": kit})
+        kit["publish_status"] = pub_info["status"]
+        kit["subdomain_url"] = pub_info["subdomain_url"]
+        kit["publish"] = pub_info
+        handler._send_json(
+            200,
+            {
+                "ok": True,
+                "brand_kit": kit,
+                "publish_status": pub_info["status"],
+                "subdomain_url": pub_info["subdomain_url"],
+                "publish": pub_info,
+            },
+        )
+        return True
+
+    if resource == "brand" and len(parts) == 5 and parts[4] == "publish":
+        if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
+            return True
+        try:
+            with STATE_LOCK:
+                pub_result = brand_publisher.publish_tenant_brand(slug)
+        except LookupError as exc:
+            handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)})
+            return True
+        except ValueError as exc:
+            handler._send_json(422, {"error": "invalid_brand_publish", "message": str(exc)})
+            return True
+        except OSError as exc:
+            handler._send_json(500, {"error": "publish_io_error", "message": str(exc)})
+            return True
+        handler._send_json(200, {"ok": True, **pub_result})
         return True
 
     if resource == "assets" and len(parts) == 4:
@@ -332,6 +442,9 @@ def handle_post_branding(
 
     if resource == "generative" and len(parts) == 5:
         if not db.require_write(handler):
+            return True
+        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        if not ok:
             return True
         action = parts[4]
         actor = _resolve_actor(handler)

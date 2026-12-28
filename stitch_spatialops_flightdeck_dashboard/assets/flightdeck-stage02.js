@@ -664,8 +664,14 @@ function mountStage02DeliverableWorkbench() {
   }
 
   function refreshFiles(autoOpenName) {
+    const mid = activeMatterId();
+    if (!mid) {
+      if (hostPathEl) hostPathEl.textContent = 'Matter workspace: NO ACTIVE MATTER';
+      renderFileList([]);
+      return Promise.resolve();
+    }
     renderFileListLoading();
-    return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(activeMatterId()))
+    return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
       .then(function (res) {
         if (!res.ok) {
           renderFileListError(res.errorMessage, autoOpenName);

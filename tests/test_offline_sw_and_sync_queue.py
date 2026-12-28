@@ -193,11 +193,11 @@ vm.runInContext(swCode, swSandbox);
     respondWith() {{ swIntercepted = true; }}
   }});
 
-  // 5. Core /assets/ cache-first with ?v=2 query string hits precache without network
+  // 5. Core /assets/ cache-first with ?v=3 query string hits precache without network
   networkCalls = [];
   let assetPromise;
   listeners.fetch({{
-    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=2', mode: 'no-cors' }},
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=3', mode: 'no-cors' }},
     respondWith(p) {{ assetPromise = p; }}
   }});
   const assetResp = await assetPromise;
@@ -561,6 +561,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)

@@ -806,6 +806,7 @@ global.fetch = async (url, opts) => {{
   applyHealthTelemetryToUI({{
     status: 'ok',
     dependencies_status: 'degraded',
+    degraded_reasons: ['n8n unreachable'],
     dependencies: {{
       n8n: {{ status: 'offline', detail: 'Refused' }},
       colab: {{ status: 'degraded', gpu: 'T4 GPU', latency_ms: 420 }}
@@ -814,6 +815,11 @@ global.fetch = async (url, opts) => {{
   const beaconClass = beaconDot.className;
   const colabStatusText = colabStatus.textContent;
   const colabHbText = colabHeartbeat.textContent;
+  const pillAriaLabel = healthPill.getAttribute('aria-label');
+  const pillAriaDescribedBy = healthPill.getAttribute('aria-describedby');
+  const pillTitle = healthPill.title || '';
+  const pillDescEl = document.getElementById('fd-health-pill-desc');
+  const pillDescText = pillDescEl ? pillDescEl.textContent : '';
 
   // 2. Run async job and verify polling to succeeded + duplicate-click lock
   const btn = makeEl('button', 'gen-btn');
@@ -851,6 +857,10 @@ global.fetch = async (url, opts) => {{
     beaconClass,
     colabStatusText,
     colabHbText,
+    pillAriaLabel,
+    pillAriaDescribedBy,
+    pillTitle,
+    pillDescText,
     onSuccessResult,
     postCount: fetchLog.filter(x => x === 'POST /api/stage02/generate').length,
     pollCount: jobPollCount,
@@ -862,6 +872,10 @@ global.fetch = async (url, opts) => {{
     assert "fd-dot-offline" in out["beaconClass"] or "fd-dot-degraded" in out["beaconClass"]
     assert "Degraded" in out["colabStatusText"]
     assert "DEGRADED" in out["colabHbText"] or "420ms" in out["colabHbText"]
+    assert out["pillAriaLabel"] is None
+    assert out["pillAriaDescribedBy"] == "fd-health-pill-desc"
+    assert "System Diagnostics (OFFLINE: n8n unreachable)" in out["pillTitle"]
+    assert out["pillDescText"] == out["pillTitle"]
     assert out["onSuccessResult"] == {"status": "generated"}
     assert out["postCount"] == 1
     assert out["pollCount"] >= 2
@@ -869,7 +883,409 @@ global.fetch = async (url, opts) => {{
 
 
 # ---------------------------------------------------------------------------
-# 5. Tenant Scoping & Write RBAC on Jobs API and Diagnostics Export
+# 5. Zero Trust Gates: Diagnostics Admin Gate, Tenant-Scoped Jobs, Replay Hardening
+# ---------------------------------------------------------------------------
+
+
+def _make_post_handler(
+    path: str,
+    body: dict[str, Any],
+    principal: db.AuthPrincipal,
+    extra_headers: dict[str, str] | None = None,
+) -> Any:
+    import io
+    import app as backend_app
+
+    raw = json.dumps(body).encode("utf-8")
+    headers: dict[str, str] = {"Content-Length": str(len(raw))}
+    if principal.tenant_id:
+        headers["X-Tenant-Id"] = principal.tenant_id
+    if extra_headers:
+        headers.update(extra_headers)
+
+    class _PostHarness(backend_app.FlightDeckAPIHandler):
+        def __init__(self) -> None:
+            self.path = path
+            self.headers = headers  # type: ignore[assignment]
+            self.rfile = io.BytesIO(raw)
+            self.principal = principal
+            self.status_code: int | None = None
+            self.payload: Any = None
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.payload = payload
+
+    return _PostHarness()
+
+
+def test_diagnostics_export_and_replay_require_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import app as backend_app
+
+    _init_temp_db(monkeypatch, tmp_path)
+
+    for role in (db.ROLE_TENANT_OPERATOR, db.ROLE_TENANT_VIEWER):
+        principal = db.AuthPrincipal(
+            user_id=f"user-{role}",
+            tenant_id="tenant-alpha",
+            role=role,
+            allowed_avenues=("it_whitelabel",),
+            auth_method="tenant_api_key",
+        )
+        # GET /api/diagnostics/export -> 403 FORBIDDEN_ADMIN_ONLY
+        h_get = _FakeHandler("/api/diagnostics/export")
+        h_get.headers = {"X-Tenant-Id": "tenant-alpha"}
+        h_get.principal = principal  # type: ignore[attr-defined]
+        routes_get.handle_get(h_get)
+        assert h_get.status_code == 403
+        assert h_get.payload["error"] == "FORBIDDEN_ADMIN_ONLY"
+
+        # POST /api/diagnostics/replay-pending -> 403 FORBIDDEN_ADMIN_ONLY
+        monkeypatch.setattr(
+            backend_app,
+            "check_request_auth",
+            lambda _hdrs, _path="", _p=principal: db.AuthResult(True, 200, {}, principal=_p),
+        )
+        h_post = _make_post_handler("/api/diagnostics/replay-pending", {}, principal)
+        h_post.do_POST()
+        assert h_post.status_code == 403
+        assert h_post.payload["error"] == "FORBIDDEN_ADMIN_ONLY"
+
+    # internal_admin succeeds on both routes
+    admin = db.AuthPrincipal(
+        user_id="admin-1",
+        tenant_id=db.INTERNAL_TENANT_ID,
+        role=db.ROLE_INTERNAL_ADMIN,
+        allowed_avenues=db.ALL_AVENUES,
+        auth_method="cf_access_jwt",
+    )
+    h_admin_get = _FakeHandler("/api/diagnostics/export")
+    h_admin_get.principal = admin  # type: ignore[attr-defined]
+    routes_get.handle_get(h_admin_get)
+    assert h_admin_get.status_code == 200
+
+    monkeypatch.setattr(
+        backend_app,
+        "check_request_auth",
+        lambda _hdrs, _path="": db.AuthResult(True, 200, {}, principal=admin),
+    )
+    h_admin_post = _make_post_handler("/api/diagnostics/replay-pending", {}, admin)
+    h_admin_post.do_POST()
+    assert h_admin_post.status_code == 200
+    assert "replayed_shared" in h_admin_post.payload
+
+
+def test_jobs_tenant_scoping_viewer_blocking_and_admin_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import app as backend_app
+
+    _init_temp_db(monkeypatch, tmp_path)
+
+    fail_flag = {"a": True, "b": True}
+    hold_b = threading.Event()
+    started_b = threading.Event()
+
+    def step_fail_a(_ctx: jr.JobContext) -> dict[str, Any]:
+        if fail_flag["a"]:
+            raise RuntimeError("boom-a")
+        return {"ok": "a"}
+
+    def step_hold_b(_ctx: jr.JobContext) -> dict[str, Any]:
+        started_b.set()
+        hold_b.wait(timeout=2.0)
+        if fail_flag["b"]:
+            raise RuntimeError("boom-b")
+        return {"ok": "b"}
+
+    job_a = jr.start_job(
+        matter_id="MAT-20261226-001",
+        stage="02",
+        steps=[("s1", "Step A", step_fail_a)],
+        tenant_id="tenant-alpha",
+    )
+    job_b = jr.start_job(
+        matter_id="MAT-20261226-002",
+        stage="02",
+        steps=[("s1", "Step B", step_hold_b)],
+        tenant_id="tenant-beta",
+    )
+    with db.tenant_scope("tenant-alpha"):
+        assert _wait_for_job_terminal(job_a["job_id"])["status"] == "failed"
+    assert started_b.wait(timeout=2.0)
+
+    op_alpha = db.AuthPrincipal(
+        user_id="op-a",
+        tenant_id="tenant-alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="tenant_api_key",
+    )
+    viewer_alpha = db.AuthPrincipal(
+        user_id="vw-a",
+        tenant_id="tenant-alpha",
+        role=db.ROLE_TENANT_VIEWER,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="tenant_api_key",
+    )
+    admin = db.AuthPrincipal(
+        user_id="admin-1",
+        tenant_id=db.INTERNAL_TENANT_ID,
+        role=db.ROLE_INTERNAL_ADMIN,
+        allowed_avenues=db.ALL_AVENUES,
+        auth_method="cf_access_jwt",
+    )
+
+    # 1. tenant-alpha GET /api/jobs sees only job_a
+    h_list = _FakeHandler("/api/jobs")
+    h_list.headers = {"X-Tenant-Id": "tenant-alpha"}
+    h_list.principal = op_alpha  # type: ignore[attr-defined]
+    routes_get.handle_get(h_list)
+    assert h_list.status_code == 200
+    assert [j["job_id"] for j in h_list.payload["jobs"]] == [job_a["job_id"]]
+
+    # 2. tenant-alpha GET /api/jobs/<job_a> -> 200, GET /api/jobs/<job_b> -> 404
+    h_own = _FakeHandler(f"/api/jobs/{job_a['job_id']}")
+    h_own.headers = {"X-Tenant-Id": "tenant-alpha"}
+    h_own.principal = op_alpha  # type: ignore[attr-defined]
+    routes_get.handle_get(h_own)
+    assert h_own.status_code == 200
+    assert h_own.payload["job_id"] == job_a["job_id"]
+
+    h_foreign = _FakeHandler(f"/api/jobs/{job_b['job_id']}")
+    h_foreign.headers = {"X-Tenant-Id": "tenant-alpha"}
+    h_foreign.principal = op_alpha  # type: ignore[attr-defined]
+    routes_get.handle_get(h_foreign)
+    assert h_foreign.status_code == 404
+    assert h_foreign.payload["error"] == "job_not_found"
+
+    # 3. tenant-alpha operator POST cancel/retry on tenant-beta's job -> 404
+    monkeypatch.setattr(
+        backend_app,
+        "check_request_auth",
+        lambda _hdrs, _path="": db.AuthResult(True, 200, {}, principal=op_alpha),
+    )
+    h_cancel_foreign = _make_post_handler(f"/api/jobs/{job_b['job_id']}/cancel", {}, op_alpha)
+    h_cancel_foreign.do_POST()
+    assert h_cancel_foreign.status_code == 404
+    assert h_cancel_foreign.payload["error"] == "job_not_found"
+
+    h_retry_foreign = _make_post_handler(f"/api/jobs/{job_b['job_id']}/retry", {}, op_alpha)
+    h_retry_foreign.do_POST()
+    assert h_retry_foreign.status_code == 404
+    assert h_retry_foreign.payload["error"] == "job_not_found"
+
+    # 4. tenant_viewer POST cancel/retry on own job -> 403 FORBIDDEN_READ_ONLY
+    monkeypatch.setattr(
+        backend_app,
+        "check_request_auth",
+        lambda _hdrs, _path="": db.AuthResult(True, 200, {}, principal=viewer_alpha),
+    )
+    for act in ("cancel", "retry"):
+        h_vw = _make_post_handler(f"/api/jobs/{job_a['job_id']}/{act}", {}, viewer_alpha)
+        h_vw.do_POST()
+        assert h_vw.status_code == 403
+        assert h_vw.payload["error"] == "FORBIDDEN_READ_ONLY"
+
+    # 5. tenant-alpha operator can retry its own failed job -> 202
+    fail_flag["a"] = False
+    monkeypatch.setattr(
+        backend_app,
+        "check_request_auth",
+        lambda _hdrs, _path="": db.AuthResult(True, 200, {}, principal=op_alpha),
+    )
+    h_retry_own = _make_post_handler(f"/api/jobs/{job_a['job_id']}/retry", {}, op_alpha)
+    h_retry_own.do_POST()
+    assert h_retry_own.status_code == 202
+    with db.tenant_scope("tenant-alpha"):
+        assert _wait_for_job_terminal(job_a["job_id"])["status"] == "succeeded"
+
+    # 6. internal_admin lists across tenants with ?all_tenants=1, filters by explicit ?tenant_id=, and cancels job_b
+    h_admin_all = _FakeHandler("/api/jobs?all_tenants=1")
+    h_admin_all.principal = admin  # type: ignore[attr-defined]
+    routes_get.handle_get(h_admin_all)
+    assert h_admin_all.status_code == 200
+    assert {j["job_id"] for j in h_admin_all.payload["jobs"]} == {job_a["job_id"], job_b["job_id"]}
+
+    h_admin_filtered = _FakeHandler("/api/jobs?tenant_id=tenant-beta")
+    h_admin_filtered.principal = admin  # type: ignore[attr-defined]
+    routes_get.handle_get(h_admin_filtered)
+    assert h_admin_filtered.status_code == 200
+    assert [j["job_id"] for j in h_admin_filtered.payload["jobs"]] == [job_b["job_id"]]
+
+    monkeypatch.setattr(
+        backend_app,
+        "check_request_auth",
+        lambda _hdrs, _path="": db.AuthResult(True, 200, {}, principal=admin),
+    )
+    h_admin_cancel = _make_post_handler(f"/api/jobs/{job_b['job_id']}/cancel", {}, admin)
+    h_admin_cancel.do_POST()
+    assert h_admin_cancel.status_code == 200
+    assert h_admin_cancel.payload["status"] == "canceled"
+    hold_b.set()
+    with db.tenant_scope("tenant-beta"):
+        _wait_for_job_terminal(job_b["job_id"])
+
+
+def test_replay_pending_nested_staging_and_pre_embedding_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import doc_helpers
+
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-key")
+
+    # 1. Eligible non-isolated matter under tenant-nested path qdrant_stage/<tenant_id>/<slug>/
+    db.create_matter("tenant-ops", "MAT-20261226-101", entity="SpatialOps", isolated=False)
+    # 2. Non-isolated matter whose catalog manifest opts out via qdrant_768d_indexing=False
+    db.create_matter("tenant-ops", "MAT-20261226-102", entity="SpatialOps", isolated=False)
+    doc_helpers.put_matter_bytes(
+        "MAT-20261226-102",
+        "MAT-20261226-102_catalog_manifest.json",
+        json.dumps(
+            {
+                "matter_id": "MAT-20261226-102",
+                "isolated": False,
+                "qdrant_768d_indexing": False,
+                "qdrant_firewall": "BLOCKED",
+            }
+        ).encode("utf-8"),
+        tenant_id="tenant-ops",
+    )
+    # 3. Non-isolated matter with mixed shared_gemini_pending items containing it_whitelabel & unknown entity
+    db.create_matter("tenant-ops", "MAT-20261226-103", entity="SpatialOps", isolated=False)
+    # 4. FieldIT white-label matter with Tier 1 vault_nomic_pending.json
+    db.create_matter("tenant-msp", "MAT-20261226-104", entity="FieldIT-WhiteLabel", isolated=True)
+
+    stage_ok = data_dir / "qdrant_stage" / "tenant-ops" / "mat_20261226_101"
+    stage_optout = data_dir / "qdrant_stage" / "tenant-ops" / "mat_20261226_102"
+    stage_wl_item = data_dir / "qdrant_stage" / "tenant-ops" / "mat_20261226_103"
+    stage_msp = data_dir / "qdrant_stage" / "tenant-msp" / "mat_20261226_104"
+    for d in (stage_ok, stage_optout, stage_wl_item, stage_msp):
+        d.mkdir(parents=True, exist_ok=True)
+
+    (stage_ok / "shared_gemini_pending.json").write_text(
+        json.dumps(
+            [{"doc_id": "ok1", "chunk_index": 0, "entity": "SpatialOps", "text": "Eligible internal chunk"}]
+        ),
+        encoding="utf-8",
+    )
+    (stage_ok / "vault_nomic_pending.json").write_text(
+        json.dumps(
+            [{"doc_id": "okv1", "chunk_index": 0, "entity": "SpatialOps", "text": "Internal vault chunk"}]
+        ),
+        encoding="utf-8",
+    )
+    (stage_optout / "shared_gemini_pending.json").write_text(
+        json.dumps(
+            [{"doc_id": "opt1", "chunk_index": 0, "entity": "SpatialOps", "text": "Opted out chunk"}]
+        ),
+        encoding="utf-8",
+    )
+    (stage_wl_item / "shared_gemini_pending.json").write_text(
+        json.dumps(
+            [
+                {"doc_id": "wl1", "chunk_index": 0, "entity": "FieldIT-WhiteLabel", "text": "MSP secret chunk"},
+                {"doc_id": "unk1", "chunk_index": 1, "entity": "UnknownBrandXYZ", "text": "Unknown entity chunk"},
+                {"doc_id": "iso1", "chunk_index": 2, "entity": "SpatialOps", "qdrant_768d_indexing": False, "text": "Item opt-out chunk"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (stage_msp / "vault_nomic_pending.json").write_text(
+        json.dumps(
+            [
+                {
+                    "doc_id": "msp1",
+                    "chunk_index": 0,
+                    "entity": "it_whitelabel",
+                    "tenant_id": "tenant-msp",
+                    "matter_id": "MAT-20261226-104",
+                    "text": "MSP private local ollama chunk",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    gemini_embedded_texts: list[str] = []
+    qdrant_puts: list[tuple[str, list[dict[str, Any]]]] = []
+
+    def fake_gemini(texts: list[str]) -> list[tuple[list[float], str]]:
+        gemini_embedded_texts.extend(texts)
+        return [([0.2] * 768, integrations.SHARED_REQUIRED_EMBED_MODEL) for _ in texts]
+
+    def fake_ollama(texts: list[str]) -> list[tuple[list[float], str]]:
+        return [([0.3] * 768, "ollama") for _ in texts]
+
+    def fake_qdrant_put(_url: str, _key: str, col: str, pts: list[dict[str, Any]]) -> None:
+        qdrant_puts.append((col, pts))
+
+    monkeypatch.setattr(integrations, "embed_gemini_batch", fake_gemini)
+    monkeypatch.setattr(integrations, "embed_ollama_batch", fake_ollama)
+    monkeypatch.setattr(integrations, "_qdrant_put", fake_qdrant_put)
+
+    # Health pending queue scan sees nested dirs before replay
+    pre_scan = hd.scan_pending_vector_queues()
+    assert pre_scan["shared_gemini_pending"] == 5
+    assert pre_scan["vault_nomic_pending"] == 2
+
+    res = hd.replay_pending_queues()
+
+    # Only the single eligible internal item was ever passed to Gemini!
+    assert gemini_embedded_texts == ["Eligible internal chunk"]
+    assert res["replayed_shared"] == 1
+    assert res["replayed_vault"] == 2
+    assert res["remaining_shared"] == 4
+    assert res["remaining_vault"] == 0
+    assert "mat_20261226_102" in res["blocked_isolated_matters"]
+    assert "mat_20261226_103" in res["blocked_isolated_matters"]
+
+    # Eligible pending files were removed; blocked files remain on disk
+    assert not (stage_ok / "shared_gemini_pending.json").exists()
+    assert not (stage_ok / "vault_nomic_pending.json").exists()
+    assert not (stage_msp / "vault_nomic_pending.json").exists()
+    assert (stage_optout / "shared_gemini_pending.json").exists()
+    assert (stage_wl_item / "shared_gemini_pending.json").exists()
+
+    # Tier 1 Ollama collection naming: tenant_<tenant_id>_768d for it_whitelabel, client_<slug>_nomic_768d for internal
+    cols = [c for c, _ in qdrant_puts]
+    assert "tenant_tenant-msp_768d" in cols
+    assert "client_mat_20261226_101_nomic_768d" in cols
+    assert "flightdeck_spatialops_768d" in cols
+
+
+def test_is_slug_client_isolated_checks_flags_and_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+
+    # Verify _is_slug_client_isolated fails closed on qdrant_768d_indexing=False,
+    # classification=CLIENT-ISOLATED, and qdrant_firewall in {BLOCKED, ISOLATED}
+    for flag_override in (
+        {"isolated": True},
+        {"isolated": False, "qdrant_768d_indexing": False},
+        {"isolated": False, "qdrant_768d_indexing": "false"},
+        {"isolated": False, "classification": "CLIENT-ISOLATED"},
+        {"isolated": False, "qdrant_firewall": "BLOCKED"},
+        {"isolated": False, "qdrant_firewall": "ISOLATED"},
+        {"isolated": False, "entity": "it_whitelabel"},
+    ):
+        matter = {"matter_id": "MAT-20261226-200", "entity": "SpatialOps", **flag_override}
+        monkeypatch.setattr(db, "list_matters", lambda tid, archived="all", _m=matter: [_m] if tid == "tenant-x" else [])
+        assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="tenant-x") is True
+        # Missing under other tenant also fails closed
+        assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="tenant-y") is True
+
+    # Invalid tenant_id fails closed
+    assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="../evil") is True
+
+
+# ---------------------------------------------------------------------------
+# 6. Tenant Scoping & Write RBAC on Jobs API and Diagnostics Export (E2E)
 # ---------------------------------------------------------------------------
 
 

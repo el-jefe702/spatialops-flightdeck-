@@ -511,6 +511,73 @@ def test_http_rbac_admin_routes_and_tenant_isolation(
         assert disp_ok["tenant_id"] == "tenant-fieldit-a"
         assert disp_ok["entity"] == "FieldIT"
         assert dispatched_calls and dispatched_calls[0][1] == "tenant-fieldit-a"
+
+        # Malformed top-level or nested matter_id is rejected with HTTP 400 before DB access or webhook dispatch
+        workflow_calls: list[tuple[Any, ...]] = []
+        monkeypatch.setattr(
+            flightdeck_app.integrations,
+            "dispatch_tenant_n8n_workflow",
+            lambda *args, **kwargs: (workflow_calls.append(args) or {"mode": "n8n_webhook", "status": 200}),
+        )
+        dispatched_calls.clear()
+        for bad_body in (
+            {"matter_id": "../INVALID-MATTER", "action": "intake"},
+            {"workflow": "wf-00-intake", "payload": {"matter_id": "../INVALID-MATTER"}},
+            {"matter_id": "MAT-20261226-011", "workflow": "wf-00-intake", "payload": {"matter_id": "BAD-ID"}},
+            {"matter_id": "BAD-ID", "workflow": "wf-00-intake", "payload": {"matter_id": "MAT-20261226-011"}},
+            {"matter_id": 12345, "action": "intake"},
+        ):
+            st, bad_resp = _http_req(
+                port,
+                "POST",
+                "/api/n8n/dispatch",
+                body=bad_body,
+                headers={"Authorization": f"Bearer {key_a}"},
+            )
+            assert st == 400, f"Expected 400 for {bad_body!r}, got {st}: {bad_resp}"
+            assert bad_resp["ok"] is False
+            assert bad_resp["error"] == "invalid_matter_id"
+        assert dispatched_calls == []
+        assert workflow_calls == []
+
+        # Nested payload.matter_id enforces tenant matter access when top-level matter_id is omitted
+        st, cross_nested_err = _http_req(
+            port,
+            "POST",
+            "/api/n8n/dispatch",
+            body={"workflow": "wf-00-intake", "payload": {"matter_id": "MAT-20261226-012"}},
+            headers={"Authorization": f"Bearer {key_a}"},
+        )
+        assert st == 403
+        assert cross_nested_err["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert workflow_calls == []
+
+        # Omitted, empty, or whitespace-only matter_id remains allowed; valid nested matter_id dispatches
+        for ok_body in (
+            {"action": "intake"},
+            {"matter_id": "", "action": "intake"},
+            {"matter_id": "   ", "action": "intake"},
+        ):
+            st, ok_resp = _http_req(
+                port,
+                "POST",
+                "/api/n8n/dispatch",
+                body=ok_body,
+                headers={"Authorization": f"Bearer {key_a}"},
+            )
+            assert st == 200
+            assert ok_resp["ok"] is True
+
+        st, wf_ok = _http_req(
+            port,
+            "POST",
+            "/api/n8n/dispatch",
+            body={"workflow": "wf-00-intake", "payload": {"matter_id": "MAT-20261226-011"}},
+            headers={"Authorization": f"Bearer {key_a}"},
+        )
+        assert st == 200
+        assert wf_ok["ok"] is True
+        assert len(workflow_calls) == 1
     finally:
         server.shutdown()
         server.server_close()
@@ -575,13 +642,166 @@ def test_cf_access_identity_map_and_loopback_principal(monkeypatch: pytest.Monke
     assert res_stranger[1] == 403
     assert res_stranger[2]["error"] == "TENANT_ACCESS_DENIED"
 
-    # Loopback opt-out binds deterministic local internal_admin principal
+    # Loopback without FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true fails closed
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", raising=False)
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    res_local_denied = flightdeck_app.check_request_auth({}, "/api/matters")
+    assert res_local_denied[0] is False
+    assert res_local_denied[1] == 403
+    assert res_local_denied[2]["error"] == "CF_ACCESS_REQUIRED"
+
+    # Loopback opt-out with FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true binds local internal_admin principal
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     res_local = flightdeck_app.check_request_auth({}, "/api/matters")
     assert res_local[0] is True
     assert res_local.principal == db.LOCAL_ADMIN_PRINCIPAL
     assert res_local.principal.role == "internal_admin"
+
+
+def test_cf_access_unmapped_identity_fails_closed_by_default_and_supports_deprecated_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    make_jwk, sign_jwt = _make_rs256_test_helpers()
+    _init_temp_db(monkeypatch, tmp_path)
+    flightdeck_app.reset_cf_jwks_cache()
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.setenv("CF_ACCESS_TEAM_DOMAIN", "example.cloudflareaccess.com")
+    monkeypatch.setenv("CF_ACCESS_AUD", "test-aud-flightdeck")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_IDENTITY_MAP", raising=False)
+    monkeypatch.delenv("CF_ACCESS_ADMIN_EMAILS", raising=False)
+    monkeypatch.delenv("CF_ACCESS_ALLOW_UNMAPPED_ADMIN", raising=False)
+    monkeypatch.setattr(
+        flightdeck_app,
+        "_fetch_cf_jwks",
+        lambda url, force_refresh=False: [make_jwk("fail-closed-kid")],
+    )
+
+    now = int(time.time())
+    unmapped_jwt = sign_jwt(
+        {"alg": "RS256", "kid": "fail-closed-kid", "typ": "JWT"},
+        {
+            "aud": ["test-aud-flightdeck"],
+            "iss": "https://example.cloudflareaccess.com",
+            "sub": "viewer-sub-1",
+            "email": "viewer@external.example",
+            "exp": now + 300,
+            "nbf": now - 5,
+        },
+    )
+    admin_jwt = sign_jwt(
+        {"alg": "RS256", "kid": "fail-closed-kid", "typ": "JWT"},
+        {
+            "aud": ["test-aud-flightdeck"],
+            "iss": "https://example.cloudflareaccess.com",
+            "sub": "admin-sub-1",
+            "email": "admin@spatialops.example",
+            "exp": now + 300,
+            "nbf": now - 5,
+        },
+    )
+
+    server, port = _start_test_server()
+    try:
+        # 1. Default deployment: unmapped CF Access JWT fails closed with 403 TENANT_ACCESS_DENIED
+        whoami_st, whoami_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        rsi_st, rsi_body = _http_req(
+            port, "GET", "/api/rsi/status", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert whoami_st == 403
+        assert whoami_body["error"] == "TENANT_ACCESS_DENIED"
+        assert rsi_st == 403
+        assert rsi_body["error"] == "TENANT_ACCESS_DENIED"
+
+        cfg_st, cfg_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_st == 200
+        assert cfg_body["cf_access_allow_unmapped_admin"] is False
+        assert flightdeck_app.log_startup_security_warnings() is False
+        assert capsys.readouterr().err == ""
+
+        # 2. Explicit deprecated opt-in (CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true, no mapping/allowlist):
+        #    allows legacy internal_admin resolution, emits startup warning, and reports diagnostic boolean
+        monkeypatch.setenv("CF_ACCESS_ALLOW_UNMAPPED_ADMIN", "true")
+        whoami_opt_st, whoami_opt_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        rsi_opt_st, _ = _http_req(
+            port, "GET", "/api/rsi/status", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert whoami_opt_st == 200
+        assert whoami_opt_body["role"] == "internal_admin"
+        assert whoami_opt_body["tenant_id"] == "spatialops-internal"
+        assert rsi_opt_st == 200
+
+        cfg_opt_st, cfg_opt_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_opt_st == 200
+        assert cfg_opt_body["cf_access_allow_unmapped_admin"] is True
+
+        assert flightdeck_app.log_startup_security_warnings() is True
+        warn_err = capsys.readouterr().err
+        assert "DEPRECATED" in warn_err
+        assert "CF_ACCESS_ALLOW_UNMAPPED_ADMIN" in warn_err
+
+        # 3. Allowlist precedence: setting CF_ACCESS_ADMIN_EMAILS ignores CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true
+        #    and enforces fail-closed rejection for unmapped identities
+        monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "admin@spatialops.example")
+        unmapped_st, unmapped_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        unmapped_rsi_st, _ = _http_req(
+            port, "GET", "/api/rsi/status", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert unmapped_st == 403
+        assert unmapped_body["error"] == "TENANT_ACCESS_DENIED"
+        assert unmapped_rsi_st == 403
+
+        admin_st, admin_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": admin_jwt}
+        )
+        assert admin_st == 200
+        assert admin_body["role"] == "internal_admin"
+
+        cfg_allow_st, cfg_allow_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_allow_st == 200
+        assert cfg_allow_body["cf_access_allow_unmapped_admin"] is False
+        assert flightdeck_app.log_startup_security_warnings() is False
+        assert capsys.readouterr().err == ""
+
+        # 4. Identity map precedence: CF_ACCESS_IDENTITY_MAP also overrides CF_ACCESS_ALLOW_UNMAPPED_ADMIN=true
+        monkeypatch.delenv("CF_ACCESS_ADMIN_EMAILS", raising=False)
+        monkeypatch.setenv(
+            "CF_ACCESS_IDENTITY_MAP",
+            json.dumps(
+                {
+                    "admin@spatialops.example": {
+                        "tenant_id": "spatialops-internal",
+                        "role": "internal_admin",
+                    }
+                }
+            ),
+        )
+        unmapped_map_st, unmapped_map_body = _http_req(
+            port, "GET", "/api/auth/whoami", headers={"Cf-Access-Jwt-Assertion": unmapped_jwt}
+        )
+        assert unmapped_map_st == 403
+        assert unmapped_map_body["error"] == "TENANT_ACCESS_DENIED"
+        cfg_map_st, cfg_map_body = _http_req(port, "GET", "/api/auth/config")
+        assert cfg_map_st == 200
+        assert cfg_map_body["cf_access_allow_unmapped_admin"] is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Verify docker-compose.yml wires CF Access mapping vars with fail-closed default
+    compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "CF_ACCESS_IDENTITY_MAP=${CF_ACCESS_IDENTITY_MAP:-}" in compose_text
+    assert "CF_ACCESS_ADMIN_EMAILS=${CF_ACCESS_ADMIN_EMAILS:-}" in compose_text
+    assert "CF_ACCESS_ALLOW_UNMAPPED_ADMIN=${CF_ACCESS_ALLOW_UNMAPPED_ADMIN:-false}" in compose_text
 
 
 # ---------------------------------------------------------------------------
@@ -660,6 +880,7 @@ const localStore = {{}};
 const sessionStore = {{}};
 const fetchCalls = [];
 const toasts = [];
+const authNotices = [];
 let nextResponses = [
   {{ ok: true, status: 200, text: async () => JSON.stringify({{ authenticated: true, tenant_id: 'tenant-fieldit-ui', role: 'tenant_operator', allowed_avenues: ['FieldIT'] }}) }},
   {{ ok: false, status: 403, text: async () => JSON.stringify({{ error: 'FORBIDDEN_ADMIN_ONLY', message: 'This endpoint requires internal_admin role.' }}) }},
@@ -713,6 +934,12 @@ const sandbox = {{
 vm.createContext(sandbox);
 vm.runInContext(coreCode, sandbox, {{ filename: 'flightdeck-core.js' }});
 sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
+const origAuthNotice = sandbox.showAuthNotification;
+sandbox.showAuthNotification = (status, msg, data) => {{
+  const rendered = origAuthNotice(status, msg, data);
+  authNotices.push({{ status, msg, rendered }});
+  return rendered;
+}};
 
 (async () => {{
   sandbox.saveLocalOnly({{ matter_id: 'MAT-20261226-011', entity: 'FieldIT' }});
@@ -739,7 +966,8 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     tokenAfter401,
     sessionAfter401,
     localStateAfter401,
-    toasts
+    toasts,
+    authNotices
   }}) + '\\n');
 }})();
 """
@@ -753,7 +981,7 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     assert out["who"]["ok"] is True
     assert out["cachedSession"]["tenant_id"] == "tenant-fieldit-ui"
 
-    # HTTP 403 surfaces clear error message and toast without wiping token
+    # HTTP 403 surfaces clear error message in unified auth slot without wiping token or spawning .fd-toast
     assert out["res403"]["ok"] is False
     assert out["res403"]["status"] == 403
     assert "internal_admin" in out["res403"]["errorMessage"]
@@ -765,9 +993,157 @@ sandbox.showToast = (msg, tone) => {{ toasts.push({{ msg, tone }}); }};
     assert out["tokenAfter401"] == ""
     assert out["sessionAfter401"] is None
     assert out["localStateAfter401"] is None
-    assert len(out["toasts"]) == 2
-    assert out["toasts"][0]["tone"] == "error"
-    assert out["toasts"][1]["tone"] == "error"
+    assert len(out["toasts"]) == 0
+    assert len(out["authNotices"]) == 2
+    assert out["authNotices"][0]["status"] == 403
+    assert out["authNotices"][1]["status"] == 401
+
+
+# ---------------------------------------------------------------------------
+# 6. Diagnostics export & replay-pending require internal_admin role
+# ---------------------------------------------------------------------------
+
+
+def test_diagnostics_routes_require_internal_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import auth as flightdeck_auth
+    import routes_get
+
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+
+    # Central path classification covers both routes, query strings, and trailing slashes
+    for diag_path in (
+        "/api/diagnostics/export",
+        "/api/diagnostics/export?limit=10",
+        "/api/diagnostics/export/",
+        "/api/diagnostics/replay-pending",
+        "/api/diagnostics/replay-pending/",
+    ):
+        assert flightdeck_auth.is_internal_admin_path(diag_path) is True
+
+    # Seed an internal audit event canary that non-admin tenants must never observe
+    db.create_matter(db.INTERNAL_TENANT_ID, "MAT-20261226-099", entity="SpatialOps")
+    db.update_state(
+        db.INTERNAL_TENANT_ID,
+        {
+            "matter_id": "MAT-20261226-099",
+            "entity": "SpatialOps",
+            "event": "CANARY_INTERNAL_DIAG_EVENT_9481",
+        },
+        create_if_missing=True,
+    )
+
+    key_viewer = db.create_tenant_api_key(
+        tenant_id="tenant-a",
+        role="tenant_viewer",
+        allowed_avenues=["FieldIT"],
+        label="Tenant A Viewer",
+    )["api_key"]
+    key_operator = db.create_tenant_api_key(
+        tenant_id="tenant-a",
+        role="tenant_operator",
+        allowed_avenues=["FieldIT"],
+        label="Tenant A Operator",
+    )["api_key"]
+    key_tenant_admin = db.create_tenant_api_key(
+        tenant_id="tenant-a",
+        role="tenant_admin",
+        allowed_avenues=["FieldIT"],
+        label="Tenant A Admin",
+    )["api_key"]
+    key_internal_admin = db.create_tenant_api_key(
+        tenant_id="spatialops-internal",
+        role="internal_admin",
+        allowed_avenues=list(db.ALL_AVENUES),
+        label="Internal Admin",
+    )["api_key"]
+
+    server, port = _start_test_server()
+    try:
+        for role_name, api_key in (
+            ("tenant_viewer", key_viewer),
+            ("tenant_operator", key_operator),
+            ("tenant_admin", key_tenant_admin),
+        ):
+            hdr = {"X-FlightDeck-Token": api_key}
+            # GET /api/diagnostics/export -> 403
+            st_get, body_get = _http_req(port, "GET", "/api/diagnostics/export?limit=10", headers=hdr)
+            assert st_get == 403, f"Expected 403 for {role_name} on GET export, got {st_get}: {body_get}"
+            assert body_get["error"] == "FORBIDDEN_ADMIN_ONLY"
+            assert "CANARY_INTERNAL_DIAG_EVENT_9481" not in json.dumps(body_get)
+
+            # HEAD /api/diagnostics/export -> 403 with empty body
+            st_head, body_head = _http_req(port, "HEAD", "/api/diagnostics/export?limit=10", headers=hdr)
+            assert st_head == 403, f"Expected 403 for {role_name} on HEAD export, got {st_head}"
+            assert body_head == b""
+
+            # POST /api/diagnostics/replay-pending -> 403
+            st_post, body_post = _http_req(
+                port,
+                "POST",
+                "/api/diagnostics/replay-pending",
+                body={},
+                headers=hdr,
+            )
+            assert st_post == 403, f"Expected 403 for {role_name} on POST replay-pending, got {st_post}: {body_post}"
+            assert body_post["error"] == "FORBIDDEN_ADMIN_ONLY"
+
+        # internal_admin continues to receive HTTP 200 on both endpoints
+        admin_hdr = {"X-FlightDeck-Token": key_internal_admin}
+        st_adm_get, body_adm_get = _http_req(port, "GET", "/api/diagnostics/export?limit=10", headers=admin_hdr)
+        assert st_adm_get == 200
+        assert isinstance(body_adm_get, dict)
+        assert "events" in body_adm_get
+
+        st_adm_post, body_adm_post = _http_req(
+            port,
+            "POST",
+            "/api/diagnostics/replay-pending",
+            body={},
+            headers=admin_hdr,
+        )
+        assert st_adm_post == 200
+        assert isinstance(body_adm_post, dict)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    # Defense-in-depth: direct handler invocation with non-admin principal returns 403
+    class _DummyGetHandler:
+        def __init__(self, path: str, principal: db.AuthPrincipal) -> None:
+            self.path = path
+            self.headers: dict[str, str] = {}
+            self.principal = principal
+            self.status_code: int | None = None
+            self.payload: Any = None
+            self.send_body_arg: bool | None = None
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.status_code = code
+            self.payload = payload
+            self.send_body_arg = send_body
+
+    viewer_principal = db.AuthPrincipal(
+        user_id="viewer-1",
+        tenant_id="tenant-a",
+        role="tenant_viewer",
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+    h_get = _DummyGetHandler("/api/diagnostics/export?limit=10", viewer_principal)
+    routes_get.handle_get(h_get, send_body=True)
+    assert h_get.status_code == 403
+    assert h_get.payload["error"] == "FORBIDDEN_ADMIN_ONLY"
+    assert h_get.send_body_arg is True
+
+    h_head = _DummyGetHandler("/api/diagnostics/export?limit=10", viewer_principal)
+    routes_get.handle_get(h_head, send_body=False)
+    assert h_head.status_code == 403
+    assert h_head.payload["error"] == "FORBIDDEN_ADMIN_ONLY"
+    assert h_head.send_body_arg is False
 
 
 # ---------------------------------------------------------------------------
@@ -805,6 +1181,7 @@ def test_cf_access_jwt_requires_explicit_issuer_and_rejects_untrusted_or_missing
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.setenv("CF_ACCESS_JWKS_URL", f"http://127.0.0.1:{jwks_port}/certs")
     monkeypatch.setenv("CF_ACCESS_AUD", "test-aud-tag")
+    monkeypatch.setenv("CF_ACCESS_ADMIN_EMAILS", "operator@example.com")
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_ISSUER", raising=False)
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)

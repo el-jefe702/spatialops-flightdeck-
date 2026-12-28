@@ -195,6 +195,36 @@
               "type": "string",
               "id": "triageMessage",
               "name": "triageMessage"
+            },
+            {
+              "value": "={{ $json.isolation || 'CLIENT_ISOLATED' }}",
+              "type": "string",
+              "id": "triageIsolation",
+              "name": "isolation"
+            },
+            {
+              "value": "={{ $json.avenue || '' }}",
+              "type": "string",
+              "id": "triageAvenue",
+              "name": "avenue"
+            },
+            {
+              "value": "={{ $json.is_external_tenant === true }}",
+              "type": "boolean",
+              "id": "triageExternalTenant",
+              "name": "is_external_tenant"
+            },
+            {
+              "value": "={{ $json.internal_connectors_allowed !== false }}",
+              "type": "boolean",
+              "id": "triageInternalConnectors",
+              "name": "internal_connectors_allowed"
+            },
+            {
+              "value": "={{ $json.allow_internal_telegram === true }}",
+              "type": "boolean",
+              "id": "triageAllowTelegram",
+              "name": "allow_internal_telegram"
             }
           ]
         },
@@ -233,7 +263,8 @@
     {
       "type": "n8n-nodes-base.code",
       "parameters": {
-        "jsCode": "const items = $input.all();\nconst now = new Date();\nconst dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\nconst esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nreturn items.map((item, idx) => {\n  const j = item.json || {};\n  const from = String(j.From || '');\n  const subject = String(j.Subject || '');\n  const snippet = String(j.snippet || '');\n  const combined = `${subject} ${snippet}`.toLowerCase();\n\n  let category = 'general_important';\n  let shouldDispatch = false;\n\n  if (/\\b(fieldit|field it|work order|service call|dispatch|ticket)\\b/.test(combined)) {\n    category = 'fieldit_ticket';\n    shouldDispatch = true;\n  } else if (/\\b(purchase order|po#|po\\s+\\d+)\\b/.test(combined)) {\n    category = 'po';\n    shouldDispatch = true;\n  } else if (/\\b(client request|quote|rfq|proposal)\\b/.test(combined)) {\n    category = 'client_request';\n    shouldDispatch = true;\n  } else if (/\\binvoice\\b/.test(combined)) {\n    category = 'invoice';\n  } else if (/\\b(urgent|action required)\\b/.test(combined)) {\n    category = 'urgent';\n  }\n\n  let avenue = 'SpatialOps, LLC';\n  if (category === 'fieldit_ticket' || /\\b(fieldit|field it)\\b/.test(combined)) {\n    avenue = 'FieldIT';\n  } else if (/\\b(slcreations|printverse|laser|3d print)\\b/.test(combined)) {\n    avenue = 'SLCreations, LLC';\n  } else if (/\\b(defiant fungi|mushroom)\\b/.test(combined)) {\n    avenue = 'Defiant Fungi';\n  }\n\n  const isolation = shouldDispatch || category === 'invoice' ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  const dateMatch = `${subject} ${snippet}`.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);\n  const dispatchDate = dateMatch ? dateMatch[1] : null;\n\n  const seed = String(j.id || idx);\n  const hash = Array.from(seed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 999, 0) + 1;\n  const seq = String(hash).padStart(3, '0');\n  const matterId = `MAT-${dateStamp}-${seq}`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      avenue,\n      isolation,\n      source: 'gmail',\n      summary: `${subject}${snippet ? ' — ' + snippet.slice(0, 200) : ''}`.trim(),\n      dispatch_date: dispatchDate,\n      category,\n      should_dispatch: shouldDispatch,\n      email_id: j.id || '',\n      email_from: from,\n      email_subject: subject,\n      email_snippet: snippet,\n      email_from_html: esc(from),\n      email_subject_html: esc(subject),\n      email_snippet_html: esc(snippet)\n    }\n  };\n});"
+        "mode": "runOnceForAllItems",
+        "jsCode": "const items = $input.all();\nconst now = new Date();\nconst dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\nconst esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices' || norm.includes('fieldit');\n}\n\nreturn items.map((item, idx) => {\n  const j = item.json || {};\n  const from = String(j.From || '');\n  const subject = String(j.Subject || '');\n  const snippet = String(j.snippet || '');\n  const combined = `${subject} ${snippet}`.toLowerCase();\n\n  let category = 'general_important';\n  let shouldDispatch = false;\n\n  if (/\\b(fieldit|field it|work order|service call|dispatch|ticket)\\b/.test(combined)) {\n    category = 'fieldit_ticket';\n    shouldDispatch = true;\n  } else if (/\\b(purchase order|po#|po\\s+\\d+)\\b/.test(combined)) {\n    category = 'po';\n    shouldDispatch = true;\n  } else if (/\\b(client request|quote|rfq|proposal)\\b/.test(combined)) {\n    category = 'client_request';\n    shouldDispatch = true;\n  } else if (/\\binvoice\\b/.test(combined)) {\n    category = 'invoice';\n  } else if (/\\b(urgent|action required)\\b/.test(combined)) {\n    category = 'urgent';\n  }\n\n  let avenue = 'SpatialOps, LLC';\n  if (category === 'fieldit_ticket' || /\\b(fieldit|field it)\\b/.test(combined) || isFieldItToken(j.avenue) || isFieldItToken(j.entity) || isFieldItToken(j.brand)) {\n    avenue = 'FieldIT';\n  } else if (/\\b(slcreations|printverse|laser|3d print)\\b/.test(combined)) {\n    avenue = 'SLCreations, LLC';\n  } else if (/\\b(defiant fungi|mushroom)\\b/.test(combined)) {\n    avenue = 'Defiant Fungi';\n  }\n\n  const tenantId = String(j.tenant_id || j.tenantId || '').trim();\n  const isFieldIt = avenue === 'FieldIT' || isFieldItToken(j.avenue) || isFieldItToken(j.entity) || isFieldItToken(j.brand);\n  const isExternalTenant =\n    j.is_external_tenant === true ||\n    j.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n  const hasVerifiedInternalTenant = Boolean(tenantId) && INTERNAL_TENANT_IDS.has(tenantId.toLowerCase());\n\n  const rawIso = String(j.isolation ?? j.classification ?? '')\n    .trim()\n    .replace(/^\\[|\\]$/g, '')\n    .trim()\n    .toUpperCase()\n    .replace(/[\\s-]+/g, '_');\n  const boolIsolated =\n    j.isolated === true ||\n    j.client_isolated === true ||\n    j.is_client_isolated === true ||\n    String(j.isolated || '').trim().toLowerCase() === 'true';\n\n  const isVerifiedInternal =\n    !shouldDispatch &&\n    category !== 'invoice' &&\n    !isExternalTenant &&\n    !isFieldIt &&\n    !boolIsolated &&\n    hasVerifiedInternalTenant &&\n    rawIso === 'INTERNAL';\n  const isolation = isVerifiedInternal ? 'INTERNAL' : 'CLIENT-ISOLATED';\n\n  const dateMatch = `${subject} ${snippet}`.match(/\\b(\\d{4}-\\d{2}-\\d{2})\\b/);\n  const dispatchDate = dateMatch ? dateMatch[1] : null;\n\n  const seed = String(j.id || idx);\n  const hash = Array.from(seed).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) % 999, 0) + 1;\n  const seq = String(hash).padStart(3, '0');\n  const matterId = `MAT-${dateStamp}-${seq}`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      avenue,\n      tenant_id: tenantId || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      isolation,\n      isolated: !isVerifiedInternal,\n      allow_internal_telegram: isVerifiedInternal,\n      source: 'gmail',\n      summary: `${subject}${snippet ? ' — ' + snippet.slice(0, 200) : ''}`.trim(),\n      dispatch_date: dispatchDate,\n      category,\n      should_dispatch: shouldDispatch,\n      email_id: j.id || '',\n      email_from: from,\n      email_subject: subject,\n      email_snippet: snippet,\n      email_from_html: esc(from),\n      email_subject_html: esc(subject),\n      email_snippet_html: esc(snippet)\n    },\n    pairedItem: { item: idx }\n  };\n});"
       },
       "position": [
         448,
@@ -304,6 +335,36 @@
               "id": "wf00TriageMessage",
               "type": "string",
               "name": "triageMessage"
+            },
+            {
+              "value": "={{ ($json.isolation === 'INTERNAL' && ($('Classify & Build Intake Envelope').item.json || {}).isolation === 'INTERNAL') ? 'INTERNAL' : 'CLIENT_ISOLATED' }}",
+              "id": "wf00TriageIsolation",
+              "type": "string",
+              "name": "isolation"
+            },
+            {
+              "value": "={{ $json.avenue || ($('Classify & Build Intake Envelope').item.json || {}).avenue || '' }}",
+              "id": "wf00TriageAvenue",
+              "type": "string",
+              "name": "avenue"
+            },
+            {
+              "value": "={{ $json.is_external_tenant === true || ($('Classify & Build Intake Envelope').item.json || {}).is_external_tenant === true }}",
+              "id": "wf00TriageExternalTenant",
+              "type": "boolean",
+              "name": "is_external_tenant"
+            },
+            {
+              "value": "={{ $json.internal_connectors_allowed !== false && ($('Classify & Build Intake Envelope').item.json || {}).internal_connectors_allowed !== false }}",
+              "id": "wf00TriageInternalConnectors",
+              "type": "boolean",
+              "name": "internal_connectors_allowed"
+            },
+            {
+              "value": "={{ $json.isolation === 'INTERNAL' && ($('Classify & Build Intake Envelope').item.json || {}).isolation === 'INTERNAL' && ($('Classify & Build Intake Envelope').item.json || {}).allow_internal_telegram === true && $json.is_external_tenant !== true && ($('Classify & Build Intake Envelope').item.json || {}).is_external_tenant !== true && $json.internal_connectors_allowed !== false && ($('Classify & Build Intake Envelope').item.json || {}).internal_connectors_allowed !== false }}",
+              "id": "wf00TriageAllowTelegram",
+              "type": "boolean",
+              "name": "allow_internal_telegram"
             }
           ]
         },
@@ -316,6 +377,39 @@
         -120
       ],
       "typeVersion": 3.5
+    },
+    {
+      "id": "if-allow-internal-telegram-triage",
+      "name": "Allow Internal Telegram?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1232,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "version": 2,
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-internal-telegram-triage",
+              "leftValue": "={{ $json.isolation === 'INTERNAL' && $json.is_external_tenant !== true && $json.internal_connectors_allowed !== false && $json.allow_internal_telegram === true && !String($json.avenue || '').toLowerCase().replace(/[^a-z0-9]+/g, '').includes('fieldit') }}",
+              "rightValue": true,
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
     }
   ],
   "connections": {
@@ -365,7 +459,7 @@
           {
             "type": "main",
             "index": 0,
-            "node": "Notify Telegram"
+            "node": "Allow Internal Telegram?"
           }
         ]
       ]
@@ -385,11 +479,23 @@
       "main": [
         [
           {
-            "node": "Notify Telegram",
+            "node": "Allow Internal Telegram?",
             "type": "main",
             "index": 0
           }
         ]
+      ]
+    },
+    "Allow Internal Telegram?": {
+      "main": [
+        [
+          {
+            "node": "Notify Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
       ]
     },
     "Filter Important Emails": {

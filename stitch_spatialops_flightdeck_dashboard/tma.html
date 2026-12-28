@@ -16,22 +16,23 @@
   <link rel="stylesheet" href="/brand.css" />
   <link rel="stylesheet" href="/assets/flightdeck-polish.css" />
   <link rel="stylesheet" href="/assets/flightdeck-tma.css" />
-  <script src="/assets/flightdeck-tma.js" defer></script>
-  <script src="/assets/flightdeck-core.js?v=2" defer></script>
-  <script src="/assets/flightdeck-tma-app.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
+  <script src="/assets/flightdeck-core.js?v=3" defer></script>
+  <script src="/assets/flightdeck-branding.js?v=3" defer></script>
+  <script src="/assets/flightdeck-tma-app.js?v=3" defer></script>
 </head>
 <body data-tma-app="true">
-  <a href="#main-content" class="tma-skip-link sr-only focus:not-sr-only">Skip to main content</a>
   <div class="tma-shell">
+    <a href="#main-content" class="tma-skip-link">Skip to main content</a>
     <!-- Top Command Header -->
     <header class="tma-header">
       <div class="tma-brand">
-        <div class="tma-brand-mark" aria-hidden="true">
+        <div class="tma-brand-mark" data-brand-slot="topbar-emblem" aria-hidden="true">
           <img src="/assets/brand/spatialops-compass-icon.png" alt="" />
         </div>
         <div class="tma-brand-text">
-          <span class="tma-brand-title">SpatialOps FlightDeck</span>
-          <span id="tma-header-matter" class="tma-brand-sub">FlightDeck Mobile Command</span>
+          <span class="tma-brand-title" data-brand-slot="topbar-title">SPATIALOPS // FLIGHT DECK</span>
+          <span id="tma-header-matter" class="tma-brand-sub" data-brand-slot="topbar-subtitle">MOBILE COMMAND</span>
         </div>
       </div>
       <div id="tma-mode-pill" class="tma-mode-pill" role="status" aria-live="polite">
@@ -40,7 +41,7 @@
       </div>
     </header>
 
-    <main id="main-content" tabindex="-1" class="tma-main">
+    <main id="main-content" class="tma-main" tabindex="-1">
       <!-- Preview / Browser Fallback Notice -->
       <div id="tma-preview-banner" class="tma-banner is-warn" role="status">
         <span>Opened outside Telegram — running in desktop/browser preview mode. Open via <strong>/flightdeck</strong> in your Telegram bot for native auth &amp; haptics.</span>
@@ -263,32 +264,32 @@
         </div>
 
         <div id="tma-troubleshoot-card" class="tma-card">
-          <h2 class="tma-section-title">Telegram Mini App Setup Checklist</h2>
+          <h2 class="tma-section-title">Connection Troubleshooting</h2>
           <p class="tma-mono tma-muted" style="margin:0;">
-            1. Open via your Telegram bot <strong>/flightdeck</strong> button so <code>Telegram.WebApp.initData</code> is attached.<br />
-            2. Ensure <code>TELEGRAM_BOT_TOKEN</code> &amp; <code>TELEGRAM_ALLOWED_USER_IDS</code> are set in <code>.env</code>.<br />
-            3. Point BotFather WebApp URL to <code>https://fd.defiantfungi.com/tma</code> or <code>https://flightdeck.defiantfungi.com/tma</code>.
+            1. Launch this workspace from your Telegram bot menu button so your session signs in automatically.<br />
+            2. If sign-in fails, close and reopen the Mini App from Telegram, or ask your workspace administrator to confirm your account access.<br />
+            3. If offline edits are waiting, tap <strong>Sync Offline Queue</strong> once your signal returns.
           </p>
         </div>
       </section>
     </main>
 
-    <!-- Bottom Thumb-Friendly Tab Bar -->
+    <!-- Bottom Thumb-Friendly Navigation Bar -->
     <nav class="tma-tabbar" aria-label="Mini App navigation">
-      <div class="tma-tabbar-inner" role="tablist">
-        <button type="button" role="tab" class="tma-tab is-active" data-view="home" aria-selected="true">
+      <div class="tma-tabbar-inner">
+        <button type="button" class="tma-tab is-active" data-view="home" aria-current="page">
           <span class="material-symbols-outlined" aria-hidden="true">home</span>
           <span>Home</span>
         </button>
-        <button type="button" role="tab" class="tma-tab" data-view="pipeline" aria-selected="false">
+        <button type="button" class="tma-tab" data-view="pipeline">
           <span class="material-symbols-outlined" aria-hidden="true">view_kanban</span>
           <span>Pipeline</span>
         </button>
-        <button type="button" role="tab" class="tma-tab" data-view="intake" aria-selected="false">
+        <button type="button" class="tma-tab" data-view="intake">
           <span class="material-symbols-outlined" aria-hidden="true">add_circle</span>
           <span>Intake</span>
         </button>
-        <button type="button" role="tab" class="tma-tab" data-view="status" aria-selected="false">
+        <button type="button" class="tma-tab" data-view="status">
           <span class="material-symbols-outlined" aria-hidden="true">speed</span>
           <span>Status</span>
         </button>

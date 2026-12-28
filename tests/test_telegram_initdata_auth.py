@@ -235,6 +235,7 @@ def test_check_request_auth_rejects_non_allowlisted_user_and_unconfigured_env(
 
     # Even when loopback opt-out is enabled, an invalid X-Telegram-Init-Data header must fail closed
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     ok_loop, code_loop, err_loop = flightdeck_app.check_request_auth(
         {"X-Telegram-Init-Data": "tampered=1&hash=deadbeef"}, "/api/state"
@@ -460,7 +461,7 @@ function makeSandbox(initData, fetchResponder) {{
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ entity: 'SpatialOps' }})
   }});
-  await env1.sandbox.syncRemoteState({{ selectedStage: '01' }}, 'test');
+  await env1.sandbox.syncRemoteState({{ matter_id: 'MAT-20261225-001', selectedStage: '01' }}, 'test');
 
   // 2. Without Telegram.WebApp.initData -> header omitted
   const env2 = makeSandbox('');
@@ -482,7 +483,7 @@ function makeSandbox(initData, fetchResponder) {{
     }})
   }}));
   env3.load('flightdeck-core.js');
-  const expiredRes = await env3.sandbox.syncRemoteState({{ selectedStage: '01' }}, 'test');
+  const expiredRes = await env3.sandbox.syncRemoteState({{ matter_id: 'MAT-20261225-001', selectedStage: '01' }}, 'test');
   const toastEl = env3.doc.body.children.find(c => c.id === 'flightdeck-toast') || null;
 
   process.stdout.write(JSON.stringify({{

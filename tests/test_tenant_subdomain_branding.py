@@ -343,6 +343,7 @@ def test_put_tenant_brand_and_logo_resolution_block_cross_tenant_traversal(
     monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
 
     logos_dir = data_dir / "tenant_logos"
     tenant_a_logos = logos_dir / "tenant-a"
