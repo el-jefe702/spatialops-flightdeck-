@@ -1026,3 +1026,149 @@ def test_post_state_rejects_pricing_tier_mutation_after_03m1_approval(
     )
     assert h_same.status_code == 200
     assert h_same.json_body["nickname"] == "Updated"
+
+
+def test_post_state_allowlists_stage02_parity_hold_clear_and_blocks_piggybacking(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import doc_helpers
+
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-040"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Parity Allowlist", intake_summary="Bracket")
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "PARITY_HOLD"}},
+        allow_quote_approval=True,
+    )
+
+    # Without prior Stage 02 output, clearing PARITY_HOLD -> FILES_PRODUCED is rejected with 409
+    h_no_out = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_no_out,
+        "/api/state",
+        {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}},
+    )
+    assert h_no_out.status_code == 409
+    _assert_structured_error(h_no_out.json_body, "STAGE_PRECONDITION_FAILED", mid)
+    assert db.get_state("internal", mid)["gates"]["02"] == "PARITY_HOLD"
+
+    # Write a Stage 02 deliverable artifact
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.typ", "#let spec = true\n", tenant_id="internal")
+
+    # Piggybacking gates["02c"] = "PASS" alongside valid parity-hold clear returns 409 and changes NO gates
+    h_piggy = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_piggy,
+        "/api/state",
+        {"matter_id": mid, "gates": {"02": "FILES_PRODUCED", "02c": "PASS"}},
+    )
+    assert h_piggy.status_code == 409
+    _assert_structured_error(h_piggy.json_body, "STAGE_PRECONDITION_FAILED", mid)
+    assert db.get_state("internal", mid)["gates"]["02"] == "PARITY_HOLD"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+
+    # Shared helper reports only gate 02 when parity hold clear is valid
+    cur_state = db.get_state("internal", mid)
+    assert stage_guards.allowed_state_protected_gates(
+        cur_state,
+        {"02": "FILES_PRODUCED", "02c": "PASS"},
+        has_stage02_output=True,
+    ) == frozenset({"02"})
+
+    # Clean parity-hold clear succeeds with HTTP 200 and persists FILES_PRODUCED
+    h_ok = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_ok,
+        "/api/state",
+        {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}},
+    )
+    assert h_ok.status_code == 200
+    assert h_ok.json_body["gates"]["02"] == "FILES_PRODUCED"
+    assert db.get_state("internal", mid)["gates"]["02"] == "FILES_PRODUCED"
+
+
+def test_post_state_allowlists_stage04_catalog_toggles_before_commit_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-041"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Catalog Toggle", intake_summary="Bracket")
+
+    # Switching to MASTER_V1_1 and back to DRAFT_V1_1 succeeds and persists
+    h_master = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_master,
+        "/api/state",
+        {"matter_id": mid, "gates": {"04": "MASTER_V1_1"}},
+    )
+    assert h_master.status_code == 200
+    assert h_master.json_body["gates"]["04"] == "MASTER_V1_1"
+    assert db.get_state("internal", mid)["gates"]["04"] == "MASTER_V1_1"
+
+    h_draft = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_draft,
+        "/api/state",
+        {"matter_id": mid, "gates": {"04": "DRAFT_V1_1"}},
+    )
+    assert h_draft.status_code == 200
+    assert h_draft.json_body["gates"]["04"] == "DRAFT_V1_1"
+    assert db.get_state("internal", mid)["gates"]["04"] == "DRAFT_V1_1"
+
+    # Forging COMMITTED_V1_1 via POST /api/state is still rejected with 409
+    h_commit = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_commit,
+        "/api/state",
+        {"matter_id": mid, "gates": {"04": "COMMITTED_V1_1"}},
+    )
+    assert h_commit.status_code == 409
+    _assert_structured_error(h_commit.json_body, "STAGE_PRECONDITION_FAILED", mid)
+    assert db.get_state("internal", mid)["gates"]["04"] == "DRAFT_V1_1"
+
+    # Once committed by server-owned handler, toggling back to DRAFT_V1_1 or MASTER_V1_1 is rejected with 409
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"04": "COMMITTED_V1_1"}},
+        allow_protected_gates=True,
+    )
+    for verdict in ("DRAFT_V1_1", "MASTER_V1_1"):
+        h_post_commit = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(
+            h_post_commit,
+            "/api/state",
+            {"matter_id": mid, "gates": {"04": verdict}},
+        )
+        assert h_post_commit.status_code == 409
+        _assert_structured_error(h_post_commit.json_body, "STAGE_PRECONDITION_FAILED", mid)
+        assert db.get_state("internal", mid)["gates"]["04"] == "COMMITTED_V1_1"
+
+
+def test_db_update_state_scoped_allowed_protected_gates_blocks_piggybacked_gates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-042"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Scoped Gate Write", intake_summary="Bracket")
+
+    st = db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "gates": {
+                "03-m1": "APPROVED",
+                "02": "FILES_PRODUCED",
+                "02c": "PASS",
+                "03-m2": "DRAFT_STAGED",
+                "04": "COMMITTED_V1_1",
+            },
+        },
+        allowed_protected_gates=frozenset({"02"}),
+    )
+    assert st["gates"]["02"] == "FILES_PRODUCED"
+    assert st["gates"]["03-m1"] == "UNAPPROVED"
+    assert st["gates"]["02c"] == "PENDING"
+    assert st["gates"]["03-m2"] == "PENDING"
+    assert st["gates"]["04"] == "PENDING"
+

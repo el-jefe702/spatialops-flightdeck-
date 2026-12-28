@@ -23,6 +23,7 @@ for p in (str(REPO_ROOT), str(BACKEND_DIR), str(SCRIPTS_DIR)):
         sys.path.insert(0, p)
 
 import db  # noqa: E402
+import doc_helpers  # noqa: E402
 import routes_stage01  # noqa: E402
 import stage_guards  # noqa: E402
 
@@ -237,6 +238,8 @@ async function run() {{
 
   // 1. Flag Parity Drift / Hold
   toggleBtn.click();
+  const heldDisabledInFlight = toggleBtn.disabled;
+  await new Promise(r => setTimeout(r, 20));
   const heldState = sandbox.loadState();
   const afterHold = {{
     gate02: heldState.gates['02'],
@@ -246,7 +249,9 @@ async function run() {{
     sendDisabled: sendBtn.disabled,
     sendAriaDisabled: sendBtn.getAttribute('aria-disabled'),
     lockIconHidden: lockIcon.hidden,
-    hintHidden: hint.hidden
+    hintHidden: hint.hidden,
+    toggleDisabledInFlight: heldDisabledInFlight,
+    toggleDisabledAfter: toggleBtn.disabled
   }};
 
   // 2. Programmatic click on Send to 02c while held must block navigation and show hold toast
@@ -262,6 +267,8 @@ async function run() {{
 
   // 3. Clear Parity Hold
   toggleBtn.click();
+  const clearDisabledInFlight = toggleBtn.disabled;
+  await new Promise(r => setTimeout(r, 20));
   const clearedState = sandbox.loadState();
   const afterClear = {{
     gate02: clearedState.gates['02'],
@@ -271,7 +278,9 @@ async function run() {{
     sendDisabled: sendBtn.disabled,
     sendAriaDisabled: sendBtn.getAttribute('aria-disabled'),
     lockIconHidden: lockIcon.hidden,
-    hintHidden: hint.hidden
+    hintHidden: hint.hidden,
+    toggleDisabledInFlight: clearDisabledInFlight,
+    toggleDisabledAfter: toggleBtn.disabled
   }};
 
   // 4. Send to 02c after clearing persists selectedStage = '02c' and navigates
@@ -306,6 +315,8 @@ run().catch(err => {{ console.error(err); process.exit(1); }});
         "sendAriaDisabled": "true",
         "lockIconHidden": False,
         "hintHidden": False,
+        "toggleDisabledInFlight": True,
+        "toggleDisabledAfter": False,
     }
     assert out["afterBlockedSend"]["defaultPrevented"] is True
     assert out["afterBlockedSend"]["selectedStage"] == "02"
@@ -321,6 +332,8 @@ run().catch(err => {{ console.error(err); process.exit(1); }});
         "sendAriaDisabled": "false",
         "lockIconHidden": True,
         "hintHidden": True,
+        "toggleDisabledInFlight": True,
+        "toggleDisabledAfter": False,
     }
     assert out["afterAllowedSend"]["selectedStage"] == "02c"
     assert "stage_02c_pre_compile_qa_colab_status" in out["afterAllowedSend"]["href"]
@@ -665,29 +678,31 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert err_compile["blocking_gate"]["stage"] == "02"
     assert err_compile["blocking_gate"]["verdict"] == "PARITY_HOLD"
 
-    # 2. Client POST /api/state cannot forge advancing verdict FILES_PRODUCED on server-owned gate 02
-    h_clear = _FakeHandler()
+    # 2. Client POST /api/state rejects clearing PARITY_HOLD -> FILES_PRODUCED when no Stage 02 output exists
+    h_clear_no_output = _FakeHandler()
     routes_stage01.handle_post_stage01(
-        h_clear, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}
+        h_clear_no_output, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}
     )
-    assert h_clear.status_code == 409
-    assert h_clear.payload["error"] == "STAGE_PRECONDITION_FAILED"
+    assert h_clear_no_output.status_code == 409
+    assert h_clear_no_output.payload["error"] == "STAGE_PRECONDITION_FAILED"
     assert db.get_state("internal", mid)["gates"]["02"] == "PARITY_HOLD"
 
-    # Server-owned Stage 02 handler clears parity hold (allow_protected_gates=True) and unblocks 02c
-    cleared_state = db.update_state(
-        "internal",
-        {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}},
-        allow_protected_gates=True,
+    # 3. Once prior Stage 02 output exists and 03-m1 is approved, POST /api/state clears PARITY_HOLD -> FILES_PRODUCED
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.typ", "#let ok = true\n", tenant_id="internal")
+    h_clear_ok = _FakeHandler()
+    routes_stage01.handle_post_stage01(
+        h_clear_ok, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}
     )
-    assert cleared_state["gates"]["02"] == "FILES_PRODUCED"
+    assert h_clear_ok.status_code == 200
+    assert h_clear_ok.payload["gates"]["02"] == "FILES_PRODUCED"
+    assert db.get_state("internal", mid)["gates"]["02"] == "FILES_PRODUCED"
 
     ok_after_clear, _, _ = stage_guards.check_route_preconditions(
         "POST /api/stage02c/compile", db.get_state("internal", mid), matter_id=mid
     )
     assert ok_after_clear
 
-    # 3. Return from Stage 02c sets gates['02c'] = 'HOLD' and selectedStage = '02'
+    # 4. Return from Stage 02c sets gates['02c'] = 'HOLD' and selectedStage = '02'
     h_ret = _FakeHandler()
     routes_stage01.handle_post_stage01(
         h_ret, "/api/state", {"matter_id": mid, "selectedStage": "02", "gates": {"02c": "HOLD"}}
@@ -696,7 +711,7 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert h_ret.payload["selectedStage"] == "02"
     assert h_ret.payload["gates"]["02c"] == "HOLD"
 
-    # 4. Client POST /api/state still cannot forge advancing verdicts on protected downstream gates
+    # 5. Client POST /api/state still cannot forge advancing verdicts on protected downstream gates
     h_forge = _FakeHandler()
     routes_stage01.handle_post_stage01(
         h_forge, "/api/state", {"matter_id": mid, "gates": {"02c": "PASS"}}
@@ -704,3 +719,262 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert h_forge.status_code == 409
     assert h_forge.payload["error"] == "STAGE_PRECONDITION_FAILED"
     assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage02_parity_hold_toggle_awaits_confirmation_and_reverts_on_409_and_500() -> None:
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const ASSETS = {json.dumps(str(ASSETS_DIR))};
+
+function makeClassList(el) {{
+  return {{
+    add(...cls) {{
+      const set = new Set((el.className || '').split(/\\s+/).filter(Boolean));
+      cls.forEach(c => set.add(c));
+      el.className = Array.from(set).join(' ');
+    }},
+    remove(...cls) {{
+      const set = new Set((el.className || '').split(/\\s+/).filter(Boolean));
+      cls.forEach(c => set.delete(c));
+      el.className = Array.from(set).join(' ');
+    }},
+    toggle(c, force) {{
+      const has = this.contains(c);
+      const next = force !== undefined ? Boolean(force) : !has;
+      if (next) this.add(c); else this.remove(c);
+      return next;
+    }},
+    contains(c) {{
+      return (el.className || '').split(/\\s+/).includes(c);
+    }}
+  }};
+}}
+
+function createElement(tag, id) {{
+  const el = {{
+    tagName: String(tag).toUpperCase(),
+    id: id || '',
+    className: '',
+    textContent: '',
+    href: '',
+    title: '',
+    disabled: false,
+    hidden: false,
+    dataset: {{}},
+    attributes: {{}},
+    children: [],
+    parentElement: null,
+    listeners: {{}},
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    getAttribute(k) {{ return this.attributes[k] !== undefined ? this.attributes[k] : null; }},
+    appendChild(child) {{ child.parentElement = this; this.children.push(child); return child; }},
+    addEventListener(evt, fn) {{ (this.listeners[evt] = this.listeners[evt] || []).push(fn); }},
+    click(evtObj) {{
+      const ev = Object.assign({{ currentTarget: this, target: this, defaultPrevented: false, preventDefault() {{ this.defaultPrevented = true; }} }}, evtObj || {{}});
+      (this.listeners['click'] || []).forEach(fn => fn.call(this, ev));
+      return ev;
+    }},
+    querySelectorAll() {{ return []; }}
+  }};
+  el.classList = makeClassList(el);
+  return el;
+}}
+
+async function run() {{
+  const storage = {{}};
+  let pendingResolve = null;
+  const fetchImpl = (url, opts) => {{
+    if (url === '/api/state' && opts && opts.method === 'POST') {{
+      return new Promise(resolve => {{ pendingResolve = resolve; }});
+    }}
+    return Promise.resolve({{ ok: true, status: 200, text: async () => JSON.stringify({{ ok: true }}) }});
+  }};
+
+  const body = createElement('body');
+  const card = createElement('div', 'stage02-parity-guard-card');
+  const icon = createElement('span', 'stage02-parity-guard-icon');
+  const badge = createElement('span', 'stage02-parity-guard-badge');
+  const copy = createElement('p', 'stage02-parity-guard-copy');
+  copy.textContent = 'Every line item matches.';
+  const toggleBtn = createElement('button', 'stage02-parity-hold-toggle');
+  const toggleLabel = createElement('span', 'stage02-parity-hold-label');
+  toggleBtn.appendChild(toggleLabel);
+  const sendBtn = createElement('button', 'stage02-send-02c-btn');
+  const lockIcon = createElement('span', 'stage02-send-02c-lock-icon');
+  const hint = createElement('span', 'stage02-send-02c-hint');
+
+  const byId = {{
+    'stage02-parity-guard-card': card,
+    'stage02-parity-guard-icon': icon,
+    'stage02-parity-guard-badge': badge,
+    'stage02-parity-guard-copy': copy,
+    'stage02-parity-hold-toggle': toggleBtn,
+    'stage02-parity-hold-label': toggleLabel,
+    'stage02-send-02c-btn': sendBtn,
+    'stage02-send-02c-lock-icon': lockIcon,
+    'stage02-send-02c-hint': hint
+  }};
+
+  const win = {{
+    location: {{
+      pathname: '/stage_02_build_doc_executor_02b/code.html',
+      search: '',
+      hash: '',
+      href: 'http://localhost/stage_02_build_doc_executor_02b/code.html'
+    }},
+    localStorage: {{
+      getItem: k => Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null,
+      setItem: (k, v) => {{ storage[k] = String(v); }},
+      removeItem: k => {{ delete storage[k]; }}
+    }},
+    addEventListener() {{}}
+  }};
+
+  const doc = {{
+    readyState: 'complete',
+    body,
+    createElement: t => createElement(t),
+    getElementById: id => byId[id] || body.children.find(c => c.id === id) || null,
+    querySelector: () => null,
+    querySelectorAll: sel => (sel === 'button, a' || sel === 'button') ? [toggleBtn, sendBtn] : [],
+    addEventListener() {{}}
+  }};
+
+  const toasts = [];
+  const sandbox = {{
+    window: win,
+    document: doc,
+    URLSearchParams,
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }},
+    fetch: fetchImpl,
+    setTimeout,
+    clearTimeout,
+    Promise,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Date,
+    RegExp,
+    Error,
+    encodeURIComponent,
+    refreshStepperVisuals() {{}},
+    mountPipelineStepper() {{}},
+    wireHeaderShell() {{}},
+    wireMainFlightDeck() {{}},
+    mountStage02DeliverableWorkbench() {{}}
+  }};
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-core.js', 'utf8'), sandbox);
+  const origShowToast = sandbox.showToast;
+  sandbox.showToast = function (msg, tone, opts) {{
+    toasts.push({{ msg: String(msg || ''), tone: String(tone || '') }});
+    return origShowToast(msg, tone, opts);
+  }};
+  sandbox.saveLocalOnly({{ matter_id: 'MAT-20261216-009', selectedStage: '02', gates: {{ '03-m1': 'APPROVED', '02': 'PARITY_HOLD' }} }});
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-actions.js', 'utf8'), sandbox);
+
+  // 1. Click to clear parity hold -> in-flight: button disabled, NO green toast yet
+  toggleBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  const inFlight = {{
+    disabled: toggleBtn.disabled,
+    toastCount: toasts.length
+  }};
+
+  // Resolve with HTTP 409
+  const res409 = pendingResolve;
+  pendingResolve = null;
+  res409({{
+    ok: false,
+    status: 409,
+    text: async () => JSON.stringify({{ error: 'STAGE_PRECONDITION_FAILED', message: 'Prior Stage 02 output required' }})
+  }});
+  await new Promise(r => setTimeout(r, 30));
+  const after409 = {{
+    disabled: toggleBtn.disabled,
+    gate02: sandbox.loadState().gates['02'],
+    badge: badge.textContent,
+    toggleLabel: toggleLabel.textContent,
+    sendDisabled: sendBtn.disabled,
+    lastToast: toasts[toasts.length - 1]
+  }};
+
+  // 2. Click again and resolve with HTTP 500
+  toggleBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  const res500 = pendingResolve;
+  pendingResolve = null;
+  res500({{
+    ok: false,
+    status: 500,
+    text: async () => JSON.stringify({{ error: 'db_write_failed', message: 'Database unavailable' }})
+  }});
+  await new Promise(r => setTimeout(r, 30));
+  const after500 = {{
+    disabled: toggleBtn.disabled,
+    gate02: sandbox.loadState().gates['02'],
+    badge: badge.textContent,
+    sendDisabled: sendBtn.disabled,
+    lastToast: toasts[toasts.length - 1]
+  }};
+
+  // 3. Click again and resolve with HTTP 200 -> green toast only after onSuccess
+  toggleBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  const before200Count = toasts.length;
+  while (pendingResolve) {{
+    const res200 = pendingResolve;
+    pendingResolve = null;
+    res200({{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{ matter_id: 'MAT-20261216-009', gates: {{ '03-m1': 'APPROVED', '02': 'FILES_PRODUCED' }} }})
+    }});
+    await new Promise(r => setTimeout(r, 20));
+  }}
+  const after200 = {{
+    disabled: toggleBtn.disabled,
+    gate02: sandbox.loadState().gates['02'],
+    badge: badge.textContent,
+    sendDisabled: sendBtn.disabled,
+    toastsAdded: toasts.length - before200Count,
+    lastToast: toasts[toasts.length - 1]
+  }};
+
+  process.stdout.write(JSON.stringify({{ inFlight, after409, after500, after200 }}) + '\\n');
+}}
+
+run().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+    out = _run_node(script)
+
+    assert out["inFlight"] == {"disabled": True, "toastCount": 0}
+    assert out["after409"]["disabled"] is False
+    assert out["after409"]["gate02"] == "PARITY_HOLD"
+    assert out["after409"]["badge"] == "PARITY HOLD"
+    assert out["after409"]["toggleLabel"] == "Clear Parity Hold"
+    assert out["after409"]["sendDisabled"] is True
+    assert out["after409"]["lastToast"]["tone"] == "error"
+    assert "Prior Stage 02 output required" in out["after409"]["lastToast"]["msg"]
+
+    assert out["after500"]["disabled"] is False
+    assert out["after500"]["gate02"] == "PARITY_HOLD"
+    assert out["after500"]["badge"] == "PARITY HOLD"
+    assert out["after500"]["sendDisabled"] is True
+    assert out["after500"]["lastToast"]["tone"] == "error"
+    assert "Database unavailable" in out["after500"]["lastToast"]["msg"]
+
+    assert out["after200"]["disabled"] is False
+    assert out["after200"]["gate02"] == "FILES_PRODUCED"
+    assert out["after200"]["badge"] == "100.0% MATCH"
+    assert out["after200"]["sendDisabled"] is False
+    assert out["after200"]["toastsAdded"] == 1
+    assert out["after200"]["lastToast"]["tone"] == "ok"
+    assert "parity hold cleared" in out["after200"]["lastToast"]["msg"].lower()

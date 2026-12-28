@@ -540,7 +540,42 @@ def test_stage01_and_stage04_toggles_persist_and_rollback_on_error() -> None:
     apiCalls: env04.calls.filter(c => c.url === '/api/state').length
   };
 
-  process.stdout.write(JSON.stringify({ s01AfterFail, s04AfterFail }) + '\\n');
+  // 3. Stage 04 #catalog-version-toggle persists MASTER_V1_1 and DRAFT_V1_1 on HTTP 200
+  const env04Ok = createEnv('/stage_04_drive_catalog_architect/code.html', '?matter_id=MAT-20261226-001', async (url, opts) => {
+    if (url === '/api/state') {
+      const body = JSON.parse(opts.body || '{}');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ matter_id: 'MAT-20261226-001', gates: body.gates || {} }) };
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify({ files: [] }) };
+  });
+  const catBtnOk = env04Ok.register('button', 'catalog-version-toggle');
+  catBtnOk.dataset.mode = 'DRAFT';
+  const catLblOk = env04Ok.register('span', 'catalog-version-label', 'CATALOG: DRAFT v1.1');
+  env04Ok.load('flightdeck-core.js');
+  env04Ok.sandbox.wireHeaderShell = () => {};
+  env04Ok.sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-001', gates: { '04': 'DRAFT_V1_1' } });
+  env04Ok.load('flightdeck-actions.js');
+
+  catBtnOk.click();
+  await new Promise(r => setTimeout(r, 30));
+  const s04AfterMaster = {
+    mode: catBtnOk.dataset.mode,
+    label: catLblOk.textContent,
+    gate04: env04Ok.sandbox.loadState().gates['04'],
+    disabled: catBtnOk.disabled
+  };
+
+  catBtnOk.click();
+  await new Promise(r => setTimeout(r, 30));
+  const s04AfterDraft = {
+    mode: catBtnOk.dataset.mode,
+    label: catLblOk.textContent,
+    gate04: env04Ok.sandbox.loadState().gates['04'],
+    disabled: catBtnOk.disabled,
+    apiCalls: env04Ok.calls.filter(c => c.url === '/api/state').length
+  };
+
+  process.stdout.write(JSON.stringify({ s01AfterFail, s04AfterFail, s04AfterMaster, s04AfterDraft }) + '\\n');
 })();
 """
     out = _run_node(script)
@@ -553,3 +588,17 @@ def test_stage01_and_stage04_toggles_persist_and_rollback_on_error() -> None:
     assert out["s04AfterFail"]["mode"] == "DRAFT"
     assert out["s04AfterFail"]["label"] == "CATALOG: DRAFT v1.1"
     assert out["s04AfterFail"]["gate04"] == "DRAFT_V1_1"
+
+    assert out["s04AfterMaster"] == {
+        "mode": "MASTER",
+        "label": "CATALOG: MASTER v1.1",
+        "gate04": "MASTER_V1_1",
+        "disabled": False,
+    }
+    assert out["s04AfterDraft"] == {
+        "mode": "DRAFT",
+        "label": "CATALOG: DRAFT v1.1",
+        "gate04": "DRAFT_V1_1",
+        "disabled": False,
+        "apiCalls": 2,
+    }

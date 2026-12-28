@@ -774,30 +774,43 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     if "pricing_tier" in sanitized_body and sanitized_body.get("pricing_tier") is not None
                     else None
                 )
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/state",
-                    current,
-                    matter_id=str(current.get("matter_id") or valid_mid or ""),
-                    target_stage=target_stage,
-                    incoming_gates=incoming_gates,
-                    incoming_pricing_tier=incoming_pricing_tier,
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
+                active_mid = str(current.get("matter_id") or valid_mid or "").strip()
                 current_gates = current.get("gates") if isinstance(current.get("gates"), dict) else {}
-                clearing_parity_hold = (
+                wants_parity_clear = (
                     str(current_gates.get("02") or "").strip().upper() == "PARITY_HOLD"
-                    and str(current_gates.get("03-m1") or "").strip().upper() in stage_guards.APPROVED_QUOTE_VERDICTS
                     and any(
                         str(k).strip().lower() == "02" and str(v or "").strip().upper() == "FILES_PRODUCED"
                         for k, v in incoming_gates.items()
                     )
                 )
+                has_stage02_output = False
+                if wants_parity_clear and active_mid:
+                    try:
+                        matter_files = doc_helpers.list_matter_files(tenant_id, active_mid)
+                        has_stage02_output = bool(doc_helpers.filter_manifest_artifacts(matter_files))
+                    except ValueError:
+                        has_stage02_output = False
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/state",
+                    current,
+                    matter_id=active_mid,
+                    target_stage=target_stage,
+                    incoming_gates=incoming_gates,
+                    incoming_pricing_tier=incoming_pricing_tier,
+                    has_stage02_output=has_stage02_output,
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+                allowed_protected = stage_guards.allowed_state_protected_gates(
+                    current,
+                    incoming_gates,
+                    has_stage02_output=has_stage02_output,
+                )
                 state = db.update_state(
                     tenant_id,
                     sanitized_body,
-                    allow_protected_gates=clearing_parity_hold,
+                    allowed_protected_gates=allowed_protected,
                 )
         except db.StateConflictError as exc:
             self._send_json(
