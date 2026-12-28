@@ -1232,6 +1232,7 @@
       t.classList.toggle('is-complete', completed);
       t.classList.toggle('is-completed', completed);
       t.setAttribute('aria-selected', String(active));
+      t.setAttribute('tabindex', active ? '0' : '-1');
       const badge = t.querySelector('.fd-step-badge');
       if (badge) badge.textContent = completed ? '✓' : String(tabStep);
     });
@@ -1245,6 +1246,7 @@
     if (templatesTab) {
       templatesTab.classList.remove('is-active');
       templatesTab.setAttribute('aria-selected', 'false');
+      templatesTab.setAttribute('tabindex', '-1');
     }
     const templatesPanel = $('panel-templates');
     if (templatesPanel) {
@@ -3154,6 +3156,7 @@
           const active = t.id === 'tab-templates';
           t.classList.toggle('is-active', active);
           t.setAttribute('aria-selected', String(active));
+          t.setAttribute('tabindex', active ? '0' : '-1');
           const panel = $('panel-' + t.dataset.tab);
           if (panel) panel.hidden = !active;
         });
@@ -3169,11 +3172,16 @@
           const active = pt.dataset.sitePage === targetPage;
           pt.classList.toggle('is-active', active);
           pt.setAttribute('aria-selected', String(active));
+          pt.setAttribute('tabindex', active ? '0' : '-1');
           const panel = $('site-page-panel-' + pt.dataset.sitePage);
           if (panel) panel.hidden = !active;
         });
       });
     });
+
+    if (typeof window.initAccessibleTablists === 'function') {
+      window.initAccessibleTablists(document);
+    }
 
     const resetBtn = $('btn-reset-draft');
     if (resetBtn) {

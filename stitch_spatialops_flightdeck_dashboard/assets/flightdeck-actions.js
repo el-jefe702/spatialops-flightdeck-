@@ -1948,32 +1948,39 @@ function wireMatterSwitcher() {
   moreWrap.appendChild(moreBtn);
   moreWrap.appendChild(moreMenu);
 
+  const moreMenuCtrl = typeof initAccessibleMenu === 'function'
+    ? initAccessibleMenu(moreBtn, moreMenu)
+    : null;
+
   function setMoreMenuOpen(open) {
-    moreMenu.hidden = !open;
-    moreBtn.setAttribute('aria-expanded', String(open));
+    if (moreMenuCtrl) {
+      moreMenuCtrl.setOpen(open, false);
+    } else {
+      moreMenu.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', String(open));
+    }
   }
 
-  moreBtn.addEventListener('click', function (e) {
-    e.stopPropagation();
-    setMoreMenuOpen(moreMenu.hidden);
-  });
-
-  hudLink.addEventListener('click', function () {
-    setMoreMenuOpen(false);
-  });
-
-  document.addEventListener('click', function (e) {
-    if (!moreMenu.hidden && !moreWrap.contains(e.target)) {
+  if (!moreMenuCtrl) {
+    moreBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      setMoreMenuOpen(moreMenu.hidden);
+    });
+    hudLink.addEventListener('click', function () {
       setMoreMenuOpen(false);
-    }
-  });
-
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !moreMenu.hidden) {
-      setMoreMenuOpen(false);
-      moreBtn.focus();
-    }
-  });
+    });
+    document.addEventListener('click', function (e) {
+      if (!moreMenu.hidden && !moreWrap.contains(e.target)) {
+        setMoreMenuOpen(false);
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !moreMenu.hidden) {
+        setMoreMenuOpen(false);
+        moreBtn.focus();
+      }
+    });
+  }
 
   wrap.appendChild(listBtn);
   wrap.appendChild(newBtn);
@@ -2741,7 +2748,7 @@ function wireCommandPalette() {
   input.placeholder = 'Search matters, stages (01b, 02b, 02c, 03-m2…), or quick actions…';
   input.setAttribute('role', 'combobox');
   input.setAttribute('aria-autocomplete', 'list');
-  input.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-expanded', 'false');
   input.setAttribute('aria-controls', 'fd-cmdk-list');
   input.setAttribute('aria-label', 'Command palette search');
 
@@ -2903,6 +2910,11 @@ function wireCommandPalette() {
       row.setAttribute('aria-selected', String(selected));
     });
     const activeRow = rows[cmdkState.selectedIndex];
+    if (activeRow && activeRow.id) {
+      input.setAttribute('aria-activedescendant', activeRow.id);
+    } else {
+      input.removeAttribute('aria-activedescendant');
+    }
     if (activeRow && typeof activeRow.scrollIntoView === 'function') {
       activeRow.scrollIntoView({ block: 'nearest' });
     }
@@ -2920,12 +2932,19 @@ function wireCommandPalette() {
     cmdkState.visibleItems = [];
 
     let flatIdx = 0;
-    groups.forEach(function (group) {
+    groups.forEach(function (group, groupIdx) {
       if (!group.items.length) return;
+      const groupEl = document.createElement('div');
+      groupEl.setAttribute('role', 'group');
+      const headingId = 'fd-cmdk-group-' + groupIdx;
+      groupEl.setAttribute('aria-labelledby', headingId);
+
       const heading = document.createElement('div');
+      heading.id = headingId;
       heading.className = 'fd-cmdk-group-label';
+      heading.setAttribute('role', 'presentation');
       heading.textContent = group.label;
-      list.appendChild(heading);
+      groupEl.appendChild(heading);
 
       group.items.forEach(function (item) {
         const myIdx = flatIdx++;
@@ -2933,6 +2952,7 @@ function wireCommandPalette() {
 
         const btn = document.createElement('button');
         btn.type = 'button';
+        btn.id = 'fd-cmdk-option-' + myIdx;
         btn.className = 'fd-cmdk-item';
         btn.setAttribute('role', 'option');
         btn.dataset.cmdkId = item.id;
@@ -2972,16 +2992,20 @@ function wireCommandPalette() {
         btn.addEventListener('click', function () {
           executeItem(myIdx);
         });
-        list.appendChild(btn);
+        groupEl.appendChild(btn);
       });
+      list.appendChild(groupEl);
     });
 
     if (!cmdkState.visibleItems.length) {
       const empty = document.createElement('div');
       empty.className = 'fd-cmdk-empty';
+      empty.setAttribute('role', 'option');
+      empty.setAttribute('aria-disabled', 'true');
       empty.textContent = 'No matching matters, stages, or actions.';
       list.appendChild(empty);
       cmdkState.selectedIndex = -1;
+      input.removeAttribute('aria-activedescendant');
     } else {
       if (cmdkState.selectedIndex < 0 || cmdkState.selectedIndex >= cmdkState.visibleItems.length) {
         cmdkState.selectedIndex = 0;
@@ -3034,6 +3058,8 @@ function wireCommandPalette() {
     onClose: function () {
       cmdkState.open = false;
       backdrop.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
     }
   });
 
@@ -3042,6 +3068,7 @@ function wireCommandPalette() {
     cmdkState.query = '';
     cmdkState.selectedIndex = 0;
     input.value = '';
+    input.setAttribute('aria-expanded', 'true');
     backdrop.hidden = false;
     renderPalette();
     fetchPaletteMatters();

@@ -4263,26 +4263,46 @@ function openPromptModal(options) {
  const opts = options && typeof options === 'object' ? options : {};
  const wrap = document.createElement('div');
  wrap.className = 'flex flex-col gap-xs';
+ const baseId = opts.id || 'fd-prompt-modal';
+ const inputId = baseId + '-input';
+ const errorId = baseId + '-error';
  if (opts.label) {
   const lbl = document.createElement('label');
+  lbl.htmlFor = inputId;
   lbl.className = 'font-label text-label-sm text-on-surface-variant';
   lbl.textContent = String(opts.label);
   wrap.appendChild(lbl);
  }
  const inputEl = document.createElement(opts.multiline ? 'textarea' : 'input');
  if (!opts.multiline) inputEl.type = 'text';
- if (opts.multiline) inputEl.rows = opts.rows || 3;
- inputEl.id = (opts.id || 'fd-prompt-modal') + '-input';
+ else inputEl.rows = opts.rows || 3;
+ inputEl.id = inputId;
  inputEl.className = 'w-full px-md py-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none fd-modal-input';
  if (opts.placeholder) inputEl.placeholder = String(opts.placeholder);
  inputEl.value = opts.defaultValue != null ? String(opts.defaultValue) : '';
  wrap.appendChild(inputEl);
  const errorEl = document.createElement('span');
+ errorEl.id = errorId;
+ errorEl.setAttribute('role', 'alert');
  errorEl.className = 'font-mono text-mono-sm text-error fd-modal-error';
  errorEl.hidden = true;
  wrap.appendChild(errorEl);
+ function setErr(msg) {
+  errorEl.textContent = msg || '';
+  errorEl.hidden = !msg;
+  if (msg) {
+   inputEl.setAttribute('aria-invalid', 'true');
+   inputEl.setAttribute('aria-describedby', errorId);
+  } else {
+   inputEl.removeAttribute('aria-invalid');
+   inputEl.removeAttribute('aria-describedby');
+  }
+ }
+ inputEl.addEventListener('input', function () {
+  if (!errorEl.hidden && String(inputEl.value || '').trim()) setErr('');
+ });
  return openFlightdeckModal({
-  id: opts.id || 'fd-prompt-modal',
+  id: baseId,
   title: opts.title || 'Enter Value',
   message: opts.message || '',
   bodyNode: wrap,
@@ -4314,11 +4334,11 @@ function openPromptModal(options) {
   onConfirm: function () {
    const val = String(inputEl.value || '').trim();
    if (opts.required && !val) {
-    errorEl.textContent = opts.requiredMessage || 'This field is required.';
-    errorEl.hidden = false;
+    setErr(opts.requiredMessage || 'This field is required.');
     if (typeof inputEl.focus === 'function') inputEl.focus();
     return false;
    }
+   setErr('');
    return val;
   }
  });
@@ -6544,66 +6564,115 @@ function wireDisclosureDropdown(trigger, panel, options) {
  });
  return { open: open, close: close, toggle: toggle, isOpen: isOpen };
 }
+function initAccessibleMenu(trigger, menu) {
+ if (!trigger || !menu) return null;
+ if (menu.__fdMenuCtrl) return menu.__fdMenuCtrl;
+ function items() {
+  return menu.querySelectorAll ? Array.from(menu.querySelectorAll('[role="menuitem"]')).filter(function (el) {
+   return !el.disabled && !el.hidden && el.getAttribute('aria-disabled') !== 'true' && (!el.style || el.style.display !== 'none');
+  }) : [];
+ }
+ function focusAt(list, idx) {
+  if (!list.length) return;
+  const n = ((idx % list.length) + list.length) % list.length;
+  list.forEach(function (it, i) { it.setAttribute('tabindex', i === n ? '0' : '-1'); });
+  if (list[n].focus) list[n].focus();
+ }
+ function open(last) {
+  menu.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  const list = items();
+  if (list.length) focusAt(list, last ? list.length - 1 : 0);
+ }
+ function close(restore) {
+  const was = !menu.hidden;
+  menu.hidden = true;
+  trigger.setAttribute('aria-expanded', 'false');
+  if (was && restore && trigger.focus) trigger.focus();
+ }
+ trigger.addEventListener('click', function (e) {
+  if (e && e.stopPropagation) e.stopPropagation();
+  if (menu.hidden) open(false);
+  else close(false);
+ });
+ trigger.addEventListener('keydown', function (e) {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+   e.preventDefault();
+   open(e.key === 'ArrowUp');
+  }
+ });
+ menu.addEventListener('keydown', function (e) {
+  const list = items();
+  const idx = list.indexOf(document.activeElement);
+  const k = e.key;
+  if (k === 'ArrowDown') { e.preventDefault(); focusAt(list, idx < 0 ? 0 : idx + 1); }
+  else if (k === 'ArrowUp') { e.preventDefault(); focusAt(list, idx <= 0 ? list.length - 1 : idx - 1); }
+  else if (k === 'Home') { e.preventDefault(); focusAt(list, 0); }
+  else if (k === 'End') { e.preventDefault(); focusAt(list, list.length - 1); }
+  else if (k === 'Tab') close(false);
+ });
+ menu.addEventListener('click', function (e) {
+  const t = e && e.target;
+  if (t && ((t.closest && t.closest('[role="menuitem"]')) || t.getAttribute('role') === 'menuitem')) close(false);
+ });
+ document.addEventListener('click', function (e) {
+  const t = e && e.target;
+  if (!menu.hidden && !(menu.contains && menu.contains(t)) && !(trigger.contains && trigger.contains(t))) close(false);
+ });
+ document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && !menu.hidden) { e.preventDefault(); close(true); }
+ });
+ return (menu.__fdMenuCtrl = { open: open, close: close, setOpen: function (v, r) { if (v) open(false); else close(r); } });
+}
 function initAccessibleTablists(root) {
  const scope = root || document;
  scope.querySelectorAll('[role="tablist"]').forEach(function (tablist) {
   if (tablist.dataset.fdTablistInit === 'true') return;
   tablist.dataset.fdTablistInit = 'true';
+  const managed = tablist.dataset.fdTablistManaged === 'true';
   const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
   if (!tabs.length) return;
-  function resolvePanelId(tab) {
-   const existing = tab.getAttribute('aria-controls');
-   if (existing) return existing;
-   const key = tab.dataset.tab;
-   if (!key) return '';
-   const candidates = ['panel-' + key, 'intake-panel-' + key];
-   for (let i = 0; i < candidates.length; i++) {
-    if (document.getElementById(candidates[i])) {
-     tab.setAttribute('aria-controls', candidates[i]);
-     return candidates[i];
-    }
+  tabs.forEach(function (tab) {
+   if (tab.getAttribute('aria-controls') || !tab.dataset.tab) return;
+   const c = ['panel-' + tab.dataset.tab, 'intake-panel-' + tab.dataset.tab];
+   for (let i = 0; i < c.length; i++) {
+    if (document.getElementById(c[i])) { tab.setAttribute('aria-controls', c[i]); break; }
    }
-   return '';
-  }
-  tabs.forEach(resolvePanelId);
-  function syncTablistState(activeTab, syncPanels) {
+  });
+  function sync(activeTab, syncPanels) {
    tabs.forEach(function (t) {
-    const isActive = t === activeTab;
-    t.setAttribute('aria-selected', String(isActive));
-    t.setAttribute('tabindex', isActive ? '0' : '-1');
+    const on = t === activeTab;
+    t.setAttribute('aria-selected', String(on));
+    t.setAttribute('tabindex', on ? '0' : '-1');
     if (syncPanels) {
-     const panelId = t.getAttribute('aria-controls');
-     const panelEl = panelId ? document.getElementById(panelId) : null;
-     if (panelEl) {
-      panelEl.hidden = !isActive;
-     }
+     const pid = t.getAttribute('aria-controls');
+     const p = pid ? document.getElementById(pid) : null;
+     if (p) p.hidden = !on;
     }
    });
   }
-  const initialTab = tabs.find(function (t) { return t.getAttribute('aria-selected') === 'true'; }) || tabs[0];
-  syncTablistState(initialTab, false);
+  function syncRoving() {
+   const cur = tabs.find(function (t) { return t.getAttribute('aria-selected') === 'true'; }) || tabs[0];
+   tabs.forEach(function (t) { t.setAttribute('tabindex', t === cur ? '0' : '-1'); });
+   return cur;
+  }
+  sync(tabs.find(function (t) { return t.getAttribute('aria-selected') === 'true'; }) || tabs[0], false);
   tabs.forEach(function (tab, idx) {
-   tab.addEventListener('click', function () {
-    syncTablistState(tab, true);
-   });
+   tab.addEventListener('click', function () { managed ? syncRoving() : sync(tab, true); });
    tab.addEventListener('keydown', function (e) {
-    let nextIdx = -1;
-    if (e.key === 'ArrowRight') {
-     nextIdx = (idx + 1) % tabs.length;
-    } else if (e.key === 'ArrowLeft') {
-     nextIdx = (idx - 1 + tabs.length) % tabs.length;
-    } else if (e.key === 'Home') {
-     nextIdx = 0;
-    } else if (e.key === 'End') {
-     nextIdx = tabs.length - 1;
-    } else {
-     return;
-    }
+    const k = e.key;
+    const nextIdx = k === 'ArrowRight' ? (idx + 1) % tabs.length : k === 'ArrowLeft' ? (idx - 1 + tabs.length) % tabs.length : k === 'Home' ? 0 : k === 'End' ? tabs.length - 1 : -1;
+    if (nextIdx < 0) return;
     e.preventDefault();
-    const targetTab = tabs[nextIdx];
-    syncTablistState(targetTab, false);
-    targetTab.focus();
-    targetTab.click();
+    const target = tabs[nextIdx];
+    if (managed) {
+     target.click();
+     if (syncRoving() === target && target.focus) target.focus();
+    } else {
+     sync(target, false);
+     target.focus();
+     target.click();
+    }
    });
   });
  });
@@ -6642,6 +6711,8 @@ if (typeof window !== 'undefined' && window) {
  window.getFocusableElements = getFocusableElements;
  window.trapTabFocus = trapTabFocus;
  window.createAccessibleDialog = createAccessibleDialog;
+ window.initAccessibleMenu = initAccessibleMenu;
+ window.initAccessibleTablists = initAccessibleTablists;
  window.computeConflictFieldDiff = computeConflictFieldDiff;
  window.openConflictResolutionModal = openConflictResolutionModal;
  window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;

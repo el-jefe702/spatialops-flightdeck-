@@ -128,33 +128,33 @@
         </div>
 
         <!-- 5-Step Navigation Tabs -->
-        <div class="fd-brand-tabs fd-step-progress" role="tablist" aria-label="Onboarding Wizard Steps">
-          <button type="button" role="tab" id="tab-identity" aria-selected="true" aria-controls="panel-identity" data-tab="identity" data-step="1" data-step-index="0" class="fd-brand-tab is-active">
+        <div class="fd-brand-tabs fd-step-progress" role="tablist" aria-label="Onboarding Wizard Steps" data-fd-tablist-managed="true">
+          <button type="button" role="tab" id="tab-identity" aria-selected="true" tabindex="0" aria-controls="panel-identity" data-tab="identity" data-step="1" data-step-index="0" class="fd-brand-tab is-active">
             <span class="fd-step-badge" aria-hidden="true">1</span>
             <span class="fd-step-title">1. Business Profile</span>
           </button>
           <span class="fd-step-connector" data-connector="0" aria-hidden="true"></span>
-          <button type="button" role="tab" id="tab-visuals" aria-selected="false" aria-controls="panel-visuals" data-tab="visuals" data-step="2" data-step-index="1" class="fd-brand-tab">
+          <button type="button" role="tab" id="tab-visuals" aria-selected="false" tabindex="-1" aria-controls="panel-visuals" data-tab="visuals" data-step="2" data-step-index="1" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">2</span>
             <span class="fd-step-title">2. Brand Kit &amp; Logos</span>
           </button>
           <span class="fd-step-connector" data-connector="1" aria-hidden="true"></span>
-          <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" data-step="3" data-step-index="2" class="fd-brand-tab">
+          <button type="button" role="tab" id="tab-theme" aria-selected="false" tabindex="-1" aria-controls="panel-theme" data-tab="theme" data-step="3" data-step-index="2" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">3</span>
             <span class="fd-step-title">3. Theme &amp; Typography</span>
           </button>
           <span class="fd-step-connector" data-connector="2" aria-hidden="true"></span>
-          <button type="button" role="tab" id="tab-schemas" aria-selected="false" aria-controls="panel-schemas" data-tab="schemas" data-step="4" data-step-index="3" class="fd-brand-tab">
+          <button type="button" role="tab" id="tab-schemas" aria-selected="false" tabindex="-1" aria-controls="panel-schemas" data-tab="schemas" data-step="4" data-step-index="3" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">4</span>
             <span class="fd-step-title">4. Website &amp; Schemas</span>
           </button>
           <span class="fd-step-connector" data-connector="3" aria-hidden="true"></span>
-          <button type="button" role="tab" id="tab-review" aria-selected="false" aria-controls="panel-review" data-tab="review" data-step="5" data-step-index="4" class="fd-brand-tab">
+          <button type="button" role="tab" id="tab-review" aria-selected="false" tabindex="-1" aria-controls="panel-review" data-tab="review" data-step="5" data-step-index="4" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">5</span>
             <span class="fd-step-title">5. Review &amp; Publish</span>
           </button>
           <span class="flex items-center" style="margin-left: auto; padding-left: 0.75rem; border-left: 1px solid #334155;" role="none">
-            <button type="button" role="tab" id="tab-templates" aria-selected="false" aria-controls="panel-templates" data-tab="templates" class="fd-brand-tab">
+            <button type="button" role="tab" id="tab-templates" aria-selected="false" tabindex="-1" aria-controls="panel-templates" data-tab="templates" class="fd-brand-tab">
               Templates &amp; PDF Preview
             </button>
           </span>
@@ -530,9 +530,9 @@ Deterministic field engineering, structured cabling, and verifiable handoff pack
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Additional Site Pages (extra_pages)</span>
                   <div class="fd-style-chip-row" role="tablist" aria-label="Additional site pages">
-                    <button type="button" role="tab" id="site-subtab-services" data-site-page="services" aria-selected="true" aria-controls="site-page-panel-services" class="fd-style-chip is-active">Services</button>
-                    <button type="button" role="tab" id="site-subtab-contact" data-site-page="contact" aria-selected="false" aria-controls="site-page-panel-contact" class="fd-style-chip">Contact</button>
-                    <button type="button" role="tab" id="site-subtab-terms" data-site-page="terms" aria-selected="false" aria-controls="site-page-panel-terms" class="fd-style-chip">Terms</button>
+                    <button type="button" role="tab" id="site-subtab-services" data-site-page="services" aria-selected="true" tabindex="0" aria-controls="site-page-panel-services" class="fd-style-chip is-active">Services</button>
+                    <button type="button" role="tab" id="site-subtab-contact" data-site-page="contact" aria-selected="false" tabindex="-1" aria-controls="site-page-panel-contact" class="fd-style-chip">Contact</button>
+                    <button type="button" role="tab" id="site-subtab-terms" data-site-page="terms" aria-selected="false" tabindex="-1" aria-controls="site-page-panel-terms" class="fd-style-chip">Terms</button>
                   </div>
                 </div>
 
@@ -1007,9 +1007,21 @@ All engagements are governed by the signed Statement of Work and client-isolated
       const launchpadLink = document.getElementById('btn-return-launchpad');
       if (!moreBtn || !moreMenu || !controls || !moreWrap) return;
 
+      if (typeof window.initAccessibleTablists === 'function') {
+        window.initAccessibleTablists(document);
+      }
+
+      const brandingMenuCtrl = typeof window.initAccessibleMenu === 'function'
+        ? window.initAccessibleMenu(moreBtn, moreMenu)
+        : null;
+
       function setOpen(open) {
-        moreMenu.hidden = !open;
-        moreBtn.setAttribute('aria-expanded', String(open));
+        if (brandingMenuCtrl) {
+          brandingMenuCtrl.setOpen(open, false);
+        } else {
+          moreMenu.hidden = !open;
+          moreBtn.setAttribute('aria-expanded', String(open));
+        }
       }
 
       function syncBrandingOverflow(isMobile) {
@@ -1042,27 +1054,6 @@ All engagements are governed by the signed Statement of Work and client-isolated
       } else if (typeof mq.addListener === 'function') {
         mq.addListener(function (ev) { syncBrandingOverflow(ev.matches); });
       }
-
-      moreBtn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        setOpen(moreMenu.hidden);
-      });
-      moreMenu.addEventListener('click', function (e) {
-        if (e.target && e.target.closest && e.target.closest('[role="menuitem"]')) {
-          setOpen(false);
-        }
-      });
-      document.addEventListener('click', function (e) {
-        if (!moreMenu.hidden && !moreMenu.contains(e.target) && !moreBtn.contains(e.target)) {
-          setOpen(false);
-        }
-      });
-      document.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' && !moreMenu.hidden) {
-          setOpen(false);
-          moreBtn.focus();
-        }
-      });
     })();
   </script>
 </body>
