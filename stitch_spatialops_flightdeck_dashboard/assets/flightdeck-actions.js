@@ -1282,25 +1282,31 @@ function wireStageFooters() {
       const p = resolveMatterPricing(loadState());
       const brandSel = s03BrandCtrl.getSelection();
       const includePaymentLink = Boolean(paymentLinkToggle && paymentLinkToggle.checked);
+      const orig = includePaymentLink && /^https?:\/\//i.test(location.origin) && !/^(localhost|127\.0\.0\.1|\[::1\]|.*\.local)$/i.test(location.hostname) ? location.origin : '';
       withPendingButton(triggerBtn, {
         pendingLabel: 'Staging Invoice…',
         toastMessage: includePaymentLink
           ? 'Compiling invoice PDF, generating Stripe link & staging PLAIN_TEXT draft…'
           : 'Compiling invoice PDF & staging PLAIN_TEXT Gmail draft…'
       }, function () {
+        const invBody = {
+          matter_id: activeMatterId(),
+          pricing_tier: p.tier,
+          full_value_usd: p.full,
+          overhead_floor_usd: p.floor,
+          quote_usd: p.due,
+          brand_override: brandSel.brand_override,
+          white_label: brandSel.white_label,
+          include_payment_link: includePaymentLink
+        };
+        if (orig) {
+          invBody.payment_success_url = orig + '/?payment=success';
+          invBody.payment_cancel_url = orig + '/?payment=canceled';
+        }
         return apiFetch('/api/stage03m2/invoice', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            matter_id: activeMatterId(),
-            pricing_tier: p.tier,
-            full_value_usd: p.full,
-            overhead_floor_usd: p.floor,
-            quote_usd: p.due,
-            brand_override: brandSel.brand_override,
-            white_label: brandSel.white_label,
-            include_payment_link: includePaymentLink
-          })
+          body: JSON.stringify(invBody)
         }).then(function (res) {
           if (!res.ok) {
             showToast(res.errorMessage || 'Failed to stage invoice draft', 'error');

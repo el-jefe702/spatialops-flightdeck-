@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -70,6 +71,17 @@ def _stripe_secret_key() -> str:
 
 def _stripe_webhook_secret() -> str:
     return os.environ.get("STRIPE_WEBHOOK_SECRET", "").strip()
+
+
+def _tenant_env_suffix(tenant_id: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "_", str(tenant_id or "")).strip("_").upper()
+
+
+def _stripe_tenant_webhook_secret(tenant_slug: str) -> str:
+    env_suffix = _tenant_env_suffix(tenant_slug)
+    if not env_suffix:
+        return ""
+    return os.environ.get(f"STRIPE_WEBHOOK_SECRET_TENANT_{env_suffix}", "").strip()
 
 
 def get_webhook_tolerance_seconds() -> int:
@@ -170,10 +182,30 @@ def _resolve_plan_stripe_price(plan: Dict[str, Any]) -> str:
     return candidate
 
 
+def _is_disallowed_redirect_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(".localhost") or host == "local" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+            return True
+    except ValueError:
+        pass
+    return False
+
+
 def _validate_redirect_url(url: Any, field_name: str) -> str:
     raw = str(url or "").strip()
     if not raw or not _HTTP_URL_RE.match(raw):
         raise ValueError(f"invalid_{field_name}")
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"invalid_{field_name}")
+    if _is_disallowed_redirect_host(parsed.hostname or ""):
+        raise ValueError(f"disallowed_redirect_host_{field_name}")
     return raw
 
 
@@ -598,9 +630,28 @@ def handle_webhook(
     sig_header: str,
     *,
     now: Optional[float] = None,
+    tenant_slug: Optional[str] = None,
 ) -> Tuple[int, Dict[str, Any]]:
     """Verify Stripe-Signature on raw bytes, reject replayed event IDs, and sync local state."""
-    valid, reason = verify_stripe_signature(raw_body, sig_header, now=now)
+    expected_tenant_id: Optional[str] = None
+    if tenant_slug is not None:
+        try:
+            expected_tenant_id = normalize_tenant_id(tenant_slug, default="")
+        except ValueError:
+            expected_tenant_id = ""
+        if not expected_tenant_id:
+            return (
+                400,
+                {
+                    "ok": False,
+                    "error": "invalid_tenant_slug",
+                    "message": "Stripe webhook route contains an invalid tenant slug.",
+                },
+            )
+        route_secret = _stripe_tenant_webhook_secret(expected_tenant_id)
+        valid, reason = verify_stripe_signature(raw_body, sig_header, secret=route_secret, now=now)
+    else:
+        valid, reason = verify_stripe_signature(raw_body, sig_header, now=now)
     if not valid:
         return (
             401,
@@ -647,6 +698,17 @@ def handle_webhook(
                 "error": "invalid_tenant_id",
                 "message": "Stripe webhook resolved an invalid tenant_id.",
                 "event_id": event_id,
+            },
+        )
+    if expected_tenant_id is not None and tenant_id != expected_tenant_id:
+        return (
+            403,
+            {
+                "ok": False,
+                "error": "webhook_tenant_mismatch",
+                "message": "Stripe webhook payload tenant_id does not match the route tenant slug.",
+                "event_id": event_id,
+                "route_tenant_id": expected_tenant_id,
             },
         )
     payload_sha = hashlib.sha256(bytes(raw_body)).hexdigest()
@@ -1115,7 +1177,7 @@ def get_billing_status(
 def _resolve_invoice_stripe_key(tenant_id: str, entity: str, white_label: bool) -> Tuple[str, str]:
     """Resolve Stripe secret key for matter invoice links without leaking parent credentials."""
     if white_label or not is_internal_avenue(entity):
-        env_suffix = re.sub(r"[^A-Za-z0-9]+", "_", tenant_id).strip("_").upper()
+        env_suffix = _tenant_env_suffix(tenant_id)
         tenant_key = os.environ.get(f"STRIPE_SECRET_KEY_TENANT_{env_suffix}", "").strip() if env_suffix else ""
         return (tenant_key, "tenant_key") if tenant_key else ("", "external_tenant_stripe_blocked")
     internal_key = _stripe_secret_key()
@@ -1151,13 +1213,23 @@ def create_matter_payment_link(
     if amount_cents <= 0:
         return 200, {"ok": False, "status": "SKIPPED_ZERO_AMOUNT", "reason": "zero_amount", "payment_link_url": ""}
     clean_desc = (branding.scrub_parent_brands(description) if white_label else str(description)).strip()[:120] or f"Invoice {matter_id}"
-    default_ok = os.environ.get("STRIPE_INVOICE_SUCCESS_URL", "https://pay.local/success").strip()
-    default_cancel = os.environ.get("STRIPE_INVOICE_CANCEL_URL", "https://pay.local/cancel").strip()
+    default_ok = os.environ.get("STRIPE_INVOICE_SUCCESS_URL", "").strip()
+    default_cancel = os.environ.get("STRIPE_INVOICE_CANCEL_URL", "").strip()
     try:
         ok_url = _validate_redirect_url(success_url or default_ok, "success_url")
         ko_url = _validate_redirect_url(cancel_url or default_cancel, "cancel_url")
     except ValueError as exc:
-        return 400, {"ok": False, "status": "ERROR", "reason": str(exc), "payment_link_url": ""}
+        return 400, {
+            "ok": False,
+            "status": "ERROR",
+            "reason": str(exc),
+            "message": (
+                "Valid public payment_success_url and payment_cancel_url "
+                "(or STRIPE_INVOICE_SUCCESS_URL / STRIPE_INVOICE_CANCEL_URL) are required; "
+                ".local and loopback hosts are not allowed."
+            ),
+            "payment_link_url": "",
+        }
     params: Dict[str, Any] = {
         "mode": "payment",
         "line_items[0][price_data][currency]": "usd",

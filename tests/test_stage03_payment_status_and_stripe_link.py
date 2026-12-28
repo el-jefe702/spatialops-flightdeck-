@@ -277,7 +277,12 @@ def test_stage03m2_invoice_generates_stripe_payment_link_for_deposit_and_total(
     routes_stage02c_04.handle_post_stage02c_04(
         h1,
         "/api/stage03m2/invoice",
-        {"matter_id": mid_dep, "include_payment_link": True},
+        {
+            "matter_id": mid_dep,
+            "include_payment_link": True,
+            "payment_success_url": "https://flightdeck.example.com/?payment=success",
+            "payment_cancel_url": "https://flightdeck.example.com/?payment=canceled",
+        },
     )
     assert h1.status_code == 200
     assert h1.payload["payment_status"] == "UNPAID"
@@ -305,7 +310,12 @@ def test_stage03m2_invoice_generates_stripe_payment_link_for_deposit_and_total(
     routes_stage02c_04.handle_post_stage02c_04(
         h2,
         "/api/stage03m2/invoice",
-        {"matter_id": mid_full, "include_payment_link": True},
+        {
+            "matter_id": mid_full,
+            "include_payment_link": True,
+            "payment_success_url": "https://flightdeck.example.com/?payment=success",
+            "payment_cancel_url": "https://flightdeck.example.com/?payment=canceled",
+        },
     )
     assert h2.status_code == 200
     assert len(captured) == 2
@@ -405,7 +415,13 @@ def test_stage03m2_invoice_whitelabel_brand_and_stripe_credential_isolation(
     routes_stage02c_04.handle_post_stage02c_04(
         h_allowed,
         "/api/stage03m2/invoice",
-        {"matter_id": mid_wl, "white_label": True, "include_payment_link": True},
+        {
+            "matter_id": mid_wl,
+            "white_label": True,
+            "include_payment_link": True,
+            "payment_success_url": "https://acme.example.com/?payment=success",
+            "payment_cancel_url": "https://acme.example.com/?payment=canceled",
+        },
     )
     assert h_allowed.status_code == 200
     assert h_allowed.payload["payment_link"]["ok"] is True
@@ -446,6 +462,8 @@ def test_stage03_html_and_js_payment_controls_contract() -> None:
 
     assert "function refreshStage03PaymentUI" in core_js
     assert "include_payment_link" in actions_js
+    assert "payment_success_url" in actions_js
+    assert "payment_cancel_url" in actions_js
     assert "/api/stage03m2/payment-status" in actions_js
 
 
@@ -476,7 +494,12 @@ def test_stage03m2_invoice_state_aware_balance_link_and_paid_skip(
     routes_stage02c_04.handle_post_stage02c_04(
         h_unpaid,
         "/api/stage03m2/invoice",
-        {"matter_id": mid, "include_payment_link": True},
+        {
+            "matter_id": mid,
+            "include_payment_link": True,
+            "payment_success_url": "https://flightdeck.example.com/?payment=success",
+            "payment_cancel_url": "https://flightdeck.example.com/?payment=canceled",
+        },
     )
     assert h_unpaid.status_code == 200
     assert len(captured) == 1
@@ -497,7 +520,12 @@ def test_stage03m2_invoice_state_aware_balance_link_and_paid_skip(
     routes_stage02c_04.handle_post_stage02c_04(
         h_bal,
         "/api/stage03m2/invoice",
-        {"matter_id": mid, "include_payment_link": True},
+        {
+            "matter_id": mid,
+            "include_payment_link": True,
+            "payment_success_url": "https://flightdeck.example.com/?payment=success",
+            "payment_cancel_url": "https://flightdeck.example.com/?payment=canceled",
+        },
     )
     assert h_bal.status_code == 200
     assert h_bal.payload["payment_status"] == "DEPOSIT_PAID"
@@ -530,3 +558,83 @@ def test_stage03m2_invoice_state_aware_balance_link_and_paid_skip(
     assert h_paid.payload["payment_link"]["status"] == "SKIPPED_ALREADY_PAID"
     assert "Pay Online" not in h_paid.payload["draft"]["body"]
     assert len(captured) == 2
+
+
+def test_stage03m2_invoice_creates_checkout_link_before_typst_compile_and_embeds_callout(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Checkout link creation runs before Typst compile and embeds a payment callout in the PDF source."""
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_precompile_order")
+    monkeypatch.delenv("STRIPE_INVOICE_SUCCESS_URL", raising=False)
+    monkeypatch.delenv("STRIPE_INVOICE_CANCEL_URL", raising=False)
+
+    call_order: list[str] = []
+    compiled_typ_sources: list[str] = []
+
+    def fake_urlopen(req: Any, timeout: float = 15.0) -> _FakeUrlopenResp:
+        call_order.append("stripe_checkout")
+        return _FakeUrlopenResp(
+            {"id": "cs_precompile_1", "url": "https://checkout.stripe.com/c/pay/cs_precompile_1"}
+        )
+
+    def fake_compile(
+        typ_path: str,
+        pdf_path: str,
+        entity: str,
+        **kwargs: Any,
+    ) -> typst_runner.TypstCompileResult:
+        call_order.append("typst_compile")
+        compiled_typ_sources.append(Path(typ_path).read_text(encoding="utf-8"))
+        Path(pdf_path).write_bytes(b"%PDF-1.4\n%fake-invoice\n")
+        return typst_runner.TypstCompileResult(
+            typst_version="0.15.1",
+            entity=entity,
+            exit_code=0,
+            pdf_path=pdf_path,
+            pdf_bytes=22,
+            pdf_sha256="b" * 64,
+            warnings=[],
+            warning_count=0,
+        )
+
+    monkeypatch.setattr(billing.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(typst_runner, "compile_typst", fake_compile)
+    monkeypatch.setattr(
+        integrations,
+        "create_gmail_draft",
+        lambda draft_payload, uri: {"mode": "local_stub", "status": "STAGED"},
+    )
+
+    mid = "MAT-20261228-060"
+    _seed_stage03m2_ready_matter("internal", mid, isolated=False, deposit_type="percent", deposit_value=25.0)
+
+    # 1. Missing return URLs fail closed with 400 before Typst compilation or Stripe call
+    h_missing = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_missing,
+        "/api/stage03m2/invoice",
+        {"matter_id": mid, "include_payment_link": True},
+    )
+    assert h_missing.status_code == 400
+    assert h_missing.payload["ok"] is False
+    assert call_order == []
+
+    # 2. Valid public return URLs create Checkout link FIRST, then compile Typst PDF with embedded link callout
+    h_ok = FakeHandler("internal")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_ok,
+        "/api/stage03m2/invoice",
+        {
+            "matter_id": mid,
+            "include_payment_link": True,
+            "payment_success_url": "https://flightdeck.example.com/?payment=success",
+            "payment_cancel_url": "https://flightdeck.example.com/?payment=canceled",
+        },
+    )
+    assert h_ok.status_code == 200
+    assert call_order == ["stripe_checkout", "typst_compile"]
+    assert len(compiled_typ_sources) == 1
+    assert "ONLINE PAYMENT (DEPOSIT)" in compiled_typ_sources[0]
+    assert '#link("https://checkout.stripe.com/c/pay/cs_precompile_1")' in compiled_typ_sources[0]
+    assert "https://checkout.stripe.com/c/pay/cs_precompile_1" in h_ok.payload["draft"]["body"]
+
