@@ -22,6 +22,7 @@ import db  # noqa: E402
 import doc_helpers  # noqa: E402
 import print_pack  # noqa: E402
 import routes_stage02c_04  # noqa: E402
+import template_schemas  # noqa: E402
 import typst_runner  # noqa: E402
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -557,3 +558,131 @@ def test_stage03m2_whitelabel_invoice_scrubs_client_and_payment_fields(
     for forbidden in ("spatialops", "slcreations", "defiant fungi"):
         assert forbidden not in inv_typ, f"Parent brand {forbidden!r} leaked into Stage 03-M2 invoice .typ"
         assert forbidden not in inv_draft, f"Parent brand {forbidden!r} leaked into Stage 03-M2 gmail draft"
+
+
+def test_template_preview_routes_through_typst_runner_guards_logs_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_env(monkeypatch, tmp_path)
+    template_schemas.reset_preview_rate_limits()
+
+    # 1. Non-0.15.1 binary raises TypstVersionError, writes build log, and maps to HTTP 500
+    _install_mock_typst(monkeypatch, version_out="typst 0.14.0\n")
+    ver_log = tmp_path / "preview_ver_build_log.json"
+    with pytest.raises(typst_runner.TypstVersionError):
+        template_schemas.compile_template_preview(
+            "letterhead",
+            payload_overrides={"doc_title": "Version Guard"},
+            build_log_path=str(ver_log),
+        )
+    assert ver_log.is_file()
+    ver_log_data = json.loads(ver_log.read_text(encoding="utf-8"))
+    assert ver_log_data["typst_version"] == "typst 0.14.0"
+
+    h_ver = _FakeHandler("/api/templates/letterhead/preview", headers={"X-Tenant-Id": "internal"})
+    assert template_schemas.handle_post_put_template_schemas(
+        h_ver,
+        "/api/templates/letterhead/preview",
+        {"payload": {"doc_title": "Version Guard"}},
+        method="POST",
+    )
+    assert h_ver.status_code == 500
+    assert h_ver.payload["status"] == "ERROR"
+    assert h_ver.payload["typst_version"] == "typst 0.14.0"
+
+    # 2. TYPST_STRICT_WARNINGS=1 raises TypstCompileError and maps to HTTP 500 with warning_count
+    monkeypatch.setenv("TYPST_STRICT_WARNINGS", "1")
+    _install_mock_typst(monkeypatch, compile_stderr="warning: unknown font family: MissingFont\n")
+    with pytest.raises(typst_runner.TypstCompileError):
+        template_schemas.compile_template_preview(
+            "letterhead",
+            payload_overrides={"doc_title": "Strict Warn"},
+        )
+
+    h_warn = _FakeHandler("/api/templates/letterhead/preview", headers={"X-Tenant-Id": "internal"})
+    assert template_schemas.handle_post_put_template_schemas(
+        h_warn,
+        "/api/templates/letterhead/preview",
+        {"payload": {"doc_title": "Strict Warn"}},
+        method="POST",
+    )
+    assert h_warn.status_code == 500
+    assert h_warn.payload["status"] == "ERROR"
+    assert h_warn.payload["warning_count"] == 1
+    monkeypatch.delenv("TYPST_STRICT_WARNINGS", raising=False)
+
+    # 3. TimeoutExpired writes timeout build log, raises TimeoutError, and maps to HTTP 504
+    def _timeout_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw.get("timeout", 1.0))
+
+    monkeypatch.setattr(subprocess, "run", _timeout_run)
+    timeout_log = tmp_path / "preview_timeout_build_log.json"
+    with pytest.raises(TimeoutError):
+        template_schemas.compile_template_preview(
+            "letterhead",
+            payload_overrides={"doc_title": "Timeout Guard"},
+            timeout_seconds=1.5,
+            build_log_path=str(timeout_log),
+        )
+    assert timeout_log.is_file()
+    timeout_log_data = json.loads(timeout_log.read_text(encoding="utf-8"))
+    assert timeout_log_data["exit_code"] == 124
+    assert "timed out" in timeout_log_data["error"].lower()
+
+    h_to = _FakeHandler("/api/templates/letterhead/preview", headers={"X-Tenant-Id": "internal"})
+    assert template_schemas.handle_post_put_template_schemas(
+        h_to,
+        "/api/templates/letterhead/preview",
+        {"payload": {"doc_title": "Timeout Guard"}},
+        method="POST",
+    )
+    assert h_to.status_code == 504
+    assert h_to.payload["error"] == "preview_timeout"
+
+    # 4. Unsaved tenant_slug + draft_brand compiles without LookupError or duplicate --input flags
+    recorded = _install_mock_typst(
+        monkeypatch,
+        compile_stderr="warning: unknown font family: OptionalFont\n",
+    )
+    ok_log = tmp_path / "preview_ok_build_log.json"
+    res = template_schemas.compile_template_preview(
+        "letterhead",
+        payload_overrides={"doc_title": "Draft Brand Preview"},
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_slug="unsaved-draft-partner",
+        draft_brand={
+            "display_name": "Unsaved Draft Partner",
+            "primary": "#123456",
+            "accent": "#654321",
+        },
+        strict_warnings=False,
+        build_log_path=str(ok_log),
+    )
+    assert res["status"] == "PASS"
+    assert res["typst_version"] == "typst 0.15.1"
+    assert res["meta"]["typst_version"] == "typst 0.15.1"
+    assert res["meta_file"] == "letterhead_preview.meta.json"
+    assert not res["meta_file"].endswith(".pdf.meta.json")
+    assert len(res["missing_font_warnings"]) == 1
+    assert ok_log.is_file()
+    ok_log_data = json.loads(ok_log.read_text(encoding="utf-8"))
+    assert ok_log_data["typst_version"] == "typst 0.15.1"
+    assert ok_log_data["exit_code"] == 0
+
+    cmd = recorded[-1]
+    input_keys = [
+        cmd[i + 1].split("=", 1)[0]
+        for i in range(len(cmd) - 1)
+        if cmd[i] == "--input" and "=" in cmd[i + 1]
+    ]
+    assert len(input_keys) == len(set(input_keys)), f"Duplicate --input keys found: {input_keys}"
+    inputs = _cmd_inputs(cmd)
+    assert inputs["brand_name"] == "Unsaved Draft Partner"
+    assert inputs["brand_primary"] == "#123456"
+    assert inputs["payload_file"] == "/payload.json"
+    assert inputs["white_label"] == "true"
+

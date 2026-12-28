@@ -26,6 +26,7 @@ import doc_helpers  # noqa: E402
 import print_pack  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 import template_schemas  # noqa: E402
+import typst_runner  # noqa: E402
 
 TYPST_AVAILABLE = shutil.which("typst") is not None
 
@@ -993,3 +994,166 @@ def test_defaults_lookup_precedence_prefers_resolved_slug_over_tenant_id(
     )
     assert h_dyn.status_code == 200
     assert dynamic_captured["payload"]["site_name"] == "Slug Precedence Site"
+
+
+_PNG_1X1 = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def test_preview_payload_image_asset_staging_containment_and_whitelabel_scrub(
+    tmp_path: Path,
+) -> None:
+    proj = tmp_path / "proj"
+    assets_dir = proj / "assets"
+    assets_dir.mkdir(parents=True)
+
+    valid_img = assets_dir / "partner_logo.png"
+    valid_img.write_bytes(_PNG_1X1)
+    parent_img = assets_dir / "spatialops_mark.png"
+    parent_img.write_bytes(_PNG_1X1)
+    outside_img = tmp_path / "outside.png"
+    outside_img.write_bytes(_PNG_1X1)
+
+    symlink_inside = assets_dir / "symlink_inside.png"
+    symlink_inside.symlink_to(valid_img)
+    symlink_outside = assets_dir / "symlink_outside.png"
+    symlink_outside.symlink_to(outside_img)
+
+    raw_payload: dict[str, Any] = {
+        "signature_image": "assets/partner_logo.png",
+        "watermark_image": "../outside.png",
+        "stamp_image": str(outside_img),
+        "verified_stamp_path": "assets/symlink_inside.png",
+        "logo_lockups": [
+            {"label": "VALID", "asset_path": "assets/partner_logo.png"},
+            {"label": "SYMLINK_OUT", "asset_path": "assets/symlink_outside.png"},
+            {"label": "PARENT_MARK", "asset_path": "assets/spatialops_mark.png"},
+            {"label": "MISSING", "asset_path": "assets/missing.png"},
+        ],
+    }
+
+    updated_wl, staged_wl = template_schemas._stage_preview_payload_assets(
+        raw_payload, str(proj), white_label=True
+    )
+    assert updated_wl["signature_image"] == "/assets/partner_logo.png"
+    assert updated_wl["watermark_image"] == ""
+    assert updated_wl["stamp_image"] == ""
+    assert updated_wl["verified_stamp_path"] == ""
+    assert updated_wl["logo_lockups"][0]["asset_path"] == "/assets/partner_logo.png"
+    assert updated_wl["logo_lockups"][1]["asset_path"] == ""
+    assert updated_wl["logo_lockups"][2]["asset_path"] == ""
+    assert updated_wl["logo_lockups"][3]["asset_path"] == ""
+    assert list(staged_wl.keys()) == ["/assets/partner_logo.png"]
+    assert staged_wl["/assets/partner_logo.png"] == os.path.realpath(str(valid_img))
+
+    # Non-white-label allows non-traversing project-contained parent asset
+    updated_non_wl, staged_non_wl = template_schemas._stage_preview_payload_assets(
+        {"logo_lockups": [{"label": "PARENT", "asset_path": "assets/spatialops_mark.png"}]},
+        str(proj),
+        white_label=False,
+    )
+    assert updated_non_wl["logo_lockups"][0]["asset_path"] == "/assets/spatialops_mark.png"
+    assert "/assets/spatialops_mark.png" in staged_non_wl
+
+
+@pytest.mark.skipif(not TYPST_AVAILABLE, reason="typst binary not installed on PATH")
+def test_live_preview_runner_enforcement_build_log_and_lockup_asset(
+    isolated_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # 1. Valid repo-relative logo_lockups[].asset_path renders cleanly with canonical sidecar + build log
+    build_log = tmp_path / "brand_kit_preview_build_log.json"
+    res = template_schemas.compile_template_preview(
+        "whitelabel_brand_kit",
+        payload_overrides={
+            "logo_lockups": [
+                {
+                    "label": "PRIMARY LOCKUP",
+                    "surface": "dark",
+                    "asset_path": "stitch_spatialops_flightdeck_dashboard/icon-192.png",
+                    "format": "PNG",
+                    "usage": "Header lockup",
+                }
+            ]
+        },
+        entity="SpatialOps",
+        white_label=False,
+        creation_timestamp=0,
+        build_log_path=str(build_log),
+    )
+    assert res["status"] == "PASS"
+    assert "0.15.1" in res["typst_version"]
+    assert res["meta"]["typst_version"] == res["typst_version"]
+    assert res["meta_file"] == "whitelabel_brand_kit_preview.meta.json"
+    assert not res["meta_file"].endswith(".pdf.meta.json")
+    assert base64.b64decode(res["pdf_base64"]).startswith(b"%PDF-")
+    assert build_log.is_file()
+    log_data = json.loads(build_log.read_text(encoding="utf-8"))
+    assert log_data["exit_code"] == 0
+    assert "0.15.1" in log_data["typst_version"]
+
+    # 2. Disallowed traversal & white-label parent-brand paths are cleared rather than crashing/staging
+    res_wl = template_schemas.compile_template_preview(
+        "whitelabel_brand_kit",
+        payload_overrides={
+            "logo_lockups": [
+                {
+                    "label": "TRAVERSAL",
+                    "surface": "dark",
+                    "asset_path": "../../etc/passwd",
+                    "format": "PNG",
+                    "usage": "Blocked",
+                },
+                {
+                    "label": "PARENT BRAND",
+                    "surface": "light",
+                    "asset_path": "stitch_spatialops_flightdeck_dashboard/assets/brand/spatialops-compass-icon.png",
+                    "format": "PNG",
+                    "usage": "Blocked",
+                },
+            ]
+        },
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_slug="unsaved-live-partner",
+        draft_brand={"display_name": "Unsaved Live Partner", "primary": "#0EA5E9"},
+        creation_timestamp=0,
+    )
+    assert res_wl["status"] == "PASS"
+    assert base64.b64decode(res_wl["pdf_base64"]).startswith(b"%PDF-")
+
+    # 3. Non-0.15.1 binary raises TypstVersionError
+    fake_old_typst = tmp_path / "typst_0_14_0.sh"
+    fake_old_typst.write_text('#!/bin/sh\necho "typst 0.14.0"\n', encoding="utf-8")
+    fake_old_typst.chmod(0o755)
+    with pytest.raises(typst_runner.TypstVersionError):
+        template_schemas.compile_template_preview(
+            "letterhead",
+            typst_bin=str(fake_old_typst),
+        )
+
+    # 4. TYPST_STRICT_WARNINGS=1 raises TypstCompileError on compiler warnings
+    real_typst = shutil.which("typst")
+    assert real_typst is not None
+    warn_wrapper = tmp_path / "typst_warn_wrapper.sh"
+    warn_wrapper.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = "--version" ]; then exec "{real_typst}" --version; fi\n'
+        f'"{real_typst}" "$@"\n'
+        "rc=$?\n"
+        'echo "warning: unknown font family: SyntheticStrictTestFont" >&2\n'
+        "exit $rc\n",
+        encoding="utf-8",
+    )
+    warn_wrapper.chmod(0o755)
+    monkeypatch.setenv("TYPST_STRICT_WARNINGS", "1")
+    with pytest.raises(typst_runner.TypstCompileError):
+        template_schemas.compile_template_preview(
+            "letterhead",
+            typst_bin=str(warn_wrapper),
+        )
+

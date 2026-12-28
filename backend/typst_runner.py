@@ -158,6 +158,7 @@ def _build_compile_cmd(
     binary: str = "typst",
     tenant_slug: str | None = None,
     tenant_id: str | None = None,
+    brand_config: dict[str, str] | None = None,
 ) -> list[str]:
     ts_arg = 0 if creation_timestamp is None else int(creation_timestamp)
     cmd = branding.typst_compile_cmd(
@@ -168,6 +169,7 @@ def _build_compile_cmd(
         creation_timestamp=ts_arg,
         tenant_slug=tenant_slug,
         tenant_id=tenant_id,
+        brand_config=brand_config,
     )
     if binary and binary != "typst":
         cmd = [binary, *cmd[1:]]
@@ -191,6 +193,8 @@ def compile_typst(
     extra_inputs: dict[str, str] | None = None,
     font_paths: list[str] | None = None,
     extra_templates: list[str] | None = None,
+    brand_config: dict[str, str] | None = None,
+    timeout: float | None = None,
     run_cmd: Any | None = None,
 ) -> TypstCompileResult:
     """
@@ -239,6 +243,7 @@ def compile_typst(
         extra_inputs=extra_inputs,
         font_paths=font_paths,
         extra_templates=extra_templates,
+        brand_config=brand_config,
     ) as cmd:
         if binary and binary != "typst":
             cmd = [binary, *cmd[1:]]
@@ -246,12 +251,53 @@ def compile_typst(
             rc, out_txt, err_txt = run_cmd(cmd)
             proc = subprocess.CompletedProcess(cmd, int(rc), out_txt or "", err_txt or "")
         else:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=timeout,
+                )
+            except subprocess.TimeoutExpired as exc:
+                err_msg = (
+                    f"Typst compile timed out after {float(timeout):.1f}s"
+                    if timeout is not None
+                    else "Typst compile timed out"
+                )
+                out_raw = exc.stdout
+                err_raw = exc.stderr
+                out_str = (
+                    out_raw.decode("utf-8", errors="replace")
+                    if isinstance(out_raw, bytes)
+                    else str(out_raw or "")
+                )
+                err_str = (
+                    err_raw.decode("utf-8", errors="replace")
+                    if isinstance(err_raw, bytes)
+                    else str(err_raw or "")
+                )
+                if build_log_path:
+                    write_build_log(
+                        build_log_path,
+                        {
+                            "timestamp": ts_now,
+                            "entity": canonical_entity,
+                            "typst_version": typst_version,
+                            "exit_code": 124,
+                            "pdf_file": os.path.basename(pdf_path),
+                            "pdf_bytes": 0,
+                            "pdf_sha256": "",
+                            "warning_count": 0,
+                            "warnings": [],
+                            "stderr": err_str or err_msg,
+                            "stdout": out_str,
+                            "strict_warnings": strict,
+                            "command": cmd,
+                            "error": err_msg,
+                        },
+                    )
+                raise TimeoutError(err_msg) from exc
     stdout_text = proc.stdout or ""
     stderr_text = proc.stderr or ""
     warnings = parse_typst_warnings(stderr_text)
