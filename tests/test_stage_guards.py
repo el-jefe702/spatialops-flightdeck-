@@ -503,6 +503,8 @@ def test_stage04_commit_records_dynamic_revision_verdict_and_unlocks_stage05_bun
 
 def _install_mock_typst(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (test)\n", stderr="")
         digest = hashlib.sha256("|".join(cmd).encode("utf-8")).digest()
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\n" + digest)
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")

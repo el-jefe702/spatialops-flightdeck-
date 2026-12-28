@@ -143,6 +143,14 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
+    if not brand_tenant_id:
+        if tenant_id:
+            brand_tenant_id = tenant_id
+        else:
+            try:
+                brand_tenant_id = db.resolve_request_tenant_id(self, body=body)
+            except ValueError:
+                brand_tenant_id = None
     try:
         brand = branding.load_brand(
             effective_base_key,
@@ -681,7 +689,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 compile_brand_tenant_id = (
                     principal.tenant_id
                     if not principal.is_admin()
-                    else (body.get("tenant_id") if isinstance(body, dict) else None)
+                    else (
+                        (body.get("tenant_id") if isinstance(body, dict) else None)
+                        or tenant_id
+                    )
                 )
                 result = typst_runner.compile_typst(
                     tmp_typ,
@@ -1160,6 +1171,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         client_company = strip_forbidden_markers(str(body.get("client_company") if "client_company" in body else (state.get("client_company") or ""))).strip()
         client_email = strip_forbidden_markers(str(body.get("client_email") if "client_email" in body else (state.get("client_email") or ""))).strip()
         client_address = strip_forbidden_markers(str(body.get("client_address") if "client_address" in body else (state.get("client_address") or ""))).strip()
+        if white_label:
+            payment_terms = branding.scrub_parent_brands(payment_terms)
+            client_name = branding.scrub_parent_brands(client_name)
+            client_company = branding.scrub_parent_brands(client_company)
+            client_email = branding.scrub_parent_brands(client_email)
+            client_address = branding.scrub_parent_brands(client_address)
 
         overhead_floor = float(body["overhead_floor_usd"]) if body.get("overhead_floor_usd") is not None else float(state.get("overhead_floor_usd") or 0.0)
         fallback_full = (
@@ -1381,7 +1398,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 inv_brand_tenant_id = (
                     inv_principal.tenant_id
                     if not inv_principal.is_admin()
-                    else (body.get("tenant_id") if isinstance(body, dict) else None)
+                    else (
+                        (body.get("tenant_id") if isinstance(body, dict) else None)
+                        or tenant_id
+                    )
                 )
                 result = typst_runner.compile_typst(
                     tmp_typ,
@@ -2016,7 +2036,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/templates/letterhead/compile":
-        import subprocess
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
@@ -2025,6 +2044,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         _LETTERHEAD_CONTROL_KEYS = {
             "tenant_id",
+            "tenant_slug",
             "matter_id",
             "entity",
             "brand_override",
@@ -2034,6 +2054,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "filename",
             "payload",
             "revision",
+            "strict_warnings",
         }
         ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
@@ -2081,8 +2102,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
             explicit_wl = bool(body.get("white_label", False))
+            req_tenant_slug = request_tenant_slug(self, body)
             raw_entity = body.get("entity")
-            if (raw_entity is None or not str(raw_entity).strip()) and explicit_wl:
+            if (raw_entity is None or not str(raw_entity).strip()) and (explicit_wl or req_tenant_slug):
                 raw_entity = "it_whitelabel"
             if not db.require_avenue_access(self, str(raw_entity or "SpatialOps")):
                 return True
@@ -2092,7 +2114,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     brand_override=body.get("brand_override"),
                     white_label=explicit_wl,
                     tenant_id=tenant_id,
-                    tenant_slug=request_tenant_slug(self),
+                    tenant_slug=req_tenant_slug,
                 )
             except LookupError as exc:
                 self._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
@@ -2196,7 +2218,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             payload_path = safe_join(out_dir, f"{stem}.payload.json")
             pdf_path = safe_join(out_dir, f"{stem}.pdf")
-            meta_path = safe_join(out_dir, f"{stem}.meta.json")
+            meta_path = typst_runner.sidecar_meta_path(pdf_path)
+            build_log_path = safe_join(out_dir, f"{stem}_build_log.json")
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -2211,12 +2234,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         compile_assets[payload_typst_path] = payload_path
 
         try:
-            ver = subprocess.check_output(["typst", "--version"], text=True).strip()
-            with branding.prepare_typst_compile(
+            compile_res = typst_runner.compile_typst(
                 template_path,
                 pdf_path,
                 brand["entity"],
                 white_label=white_label,
+                build_log_path=build_log_path,
+                strict_warnings=body.get("strict_warnings"),
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
                 tenant_id=tenant_id,
@@ -2225,29 +2249,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "payload_file": payload_typst_path,
                     "white_label": "true" if white_label else "false",
                 },
-            ) as cmd:
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-            if proc.returncode != 0:
-                self._send_json(
-                    500,
-                    {
-                        "status": "ERROR",
-                        "exit_code": proc.returncode,
-                        "error": (proc.stderr or proc.stdout or "typst compile failed").strip(),
-                    },
-                )
-                return True
-
-            warnings = [
-                line.strip()
-                for line in (proc.stderr or "").splitlines()
-                if "warning:" in line.lower()
-            ]
-            pdf_bytes = os.path.getsize(pdf_path)
-            pdf_sha256 = typst_runner.sha256_file(pdf_path)
+            )
+            ver = compile_res.typst_version
+            warnings = list(compile_res.warnings)
+            pdf_bytes = compile_res.pdf_bytes
+            pdf_sha256 = compile_res.pdf_sha256
             compiled_at = db.utc_now()
             pdf_name = os.path.basename(pdf_path)
             meta_name = os.path.basename(meta_path)
+            build_log_name = os.path.basename(build_log_path)
 
             meta_payload: dict[str, Any] = {
                 "tenant_id": tenant_id,
@@ -2272,6 +2282,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             if matter_scoped and mdir:
                 shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
                 shutil.copy2(meta_path, safe_join(mdir, meta_name))
+                if os.path.isfile(build_log_path):
+                    shutil.copy2(build_log_path, safe_join(mdir, build_log_name))
                 pdf_url = (
                     f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
                     f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
@@ -2299,6 +2311,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "white_label": white_label,
                 "pdf_file": pdf_name,
                 "meta_file": meta_name,
+                "build_log": build_log_name,
                 "pdf_bytes": pdf_bytes,
                 "pdf_sha256": pdf_sha256,
                 "compiled_at": compiled_at,
@@ -2311,6 +2324,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 resp_body["pdf_url"] = pdf_url
                 resp_body["state"] = state
             self._send_json(200, resp_body)
+        except typst_runner.TypstError as exc:
+            self._send_json(500, exc.to_error_payload())
         except Exception as exc:
             self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
         return True
@@ -2432,10 +2447,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         spec = branding.DYNAMIC_TEMPLATES[template_name]
         stem = spec["output_stem"]
         pdf_name = f"{mid}_{stem}_{rev}.pdf"
-        meta_name = f"{pdf_name}.meta.json"
+        meta_name = typst_runner.sidecar_meta_path(pdf_name)
+        build_log_name = f"{mid}_{stem}_{rev}_build_log.json"
         try:
             pdf_path = safe_join(tdir, pdf_name)
             meta_path = safe_join(tdir, meta_name)
+            build_log_path = safe_join(tdir, build_log_name)
         except ValueError:
             self._send_json(400, {"error": "invalid_path"})
             return True
@@ -2459,11 +2476,18 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 matter_id=mid,
                 meta_path=meta_path,
                 use_payload_file_input=bool(body.get("use_payload_file_input", False)),
+                build_log_path=build_log_path,
+                strict_warnings=body.get("strict_warnings"),
             )
             shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
             shutil.copy2(meta_path, safe_join(mdir, meta_name))
+            if os.path.isfile(build_log_path):
+                shutil.copy2(build_log_path, safe_join(mdir, build_log_name))
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        except typst_runner.TypstError as exc:
+            self._send_json(500, exc.to_error_payload())
             return True
         except Exception as exc:
             self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
@@ -2644,9 +2668,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 copy_to_dir=mdir,
                 input_mode=input_mode,
                 stamp_image=body.get("stamp_image"),
+                strict_warnings=body.get("strict_warnings"),
             )
         except ValueError as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+            return True
+        except typst_runner.TypstError as exc:
+            self._send_json(500, exc.to_error_payload())
             return True
         except Exception as exc:
             self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
