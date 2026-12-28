@@ -2382,6 +2382,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
+        ok_scope, scoped_tenant_slug, brand_tid = resolve_brand_tenant_scope(self, body)
+        if not ok_scope:
+            return True
         _LETTERHEAD_CONTROL_KEYS = {
             "tenant_id",
             "tenant_slug",
@@ -2435,7 +2438,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
             if not ok_brand or brand is None:
                 return True
-            req_tenant_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
+            req_tenant_slug = brand.get("tenant_slug") or scoped_tenant_slug
         else:
             raw_rev = body.get("revision") or "v1.0"
             try:
@@ -2443,9 +2446,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
-            ok_scope, req_tenant_slug, brand_tid = resolve_brand_tenant_scope(self, body)
-            if not ok_scope:
-                return True
+            req_tenant_slug = scoped_tenant_slug
             if req_tenant_slug:
                 try:
                     req_tenant_slug = str(db.validate_tenant_slug(req_tenant_slug))
