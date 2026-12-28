@@ -602,6 +602,7 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
                 "customer_email": "ops@fieldit-customer.example",
                 "hosted_invoice_url": "https://invoice.stripe.com/i/test_123",
                 "_billing_hmac_secret": fd_secret,
+                "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
                 "_now_epoch": now_epoch,
             },
             {
@@ -610,6 +611,7 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
                 "attempt_count": 2,
                 "customer_email": "ops@fieldit-customer.example",
                 "_billing_hmac_secret": fd_secret,
+                "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
                 "_now_epoch": now_epoch,
             },
             {
@@ -618,6 +620,7 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
                 "attempt_count": 3,
                 "customer_email": "ops@fieldit-customer.example",
                 "_billing_hmac_secret": fd_secret,
+                "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
                 "_now_epoch": now_epoch,
             },
         ],
@@ -766,4 +769,181 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     assert code_409 == 409
     assert res_409["error"] == "active_subscription_exists"
     assert len(captured_payloads) == prior_calls
+
+
+def test_strict_billing_tenant_resolution_and_internal_sync_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    secret = "whsec_strict_tenant_resolution_secret"
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", secret)
+    monkeypatch.setenv("FLIGHTDECK_BILLING_ENFORCE", "true")
+
+    # 1. handle_internal_billing_sync rejects missing or invalid tenant_id with HTTP 400
+    for bad_payload, expected_err in (
+        ({"event_id": "evt_no_tid", "status": "active", "plan_code": "pro"}, "missing_tenant_id"),
+        ({"event_id": "evt_blank_tid", "tenant_id": "   ", "status": "active", "plan_code": "pro"}, "missing_tenant_id"),
+        ({"event_id": "evt_bad_tid", "tenant_id": "../evil", "status": "active", "plan_code": "pro"}, "invalid_tenant_id"),
+    ):
+        raw_bad = json.dumps(bad_payload, separators=(",", ":")).encode("utf-8")
+        code_bad, res_bad = _post(
+            "/api/internal/billing/sync",
+            bad_payload,
+            headers={"X-Billing-Signature": billing.build_billing_hmac_header(secret, raw_bad)},
+        )
+        assert code_bad == 400
+        assert res_bad["error"] == expected_err
+
+    # 2. Seed an active subscription for fieldit-default so falling back to it would wrongly allow access
+    db.upsert_subscription("fieldit-default", "fieldit_pro", status="active", provisioned=True, last_synced_at=db.utc_now())
+
+    # Admin omitting tenant_id and X-Tenant-Id under strict billing mode fails closed with HTTP 400
+    code_missing, res_missing = _post(
+        "/api/matters",
+        {"matter_id": "MAT-20261227-801", "entity": "FieldIT", "intake_summary": "No tenant header"},
+    )
+    assert code_missing == 400
+    assert res_missing["error"] == "missing_tenant_id"
+
+    # 3. Non-admin FieldIT user omitting tenant_id & X-Tenant-Id is evaluated against principal.tenant_id (NOT fieldit-default)
+    non_admin_principal = db.AuthPrincipal(
+        user_id="user@tenant-beta.example",
+        email="user@tenant-beta.example",
+        tenant_id="tenant-beta",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="api_key",
+    )
+    monkeypatch.setattr(db, "get_handler_principal", lambda _handler: non_admin_principal)
+
+    code_402, res_402 = _post(
+        "/api/matters",
+        {"matter_id": "MAT-20261227-802", "entity": "FieldIT", "intake_summary": "Beta unsubscribed"},
+    )
+    assert code_402 == 402
+    assert res_402["tenant_id"] == "tenant-beta"
+    assert res_402["error"] == "subscription_required"
+
+    # 4. Cross-tenant quota isolation: tenant-alpha having an active matter does NOT block tenant-beta (max_matters=1)
+    db.upsert_subscription("tenant-alpha", "fieldit_starter", status="active", provisioned=True, last_synced_at=db.utc_now())
+    db.upsert_subscription("tenant-beta", "fieldit_starter", status="active", provisioned=True, last_synced_at=db.utc_now())
+    with db.get_conn() as conn:
+        conn.execute("UPDATE plans SET max_matters = 1 WHERE plan_code = 'starter'")
+        now_iso = db.utc_now()
+        conn.execute(
+            "INSERT OR IGNORE INTO tenants (tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            ("tenant-alpha", "Tenant Alpha", now_iso, now_iso),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO tenants (tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            ("tenant-beta", "Tenant Beta", now_iso, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO matters (matter_id, tenant_id, entity, archived, created_at, updated_at)
+            VALUES ('MAT-20261227-803', 'tenant-alpha', 'FieldIT', 0, ?, ?)
+            """,
+            (now_iso, now_iso),
+        )
+        conn.commit()
+
+    code_ok, res_ok = _post(
+        "/api/matters",
+        {"matter_id": "MAT-20261227-804", "entity": "FieldIT", "intake_summary": "Beta first matter"},
+    )
+    assert code_ok == 201, f"Tenant alpha's matter must not block tenant beta: {res_ok}"
+    assert res_ok["matter_id"] == "MAT-20261227-804"
+
+
+def test_n8n_checkout_portal_and_dunning_fail_closed() -> None:
+    now_epoch = int(time.time())
+    cp_raw = (N8N_DIR / "WF_Billing_Checkout_Portal.json").read_text(encoding="utf-8")
+    dun_raw = (N8N_DIR / "WF_Billing_Dunning.json").read_text(encoding="utf-8")
+
+    # Static regression assertions: no placeholder mailer URL or fieldit-default fallback
+    assert "billing-mailer.invalid" not in dun_raw
+    assert "fieldit-default" not in dun_raw
+    assert "fieldit-default" not in cp_raw
+
+    # 1. WF_Billing_Checkout_Portal fails closed when HMAC secret is unset on webhook requests
+    wf_cp = json.loads(cp_raw)
+    cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
+
+    [no_secret_out] = _run_code_node(
+        cp_js,
+        [
+            {
+                "headers": {},
+                "body": {"action": "checkout", "tenant_id": "tenant-acme", "plan_code": "pro"},
+                "_billing_hmac_secret": "",
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert no_secret_out["ok"] is False
+    assert no_secret_out["http_code"] == 503
+    assert no_secret_out["error"] == "billing_hmac_not_configured"
+
+    # Webhook with configured secret and valid signature still rejects missing tenant_id with 400
+    secret = "whsec_cp_fail_closed_test"
+    body_no_tid = json.dumps({"action": "checkout", "plan_code": "pro"}, separators=(",", ":"))
+    good_sig = hmac.new(
+        secret.encode("utf-8"),
+        f"{now_epoch}.{body_no_tid}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    [no_tid_out] = _run_code_node(
+        cp_js,
+        [
+            {
+                "headers": {"X-Billing-Signature": f"t={now_epoch},v1={good_sig}"},
+                "rawBody": body_no_tid,
+                "body": {"action": "checkout", "plan_code": "pro"},
+                "_billing_hmac_secret": secret,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert no_tid_out["ok"] is False
+    assert no_tid_out["http_code"] == 400
+    assert no_tid_out["error"] == "missing_tenant_id"
+
+    # 2. WF_Billing_Dunning fails closed when BILLING_NOTIFICATION_WEBHOOK_URL or tenant_id is missing
+    wf_dun = json.loads(dun_raw)
+    dun_js = _get_node(wf_dun, "Evaluate Dunning Stage & Build Reminder")["parameters"]["jsCode"]
+
+    [dun_no_tid, dun_no_mailer] = _run_code_node(
+        dun_js,
+        [
+            {
+                "plan_code": "pro",
+                "attempt_count": 3,
+                "customer_email": "ops@example.com",
+                "_billing_hmac_secret": secret,
+                "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
+                "_now_epoch": now_epoch,
+            },
+            {
+                "tenant_id": "tenant-acme",
+                "plan_code": "pro",
+                "attempt_count": 3,
+                "customer_email": "ops@example.com",
+                "_billing_hmac_secret": secret,
+                "_billing_mailer_url": "",
+                "_now_epoch": now_epoch,
+            },
+        ],
+    )
+    assert dun_no_tid["ok"] is False
+    assert dun_no_tid["http_code"] == 400
+    assert dun_no_tid["error"] == "missing_tenant_id"
+    assert dun_no_tid["send_notification"] is False
+    assert dun_no_tid["sync_to_flightdeck"] is False
+
+    assert dun_no_mailer["ok"] is False
+    assert dun_no_mailer["http_code"] == 503
+    assert dun_no_mailer["error"] == "billing_mailer_not_configured"
+    assert dun_no_mailer["send_notification"] is False
+    assert dun_no_mailer["sync_to_flightdeck"] is False
+
 

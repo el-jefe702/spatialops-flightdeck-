@@ -5589,11 +5589,13 @@ def get_billing_status_snapshot(
         total_events = sum(counts.values())
 
         matters_row = conn.execute(
-            """
+            f"""
             SELECT COUNT(*) AS c FROM matters
-            WHERE archived = 0
+            WHERE tenant_id = {ph}
+              AND archived = 0
               AND (LOWER(entity) LIKE 'fieldit%' OR LOWER(entity) = 'it_whitelabel' OR LOWER(entity) = 'it field services')
-            """
+            """,
+            (tid,),
         ).fetchone()
         active_fieldit_matters = int(matters_row["c"] or 0)
 
@@ -5646,7 +5648,7 @@ def get_billing_status_snapshot(
         }
 
     if is_postgres_enabled():
-        with pg_transaction() as conn:
+        with pg_transaction(tid) as conn:
             return _run(conn, "%s")
     with get_conn(readonly=True) as conn:
         return _run(conn, "?")

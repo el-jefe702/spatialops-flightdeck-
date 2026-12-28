@@ -7,9 +7,11 @@ Enforces defense-in-depth Cloudflare Access JWT assertion check on tunnel reques
 from __future__ import annotations
 
 import binascii
+import csv
 import datetime as dt
 import hashlib
 import hmac
+import io
 import json
 import os
 import signal
@@ -54,8 +56,11 @@ MAX_JSON_BODY_BYTES = 20_971_520
 
 _BILLABLE_STAGE_ROUTES: dict[str, tuple[str, str, str]] = {
     "/api/matters": ("matter_create", "00", "matter_created"),
+    "/api/matters/import": ("matter_create", "00", "matter_created"),
+    "/api/matters/demo/seed": ("matter_create", "00", "matter_created"),
     "/api/stage01/voice": ("mutation", "01", "stage01_voice"),
     "/api/stage01/discover": ("mutation", "01", "stage01_discover"),
+    "/api/stage01/discovery_brief": ("compile", "01", "typst_compile"),
     "/api/stage01/lock_specs": ("mutation", "01", "stage01_lock_specs"),
     "/api/stage01b/score": ("mutation", "01b", "stage01b_score"),
     "/api/stage02/generate": ("mutation", "02", "stage02_generate"),
@@ -63,8 +68,14 @@ _BILLABLE_STAGE_ROUTES: dict[str, tuple[str, str, str]] = {
     "/api/stage02/save": ("mutation", "02", "stage02_save"),
     "/api/stage02c/compile": ("compile", "02c", "typst_compile"),
     "/api/stage03m1/estimate": ("mutation", "03-m1", "stage03m1_estimate"),
+    "/api/stage03m1/quote_sow": ("compile", "03-m1", "typst_compile"),
     "/api/stage03m2/invoice": ("compile", "03-m2", "invoice_compile"),
     "/api/stage04/commit": ("mutation", "04", "stage04_commit"),
+    "/api/stage04/handoff_signoff": ("compile", "04", "typst_compile"),
+    "/api/print-pack/compile": ("compile", "02c", "typst_compile"),
+    "/api/print-pack/batch": ("compile", "02c", "typst_compile"),
+    "/api/templates/letterhead/compile": ("compile", "02c", "typst_compile"),
+    "/api/templates/compile": ("compile", "02c", "typst_compile"),
     "/api/rsi/run": ("mutation", "05", "stage05_rsi_run"),
 }
 
@@ -237,7 +248,27 @@ def handle_internal_billing_sync(
             },
         )
 
-    tenant_id = str(payload.get("tenant_id") or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
+    raw_tenant_id = str(payload.get("tenant_id") or "").strip()
+    if not raw_tenant_id:
+        return (
+            400,
+            {
+                "ok": False,
+                "error": "missing_tenant_id",
+                "message": "tenant_id is required for internal billing sync.",
+            },
+        )
+    try:
+        tenant_id = billing.normalize_tenant_id(raw_tenant_id, default="")
+    except ValueError:
+        return (
+            400,
+            {
+                "ok": False,
+                "error": "invalid_tenant_id",
+                "message": "tenant_id must be a valid tenant identifier.",
+            },
+        )
     event_type = str(payload.get("event_type") or "subscription.synced").strip() or "subscription.synced"
 
     sub_in = payload.get("subscription") if isinstance(payload.get("subscription"), dict) else payload
@@ -1675,6 +1706,57 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": str(exc)})
             return None, principal
 
+    def _extract_billable_entity_hint(self, path: str, body: dict[str, Any]) -> str | None:
+        """Inspect request payload and principal scope for a non-internal entity hint."""
+        if isinstance(body, dict):
+            req_entity = body.get("entity")
+            if req_entity is not None and str(req_entity).strip():
+                req_ent_str = str(req_entity).strip()
+                if not billing.is_internal_avenue(req_ent_str):
+                    return req_ent_str
+            if body.get("white_label"):
+                return "FieldIT-WhiteLabel"
+            if path == "/api/matters/import":
+                rows = body.get("rows") if isinstance(body.get("rows"), list) else body.get("matters")
+                if isinstance(rows, list):
+                    for row in rows:
+                        if isinstance(row, dict):
+                            row_ent = str(row.get("entity") or "").strip()
+                            if row_ent and not billing.is_internal_avenue(row_ent):
+                                return row_ent
+                csv_text = body.get("csv")
+                if isinstance(csv_text, str) and csv_text.strip():
+                    try:
+                        reader = csv.DictReader(io.StringIO(csv_text))
+                        for row in reader:
+                            for k, v in (row or {}).items():
+                                if k and str(k).strip().lower() == "entity":
+                                    cell = str(v or "").strip()
+                                    if cell and not billing.is_internal_avenue(cell):
+                                        return cell
+                    except (csv.Error, ValueError) as exc:
+                        print(
+                            f"[flightdeck-api] CSV entity hint parse fallback: {type(exc).__name__}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+            elif path == "/api/print-pack/batch":
+                items = body.get("items")
+                if isinstance(items, list):
+                    for item in items:
+                        if isinstance(item, dict):
+                            if item.get("white_label"):
+                                return "FieldIT-WhiteLabel"
+                            item_ent = str(item.get("entity") or "").strip()
+                            if item_ent and not billing.is_internal_avenue(item_ent):
+                                return item_ent
+        principal = db.get_handler_principal(self)
+        if not principal.is_admin() and principal.allowed_avenues:
+            allowed = [str(a).strip() for a in principal.allowed_avenues if str(a).strip() and str(a).strip() != "*"]
+            if allowed and all(not billing.is_internal_avenue(a) for a in allowed):
+                return allowed[0]
+        return None
+
     def _resolve_billable_context(
         self, path: str, body: dict[str, Any], tenant_id: str | None = None
     ) -> tuple[str | None, str | None]:
@@ -1688,9 +1770,12 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             req_mid = str(body.get("matter_id")).strip()
 
         req_entity = body.get("entity") if isinstance(body, dict) else None
+        hint_entity = self._extract_billable_entity_hint(path, body)
         if path == "/api/matters":
-            ent = str(req_entity).strip() if req_entity is not None and str(req_entity).strip() else "SpatialOps"
+            ent = str(req_entity).strip() if req_entity is not None and str(req_entity).strip() else (hint_entity or "SpatialOps")
             return ent, req_mid
+        if hint_entity:
+            return hint_entity, req_mid
 
         existing_entity: str | None = None
         if req_mid:
@@ -1730,21 +1815,28 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return ("mutation", "05", "stage05_reinject")
         return None
 
-    def _resolve_entity_and_matter(self, path: str, body: dict[str, Any]) -> tuple[str, str]:
+    def _resolve_entity_and_matter(
+        self, path: str, body: dict[str, Any], tenant_id: str | None = None
+    ) -> tuple[str, str]:
         req_entity = body.get("entity")
         req_mid = str(body.get("matter_id") or "").strip()
         if not req_mid and path.startswith("/api/matters/") and path.endswith("/reinject"):
             parts = path.strip("/").split("/")
             if len(parts) == 4:
                 req_mid = parts[2]
+        hint_entity = self._extract_billable_entity_hint(path, body)
+        if hint_entity:
+            return hint_entity, req_mid
         if req_entity is not None and str(req_entity).strip():
             return str(req_entity).strip(), req_mid
         if path == "/api/matters":
             return "SpatialOps", req_mid
-        try:
-            lookup_tid = db.resolve_request_tenant_id(self, body=body)
-        except ValueError:
-            lookup_tid = db.INTERNAL_TENANT_ID
+        lookup_tid = tenant_id
+        if not lookup_tid:
+            try:
+                lookup_tid = db.resolve_request_tenant_id(self, body=body)
+            except ValueError:
+                lookup_tid = db.INTERNAL_TENANT_ID
         if req_mid:
             row = db.get_matter(req_mid, tenant_id=lookup_tid)
             if row:
@@ -2240,19 +2332,26 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             entitlement_result: dict[str, Any] | None = None
             usage_ctx: tuple[str, str, str, str] | None = None
 
-            explicit_tenant_id = (
-                (str(body.get("tenant_id")).strip() if isinstance(body, dict) and body.get("tenant_id") else "")
-                or db.get_header_ci(self.headers, "X-Tenant-Id")
-            )
-            use_n8n_sync_gate = bool(
-                is_strict_billing_enforcement_enabled()
-                and (not explicit_tenant_id or explicit_tenant_id == DEFAULT_BILLING_TENANT_ID)
-            )
+            use_n8n_sync_gate = bool(is_strict_billing_enforcement_enabled())
 
             if use_n8n_sync_gate and billable_route is not None:
                 action_kind, stage_code, usage_event_type = billable_route
-                entity_val, resolved_mid = self._resolve_entity_and_matter(path, body)
-                sync_tid = explicit_tenant_id or DEFAULT_BILLING_TENANT_ID
+                try:
+                    sync_tid = self._resolve_request_tenant_id(body=body, default="")
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+                if not sync_tid:
+                    self._send_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error": "missing_tenant_id",
+                            "message": "tenant_id is required when strict billing enforcement is enabled.",
+                        },
+                    )
+                    return
+                entity_val, resolved_mid = self._resolve_entity_and_matter(path, body, tenant_id=sync_tid)
                 decision = evaluate_billing_entitlement(entity_val, tenant_id=sync_tid, action=action_kind)
                 if not decision.get("allowed", False):
                     self._send_json(
