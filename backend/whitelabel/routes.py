@@ -413,6 +413,193 @@ def _handle_onboarding_assist(
     return True
 
 
+def _handle_dossier_assist(
+    handler: Any,
+    slug: str,
+    body: dict[str, Any],
+    qs: dict[str, Any] | None = None,
+) -> bool:
+    """Handle POST /api/tenants/<slug>/assist via local zero-egress Ollama.
+
+    Returns a validated, parent-brand-scrubbed draft for human review without
+    auto-saving or auto-publishing. Returns HTTP 503 when Ollama is unavailable
+    or the 15s circuit breaker is open, and HTTP 502 on malformed JSON.
+    """
+    if not db.require_write(handler):
+        return True
+    req_body = body if isinstance(body, dict) else {}
+    ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=req_body)
+    if not ok:
+        return True
+
+    try:
+        clean_slug = tb.validate_tenant_slug(slug)
+    except ValueError as exc:
+        handler._send_json(422, {"ok": False, "error": "invalid_tenant_slug", "message": str(exc)})
+        return True
+
+    prompt_fields = (
+        "brand_name",
+        "description",
+        "business_description",
+        "summary",
+        "prompt",
+        "industry",
+        "address",
+        "street_address",
+        "phone",
+        "workspace_title",
+        "tagline",
+        "domain",
+        "footer_label",
+        "support_label",
+    )
+    cleaned_inputs: dict[str, str] = {}
+    for field_name in prompt_fields:
+        raw_val = req_body.get(field_name)
+        if raw_val is None:
+            continue
+        try:
+            cleaned_inputs[field_name] = tb.assert_no_parent_brands(str(raw_val), field_name)
+        except ValueError as exc:
+            handler._send_json(
+                422,
+                {
+                    "ok": False,
+                    "error": "parent_brand_forbidden",
+                    "message": str(exc),
+                },
+            )
+            return True
+
+    brand_name = cleaned_inputs.get("brand_name", "")
+    description = (
+        cleaned_inputs.get("description")
+        or cleaned_inputs.get("business_description")
+        or cleaned_inputs.get("summary")
+        or cleaned_inputs.get("prompt")
+        or ""
+    )
+    industry = cleaned_inputs.get("industry", "")
+    address = cleaned_inputs.get("address") or cleaned_inputs.get("street_address") or ""
+    phone = cleaned_inputs.get("phone", "")
+
+    allowed_presets = ", ".join(p["id"] for p in tb.CURATED_PRESETS)
+    allowed_display = ", ".join(tb.ALLOWED_FONTS["display"])
+    allowed_body = ", ".join(tb.ALLOWED_FONTS["body"])
+    allowed_mono = ", ".join(tb.ALLOWED_FONTS["mono"])
+
+    system_prompt = (
+        "You are a white-label brand onboarding assistant. Return ONLY a single JSON object "
+        "with two top-level objects: 'identity' and 'theme'. "
+        "identity keys: brand_name (<=80), workspace_title (<=64), tagline (<=140), "
+        "domain (valid hostname or empty), footer_label (<=120), support_label (<=120), "
+        "industry (<=80), address (<=160), phone (<=40). "
+        f"theme keys: preset_id (one of: {allowed_presets}), "
+        f"font_display (one of: {allowed_display}), "
+        f"font_body (one of: {allowed_body}), "
+        f"font_mono (one of: {allowed_mono}). "
+        "Keep copy concise, professional, and strictly white-label. Never mention any parent platform names."
+    )
+    user_prompt = (
+        f"Tenant slug: {clean_slug}\n"
+        f"Brand name: {brand_name or '(derive from description or slug)'}\n"
+        f"Industry: {industry or '(infer from description)'}\n"
+        f"Address: {address or '(optional)'}\n"
+        f"Phone: {phone or '(optional)'}\n"
+        f"Business description: {description or 'Independent field engineering and technical operations partner.'}\n"
+        "Respond with valid JSON only."
+    )
+
+    res = ollama_helpers.ollama_chat(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        temperature=0.25,
+        num_predict=512,
+        timeout=8.0,
+        format_mode="json",
+        source="api/tenants/assist",
+    )
+
+    if not res.get("ok"):
+        circuit_open = bool(res.get("circuit_open"))
+        handler._send_json(
+            503,
+            {
+                "ok": False,
+                "slug": clean_slug,
+                "error": "ollama_circuit_open" if circuit_open else "ollama_unavailable",
+                "degraded": True,
+                "circuit_open": circuit_open,
+                "message": str(
+                    res.get("message")
+                    or "Local Ollama is unavailable. Continue manual onboarding or retry shortly."
+                ),
+            },
+        )
+        return True
+
+    raw_content = str(res.get("content") or "").strip()
+    parsed: Any = None
+    try:
+        parsed = json.loads(raw_content)
+    except (json.JSONDecodeError, TypeError):
+        start = raw_content.find("{")
+        end = raw_content.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(raw_content[start : end + 1])
+            except (json.JSONDecodeError, TypeError):
+                parsed = None
+
+    if not isinstance(parsed, dict):
+        handler._send_json(
+            502,
+            {
+                "ok": False,
+                "slug": clean_slug,
+                "error": "malformed_ollama_json",
+                "message": "Local Ollama returned malformed JSON output. Continue manual editing or retry.",
+            },
+        )
+        return True
+
+    try:
+        draft, scrubbed_fields = tb.validate_brand_dossier_draft(parsed, clean_slug)
+    except ValueError as exc:
+        handler._send_json(
+            422,
+            {
+                "ok": False,
+                "slug": clean_slug,
+                "error": "invalid_dossier_draft",
+                "message": str(exc),
+            },
+        )
+        return True
+
+    handler._send_json(
+        200,
+        {
+            "ok": True,
+            "slug": clean_slug,
+            "source": "ollama",
+            "model": str(res.get("model") or ""),
+            "draft": draft,
+            "scrubbed_fields": scrubbed_fields,
+            "requires_review": True,
+            "message": (
+                "Local Ollama brand dossier draft ready for review."
+                if not scrubbed_fields
+                else "Local Ollama brand dossier draft ready for review (restricted parent-brand terms scrubbed)."
+            ),
+        },
+    )
+    return True
+
+
 def handle_post_branding(
     handler: Any,
     path: str,
@@ -530,6 +717,9 @@ def handle_post_branding(
 
     slug = parts[2]
     resource = parts[3]
+
+    if resource == "assist" and len(parts) == 4:
+        return _handle_dossier_assist(handler, slug, body, qs=qs)
 
     if resource == "brand" and len(parts) == 4:
         if not db.require_write(handler):

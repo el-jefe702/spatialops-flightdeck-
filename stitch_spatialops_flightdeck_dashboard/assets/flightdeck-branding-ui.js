@@ -49,6 +49,7 @@
         footer_label: 'Apex Field Systems · Private White-Label Workspace',
         support_label: 'noc@apexfield.example',
         legal_entity: '',
+        address: '',
         street_address: '',
         phone: '',
         industry: '',
@@ -222,6 +223,8 @@
       assistantOpen: false,
       assistantBusy: false,
       assistantTurns: [],
+      pendingDossierDraft: null,
+      dossierAssistBusy: false,
       templatesCatalog: [],
       selectedTemplate: '',
       activeSchema: null,
@@ -560,6 +563,9 @@
     if (!kit || typeof kit !== 'object') return false;
     const nextSlug = typeof kit.slug === 'string' ? kit.slug.trim().toLowerCase() : state.slug;
     const nextIdentity = Object.assign({}, DEFAULT_STUDIO_STATE.identity, kit.identity || {});
+    const resolvedAddr = nextIdentity.address || nextIdentity.street_address || (kit.dossier && kit.dossier.address) || '';
+    nextIdentity.address = resolvedAddr;
+    nextIdentity.street_address = nextIdentity.street_address || resolvedAddr;
     const nextDossier = Object.assign({}, DEFAULT_STUDIO_STATE.dossier, kit.dossier || {});
     const nextSchemas = Object.assign({}, DEFAULT_STUDIO_STATE.schemas, kit.schemas || {});
     if (
@@ -824,9 +830,11 @@
     state.identity.footer_label = val('input-footer-label').trim();
     state.identity.support_label = val('input-support-label').trim();
     state.identity.legal_entity = val('input-legal-entity').trim();
-    state.identity.street_address = (val('input-street-address') || val('input-address')).trim();
-    state.identity.phone = val('input-phone').trim();
-    state.identity.industry = val('input-industry').trim();
+    const addrVal = (val('input-street-address') || val('input-address')).trim();
+    state.identity.address = addrVal.slice(0, 160);
+    state.identity.street_address = addrVal;
+    state.identity.phone = val('input-phone').trim().slice(0, 40);
+    state.identity.industry = val('input-industry').trim().slice(0, 80);
     state.identity.core_services = (val('input-core-services') || val('input-services')).trim();
     state.identity.brand_tone = (val('input-brand-tone') || val('select-brand-tone')).trim() || 'Technical & Precise';
 
@@ -983,7 +991,7 @@
     setVal('input-footer-label', state.identity.footer_label);
     setVal('input-support-label', state.identity.support_label);
     setVal('input-legal-entity', state.identity.legal_entity || state.dossier.legal_entity);
-    setVal('input-street-address', state.identity.street_address || state.dossier.address);
+    setVal('input-street-address', state.identity.address || state.identity.street_address || state.dossier.address);
     setVal('input-phone', state.identity.phone || state.dossier.phone);
     setVal('input-industry', state.identity.industry || state.dossier.industry);
     setVal('input-core-services', state.identity.core_services || state.dossier.services);
@@ -1621,6 +1629,9 @@
     if (!draft || typeof draft !== 'object') return false;
     const nextSlug = draft.slug ? String(draft.slug).trim().toLowerCase() : state.slug;
     const nextIdentity = Object.assign({}, makeDefaultState().identity, draft.identity || {});
+    const draftAddr = nextIdentity.address || nextIdentity.street_address || (draft.dossier && draft.dossier.address) || '';
+    nextIdentity.address = draftAddr;
+    nextIdentity.street_address = nextIdentity.street_address || draftAddr;
     if (FB.containsParentBrand(nextSlug) || FB.containsParentBrand(JSON.stringify(nextIdentity))) {
       return false;
     }
@@ -3739,6 +3750,19 @@
       saveKitBtn.addEventListener('click', function () { saveBrandKit(); });
     }
 
+    const suggestDossierBtn = $('btn-suggest-dossier');
+    if (suggestDossierBtn) {
+      suggestDossierBtn.addEventListener('click', function () { requestDossierAssist(); });
+    }
+    const applyDossierBtn = $('btn-apply-dossier-draft');
+    if (applyDossierBtn) {
+      applyDossierBtn.addEventListener('click', function () { applyDossierDraftToForm(); });
+    }
+    const dismissDossierBtn = $('btn-dismiss-dossier-draft');
+    if (dismissDossierBtn) {
+      dismissDossierBtn.addEventListener('click', function () { dismissDossierDraft(); });
+    }
+
     if (slugEl) {
       slugEl.addEventListener('input', updateSiteToggleUi);
     }
@@ -4135,6 +4159,167 @@
           showStatus('Unable to reach backend API while saving template defaults.', true);
         }
         return null;
+      });
+  }
+
+  function renderDossierAssistReview(draft, scrubbedFields, message) {
+    const banner = $('dossier-assist-review');
+    const summaryEl = $('dossier-assist-review-summary');
+    const listEl = $('dossier-assist-review-fields');
+    if (!banner || !listEl) return;
+    if (!draft || typeof draft !== 'object') {
+      banner.hidden = true;
+      listEl.textContent = '';
+      return;
+    }
+    state.pendingDossierDraft = draft;
+    if (summaryEl) {
+      const scrubbedNote = Array.isArray(scrubbedFields) && scrubbedFields.length
+        ? ' (scrubbed: ' + scrubbedFields.join(', ') + ')'
+        : '';
+      summaryEl.textContent = (message || 'Suggested Brand Dossier Ready for Review') + scrubbedNote;
+    }
+    listEl.textContent = '';
+    const ident = draft.identity || {};
+    const theme = draft.theme || {};
+    const entries = [
+      ['Brand Name', ident.brand_name],
+      ['Workspace Title', ident.workspace_title],
+      ['Tagline', ident.tagline],
+      ['Domain', ident.domain],
+      ['Industry', ident.industry],
+      ['Address', ident.address],
+      ['Phone', ident.phone],
+      ['Support', ident.support_label],
+      ['Footer', ident.footer_label],
+      ['Preset', theme.preset_id],
+      ['Display Font', theme.font_display],
+      ['Body Font', theme.font_body],
+      ['Monospace Font', theme.font_mono]
+    ];
+    entries.forEach(function (pair) {
+      if (!pair[1]) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'flex flex-col min-w-0';
+      const dt = document.createElement('dt');
+      dt.className = 'text-[10px] uppercase tracking-wider text-[#94A3B8]';
+      dt.textContent = pair[0];
+      const dd = document.createElement('dd');
+      dd.className = 'text-[#F8FAFC] break-words';
+      dd.textContent = String(pair[1]);
+      wrap.appendChild(dt);
+      wrap.appendChild(dd);
+      listEl.appendChild(wrap);
+    });
+    banner.hidden = false;
+  }
+
+  function dismissDossierDraft() {
+    state.pendingDossierDraft = null;
+    renderDossierAssistReview(null);
+  }
+
+  function applyDossierDraftToForm() {
+    const draft = state.pendingDossierDraft;
+    if (!draft || typeof draft !== 'object') return;
+    const ident = draft.identity || {};
+    const theme = draft.theme || {};
+    ['brand_name', 'workspace_title', 'tagline', 'domain', 'footer_label', 'support_label', 'industry', 'phone'].forEach(function (k) {
+      if (typeof ident[k] === 'string' && ident[k].trim()) {
+        state.identity[k] = ident[k].trim();
+      }
+    });
+    if (typeof ident.address === 'string' && ident.address.trim()) {
+      state.identity.address = ident.address.trim().slice(0, 160);
+      state.identity.street_address = state.identity.address;
+    }
+    state.dossier.industry = state.identity.industry;
+    state.dossier.phone = state.identity.phone;
+    state.dossier.address = state.identity.address;
+
+    if (typeof theme.preset_id === 'string' && theme.preset_id.trim()) {
+      const preset = (state.presets || []).find(function (p) { return p && p.id === theme.preset_id; });
+      if (preset) {
+        state.theme.preset_id = preset.id;
+        state.theme.canvas = preset.canvas || state.theme.canvas;
+        state.theme.surface = preset.surface || state.theme.surface;
+        state.theme.primary = preset.primary || state.theme.primary;
+        state.theme.secondary = preset.secondary || state.theme.secondary;
+      } else {
+        state.theme.preset_id = theme.preset_id.trim();
+      }
+    }
+    if (typeof theme.font_display === 'string' && state.fonts.display.indexOf(theme.font_display) !== -1) {
+      state.theme.font_display = theme.font_display;
+    }
+    if (typeof theme.font_body === 'string' && state.fonts.body.indexOf(theme.font_body) !== -1) {
+      state.theme.font_body = theme.font_body;
+    }
+    if (typeof theme.font_mono === 'string' && state.fonts.mono.indexOf(theme.font_mono) !== -1) {
+      state.theme.font_mono = theme.font_mono;
+    }
+
+    dismissDossierDraft();
+    writeStateIntoForm();
+    setDirty(true);
+    renderLivePreview(buildLocalBrandKit(buildRequestPayload()));
+    schedulePreview();
+    scheduleDraftSave();
+    showStatus('Applied suggested brand dossier to form. Review and click Save Brand Kit when ready.', false);
+  }
+
+  function requestDossierAssist() {
+    if (state.dossierAssistBusy) return Promise.resolve(null);
+    readFormIntoState();
+    const slug = (state.slug || '').trim().toLowerCase();
+    if (!slug || !SLUG_RE.test(slug)) {
+      showStatus('Enter a valid tenant slug (2-48 lowercase letters, numbers, or hyphens) before requesting a dossier.', true);
+      return Promise.resolve(null);
+    }
+    const btn = $('btn-suggest-dossier');
+    state.dossierAssistBusy = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Generating…';
+    }
+    const payload = {
+      brand_name: state.identity.brand_name,
+      description: state.identity.core_services || state.identity.tagline,
+      industry: state.identity.industry,
+      address: state.identity.address,
+      phone: state.identity.phone,
+      workspace_title: state.identity.workspace_title,
+      tagline: state.identity.tagline,
+      domain: state.identity.domain,
+      footer_label: state.identity.footer_label,
+      support_label: state.identity.support_label
+    };
+    return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/assist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+      .then(function (res) {
+        if (!res || !res.ok || !res.data || !res.data.draft) {
+          const msg = (res && res.data && res.data.message) || (res && res.errorMessage) || 'Local Ollama dossier assist unavailable. Continue manual editing.';
+          showStatus(msg, true);
+          return null;
+        }
+        renderDossierAssistReview(res.data.draft, res.data.scrubbed_fields || [], res.data.message);
+        showStatus('Local Ollama dossier draft ready — review and click Apply to Form to populate fields.', false);
+        return res.data;
+      })
+      .catch(function (err) {
+        console.warn('[branding] dossier assist failed:', err);
+        showStatus('Unable to reach local Ollama dossier assist endpoint. Manual editing remains active.', true);
+        return null;
+      })
+      .finally(function () {
+        state.dossierAssistBusy = false;
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Suggest Brand Dossier';
+        }
       });
   }
 

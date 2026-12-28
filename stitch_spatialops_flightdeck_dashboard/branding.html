@@ -249,6 +249,34 @@
             <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Footer Label</span>
             <input id="input-footer-label" type="text" maxlength="120" value="Apex Field Systems · Private White-Label Workspace" placeholder="Company · Private Workspace" class="fd-input px-3 py-2 font-mono text-xs" />
           </label>
+
+          <!-- Local Ollama Dossier Assist & Inline Human Review Banner -->
+          <div id="dossier-assist-bar" class="flex flex-col gap-2.5 pt-2 fd-hairline-t">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-col gap-0.5">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#7DD3FC]">Local Brand Dossier Assist</span>
+                <span class="font-mono text-[10px] text-[#94A3B8]">Queries local Ollama only (zero cloud egress) to draft identity copy, business fields, and theme tokens for review.</span>
+              </div>
+              <button id="btn-suggest-dossier" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer shrink-0">
+                Suggest Brand Dossier
+              </button>
+            </div>
+            <div id="dossier-assist-review" role="region" aria-label="Suggested brand dossier review" aria-live="polite" hidden class="flex flex-col gap-2.5 p-3 rounded bg-[#0B0A10] fd-hairline-border">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span id="dossier-assist-review-summary" class="font-mono text-[11px] text-[#7DD3FC] font-semibold">Suggested Brand Dossier Ready for Review</span>
+                <div class="flex items-center gap-2">
+                  <button id="btn-apply-dossier-draft" type="button" class="fd-btn-primary px-3 py-1 font-display text-xs tracking-wide cursor-pointer">
+                    Apply to Form
+                  </button>
+                  <button id="btn-dismiss-dossier-draft" type="button" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#00F2FF] cursor-pointer">
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+              <dl id="dossier-assist-review-fields" class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-[11px]"></dl>
+            </div>
+          </div>
+
           <p class="font-mono text-[11px] text-[#94A3B8] pt-1">
             Isolation Policy: Parent-brand identifiers are blocked at validation and never used as fallbacks.
           </p>
