@@ -1205,9 +1205,27 @@ def _extract_jwt_tenant_id(token: str) -> str | None:
     return None
 
 
+def _resolve_verified_cf_jwt_tenant_id(
+    headers: Any,
+    principal: AuthPrincipal | None,
+) -> str | None:
+    """Return validated tenant_id claim when caller authenticated via a verified CF Access JWT."""
+    if principal is None or principal.auth_method != "cf_access_jwt":
+        return None
+    cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
+    if not cf_jwt:
+        return None
+    jwt_tid = _extract_jwt_tenant_id(cf_jwt)
+    if not jwt_tid:
+        return None
+    return db.validate_tenant_id(jwt_tid)
+
+
 def resolve_request_tenant_id(
     headers: Any,
     principal: AuthPrincipal | None = None,
+    query: dict[str, list[str]] | None = None,
+    path: str = "",
 ) -> tuple[bool, str, dict[str, str]]:
     """Resolve and validate the caller's tenant_id from authenticated request context."""
     if principal is not None and not principal.is_admin():
@@ -1219,6 +1237,14 @@ def resolve_request_tenant_id(
             raw_tenant = db.get_header_ci(headers, "X-Tenant-Id") or db.get_header_ci(
                 headers, "X-FlightDeck-Tenant-Id"
             )
+        if not raw_tenant:
+            qs = query
+            if qs is None and path and "?" in path:
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+            if isinstance(qs, dict):
+                q_vals = qs.get("tenant_id")
+                if q_vals and q_vals[0] is not None and str(q_vals[0]).strip():
+                    raw_tenant = str(q_vals[0]).strip()
     if not raw_tenant:
         return True, db.DEFAULT_TENANT_ID, {}
     try:
@@ -2285,10 +2311,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(200, auth_res.principal.to_public_dict(), send_body=send_body)
             return
-        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        qs = urllib.parse.parse_qs(parsed.query)
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(
+            self.headers, principal=self.principal, query=qs
+        )
         if not ok_tenant:
             self._send_json(400, tenant_err, send_body=send_body)
             return
+        verified_jwt_tid = _resolve_verified_cf_jwt_tenant_id(self.headers, self.principal)
+        if verified_jwt_tid and self.principal is not None and self.principal.is_admin():
+            self.tenant_id = verified_jwt_tid
         with db.tenant_scope(scope_tenant_id):
             parsed = urllib.parse.urlsplit(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
@@ -2378,10 +2410,15 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         if not ok:
             self._send_json(code, err)
             return
-        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(
+            self.headers, principal=self.principal, query=qs
+        )
         if not ok_tenant:
             self._send_json(400, tenant_err)
             return
+        verified_jwt_tid = _resolve_verified_cf_jwt_tenant_id(self.headers, self.principal)
+        if verified_jwt_tid and self.principal is not None and self.principal.is_admin():
+            self.tenant_id = verified_jwt_tid
         with db.tenant_scope(scope_tenant_id):
             if path == "/api/tenant/brand/logo":
                 ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
@@ -2457,10 +2494,15 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(status_code, result)
             return
 
-        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(self.headers, principal=self.principal)
+        ok_tenant, scope_tenant_id, tenant_err = resolve_request_tenant_id(
+            self.headers, principal=self.principal, query=qs
+        )
         if not ok_tenant:
             self._send_json(400, tenant_err)
             return
+        verified_jwt_tid = _resolve_verified_cf_jwt_tenant_id(self.headers, self.principal)
+        if verified_jwt_tid and self.principal is not None and self.principal.is_admin():
+            self.tenant_id = verified_jwt_tid
         if path == "/api/tenant/brand/logo":
             with db.tenant_scope(scope_tenant_id):
                 ctype = str(self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()

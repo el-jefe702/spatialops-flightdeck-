@@ -90,6 +90,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _with_tenant_query(path: str) -> str:
+    parts = urllib.parse.urlsplit(path)
+    if not parts.path.startswith("/api/") or not TENANT_ID:
+        return path
+    qs = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+    if "tenant_id" in qs:
+        return path
+    query_pairs = urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    query_pairs.append(("tenant_id", TENANT_ID))
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(query_pairs), parts.fragment)
+    )
+
+
 def _api_headers(path: str, extra: dict | None = None) -> dict:
     headers = dict(extra or {})
     if urllib.parse.urlsplit(path).path.startswith("/api/"):
@@ -117,24 +131,26 @@ def _warn_empty_token_auth_failure(path: str, status_code: int) -> None:
 
 
 def fetch(path: str, follow_redirects: bool = True):
-    url = f"{BASE_URL}{path}"
-    req = urllib.request.Request(url, headers=_api_headers(path))
+    target_path = _with_tenant_query(path)
+    url = f"{BASE_URL}{target_path}"
+    req = urllib.request.Request(url, headers=_api_headers(target_path))
     opener = urllib.request.build_opener() if follow_redirects else urllib.request.build_opener(NoRedirect)
     try:
         with opener.open(req, timeout=5) as resp:
             return resp.status, resp.read(), dict(resp.headers)
     except urllib.error.HTTPError as e:
-        _warn_empty_token_auth_failure(path, e.code)
+        _warn_empty_token_auth_failure(target_path, e.code)
         return e.code, b"", dict(e.headers)
     except Exception as e:
-        print(f"[smoke-test] Fetch failed for {path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+        print(f"[smoke-test] Fetch failed for {target_path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return 0, str(e).encode(), {}
 
 
 def post_json(path: str, payload: dict, timeout: int = 30, extra_headers: dict | None = None) -> dict:
-    headers = _api_headers(path, {"Content-Type": "application/json", **(extra_headers or {})})
+    target_path = _with_tenant_query(path)
+    headers = _api_headers(target_path, {"Content-Type": "application/json", **(extra_headers or {})})
     req = urllib.request.Request(
-        f"{BASE_URL}{path}",
+        f"{BASE_URL}{target_path}",
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
@@ -143,7 +159,7 @@ def post_json(path: str, payload: dict, timeout: int = 30, extra_headers: dict |
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        _warn_empty_token_auth_failure(path, e.code)
+        _warn_empty_token_auth_failure(target_path, e.code)
         raise
 
 
