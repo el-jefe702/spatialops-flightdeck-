@@ -306,6 +306,25 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   color: var(--tma-danger);
 }
 
+html.fd-tma-light .tma-conflict-banner {
+  border-color: rgba(185, 28, 28, 0.45);
+  border-left-color: var(--tma-danger);
+  background: #FEF2F2;
+}
+
+html.fd-tma-light .tma-conflict-banner-title {
+  color: #991B1B;
+}
+
+html.fd-tma-light .tma-kv-row-error {
+  border-color: rgba(185, 28, 28, 0.45);
+  background: #FEF2F2;
+}
+
+html.fd-tma-light .tma-kv-row-error .tma-kv-val {
+  color: #991B1B;
+}
+
 .tma-banner[hidden],
 .tma-kv-row[hidden],
 .tma-btn[hidden] {
@@ -487,6 +506,15 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
 .tma-btn-danger:focus-visible {
   border-color: #FF8A80;
   filter: brightness(1.06);
+}
+
+html.fd-tma-light .tma-btn-danger {
+  color: #FFFFFF;
+}
+
+html.fd-tma-light .tma-btn-danger:hover,
+html.fd-tma-light .tma-btn-danger:focus-visible {
+  border-color: #7F1D1D;
 }
 
 .tma-btn-full {
@@ -1043,6 +1071,10 @@ body[data-tma-app="true"] .fd-modal-body p {
   font-size: 14px;
   line-height: 1.5;
   color: var(--tma-muted);
+}
+
+body[data-tma-app="true"] .fd-modal-body .fd-conflict-table-wrap .fd-conflict-empty {
+  color: #CBD5E1;
 }
 
 body[data-tma-app="true"] .fd-modal-panel > div:last-child {
