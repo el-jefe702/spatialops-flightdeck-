@@ -70,6 +70,7 @@
         enabled: false,
         title: 'Apex Field Systems — Field Services',
         description: 'Deterministic Field Engineering · Isolated Partner Dispatch',
+        base_url: '',
         index_body: '## Apex Field Systems\n\nDeterministic field engineering, structured cabling, and verifiable handoff packages.',
         extra_pages: [
           {
@@ -392,6 +393,24 @@
     if (banner) banner.hidden = true;
   }
 
+  function showSiteBuildStatus(msg, isError) {
+    const el = $('site-build-status');
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = msg;
+    el.style.borderColor = isError ? '#FF5449' : '#22C55E';
+    el.style.color = isError ? '#FCA5A5' : '#BBF7D0';
+  }
+
+  function syncWebsiteVisibility() {
+    const toggle = $('toggle-website-enabled');
+    const panel = $('website-fields-panel');
+    const enabled = Boolean(toggle && toggle.checked);
+    state.website.website_enabled = enabled;
+    if (toggle) toggle.setAttribute('aria-expanded', String(enabled));
+    if (panel) panel.hidden = !enabled;
+  }
+
   function buildSubdomainUrl(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     return clean ? ('https://' + clean + '.fieldit.app') : '';
@@ -498,19 +517,24 @@
         enabled: false,
         title: '',
         description: '',
+        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
         index_body: '',
         extra_pages: cloneDefaultSiteState().extra_pages,
         last_build: null
       }, kit.site);
+      if (!state.site.base_url) {
+        state.site.base_url = (kit.website && kit.website.base_url) || kit.base_url || '';
+      }
       if (!kit.site.last_build) {
         state.site.last_build = null;
       }
     } else {
       state.site = {
-        enabled: false,
-        title: '',
-        description: '',
-        index_body: '',
+        enabled: Boolean((kit.website && kit.website.website_enabled) || kit.website_enabled),
+        title: (kit.website && kit.website.site_title) || kit.site_title || '',
+        description: (kit.website && kit.website.site_description) || kit.site_description || '',
+        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
+        index_body: (kit.website && kit.website.index_body) || kit.index_body || '',
         extra_pages: cloneDefaultSiteState().extra_pages,
         last_build: null
       };
@@ -896,6 +920,8 @@
     if (titleEl) state.site.title = (titleEl.value || '').trim();
     const descEl = $('input-site-description');
     if (descEl) state.site.description = (descEl.value || '').trim();
+    const baseUrlEl = $('input-base-url');
+    if (baseUrlEl) state.site.base_url = (baseUrlEl.value || '').trim();
     const bodyEl = $('input-site-index-body');
     if (bodyEl) state.site.index_body = (bodyEl.value || '').trim();
 
@@ -952,6 +978,8 @@
     if (titleEl) titleEl.value = (state.site && state.site.title) || '';
     const descEl = $('input-site-description');
     if (descEl) descEl.value = (state.site && state.site.description) || '';
+    const baseUrlEl = $('input-base-url');
+    if (baseUrlEl) baseUrlEl.value = (state.site && state.site.base_url) || '';
     const bodyEl = $('input-site-index-body');
     if (bodyEl) bodyEl.value = (state.site && state.site.index_body) || '';
 
@@ -1483,10 +1511,18 @@
       theme: Object.assign({}, state.theme),
       schemas: Object.assign({}, state.schemas),
       visuals: Object.assign({}, state.visuals),
+      website: {
+        website_enabled: Boolean(state.site.enabled),
+        site_title: state.site.title || '',
+        site_description: state.site.description || '',
+        base_url: state.site.base_url || '',
+        index_body: state.site.index_body || ''
+      },
       site: {
         enabled: Boolean(state.site.enabled),
         title: state.site.title,
         description: state.site.description,
+        base_url: state.site.base_url || '',
         index_body: state.site.index_body,
         extra_pages: state.site.extra_pages.map(function (p) { return Object.assign({}, p); })
       }
@@ -1582,6 +1618,7 @@
       FB.containsParentBrand(JSON.stringify(payload.identity)) ||
       FB.containsParentBrand(JSON.stringify(payload.dossier)) ||
       FB.containsParentBrand(JSON.stringify(payload.schemas)) ||
+      FB.containsParentBrand(JSON.stringify(payload.website)) ||
       FB.containsParentBrand(payload.slug)
     ) {
       showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
@@ -1699,6 +1736,65 @@
     return '';
   }
 
+  function buildTenantSite() {
+    const payload = buildRequestPayload();
+    if (!payload.slug) {
+      showStatus('Tenant slug is required before building a static site.', true);
+      return Promise.resolve(null);
+    }
+    if (!payload.website.website_enabled) {
+      showSiteBuildStatus('Enable the Static Website toggle before triggering a site build.', true);
+      return Promise.resolve(null);
+    }
+    const btn = $('btn-build-site');
+    if (btn) btn.disabled = true;
+    showSiteBuildStatus('Saving brand kit and compiling Zola 0.23.6 site…', false);
+
+    return saveBrandKit()
+      .then(function (kit) {
+        if (!kit) {
+          showSiteBuildStatus('Site build aborted: save brand kit failed validation.', true);
+          return null;
+        }
+        return apiFetch('/api/tenants/' + encodeURIComponent(kit.slug) + '/site/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ website: payload.website })
+        }).then(function (res) {
+          if (!res || !res.ok) {
+            const data = (res && res.data) || {};
+            const statusTag = data.status ? '[' + data.status + '] ' : '';
+            const detail = data.error || data.message || (res && res.errorMessage) || 'Static site build failed.';
+            const hint = data.hint ? ' — ' + data.hint : '';
+            showSiteBuildStatus(statusTag + detail + hint, true);
+            showStatus(statusTag + detail, true);
+            return null;
+          }
+          const d = res.data || {};
+          const shaShort = d.manifest_sha256 ? String(d.manifest_sha256).slice(0, 16) + '…' : 'n/a';
+          const summary =
+            'VERIFIED · ' +
+            (d.file_count || 0) +
+            ' files (' +
+            (d.total_bytes || 0) +
+            ' B) · Zola ' +
+            (d.zola_version || '0.23.6') +
+            ' · manifest sha256: ' +
+            shaShort;
+          showSiteBuildStatus(summary, false);
+          showStatus('Compiled verified static site for "' + kit.slug + '" (' + (d.file_count || 0) + ' files).', false);
+          return d;
+        });
+      })
+      .catch(function () {
+        showSiteBuildStatus('Unable to reach backend API for static site build.', true);
+        return null;
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
   function publishSubdomain() {
     readFormIntoState();
     const slug = state.slug;
@@ -1711,7 +1807,7 @@
     }
     state.publish.publishing = true;
     renderPublishStatus(state.publish, slug);
-    showStatus('Publishing static subdomain bundle for "' + slug + '"â€¦', false);
+    showStatus('Publishing static subdomain bundle for "' + slug + '"…', false);
 
     return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand/publish', {
       method: 'POST',
@@ -2802,7 +2898,8 @@
       'input-domain', 'input-tagline', 'input-footer-label', 'input-support-label',
       'input-legal-entity', 'input-industry', 'input-phone', 'input-address', 'input-services',
       'select-brand-tone', 'select-font-display', 'select-font-body', 'select-font-mono',
-      'input-website-url', 'input-doc-issuer', 'select-doc-template', 'input-doc-footer-note', 'input-site-cta'
+      'input-website-url', 'input-doc-issuer', 'select-doc-template', 'input-doc-footer-note', 'input-site-cta',
+      'input-site-title', 'input-site-description', 'input-base-url', 'input-index-body'
     ].forEach(function (id) {
       const el = $(id);
       if (el) {
