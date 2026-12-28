@@ -23,6 +23,7 @@ import health_diagnostics
 import job_runner
 import quality_gates
 import recursive_self_improve as rsi
+from request_helpers import resolve_tenant_or_400
 import stage_guards
 from whitelabel import routes as routes_branding
 from doc_helpers import (
@@ -72,15 +73,6 @@ def _format_content_disposition(disposition: str, filename: str, fallback: str =
     return f'{disp}; filename="{safe_name}"'
 
 
-def _resolve_tenant_or_400(self: Any, qs: dict[str, list[str]], send_body: bool = True) -> str | None:
-    try:
-        return db.resolve_request_tenant_id(self, query=qs)
-    except ValueError as exc:
-        err_code = str(exc).split(":", 1)[0]
-        self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
-        return None
-
-
 def _resolve_job_tenant_filter(
     self: Any, qs: dict[str, list[str]], send_body: bool = True
 ) -> tuple[bool, str | None]:
@@ -95,7 +87,7 @@ def _resolve_job_tenant_filter(
             err_code = str(exc).split(":", 1)[0]
             self._send_json(400, {"error": err_code, "message": str(exc)}, send_body=send_body)
             return False, None
-    tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+    tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
     if tenant_id is None:
         return False, None
     return True, tenant_id
@@ -250,7 +242,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             or (qs.get("tenant_id") and str(qs["tenant_id"][0] or "").strip())
         )
         if has_explicit_tid:
-            tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+            tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
             if tenant_id is None:
                 return
         else:
@@ -293,7 +285,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/events":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
         lim = int(qs.get("limit", ["200"])[0] or "200")
@@ -333,7 +325,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/matters":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
 
@@ -383,7 +375,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/state":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
@@ -403,7 +395,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage03m1/quote":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
@@ -450,7 +442,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/brand":
         principal = db.get_handler_principal(self)
         headers = getattr(self, "headers", None)
-        raw_slug = db._get_header_ci(headers, "X-Tenant-Slug").lower() if headers is not None else ""
+        raw_slug = db.get_header_ci(headers, "X-Tenant-Slug").lower() if headers is not None else ""
         if not principal.is_admin():
             bound_tid = str(principal.tenant_id or "").strip()
             if not bound_tid:
@@ -468,7 +460,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     supplied.append(str(qs[key][0]).strip())
             if headers is not None:
                 for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id"):
-                    hval = db._get_header_ci(headers, hname)
+                    hval = db.get_header_ci(headers, hname)
                     if hval:
                         supplied.append(hval)
             for cand in supplied:
@@ -514,7 +506,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, safe_payload, send_body=send_body)
         return
     if path == "/api/stage02/files":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
@@ -568,7 +560,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
@@ -650,7 +642,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
-        tenant_id = _resolve_tenant_or_400(self, qs, send_body=send_body)
+        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
         ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
@@ -1129,7 +1121,7 @@ def _extract_tenant_id(handler: Any, qs: dict[str, list[str]], body: dict[str, A
                     supplied.append(str(qs[key][0]).strip())
         if headers is not None:
             for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
-                hval = db._get_header_ci(headers, hname)
+                hval = db.get_header_ci(headers, hname)
                 if hval:
                     supplied.append(hval)
         if isinstance(body, dict):
@@ -1148,7 +1140,7 @@ def _extract_tenant_id(handler: Any, qs: dict[str, list[str]], body: dict[str, A
     if qs and qs.get("tenant_id"):
         raw = qs["tenant_id"][0]
     if not raw and headers is not None:
-        raw = db._get_header_ci(headers, "X-FlightDeck-Tenant") or db._get_header_ci(headers, "X-Tenant-Id")
+        raw = db.get_header_ci(headers, "X-FlightDeck-Tenant") or db.get_header_ci(headers, "X-Tenant-Id")
     if not raw and isinstance(body, dict):
         raw = body.get("tenant_id")
     if not raw:

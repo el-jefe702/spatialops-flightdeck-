@@ -99,7 +99,7 @@ def _mock_typst_and_zola(
             if zola_calls is not None:
                 zola_calls.append(list(cmd))
             if len(cmd) >= 2 and cmd[1] == "--version":
-                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.23.6\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"zola {zola_runner.REQUIRED_ZOLA_VERSION}\n", stderr="")
             if zola_should_fail:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: simulated zola template failure\n")
             root_idx = cmd.index("--root") + 1
@@ -132,6 +132,15 @@ def _mock_typst_and_zola(
                         dst_asset = out_dir / rel_asset
                         dst_asset.parent.mkdir(parents=True, exist_ok=True)
                         dst_asset.write_bytes(asset.read_bytes())
+            for md_file in sorted((stage_root / "content").glob("*.md")):
+                if md_file.name == "_index.md":
+                    continue
+                page_dir = out_dir / md_file.stem
+                page_dir.mkdir(parents=True, exist_ok=True)
+                (page_dir / "index.html").write_text(
+                    f"<!DOCTYPE html><html><body><pre>{md_file.read_text(encoding='utf-8')}</pre></body></html>",
+                    encoding="utf-8",
+                )
             return subprocess.CompletedProcess(cmd, 0, stdout="Done in 12ms.\n", stderr="")
         raise AssertionError(f"Unexpected subprocess command: {cmd}")
 
@@ -199,12 +208,13 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     assert site_build["status"] == "PASS"
     assert site_build["exit_code"] == 0
     assert site_build["brand"] == "spatialops"
-    assert site_build["zola_version"] == "zola 0.23.6"
+    assert zola_runner.REQUIRED_ZOLA_VERSION in site_build["zola_version"]
     assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
-    assert site_build["file_count"] >= 4  # index.html, brand.css, site.css, LaserLayout.svg (+ optional brand logo)
+    assert site_build["file_count"] >= 4  # index.html, brand.css, site.css, LaserLayout.svg (+ discovery/bom pages)
     assert len(site_build["index_sha256"]) == 64
     assert len(site_build["manifest_sha256"]) == 64
     assert len(site_build["site_sha256"]) == 64
+    assert site_build["site_manifest"] == f"{mid}_StaticSite_v1.1.site_manifest.json"
 
     zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
     assert zip_bytes is not None
@@ -213,6 +223,12 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
         assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
+
+    # Verify store_matter_site_tree persisted site manifest
+    manifest_raw = doc_helpers.get_matter_text(mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal")
+    assert manifest_raw is not None
+    stored_manifest = json.loads(manifest_raw)
+    assert stored_manifest["file_count"] >= 4
 
     build_log_raw = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
     assert build_log_raw is not None
@@ -549,7 +565,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     # Verify site/<rev>/ objects and manifest exist in matter storage with isolation metadata
     site_objects = doc_helpers.list_matter_site_objects(mid, revision="v1.1", tenant_id="internal")
     relpaths = {obj["relpath"] for obj in site_objects}
-    assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg"}.issubset(relpaths)
+    assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg", "bom/index.html"}.issubset(relpaths)
 
     manifest_raw = doc_helpers.get_matter_bytes(
         mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal"
@@ -567,6 +583,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     db.update_state(
         "internal",
         {"matter_id": mid, "gates": {"03-m2": "INVOICED", "04": "COMMITTED_ISOLATED"}},
+        allow_protected_gates=True,
     )
 
     class _BundleHandler:
@@ -601,6 +618,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
         assert "deliverables/site/v1.1/site.css" in names
         assert "deliverables/site/v1.1/manifest.json" in names
         assert f"deliverables/site/v1.1/{mid}_LaserLayout_v1.1.svg" in names
+        assert "deliverables/site/v1.1/bom/index.html" in names
 
 
 def test_stage02c_store_matter_site_tree_failure_fails_closed_and_persists_log(

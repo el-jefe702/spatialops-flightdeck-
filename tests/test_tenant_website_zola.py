@@ -55,7 +55,10 @@ def _init_temp_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     data_dir.mkdir(parents=True, exist_ok=True)
     assets_dir = data_dir / "tenant_assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
+    tenants_dir = tmp_path / "tenants"
+    tenants_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
+    monkeypatch.setenv("FLIGHTDECK_TENANTS_DIR", str(tenants_dir))
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     db.reset_init_state()
@@ -250,11 +253,11 @@ def test_site_build_endpoint_enforces_write_rbac_tenant_isolation_and_opt_in(
     assert h_cross.status_code == 403
     assert h_cross.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
 
-    # website_enabled is False -> 400 website_disabled
+    # website_enabled is False -> 409 site_disabled
     h_disabled = _DummyHandler("/api/tenants/meridian-ops/site/build")
     assert routes_branding.handle_post_branding(h_disabled, "/api/tenants/meridian-ops/site/build", {}) is True
-    assert h_disabled.status_code == 400
-    assert h_disabled.json_body["error"] == "website_disabled"
+    assert h_disabled.status_code == 409
+    assert h_disabled.json_body["error"] == "site_disabled"
 
 
 def test_site_build_endpoint_compiles_with_logo_determinism_and_guards(
@@ -423,14 +426,15 @@ def test_branding_ui_exposes_opt_in_website_toggle_and_fields() -> None:
     js = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").read_text(encoding="utf-8")
 
     for required_id in (
-        'id="toggle-website-enabled"',
-        'id="website-fields-panel" hidden',
+        'id="tab-website"',
+        'id="panel-website"',
+        'id="toggle-site-enabled"',
         'id="input-site-title"',
         'id="input-site-description"',
         'id="input-base-url"',
-        'id="input-index-body"',
+        'id="input-site-index-body"',
         'id="btn-build-site"',
-        'id="site-build-status"',
+        'id="site-build-result"',
     ):
         assert required_id in html, f"Missing {required_id} in branding.html"
 

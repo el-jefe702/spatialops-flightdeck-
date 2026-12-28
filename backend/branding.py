@@ -236,13 +236,16 @@ def validate_tenant_brand_config(
             "tenant_id",
             "logo_mime",
             "studio_kit_json",
-            "created_at",
-            "updated_at",
             "website_enabled",
             "site_title",
             "site_description",
             "base_url",
             "index_body",
+            "site_enabled",
+            "site_config",
+            "site_config_json",
+            "created_at",
+            "updated_at",
         )
     }
     unknown = sorted(set(candidate.keys()) - schema_keys)
