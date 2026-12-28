@@ -23,6 +23,18 @@ def test_set_colab_url_and_health(monkeypatch):
     monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
     assert mcp_server.set_colab_url("https://abc-123.trycloudflare.com/") == {"status": "updated", "colab_url": "https://abc-123.trycloudflare.com"}
     assert mcp_server.cad_health()["colab_url_configured"] is True
+
+
+def test_cad_health_reflects_env_colab_url_on_startup(monkeypatch):
+    monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
+    unconfigured = mcp_server.cad_health()
+    assert unconfigured["colab_url_configured"] is False
+    assert unconfigured["colab_url"] == ""
+
+    monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "  https://startup-gpu.trycloudflare.com/  ")
+    configured = mcp_server.cad_health()
+    assert configured["colab_url_configured"] is True
+    assert configured["colab_url"] == "https://startup-gpu.trycloudflare.com"
 def test_sync_colab_url_derives_get_endpoint_and_syncs(monkeypatch):
     captured = {}
     def _fake_urlopen(req, timeout=10.0):

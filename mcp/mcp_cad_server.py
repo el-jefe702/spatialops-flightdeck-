@@ -57,9 +57,10 @@ def _resolve_n8n_get_url() -> str:
 @mcp.tool()
 def cad_health() -> dict:
     """Return current Colab CAD endpoint configuration and Ollama fallback settings."""
+    colab_url = os.getenv("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     return {
-        "colab_url_configured": bool(getattr(cad_client, "COLAB_URL", "")),
-        "colab_url": getattr(cad_client, "COLAB_URL", ""),
+        "colab_url_configured": bool(colab_url),
+        "colab_url": colab_url,
         "n8n_get_url_configured": bool(_resolve_n8n_get_url()),
         "ollama_url": getattr(cad_client, "OLLAMA_URL", os.getenv("OLLAMA_URL", "")),
         "ollama_model": getattr(cad_client, "OLLAMA_MODEL", os.getenv("OLLAMA_MODEL", "")),
@@ -74,7 +75,6 @@ def set_colab_url(url: str) -> dict:
         cleaned = cad_client.validate_colab_url(url)
     except ValueError as exc:
         return {"status": "error", "error": cad_client.sanitize_error_text(exc)}
-    cad_client.COLAB_URL = cleaned
     os.environ["FLIGHTDECK_COLAB_URL"] = cleaned
     return {"status": "updated", "colab_url": cleaned}
 
