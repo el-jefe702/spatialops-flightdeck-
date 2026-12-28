@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-SpatialOps FlightDeck — 10-Endpoint n8n Webhook Contract Smoke Test Suite
+SpatialOps FlightDeck — 12-Endpoint n8n Webhook Contract Smoke Test Suite
 
-Zero-dependency Python 3 stdlib smoke-test harness exercising 10 core live/staging
+Zero-dependency Python 3 stdlib smoke-test harness exercising 12 core live/staging
 n8n webhook endpoints using non-destructive dry-run and invalid-input contract probes:
   1. /webhook/wf-00-intake
   2. /webhook/wf-00b-fieldit-wo
@@ -14,6 +14,8 @@ n8n webhook endpoints using non-destructive dry-run and invalid-input contract p
   8. /webhook/wf-03-quote
   9. /webhook/wf-04-catalog
   10. /webhook/wf-05-audit
+  11. /webhook/billing-checkout-portal
+  12. /webhook/stripe-billing-webhook
 
 Environment variables (never commit tokens/secrets):
   N8N_BASE_URL              Base n8n URL (default: https://n8n.defiantfungi.com)
@@ -185,6 +187,7 @@ def send_probe(
     content_type: str = "application/json",
     auth_token: str | None = None,
     auth_header: str = "Authorization",
+    extra_headers: dict[str, str] | None = None,
     timeout: float = 20.0,
     expect_json: bool = True,
 ) -> ProbeResult:
@@ -199,6 +202,8 @@ def send_probe(
     headers.update(_build_cf_headers())
     if auth_token is not None:
         headers[auth_header] = auth_token
+    if extra_headers:
+        headers.update(extra_headers)
 
     req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
     opener = urllib.request.build_opener(_NoRedirectHandler())
@@ -293,7 +298,7 @@ def run_smoke_suite(
     auth_header: str = "Authorization",
     timeout: float = 20.0,
 ) -> tuple[int, int, list[str]]:
-    """Run all 10 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
+    """Run all 12 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
     failures: list[str] = []
     total_checks = 0
     passed_endpoints = 0
@@ -953,12 +958,88 @@ def run_smoke_suite(
     if ep10_ok:
         passed_endpoints += 1
 
+    # ------------------------------------------------------------------
+    # Endpoint 11: /webhook/billing-checkout-portal (WF_Billing_Checkout_Portal)
+    # ------------------------------------------------------------------
+    ep11_ok = True
+    path11 = "/webhook/billing-checkout-portal"
+    code, _, _, diag = send_probe(
+        base_url,
+        path11,
+        body_bytes=_json_bytes({"action": "checkout", "tenant_id": "fieldit-smoke", "plan_code": "starter"}),
+        auth_token=None,
+        timeout=timeout,
+    )
+    ep11_ok &= record(
+        code in (401, 403),
+        f"11a. POST {path11} rejects unauthenticated request (401/403)",
+        f"status={code}",
+        diag,
+    )
+
+    code, _, _, diag = send_probe(
+        base_url,
+        path11,
+        body_bytes=_json_bytes({"action": "checkout", "tenant_id": "fieldit-smoke", "plan_code": "starter"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        extra_headers={"X-Billing-Signature": f"t=1700000000,v1={'0' * 64}"},
+        timeout=timeout,
+    )
+    ep11_ok &= record(
+        code in (401, 403),
+        f"11b. POST {path11} rejects invalid X-Billing-Signature (401/403)",
+        f"status={code}",
+        diag,
+    )
+    if ep11_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 12: /webhook/stripe-billing-webhook (WF_Billing_Stripe_Webhook)
+    # ------------------------------------------------------------------
+    ep12_ok = True
+    path12 = "/webhook/stripe-billing-webhook"
+    stripe_probe_body = _json_bytes(
+        {"id": "evt_smoke_probe", "type": "invoice.payment_failed", "data": {"object": {}}}
+    )
+    code, _, _, diag = send_probe(
+        base_url,
+        path12,
+        body_bytes=stripe_probe_body,
+        auth_token=None,
+        timeout=timeout,
+    )
+    ep12_ok &= record(
+        code in (401, 403),
+        f"12a. POST {path12} rejects unsigned request (401/403)",
+        f"status={code}",
+        diag,
+    )
+
+    code, _, _, diag = send_probe(
+        base_url,
+        path12,
+        body_bytes=stripe_probe_body,
+        auth_token=None,
+        extra_headers={"Stripe-Signature": f"t=1700000000,v1={'0' * 64}"},
+        timeout=timeout,
+    )
+    ep12_ok &= record(
+        code in (401, 403),
+        f"12b. POST {path12} rejects invalid Stripe-Signature (401/403)",
+        f"status={code}",
+        diag,
+    )
+    if ep12_ok:
+        passed_endpoints += 1
+
     return total_checks, passed_endpoints, failures
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="SpatialOps FlightDeck 10-endpoint n8n webhook contract smoke test."
+        description="SpatialOps FlightDeck 12-endpoint n8n webhook contract smoke test."
     )
     parser.add_argument(
         "--base-url",
@@ -979,7 +1060,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-preflight",
         action="store_true",
-        help="Skip automatic origin/Access pre-flight check before running the 10-endpoint suite.",
+        help="Skip automatic origin/Access pre-flight check before running the 12-endpoint suite.",
     )
     args = parser.parse_args(argv)
 
@@ -1015,12 +1096,12 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             print("-" * 64)
             print(
-                f"N8N ORIGIN PRE-FLIGHT FAILED: aborting 10-endpoint smoke suite "
+                f"N8N ORIGIN PRE-FLIGHT FAILED: aborting 12-endpoint smoke suite "
                 f"({len(preflight_failures)} pre-flight check(s) failed against {base_url})."
             )
             return 1
 
-    print(f"Running 10-endpoint n8n webhook contract smoke test against {base_url} ...")
+    print(f"Running 12-endpoint n8n webhook contract smoke test against {base_url} ...")
     total_checks, passed_endpoints, failures = run_smoke_suite(
         base_url=base_url,
         auth_token=auth_token,
@@ -1030,13 +1111,13 @@ def main(argv: list[str] | None = None) -> int:
     print("-" * 64)
     if failures:
         print(
-            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/10 endpoints passed "
+            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/12 endpoints passed "
             f"({len(failures)}/{total_checks} checks failed)."
         )
         return 1
 
     print(
-        f"N8N WEBHOOK SMOKE TEST PASSED: 10/10 endpoints passed "
+        f"N8N WEBHOOK SMOKE TEST PASSED: 12/12 endpoints passed "
         f"(all {total_checks} contract checks succeeded against {base_url})."
     )
     return 0

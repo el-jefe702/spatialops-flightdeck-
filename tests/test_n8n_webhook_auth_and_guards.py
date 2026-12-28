@@ -284,8 +284,153 @@ def test_webhook_smoke_test_covers_all_five_stage_webhooks() -> None:
         "/webhook/wf-03-quote",
         "/webhook/wf-04-catalog",
         "/webhook/wf-05-audit",
+        "/webhook/billing-checkout-portal",
+        "/webhook/stripe-billing-webhook",
     ):
         assert path in content, f"Missing smoke-test coverage for {path}"
+
+
+def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    scripts_dir = str(REPO_ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import n8n_webhook_smoke_test as smoke  # noqa: E402
+
+    seen_cf_headers: list[str] = []
+
+    class _MockN8nHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send(self, code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+            auth = self.headers.get("Authorization")
+            if self.headers.get("Cf-Access-Jwt-Assertion"):
+                seen_cf_headers.append(self.headers["Cf-Access-Jwt-Assertion"])
+
+            if self.path == "/webhook/stripe-billing-webhook":
+                self._send(401, {"ok": False, "error": "invalid_stripe_signature"})
+                return
+
+            if not auth:
+                self._send(401, {"ok": False, "error": "unauthorized"})
+                return
+
+            if self.path == "/webhook/billing-checkout-portal":
+                self._send(401, {"ok": False, "error": "invalid_billing_signature"})
+                return
+
+            if not body.get("tenant_id"):
+                self._send(400, {"ok": False, "rejected": True, "error": "missing_tenant_id"})
+                return
+
+            if self.path == "/webhook/wf-00-intake":
+                if body.get("matter_id") == "INVALID-MAT-123":
+                    self._send(400, {"ok": False})
+                else:
+                    self._send(
+                        200,
+                        {
+                            "isolation": "CLIENT-ISOLATED",
+                            "allow_qdrant_768d": False,
+                            "matter_id": body.get("matter_id"),
+                        },
+                    )
+                return
+
+            if self.path == "/webhook/wf-00b-fieldit-wo":
+                if body.get("dispatch_date") == "2026-12-26":
+                    self._send(400, {"status": "REJECTED_WEEKEND_DISPATCH", "avenue": "FieldIT"})
+                else:
+                    self._send(200, {"avenue": "FieldIT", "isolation": "CLIENT-ISOLATED"})
+                return
+
+            if self.path == "/webhook/spatialops-flightdeck-intake":
+                if body.get("matter_id") == "BAD-MATTER-ID":
+                    self._send(400, {"ok": False})
+                else:
+                    self._send(200, {"entity": "FieldIT", "isolation": "CLIENT-ISOLATED", "dry_run": True})
+                return
+
+            if self.path == "/webhook/flightdeck-doc-autodraft":
+                self._send(400, {"ok": False})
+                return
+
+            if self.path == "/webhook/flightdeck-print-batch":
+                if body.get("payload") == "{not-valid-json" or body.get("matter_id") == "INVALID-PRINT-ID":
+                    self._send(400, {"ok": False})
+                else:
+                    self._send(200, {"ok": True})
+                return
+
+            if self.path == "/webhook/wf-02c-docs":
+                if body.get("matter_id") == "NOT-A-MATTER":
+                    self._send(400, {"ok": False})
+                else:
+                    self._send(
+                        200,
+                        {
+                            "dry_run": True,
+                            "isolation": "CLIENT-ISOLATED",
+                            "qdrant_allowed": False,
+                            "doc_engine": {"mcp_server": "http://host.docker.internal:8726"},
+                        },
+                    )
+                return
+
+            if self.path == "/webhook/wf-01-lock-gate":
+                if body.get("matter_id") == "BAD-ID":
+                    self._send(400, {"ok": False, "error": "invalid_matter_id"})
+                else:
+                    self._send(200, {"ok": True, "isolation": "CLIENT-ISOLATED", "qdrant_allowed": False})
+                return
+
+            if self.path in ("/webhook/wf-03-quote", "/webhook/wf-04-catalog"):
+                self._send(400, {"ok": False})
+                return
+
+            if self.path == "/webhook/wf-05-audit":
+                if body.get("matter_id") == "BAD-ID":
+                    self._send(400, {"ok": False, "error": "invalid_matter_id"})
+                else:
+                    self._send(200, {"ok": True, "isolation": "CLIENT-ISOLATED"})
+                return
+
+            self._send(404, {"ok": False})
+
+    monkeypatch.setenv("CF_ACCESS_JWT", "test-cf-jwt-assertion")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _MockN8nHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        total_checks, passed_endpoints, failures = smoke.run_smoke_suite(
+            base_url=f"http://127.0.0.1:{port}",
+            auth_token="Bearer test-smoke-token",
+            timeout=5.0,
+        )
+        assert failures == []
+        assert passed_endpoints == 12
+        assert total_checks >= 31
+        assert len(seen_cf_headers) == total_checks
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def _load_smoke_module() -> Any:
@@ -611,7 +756,7 @@ def test_full_suite_aborts_on_preflight_failure_unless_skipped(
     def _fake_run_smoke_suite(**kwargs: Any) -> tuple[int, int, list[str]]:
         nonlocal suite_called
         suite_called = True
-        return 25, 10, []
+        return 31, 12, []
 
     monkeypatch.setattr(mod, "run_smoke_suite", _fake_run_smoke_suite)
     monkeypatch.setattr(
@@ -624,7 +769,7 @@ def test_full_suite_aborts_on_preflight_failure_unless_skipped(
     out_abort = capsys.readouterr().out
     assert rc_abort == 1
     assert suite_called is False
-    assert "aborting 10-endpoint smoke suite" in out_abort
+    assert "aborting 12-endpoint smoke suite" in out_abort
 
     rc_skip = mod.main(["--skip-preflight", "--base-url", "https://n8n.defiantfungi.com"])
     out_skip = capsys.readouterr().out

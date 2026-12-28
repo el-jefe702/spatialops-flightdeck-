@@ -1,11 +1,12 @@
 {
-  "id": "WF_Billing_Stripe_Webhook",
+  "id": "bStR4wJ9hC2fV8nK",
   "name": "WF_Billing_Stripe_Webhook",
   "active": true,
   "settings": {
     "callerPolicy": "workflowsFromSameOwner",
     "executionTimeout": 60,
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
   },
   "nodes": [
     {
@@ -169,16 +170,16 @@
               "value": "application/json"
             },
             {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
               "name": "X-Billing-Signature",
               "value": "={{ $json.billing_signature }}"
             },
             {
               "name": "Idempotency-Key",
               "value": "={{ $json.event_id }}"
-            },
-            {
-              "name": "Accept",
-              "value": "application/json"
             }
           ]
         },
@@ -190,10 +191,10 @@
           "timeout": 10000
         }
       },
-      "onError": "continueErrorOutput",
       "retryOnFail": true,
       "maxTries": 3,
-      "waitBetweenTries": 1000
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
     },
     {
       "id": "if-trigger-dunning",
@@ -229,22 +230,91 @@
       }
     },
     {
+      "id": "set-preserve-dunning-context",
+      "name": "Preserve Dunning Context",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1920,
+        60
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "dun-ctx-event-id",
+              "name": "event_id",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.event_id ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-ctx-tenant-id",
+              "name": "tenant_id",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.tenant_id ?? 'fieldit-default' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-ctx-entity",
+              "name": "entity",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.entity ?? 'FieldIT' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-ctx-plan-code",
+              "name": "plan_code",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.plan_code ?? 'starter' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-ctx-grace-until",
+              "name": "grace_until",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.grace_until ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-ctx-attempt-count",
+              "name": "attempt_count",
+              "value": "={{ Number($('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.attempt_count ?? 1) }}",
+              "type": "number"
+            },
+            {
+              "id": "dun-ctx-customer-email",
+              "name": "customer_email",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.customer_email ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "dun-ctx-hosted-invoice-url",
+              "name": "hosted_invoice_url",
+              "value": "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.hosted_invoice_url ?? '' }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "exec-billing-dunning",
       "name": "Invoke WF_Billing_Dunning",
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        1960,
+        2140,
         60
       ],
       "parameters": {
         "source": "database",
         "workflowId": {
-          "mode": "name",
-          "value": "WF_Billing_Dunning"
+          "__rl": true,
+          "mode": "id",
+          "value": "bDuN6tW8kP3zY5qM",
+          "cachedResultName": "WF_Billing_Dunning"
         },
         "options": {}
-      }
+      },
+      "onError": "continueRegularOutput"
     },
     {
       "id": "respond-stripe-ok",
@@ -390,7 +460,7 @@
       "main": [
         [
           {
-            "node": "Invoke WF_Billing_Dunning",
+            "node": "Preserve Dunning Context",
             "type": "main",
             "index": 0
           }
@@ -398,6 +468,17 @@
         [
           {
             "node": "Respond Webhook OK (200)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preserve Dunning Context": {
+      "main": [
+        [
+          {
+            "node": "Invoke WF_Billing_Dunning",
             "type": "main",
             "index": 0
           }

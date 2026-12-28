@@ -1,11 +1,12 @@
 {
-  "id": "WF_Billing_Checkout_Portal",
+  "id": "bChK9pQ2mN7vX4rL",
   "name": "WF_Billing_Checkout_Portal",
   "active": true,
   "settings": {
     "callerPolicy": "workflowsFromSameOwner",
     "executionTimeout": 60,
-    "executionOrder": "v1"
+    "executionOrder": "v1",
+    "errorWorkflow": "51wm6aCPgbnUSRSC"
   },
   "nodes": [
     {
@@ -29,6 +30,7 @@
         420
       ],
       "parameters": {
+        "authentication": "headerAuth",
         "httpMethod": "POST",
         "path": "billing-checkout-portal",
         "responseMode": "responseNode",
@@ -179,68 +181,6 @@
         "url": "https://api.stripe.com/v1/checkout/sessions",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "stripeApi",
-        "sendBody": true,
-        "contentType": "form-urlencoded",
-        "specifyBody": "keypair",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "mode",
-              "value": "subscription"
-            },
-            {
-              "name": "success_url",
-              "value": "={{ $json.success_url }}"
-            },
-            {
-              "name": "cancel_url",
-              "value": "={{ $json.cancel_url }}"
-            },
-            {
-              "name": "line_items[0][price]",
-              "value": "={{ $json.stripe_price_id }}"
-            },
-            {
-              "name": "line_items[0][quantity]",
-              "value": "={{ String($json.seats || 1) }}"
-            },
-            {
-              "name": "client_reference_id",
-              "value": "={{ $json.tenant_id }}"
-            },
-            {
-              "name": "metadata[tenant_id]",
-              "value": "={{ $json.tenant_id }}"
-            },
-            {
-              "name": "metadata[entity]",
-              "value": "={{ $json.entity }}"
-            },
-            {
-              "name": "metadata[plan_code]",
-              "value": "={{ $json.plan_code }}"
-            },
-            {
-              "name": "metadata[seat_count]",
-              "value": "={{ String($json.seats || 1) }}"
-            },
-            {
-              "name": "subscription_data[metadata][tenant_id]",
-              "value": "={{ $json.tenant_id }}"
-            },
-            {
-              "name": "subscription_data[metadata][plan_code]",
-              "value": "={{ $json.plan_code }}"
-            },
-            {
-              "name": "subscription_data[metadata][seat_count]",
-              "value": "={{ String($json.seats || 1) }}"
-            }
-          ]
-        },
-        "options": {
-          "timeout": 15000
-        },
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -249,12 +189,19 @@
               "value": "application/json"
             }
           ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "specifyBody": "string",
+        "body": "={{ Object.entries($json.stripe_form || {}).filter(([, v]) => v !== '' && v !== undefined && v !== null).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`).join('&') }}",
+        "options": {
+          "timeout": 15000
         }
       },
-      "onError": "continueErrorOutput",
       "retryOnFail": true,
-      "maxTries": 2,
-      "waitBetweenTries": 1000
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
     },
     {
       "id": "http-stripe-portal-session",
@@ -270,6 +217,15 @@
         "url": "https://api.stripe.com/v1/billing_portal/sessions",
         "authentication": "predefinedCredentialType",
         "nodeCredentialType": "stripeApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
         "sendBody": true,
         "contentType": "form-urlencoded",
         "specifyBody": "keypair",
@@ -287,21 +243,12 @@
         },
         "options": {
           "timeout": 15000
-        },
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "Accept",
-              "value": "application/json"
-            }
-          ]
         }
       },
-      "onError": "continueErrorOutput",
       "retryOnFail": true,
-      "maxTries": 2,
-      "waitBetweenTries": 1000
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
     },
     {
       "id": "respond-billing-session-ok",

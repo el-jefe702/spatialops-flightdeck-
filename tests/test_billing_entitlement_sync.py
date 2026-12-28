@@ -400,30 +400,47 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
 
 
 def test_n8n_billing_workflows_static_guardrails_and_isolation() -> None:
-    billing_files = (
-        "WF_Billing_Checkout_Portal.json",
-        "WF_Billing_Stripe_Webhook.json",
-        "WF_Billing_Dunning.json",
-    )
+    billing_files = {
+        "WF_Billing_Checkout_Portal.json": "bChK9pQ2mN7vX4rL",
+        "WF_Billing_Stripe_Webhook.json": "bStR4wJ9hC2fV8nK",
+        "WF_Billing_Dunning.json": "bDuN6tW8kP3zY5qM",
+    }
     forbidden_tokens = (
         "gXO4TxzGWO2SBo5R",
-        "51wm6aCPgbnUSRSC",
         "7935209535",
         "8FHEu6TEkvLJurNu",
     )
-    for fname in billing_files:
+    http_node_count = 0
+    for fname, expected_id in billing_files.items():
         path = N8N_DIR / fname
         assert path.is_file(), f"Missing workflow file: {fname}"
         raw_text = path.read_text(encoding="utf-8")
         for token in forbidden_tokens:
             assert token not in raw_text, f"Forbidden internal credential/target {token} found in {fname}"
         wf = json.loads(raw_text)
-        assert "errorWorkflow" not in (wf.get("settings") or {}), f"{fname} must not wire internal errorWorkflow"
+        assert wf["id"] == expected_id, f"{fname} must use canonical workflow ID {expected_id}"
+        assert (wf.get("settings") or {}).get("errorWorkflow") == "51wm6aCPgbnUSRSC", (
+            f"{fname} must wire settings.errorWorkflow to 51wm6aCPgbnUSRSC"
+        )
         for node in wf["nodes"]:
+            assert "credentials" not in node, f"{fname}:{node['name']} must not commit credentials"
             if node.get("type") == "n8n-nodes-base.code":
                 js = str(node["parameters"]["jsCode"])
                 assert "$input.item" not in js, f"Unsafe $input.item in {fname}:{node['name']}"
                 assert "process.env" not in js, f"Forbidden process.env in {fname}:{node['name']}"
+            if node.get("type") == "n8n-nodes-base.httpRequest":
+                http_node_count += 1
+                assert node.get("retryOnFail") is True, f"{fname}:{node['name']} missing retryOnFail=true"
+                assert node.get("maxTries") == 3, f"{fname}:{node['name']} missing maxTries=3"
+                params = node.get("parameters") or {}
+                assert params.get("sendHeaders") is True, f"{fname}:{node['name']} missing sendHeaders=true"
+                hdrs = (params.get("headerParameters") or {}).get("parameters") or []
+                assert any(
+                    str(h.get("name", "")).lower() == "accept"
+                    and "application/json" in str(h.get("value", "")).lower()
+                    for h in hdrs
+                ), f"{fname}:{node['name']} missing Accept: application/json header"
+    assert http_node_count == 5, f"Expected 5 billing HTTP Request nodes, found {http_node_count}"
 
 
 def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
@@ -671,6 +688,143 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
     assert fieldit_inv["email_policy"] == "EXTERNAL_TENANT_GMAIL_BLOCKED"
 
 
+def test_n8n_billing_fail_closed_auth_stripe_form_and_subworkflow_wiring() -> None:
+    now_epoch = int(time.time())
+    fd_secret = "whsec_fail_closed_test_secret"
+
+    # 1. WF_Billing_Checkout_Portal: headerAuth + fail-closed verifySignature when secret is empty
+    wf_cp = _load_wf("WF_Billing_Checkout_Portal.json")
+    wh_trigger = _get_node(wf_cp, "Webhook Trigger")
+    assert wh_trigger["parameters"].get("authentication") == "headerAuth"
+
+    cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
+    raw_body = json.dumps({"action": "checkout", "tenant_id": "fieldit-t1", "plan_code": "pro"})
+
+    # Empty secret on webhook call MUST fail closed with 503 billing_hmac_not_configured
+    [empty_secret_res] = _run_code_node(
+        cp_js,
+        [
+            {
+                "headers": {"content-type": "application/json"},
+                "rawBody": raw_body,
+                "body": json.loads(raw_body),
+                "_billing_hmac_secret": "",
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert empty_secret_res["ok"] is False
+    assert empty_secret_res["http_code"] == 503
+    assert empty_secret_res["error"] == "billing_hmac_not_configured"
+
+    # Valid signature on webhook call succeeds and builds stripe_form with customer_email + entity metadata
+    valid_sig = hmac.new(
+        fd_secret.encode("utf-8"),
+        f"{now_epoch}.{raw_body}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    [signed_ok] = _run_code_node(
+        cp_js,
+        [
+            {
+                "headers": {"X-Billing-Signature": f"t={now_epoch},v1={valid_sig}"},
+                "rawBody": raw_body,
+                "body": {
+                    "action": "checkout",
+                    "tenant_id": "fieldit-t1",
+                    "entity": "FieldIT",
+                    "plan_code": "pro",
+                    "customer_email": "billing@fieldit.example",
+                },
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert signed_ok["ok"] is True
+    assert signed_ok["stripe_form"]["subscription_data[metadata][entity]"] == "FieldIT"
+    assert signed_ok["stripe_form"]["customer_email"] == "billing@fieldit.example"
+    assert "customer" not in signed_ok["stripe_form"]
+
+    # Verify Stripe Create Checkout Session HTTP node forwards stripe_form via URL-encoded string without empty keys
+    checkout_http = _get_node(wf_cp, "Stripe Create Checkout Session")
+    assert checkout_http["parameters"]["contentType"] == "form-urlencoded"
+    assert checkout_http["parameters"]["specifyBody"] == "string"
+    body_expr = str(checkout_http["parameters"]["body"]).strip()
+    assert body_expr.startswith("={{") and body_expr.endswith("}}")
+    inner_expr = body_expr[3:-2].strip()
+    [encoded_res] = _run_code_node(
+        f"const $json = $input.all()[0].json; return [{{ json: {{ encoded: ({inner_expr}) }} }}];",
+        [signed_ok],
+    )
+    encoded_body = encoded_res["encoded"]
+    assert "subscription_data%5Bmetadata%5D%5Bentity%5D=FieldIT" in encoded_body
+    assert "customer_email=billing%40fieldit.example" in encoded_body
+    assert "customer=" not in encoded_body
+
+    # 2. WF_Billing_Stripe_Webhook: Preserve Dunning Context + mode=id + onError=continueRegularOutput
+    wf_wh = _load_wf("WF_Billing_Stripe_Webhook.json")
+    ctx_node = _get_node(wf_wh, "Preserve Dunning Context")
+    assigned_names = {
+        a["name"] for a in ctx_node["parameters"]["assignments"]["assignments"]
+    }
+    assert {
+        "customer_email",
+        "hosted_invoice_url",
+        "attempt_count",
+        "event_id",
+        "tenant_id",
+        "entity",
+        "plan_code",
+        "grace_until",
+    }.issubset(assigned_names)
+
+    # Trigger Dunning Workflow? true branch -> Preserve Dunning Context -> Invoke WF_Billing_Dunning
+    assert wf_wh["connections"]["Trigger Dunning Workflow?"]["main"][0][0]["node"] == "Preserve Dunning Context"
+    assert wf_wh["connections"]["Preserve Dunning Context"]["main"][0][0]["node"] == "Invoke WF_Billing_Dunning"
+
+    inv_dun = _get_node(wf_wh, "Invoke WF_Billing_Dunning")
+    assert inv_dun["parameters"]["workflowId"]["mode"] == "id"
+    assert inv_dun["parameters"]["workflowId"]["value"] == "bDuN6tW8kP3zY5qM"
+    assert inv_dun.get("onError") == "continueRegularOutput"
+
+    # Passing preserved dunning fields into WF_Billing_Dunning yields send_notification == True
+    wf_dun = _load_wf("WF_Billing_Dunning.json")
+    dun_js = _get_node(wf_dun, "Evaluate Dunning Stage & Build Reminder")["parameters"]["jsCode"]
+    [dun_out] = _run_code_node(
+        dun_js,
+        [
+            {
+                "event_id": "evt_fail_999",
+                "tenant_id": "fieldit-t1",
+                "entity": "FieldIT",
+                "plan_code": "pro",
+                "grace_until": "2027-01-01T00:00:00Z",
+                "attempt_count": 1,
+                "customer_email": "billing@fieldit.example",
+                "hosted_invoice_url": "https://invoice.stripe.com/i/999",
+                "_billing_hmac_secret": fd_secret,
+                "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert dun_out["send_notification"] is True
+    assert dun_out["dunning_event_id"] == "evt_fail_999:dunning:1"
+    assert dun_out["notification_payload"]["hosted_invoice_url"] == "https://invoice.stripe.com/i/999"
+
+    # 3. WF_03_Rev_Invoicer: Invoke WF_Billing_Checkout_Portal by ID with continueErrorOutput -> 502
+    wf03 = _load_wf("WF_03_Rev_Invoicer.json")
+    inv_cp = _get_node(wf03, "Invoke WF_Billing_Checkout_Portal")
+    assert inv_cp["parameters"]["workflowId"]["mode"] == "id"
+    assert inv_cp["parameters"]["workflowId"]["value"] == "bChK9pQ2mN7vX4rL"
+    assert inv_cp.get("onError") == "continueErrorOutput"
+    err_targets = [c["node"] for c in wf03["connections"]["Invoke WF_Billing_Checkout_Portal"]["main"][1]]
+    assert err_targets == ["Respond Billing Error (502)"]
+    err_node = _get_node(wf03, "Respond Billing Error (502)")
+    assert err_node["parameters"]["options"]["responseCode"] == 502
+
+
 def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -679,6 +833,7 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
 
     # Valid seat counts across Starter (1..2), Pro (1..10), Enterprise (1..50)
+    pro_out: dict[str, Any] = {}
     for plan_code, seats in (("starter", 2), ("pro", 5), ("enterprise", 50)):
         [out] = _run_code_node(
             cp_js,
@@ -696,6 +851,9 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
         assert out["seats"] == seats
         assert out["stripe_form"]["line_items[0][quantity]"] == str(seats)
         assert out["stripe_form"]["metadata[seat_count]"] == str(seats)
+        assert out["stripe_form"]["subscription_data[metadata][seat_count]"] == str(seats)
+        if plan_code == "pro":
+            pro_out = out
 
     # Out-of-range seats rejected with 400
     for plan_code, bad_seats in (("starter", 3), ("pro", 0), ("pro", 11), ("enterprise", 51)):
@@ -714,12 +872,20 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
         assert err["http_code"] == 400
         assert err["error"] == "seat_count_out_of_range"
 
-    # Verify HTTP Request node uses dynamic seats expression instead of hardcoded "1"
+    # Verify HTTP Request node dynamically encodes seats from $json.stripe_form instead of hardcoded "1"
     http_node = _get_node(wf_cp, "Stripe Create Checkout Session")
-    params = {p["name"]: p["value"] for p in http_node["parameters"]["bodyParameters"]["parameters"]}
-    assert params["line_items[0][quantity]"] != "1"
-    assert "$json.seats" in params["line_items[0][quantity]"]
-    assert "$json.seats" in params["metadata[seat_count]"]
+    assert http_node["parameters"]["specifyBody"] == "string"
+    body_expr = str(http_node["parameters"]["body"]).strip()
+    assert body_expr.startswith("={{") and body_expr.endswith("}}")
+    inner_expr = body_expr[3:-2].strip()
+    [encoded_res] = _run_code_node(
+        f"const $json = $input.all()[0].json; return [{{ json: {{ encoded: ({inner_expr}) }} }}];",
+        [pro_out],
+    )
+    encoded_body = encoded_res["encoded"]
+    assert "line_items%5B0%5D%5Bquantity%5D=5" in encoded_body
+    assert "metadata%5Bseat_count%5D=5" in encoded_body
+    assert "subscription_data%5Bmetadata%5D%5Bseat_count%5D=5" in encoded_body
 
     # Backend n8n bridge forwards seats and blocks active subscribers with 409
     monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", "https://n8n.example.test/webhook/billing-checkout-portal")
@@ -945,5 +1111,3 @@ def test_n8n_checkout_portal_and_dunning_fail_closed() -> None:
     assert dun_no_mailer["error"] == "billing_mailer_not_configured"
     assert dun_no_mailer["send_notification"] is False
     assert dun_no_mailer["sync_to_flightdeck"] is False
-
-
