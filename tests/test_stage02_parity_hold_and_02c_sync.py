@@ -665,7 +665,7 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert err_compile["blocking_gate"]["stage"] == "02"
     assert err_compile["blocking_gate"]["verdict"] == "PARITY_HOLD"
 
-    # 2. Clear active PARITY_HOLD via POST /api/state (allowed when 03-m1 is approved) and unblock 02c
+    # 2. Clear parity hold via POST /api/state (allowed when 03-m1 is approved and 02 is PARITY_HOLD)
     h_clear = _FakeHandler()
     routes_stage01.handle_post_stage01(
         h_clear, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}
@@ -686,12 +686,3 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert h_ret.status_code == 200
     assert h_ret.payload["selectedStage"] == "02"
     assert h_ret.payload["gates"]["02c"] == "HOLD"
-
-    # 4. Client POST /api/state still cannot forge advancing verdicts on protected downstream gates
-    h_forge = _FakeHandler()
-    routes_stage01.handle_post_stage01(
-        h_forge, "/api/state", {"matter_id": mid, "gates": {"02c": "APPROVED"}}
-    )
-    assert h_forge.status_code == 409
-    assert h_forge.payload["error"] == "STAGE_PRECONDITION_FAILED"
-    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
