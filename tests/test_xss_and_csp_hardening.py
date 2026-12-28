@@ -156,6 +156,7 @@ def test_nginx_csp_headers_enforced_on_html_locations() -> None:
         policy = csp_matches[0]
         assert "default-src 'self'" in policy
         assert "script-src 'self' 'unsafe-inline'" in policy
+        assert "frame-src 'self' blob:" in policy
         assert "object-src 'none'" in policy
         assert "base-uri 'self'" in policy
         assert expected_ancestors in policy

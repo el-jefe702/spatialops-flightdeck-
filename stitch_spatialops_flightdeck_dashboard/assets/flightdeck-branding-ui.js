@@ -593,7 +593,11 @@
     ) {
       return false;
     }
+    const prevSlug = state.slug;
     state.slug = nextSlug;
+    if (nextSlug !== prevSlug) {
+      clearTemplatePdfPreview();
+    }
     if (kit.isolation_mode === 'CLIENT-ISOLATED' || kit.isolated === true) {
       state.isolation_mode = 'CLIENT-ISOLATED';
     } else {
@@ -661,6 +665,7 @@
     state.currentStepIndex = 0;
     state.activeStepIndex = 0;
     state.slug = fresh.slug;
+    clearTemplatePdfPreview();
     state.isolation_mode = fresh.isolation_mode;
     state.identity = fresh.identity;
     state.dossier = fresh.dossier;
@@ -826,7 +831,12 @@
 
   function readFormIntoState() {
     state.identity.brand_name = val('input-brand-name').trim();
-    state.slug = val('input-slug').trim().toLowerCase();
+    const prevSlug = state.slug;
+    const nextSlug = val('input-slug').trim().toLowerCase();
+    state.slug = nextSlug;
+    if (nextSlug !== prevSlug) {
+      clearTemplatePdfPreview();
+    }
     state.identity.workspace_title = val('input-workspace-title').trim();
     state.identity.domain = val('input-domain').trim().toLowerCase();
     state.identity.tagline = val('input-tagline').trim();
@@ -1831,7 +1841,11 @@
     if (FB.containsParentBrand(nextSlug) || FB.containsParentBrand(JSON.stringify(nextIdentity))) {
       return false;
     }
+    const prevSlug = state.slug;
     state.slug = nextSlug;
+    if (nextSlug !== prevSlug) {
+      clearTemplatePdfPreview();
+    }
     state.identity = nextIdentity;
     if (draft.theme && typeof draft.theme === 'object') {
       state.theme = Object.assign({}, makeDefaultState().theme, draft.theme);
@@ -2722,8 +2736,12 @@
 
   function scheduleGenerativeStatusReload() {
     const slugEl = $('input-slug');
+    const prevSlug = state.slug;
     const nextSlug = slugEl ? String(slugEl.value || '').trim().toLowerCase() : '';
     state.slug = nextSlug;
+    if (nextSlug !== prevSlug) {
+      clearTemplatePdfPreview();
+    }
     state.generative.consent = false;
     state.generative.drafts = {};
     state.generative.previewDraftSlot = null;
@@ -2909,6 +2927,7 @@
 
   function loadTenantBySlug(slug) {
     if (!slug) return Promise.resolve(null);
+    clearTemplatePdfPreview();
     return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
       .then(function (res) { return res && res.ok ? res.data : null; })
       .then(function (kit) {
@@ -3494,7 +3513,39 @@
       });
   }
 
+  function clearTemplatePdfPreview() {
+    if (state.previewObjectUrl) {
+      if (typeof window !== 'undefined' && window.URL && typeof window.URL.revokeObjectURL === 'function') {
+        window.URL.revokeObjectURL(state.previewObjectUrl);
+      }
+      state.previewObjectUrl = '';
+    }
+    const iframe = $('template-preview-iframe');
+    if (iframe) iframe.src = 'about:blank';
+    const panel = $('template-pdf-preview-panel');
+    if (panel) panel.hidden = true;
+    const shaEl = $('template-preview-sha256');
+    if (shaEl) shaEl.textContent = '—';
+    const metaEl = $('template-preview-meta');
+    if (metaEl) metaEl.textContent = '';
+    const warnEl = $('template-preview-warnings');
+    if (warnEl) {
+      warnEl.textContent = '0 WARNINGS';
+      warnEl.className = 'fd-wcag-badge is-pass';
+    }
+    const dlEl = $('template-preview-download');
+    if (dlEl) {
+      dlEl.setAttribute('href', '#');
+      dlEl.download = 'preview.pdf';
+    }
+    const openTabEl = $('template-preview-open-tab');
+    if (openTabEl) {
+      openTabEl.setAttribute('href', '#');
+    }
+  }
+
   function selectTemplate(templateName) {
+    clearTemplatePdfPreview();
     if (!templateName) return Promise.resolve();
     state.selectedTemplate = templateName;
     const meta = state.templatesCatalog.find(function (t) { return t.name === templateName; }) || {};
@@ -3805,6 +3856,10 @@
       }
       const metaEl = $('template-preview-meta');
       if (metaEl) metaEl.textContent = (data.pdf_bytes || 0) + ' bytes · ts=' + String(data.creation_timestamp);
+      const openTabEl = $('template-preview-open-tab');
+      if (openTabEl) {
+        openTabEl.href = state.previewObjectUrl;
+      }
       const dlEl = $('template-preview-download');
       if (dlEl) {
         dlEl.href = state.previewObjectUrl;
@@ -4138,6 +4193,7 @@
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('beforeunload', function (e) {
+        clearTemplatePdfPreview();
         if (!state.isDirty) return;
         e.preventDefault();
         e.returnValue = '';
