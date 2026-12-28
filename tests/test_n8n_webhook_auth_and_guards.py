@@ -177,6 +177,178 @@ def test_telegram_parse_command_accepts_authorized_sender_and_validates_reinject
         assert "MAT-YYYYMMDD-NNN" in out_bad["rejectionMessage"]
 
 
+def _eval_n8n_expression(expr_raw: str, item: dict[str, Any]) -> Any:
+    """Evaluate an n8n `={{ ... }}` expression in Node.js with `$json` bound to `item`."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    raw = expr_raw.strip()
+    if raw.startswith("={{") and raw.endswith("}}"):
+        expr = raw[3:-2].strip()
+    else:
+        return raw
+    harness = (
+        "const $json = JSON.parse(process.argv[1]);\n"
+        "const fn = new Function('$json', 'return (' + process.argv[2] + ');');\n"
+        "process.stdout.write(JSON.stringify(fn($json)));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(item), expr],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_telegram_router_forwards_matter_id_for_catalog_audit_and_docs() -> None:
+    wf = _load_json(TELEGRAM_ROUTER_PATH)
+    parse_js = _get_node(wf, "Parse Command")["parameters"]["jsCode"]
+
+    cases = [
+        ("/catalog MAT-20261226-001", "HTTP /catalog", "MAT-20261226-001"),
+        ("/audit MAT-20261226-002", "HTTP /audit", "MAT-20261226-002"),
+        ("/docs MAT-20261226-003", "HTTP /docs", "MAT-20261226-003"),
+    ]
+    for text, node_name, expected_matter_id in cases:
+        proc = _run_code_node(
+            parse_js,
+            [
+                {
+                    "message": {
+                        "chat": {"id": AUTHORIZED_OPERATOR_ID},
+                        "from": {"id": AUTHORIZED_OPERATOR_ID, "username": "operator"},
+                        "text": text,
+                    }
+                }
+            ],
+        )
+        assert proc.returncode == 0, proc.stderr
+        [parsed_item] = json.loads(proc.stdout)
+        assert parsed_item["matter_id"] == expected_matter_id
+        assert parsed_item["matterId"] == expected_matter_id
+
+        node = _get_node(wf, node_name)
+        serialized_body = _eval_n8n_expression(node["parameters"]["jsonBody"], parsed_item)
+        body = json.loads(serialized_body)
+        assert body["matter_id"] == expected_matter_id
+        assert body["tenant_id"] == "spatialops"
+        assert body["source"] == "telegram"
+        if node_name == "HTTP /docs":
+            assert body["matterId"] == expected_matter_id
+        if node_name == "HTTP /catalog":
+            assert body["isolation"] == "CLIENT-ISOLATED"
+            assert body["isolated"] is True
+            assert body["qdrant_768d_indexing"] is False
+            assert body["allow_qdrant_768d"] is False
+
+    # No-argument /catalog and /audit emit empty matter_id so downstream workflows normalize cleanly
+    for text, node_name in (("/catalog", "HTTP /catalog"), ("/audit", "HTTP /audit")):
+        proc = _run_code_node(
+            parse_js,
+            [
+                {
+                    "message": {
+                        "chat": {"id": AUTHORIZED_OPERATOR_ID},
+                        "from": {"id": AUTHORIZED_OPERATOR_ID, "username": "operator"},
+                        "text": text,
+                    }
+                }
+            ],
+        )
+        assert proc.returncode == 0, proc.stderr
+        [parsed_item] = json.loads(proc.stdout)
+        node = _get_node(wf, node_name)
+        body = json.loads(_eval_n8n_expression(node["parameters"]["jsonBody"], parsed_item))
+        assert body["matter_id"] == ""
+
+
+def test_telegram_router_post_nodes_set_json_content_type_and_header() -> None:
+    wf = _load_json(TELEGRAM_ROUTER_PATH)
+    expected_post_nodes = [
+        "HTTP /intake",
+        "HTTP /wo",
+        "HTTP /lock",
+        "HTTP /quote",
+        "HTTP /docs",
+        "HTTP /reinject",
+        "HTTP /catalog",
+        "HTTP /audit",
+    ]
+    for node_name in expected_post_nodes:
+        node = _get_node(wf, node_name)
+        params = node["parameters"]
+        assert params["method"] == "POST", node_name
+        assert params["specifyBody"] == "json", node_name
+        assert params["contentType"] == "json", node_name
+        assert params["sendHeaders"] is True, node_name
+        headers = {
+            str(h.get("name", "")).strip().lower(): str(h.get("value", "")).strip().lower()
+            for h in (params.get("headerParameters") or {}).get("parameters") or []
+            if isinstance(h, dict)
+        }
+        assert headers.get("content-type") == "application/json", node_name
+        assert headers.get("accept") == "application/json", node_name
+
+
+def test_check_n8n_drift_detects_telegram_router_matter_id_and_json_content_type_regressions(
+    tmp_path: Path,
+) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "check_n8n_drift_mod",
+        REPO_ROOT / "scripts" / "check_n8n_drift.py",
+    )
+    assert spec is not None and spec.loader is not None
+    drift_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drift_mod)
+
+    # Real repo n8n/ directory must pass cleanly
+    assert drift_mod.check_n8n_directory(REPO_ROOT / "n8n") == []
+
+    # Copy n8n/ to a temp directory and inject regressions into Telegram Router only
+    temp_n8n = tmp_path / "n8n"
+    shutil.copytree(REPO_ROOT / "n8n", temp_n8n)
+    router_copy = temp_n8n / "SpatialOps_FlightDeck_Telegram_Router.json"
+    wf = json.loads(router_copy.read_text(encoding="utf-8"))
+
+    # 1. Drop matter_id from HTTP /catalog and HTTP /audit
+    for node_name in ("HTTP /catalog", "HTTP /audit"):
+        node = _get_node(wf, node_name)
+        node["parameters"]["jsonBody"] = node["parameters"]["jsonBody"].replace(
+            "matter_id: $json.matter_id || $json.matterId, ", ""
+        )
+
+    # 2. Drop contentType from HTTP /docs
+    docs_node = _get_node(wf, "HTTP /docs")
+    docs_node["parameters"].pop("contentType", None)
+
+    # 3. Drop Content-Type header from HTTP /intake
+    intake_node = _get_node(wf, "HTTP /intake")
+    intake_node["parameters"]["headerParameters"]["parameters"] = [
+        h
+        for h in intake_node["parameters"]["headerParameters"]["parameters"]
+        if str(h.get("name", "")).strip().lower() != "content-type"
+    ]
+
+    router_copy.write_text(json.dumps(wf, indent=2) + "\n", encoding="utf-8")
+
+    findings = drift_mod.check_n8n_directory(temp_n8n)
+    by_rule = {(f["rule"], f["source"]): f["message"] for f in findings}
+    matter_findings = [f for f in findings if f["rule"] == "telegram-router-missing-matter-id"]
+    assert len(matter_findings) == 2
+    assert any("HTTP /catalog" in f["message"] for f in matter_findings)
+    assert any("HTTP /audit" in f["message"] for f in matter_findings)
+    assert ("telegram-router-missing-json-content-type", "SpatialOps_FlightDeck_Telegram_Router.json") in by_rule
+    assert "HTTP /docs" in by_rule[
+        ("telegram-router-missing-json-content-type", "SpatialOps_FlightDeck_Telegram_Router.json")
+    ]
+    assert ("telegram-router-missing-content-type-header", "SpatialOps_FlightDeck_Telegram_Router.json") in by_rule
+    assert "HTTP /intake" in by_rule[
+        ("telegram-router-missing-content-type-header", "SpatialOps_FlightDeck_Telegram_Router.json")
+    ]
+
+
 def test_dynamic_intake_compiler_structure_and_error_workflow() -> None:
     wf = _load_json(INTAKE_COMPILER_PATH)
     assert wf["id"] == "r8bbxVY8HSCuIl66"
