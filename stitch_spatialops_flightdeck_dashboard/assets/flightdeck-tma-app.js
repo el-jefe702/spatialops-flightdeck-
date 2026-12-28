@@ -6,16 +6,110 @@
   var TMA_PHOTO_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
   var TMA_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
   var TMA_SAFE_TARGET_BYTES = Math.floor(9.5 * 1024 * 1024);
-  var TMA_STAGES = [
-    { key: '00', short: '00 Intake', label: 'Stage 00 · Intake Router', actionLabel: 'Lock Intake Constants' },
-    { key: '01', short: '01 Lock Gate', label: 'Stage 01 · Pre-Work Lock Gate', actionLabel: 'Lock Pre-Work Specs' },
-    { key: '02', short: '02 Build', label: 'Stage 02 · Build & Doc Executor', actionLabel: 'Generate Deliverable Spec' },
-    { key: '02c', short: '02c Docs', label: 'Stage 02c · Pre-Compile QA & PDF', actionLabel: 'Compile Typst Deliverable PDF' },
-    { key: '03-m1', short: '03-M1 Quote', label: 'Stage 03-M1 · Quote Approval', actionLabel: 'Approve Quote & Unlock 02' },
-    { key: '03-m2', short: '03-M2 Invoice', label: 'Stage 03-M2 · Invoice & Draft', actionLabel: 'Generate & Stage Invoice' },
-    { key: '04', short: '04 Catalog', label: 'Stage 04 · Drive & Qdrant Catalog', actionLabel: 'Commit Catalog Package' },
-    { key: '05', short: '05 Audit', label: 'Stage 05 · RSI Self-Improvement', actionLabel: 'Run RSI Audit' }
-  ];
+  var CANONICAL_STAGE_ORDER_FALLBACK = ['00', '01', '03-m1', '02', '02c', '03-m2', '04', '05'];
+  var TMA_STAGE_META = {
+    '00': {
+      short: '00 Intake',
+      label: 'Stage 00 · Intake Router',
+      actionLabel: 'Lock Intake Constants'
+    },
+    '01': {
+      short: '01 Lock Gate',
+      label: 'Stage 01 · Pre-Work Lock Gate',
+      actionLabel: 'Lock Pre-Work Specs'
+    },
+    '03-m1': {
+      short: '03-M1 Quote',
+      label: 'Stage 03-M1 · Quote Approval',
+      actionLabel: 'Approve Quote & Unlock 02',
+      positionHint: 'Unlocks 02 Build'
+    },
+    '02': {
+      short: '02 Build',
+      label: 'Stage 02 · Build & Doc Executor',
+      actionLabel: 'Generate Deliverable Spec'
+    },
+    '02c': {
+      short: '02c Docs',
+      label: 'Stage 02c · Pre-Compile QA & PDF',
+      actionLabel: 'Compile Typst Deliverable PDF'
+    },
+    '03-m2': {
+      short: '03-M2 Invoice',
+      label: 'Stage 03-M2 · Invoice & Draft',
+      actionLabel: 'Generate & Stage Invoice'
+    },
+    '04': {
+      short: '04 Catalog',
+      label: 'Stage 04 · Drive & Qdrant Catalog',
+      actionLabel: 'Commit Catalog Package'
+    },
+    '05': {
+      short: '05 Audit',
+      label: 'Stage 05 · RSI Self-Improvement',
+      actionLabel: 'Run RSI Audit'
+    }
+  };
+
+  function resolveCanonicalPipelineSteps() {
+    if (globalScope && Array.isArray(globalScope.PIPELINE_STEPS) && globalScope.PIPELINE_STEPS.length) {
+      return globalScope.PIPELINE_STEPS;
+    }
+    if (typeof PIPELINE_STEPS !== 'undefined' && Array.isArray(PIPELINE_STEPS) && PIPELINE_STEPS.length) {
+      return PIPELINE_STEPS;
+    }
+    return CANONICAL_STAGE_ORDER_FALLBACK.map(function (key) {
+      return { key: key };
+    });
+  }
+
+  function buildTmaStages(sourceSteps) {
+    var rawSteps = Array.isArray(sourceSteps) && sourceSteps.length
+      ? sourceSteps
+      : CANONICAL_STAGE_ORDER_FALLBACK;
+    var seen = {};
+    var stages = [];
+    for (var i = 0; i < rawSteps.length; i++) {
+      var entry = rawSteps[i];
+      var key = String(typeof entry === 'string' ? entry : (entry && entry.key) || '').trim().toLowerCase();
+      if (!key || seen[key]) continue;
+      seen[key] = true;
+      var meta = TMA_STAGE_META[key];
+      if (meta) {
+        stages.push({
+          key: key,
+          short: meta.short,
+          label: meta.label,
+          actionLabel: meta.actionLabel,
+          positionHint: meta.positionHint || ''
+        });
+      } else {
+        var fallbackShort = (entry && entry.label) ? String(entry.label) : key.toUpperCase();
+        stages.push({
+          key: key,
+          short: fallbackShort,
+          label: 'Stage ' + key.toUpperCase() + ' · ' + fallbackShort,
+          actionLabel: 'Run ' + fallbackShort,
+          positionHint: ''
+        });
+      }
+    }
+    if (!stages.length) {
+      return CANONICAL_STAGE_ORDER_FALLBACK.map(function (key) {
+        var meta = TMA_STAGE_META[key];
+        return {
+          key: key,
+          short: meta.short,
+          label: meta.label,
+          actionLabel: meta.actionLabel,
+          positionHint: meta.positionHint || ''
+        };
+      });
+    }
+    return stages;
+  }
+
+  var TMA_STAGES = buildTmaStages(resolveCanonicalPipelineSteps());
 
   var TMA_ENTITIES = [
     { value: 'SpatialOps', label: 'SpatialOps', sub: 'Internal / Client', defaultIsolated: false },
@@ -618,6 +712,29 @@
     });
   }
 
+  function getStepperSubtitleEl(stepper) {
+    var existing = $('tma-stage-stepper-position');
+    if (existing) return existing;
+    if (!stepper) return null;
+    var parent = stepper.parentElement || stepper.parentNode;
+    var header = null;
+    if (parent && typeof parent.querySelector === 'function') {
+      header = parent.querySelector('.tma-card-header');
+    } else if (stepper.previousElementSibling) {
+      header = stepper.previousElementSibling;
+    }
+    if (!header || typeof header.querySelector !== 'function') return null;
+    var sub = header.querySelector('.tma-mono');
+    if (sub) {
+      sub.id = 'tma-stage-stepper-position';
+      if (sub.classList && typeof sub.classList.add === 'function') {
+        sub.classList.add('tma-stepper-position');
+      }
+      return sub;
+    }
+    return null;
+  }
+
   function renderPipelineView() {
     renderMatterSelectOptions();
     var m = state.activeMatter || {};
@@ -641,16 +758,32 @@
     var stepper = $('tma-stage-stepper');
     if (stepper) {
       stepper.textContent = '';
-      TMA_STAGES.forEach(function (stg) {
+      TMA_STAGES.forEach(function (stg, stepIndex) {
         var btn = document.createElement('button');
         btn.type = 'button';
         var verdict = String(gates[stg.key] || '').toUpperCase();
         var cleared = Boolean(verdict && !verdict.includes('HOLD') && !verdict.includes('QUARANTINE') && verdict !== 'UNAPPROVED');
-        btn.className = 'tma-stage-btn' + (state.selectedStage === stg.key ? ' is-active' : '') + (cleared ? ' is-cleared' : '');
+        var isActive = state.selectedStage === stg.key;
+        btn.className = 'tma-stage-btn' + (isActive ? ' is-active' : '') + (cleared ? ' is-cleared' : '');
         btn.dataset.stageKey = stg.key;
+        btn.dataset.stepNumber = String(stepIndex + 1);
+        if (isActive && typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-current', 'step');
+        }
 
         var lbl = document.createElement('span');
-        lbl.textContent = stg.short;
+        lbl.className = 'tma-stage-label';
+
+        var idxEl = document.createElement('span');
+        idxEl.className = 'tma-stage-index';
+        idxEl.textContent = String(stepIndex + 1) + '. ';
+
+        var shortEl = document.createElement('span');
+        shortEl.className = 'tma-stage-short';
+        shortEl.textContent = stg.short;
+
+        lbl.appendChild(idxEl);
+        lbl.appendChild(shortEl);
 
         var gateEl = document.createElement('span');
         gateEl.className = 'tma-stage-gate';
@@ -673,6 +806,14 @@
 
     // Update Prev / Next stage buttons
     var idx = TMA_STAGES.findIndex(function (s) { return s.key === state.selectedStage; });
+    var safeIdx = idx >= 0 ? idx : 0;
+    var activeMeta = TMA_STAGES[safeIdx] || TMA_STAGES[0];
+    var stepperSubtitle = getStepperSubtitleEl(stepper);
+    if (stepperSubtitle && activeMeta) {
+      stepperSubtitle.textContent = 'Step ' + (safeIdx + 1) + ' of ' + TMA_STAGES.length +
+        (activeMeta.positionHint ? (' · ' + activeMeta.positionHint) : '');
+    }
+
     var prevBtn = $('tma-btn-prev-stage');
     var nextBtn = $('tma-btn-next-stage');
     if (prevBtn) {
@@ -685,7 +826,6 @@
     }
 
     // Stage action panel
-    var activeMeta = TMA_STAGES[idx] || TMA_STAGES[0];
     var actionTitle = $('tma-stage-action-title');
     var actionBtn = $('tma-btn-run-stage-action');
     var notesInput = $('tma-stage-action-notes');
@@ -2288,6 +2428,7 @@
           state.selectedStage = TMA_STAGES[idx - 1].key;
           renderPipelineView();
           syncTelegramChrome();
+          updateDesktopLinks();
         }
       });
     }
@@ -2301,6 +2442,7 @@
           state.selectedStage = TMA_STAGES[idx + 1].key;
           renderPipelineView();
           syncTelegramChrome();
+          updateDesktopLinks();
         }
       });
     }
@@ -2642,6 +2784,8 @@
 
   globalScope.FlightDeckTmaApp = {
     state: state,
+    stages: TMA_STAGES,
+    buildTmaStages: buildTmaStages,
     switchView: switchView,
     loadMatters: loadMatters,
     runDiagnostics: runDiagnostics,
