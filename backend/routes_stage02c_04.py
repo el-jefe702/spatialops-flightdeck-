@@ -273,6 +273,249 @@ def _assemble_stage02c_payload(
     }
 
 
+def _run_stage02c_zola_site_build(
+    ctx: job_runner.JobContext,
+    *,
+    tenant_id: str,
+    mid: str,
+    rev: str,
+    state: dict[str, Any],
+    body: dict[str, Any],
+    brand: dict[str, str],
+    white_label: bool,
+    site_zip_name: str,
+    site_build_log_name: str,
+    site_manifest_name: str,
+    is_async: bool,
+    non_blocking: bool,
+) -> str:
+    """Compile and persist a Stage 02c Zola static site without mutating Gate 02c."""
+    ctx.check_canceled()
+    payload = dict(ctx.data.get("stage02c_payload") or {})
+    build_ts_epoch = ctx.data.get("build_ts_epoch")
+    extra_static: dict[str, bytes] | None = None
+    svg_name = str(payload.get("svg_name") or "").strip()
+    svg_bytes_val = payload.get("svg_bytes")
+    if svg_name and isinstance(svg_bytes_val, (bytes, bytearray)) and len(svg_bytes_val) > 0:
+        extra_static = {os.path.basename(svg_name): bytes(svg_bytes_val)}
+
+    def _run_zola_cancellable(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        return ctx.run_subprocess_cancellable(cmd, env=env)
+
+    site_isolated = bool(state.get("isolated", True))
+    site_classification = "CLIENT-ISOLATED" if site_isolated else "INTERNAL"
+    persisted_log_name = ""
+    try:
+        site_title = str(payload.get("display_nick") or payload.get("nickname") or mid).strip()
+        site_description = f"Matter {mid} ({rev}) Deliverable Portal"
+        intake_summary_text = str(payload.get("intake_summary") or "").strip()
+        index_sections: list[str] = []
+        if intake_summary_text:
+            index_sections.append(intake_summary_text)
+
+        extra_pages: list[dict[str, str]] = []
+        discovery_rows = payload.get("questions") or payload.get("discovery_rows") or []
+        if isinstance(discovery_rows, list) and discovery_rows:
+            disc_lines = ["## Locked Discovery", ""]
+            for row in discovery_rows:
+                if isinstance(row, dict):
+                    q = str(row.get("question") or "").strip()
+                    a = str(row.get("answer") or "").strip()
+                    if q or a:
+                        disc_lines.append(f"- **{q}**: {a}")
+            if len(disc_lines) > 2:
+                disc_md = "\n".join(disc_lines)
+                index_sections.append(disc_md)
+                extra_pages.append(
+                    {
+                        "slug": "discovery",
+                        "title": "Discovery Record",
+                        "description": f"Locked discovery parameters for {mid}",
+                        "body": disc_md,
+                    }
+                )
+        spec_md_text = str(ctx.data.get("spec_text") or "").strip()
+        if spec_md_text:
+            index_sections.append(spec_md_text)
+        index_body = "\n\n".join(index_sections) or f"Deliverable package for {mid}."
+        bom_raw = ctx.data.get("bom_lines")
+        if isinstance(bom_raw, str):
+            bom_text = bom_raw.strip()
+        elif isinstance(bom_raw, list):
+            bom_text = "\n".join(str(line) for line in bom_raw).strip()
+        else:
+            bom_text = ""
+        if bom_text:
+            bom_md = "## Bill of Materials\n\n```\n" + bom_text + "\n```"
+            extra_pages.append(
+                {
+                    "slug": "bom",
+                    "title": "Bill of Materials",
+                    "description": f"Itemized BOM and pricing for {mid}",
+                    "body": bom_md,
+                }
+            )
+
+        with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
+            tmp_out_dir = os.path.join(tmp_dir, "public")
+            tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
+            tmp_log_path = os.path.join(tmp_dir, site_build_log_name)
+            try:
+                result = zola_runner.build_zola_site(
+                    tmp_out_dir,
+                    brand["entity"],
+                    white_label=white_label,
+                    site_title=site_title,
+                    site_description=site_description,
+                    index_body=index_body,
+                    base_url="https://deliverable.invalid",
+                    extra_pages=extra_pages or None,
+                    extra_static_files=extra_static,
+                    build_log_path=tmp_log_path,
+                    expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
+                    source_date_epoch=build_ts_epoch,
+                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
+                    tenant_slug=brand.get("tenant_slug"),
+                    run_cmd=_run_zola_cancellable if is_async else None,
+                )
+                zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
+                with open(tmp_zip_path, "rb") as zf:
+                    zip_raw = zf.read()
+                site_tree_res = doc_helpers.store_matter_site_tree(
+                    mid,
+                    rev,
+                    tmp_out_dir,
+                    tenant_id=tenant_id,
+                    isolated=site_isolated,
+                    classification=site_classification,
+                )
+            finally:
+                if os.path.isfile(tmp_log_path):
+                    try:
+                        with open(tmp_log_path, "r", encoding="utf-8") as lf:
+                            site_log_raw = lf.read()
+                        if site_log_raw:
+                            doc_helpers.put_matter_text(
+                                mid,
+                                site_build_log_name,
+                                site_log_raw,
+                                tenant_id=tenant_id,
+                                content_type="application/json; charset=utf-8",
+                                scope="workspace",
+                            )
+                            persisted_log_name = site_build_log_name
+                    except Exception as log_exc:
+                        print(
+                            f"[stage02c] failed to persist Zola build log for {mid}: {log_exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+        doc_helpers.put_matter_bytes(
+            mid,
+            site_zip_name,
+            zip_raw,
+            tenant_id=tenant_id,
+            content_type="application/zip",
+            scope="workspace",
+        )
+        built_at = db.utc_now()
+        site_url = (
+            f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
+            f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(site_zip_name)}"
+        )
+        manifest_file = str(site_tree_res.get("manifest_name") or site_manifest_name)
+        with STATE_LOCK:
+            updated_state = db.update_state(
+                tenant_id,
+                {
+                    "matter_id": mid,
+                    "event": (
+                        f"Stage 02c compiled static site {site_zip_name} "
+                        f"({result.file_count} files · {zip_bytes} bytes · brand={brand['entity']} "
+                        f"· sha256={zip_sha256})"
+                    ),
+                },
+            )
+        ctx.data["state"] = updated_state
+        ctx.data["site_build"] = {
+            "status": "PASS",
+            "exit_code": result.exit_code,
+            "zola_version": result.zola_version,
+            "brand": brand["entity"],
+            "site_file": site_zip_name,
+            "site_bytes": zip_bytes,
+            "site_sha256": zip_sha256,
+            "manifest_sha256": result.manifest_sha256,
+            "site_manifest": manifest_file,
+            "site_url": site_url,
+            "file_count": result.file_count,
+            "total_bytes": result.total_bytes,
+            "index_sha256": result.index_sha256,
+            "built_at": built_at,
+            "build_log": persisted_log_name or site_build_log_name,
+            "manifest_file": manifest_file,
+            "site_tree_persisted": True,
+        }
+        return f"Compiled static site {site_zip_name} ({result.file_count} files)"
+    except job_runner.JobCanceledError:
+        raise
+    except Exception as exc:
+        print(
+            f"[stage02c] Zola static site build failed for {mid}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        err_exit = int(getattr(exc, "exit_code", 1))
+        err_stderr = str(getattr(exc, "stderr", "") or str(exc))
+        err_zola_ver = str(getattr(exc, "zola_version", "") or "")
+        err_code = str(getattr(exc, "error_code", "") or "zola_build_failed")
+        event_msg = (
+            (
+                f"Stage 02c static site build failed (non-blocking; Gate 02c unchanged · "
+                f"brand={brand['entity']} · exit_code={err_exit}): {exc}"
+            )
+            if non_blocking
+            else (
+                f"Stage 02c static site build failed "
+                f"(brand={brand['entity']} · exit_code={err_exit}): {exc}"
+            )
+        )[:240]
+        with STATE_LOCK:
+            updated_state = db.update_state(
+                tenant_id,
+                {
+                    "matter_id": mid,
+                    "event": event_msg,
+                },
+            )
+        site_err: dict[str, Any] = {
+            "status": "ERROR",
+            "error_code": err_code,
+            "exit_code": err_exit,
+            "error": str(exc),
+            "stderr": err_stderr,
+            "zola_version": err_zola_ver,
+            "brand": brand["entity"],
+        }
+        if persisted_log_name:
+            site_err["build_log"] = persisted_log_name
+        ctx.data["state"] = updated_state
+        ctx.data["site_build"] = site_err
+        if non_blocking:
+            return f"Static site build degraded ({err_code}, exit_code={err_exit}); Gate 02c unchanged"
+        ctx.data["error_result"] = {
+            "status": "ERROR",
+            "error_code": err_code,
+            "exit_code": err_exit,
+            "error": str(exc),
+            "stderr": err_stderr,
+            "brand": brand["entity"],
+            "site_build": site_err,
+            "state": updated_state,
+        }
+        raise
+
+
 def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
         if not db.require_write(self):
@@ -798,220 +1041,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return "Gate 02c -> PASS"
 
         def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
-            ctx.check_canceled()
-            payload = dict(ctx.data.get("stage02c_payload") or {})
-            build_ts_epoch = ctx.data.get("build_ts_epoch")
-            extra_static: dict[str, bytes] | None = None
-            svg_name = str(payload.get("svg_name") or "").strip()
-            svg_bytes_val = payload.get("svg_bytes")
-            if svg_name and isinstance(svg_bytes_val, (bytes, bytearray)) and len(svg_bytes_val) > 0:
-                extra_static = {os.path.basename(svg_name): bytes(svg_bytes_val)}
-
-            def _run_zola_cancellable(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
-                return ctx.run_subprocess_cancellable(cmd, env=env)
-
-            site_isolated = bool(state.get("isolated", True))
-            site_classification = "CLIENT-ISOLATED" if site_isolated else "INTERNAL"
-            persisted_log_name = ""
-            try:
-                site_title = str(payload.get("display_nick") or payload.get("nickname") or mid).strip()
-                site_description = f"Matter {mid} ({rev}) Deliverable Portal"
-                intake_summary_text = str(payload.get("intake_summary") or "").strip()
-                index_sections: list[str] = []
-                if intake_summary_text:
-                    index_sections.append(intake_summary_text)
-
-                extra_pages: list[dict[str, str]] = []
-                discovery_rows = payload.get("questions") or payload.get("discovery_rows") or []
-                if isinstance(discovery_rows, list) and discovery_rows:
-                    disc_lines = ["## Locked Discovery", ""]
-                    for row in discovery_rows:
-                        if isinstance(row, dict):
-                            q = str(row.get("question") or "").strip()
-                            a = str(row.get("answer") or "").strip()
-                            if q or a:
-                                disc_lines.append(f"- **{q}**: {a}")
-                    if len(disc_lines) > 2:
-                        disc_md = "\n".join(disc_lines)
-                        index_sections.append(disc_md)
-                        extra_pages.append(
-                            {
-                                "slug": "discovery",
-                                "title": "Discovery Record",
-                                "description": f"Locked discovery parameters for {mid}",
-                                "body": disc_md,
-                            }
-                        )
-                spec_md_text = str(ctx.data.get("spec_text") or "").strip()
-                if spec_md_text:
-                    index_sections.append(spec_md_text)
-                index_body = "\n\n".join(index_sections) or f"Deliverable package for {mid}."
-                bom_raw = ctx.data.get("bom_lines")
-                if isinstance(bom_raw, str):
-                    bom_text = bom_raw.strip()
-                elif isinstance(bom_raw, list):
-                    bom_text = "\n".join(str(line) for line in bom_raw).strip()
-                else:
-                    bom_text = ""
-                if bom_text:
-                    bom_md = "## Bill of Materials\n\n```\n" + bom_text + "\n```"
-                    extra_pages.append(
-                        {
-                            "slug": "bom",
-                            "title": "Bill of Materials",
-                            "description": f"Itemized BOM and pricing for {mid}",
-                            "body": bom_md,
-                        }
-                    )
-
-                with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
-                    tmp_out_dir = os.path.join(tmp_dir, "public")
-                    tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
-                    tmp_log_path = os.path.join(tmp_dir, site_build_log_name)
-                    try:
-                        result = zola_runner.build_zola_site(
-                            tmp_out_dir,
-                            brand["entity"],
-                            white_label=white_label,
-                            site_title=site_title,
-                            site_description=site_description,
-                            index_body=index_body,
-                            base_url="https://deliverable.invalid",
-                            extra_pages=extra_pages or None,
-                            extra_static_files=extra_static,
-                            build_log_path=tmp_log_path,
-                            expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
-                            source_date_epoch=build_ts_epoch,
-                            tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
-                            tenant_slug=brand.get("tenant_slug"),
-                            run_cmd=_run_zola_cancellable if is_async else None,
-                        )
-                        zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
-                        with open(tmp_zip_path, "rb") as zf:
-                            zip_raw = zf.read()
-                        site_tree_res = doc_helpers.store_matter_site_tree(
-                            mid,
-                            rev,
-                            tmp_out_dir,
-                            tenant_id=tenant_id,
-                            isolated=site_isolated,
-                            classification=site_classification,
-                        )
-                    finally:
-                        if os.path.isfile(tmp_log_path):
-                            try:
-                                with open(tmp_log_path, "r", encoding="utf-8") as lf:
-                                    site_log_raw = lf.read()
-                                if site_log_raw:
-                                    doc_helpers.put_matter_text(
-                                        mid,
-                                        site_build_log_name,
-                                        site_log_raw,
-                                        tenant_id=tenant_id,
-                                        content_type="application/json; charset=utf-8",
-                                        scope="workspace",
-                                    )
-                                    persisted_log_name = site_build_log_name
-                            except Exception as log_exc:
-                                print(
-                                    f"[stage02c] failed to persist Zola build log for {mid}: {log_exc}",
-                                    file=sys.stderr,
-                                    flush=True,
-                                )
-                doc_helpers.put_matter_bytes(
-                    mid,
-                    site_zip_name,
-                    zip_raw,
-                    tenant_id=tenant_id,
-                    content_type="application/zip",
-                    scope="workspace",
-                )
-                built_at = db.utc_now()
-                site_url = (
-                    f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
-                    f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(site_zip_name)}"
-                )
-                manifest_file = str(site_tree_res.get("manifest_name") or site_manifest_name)
-                with STATE_LOCK:
-                    updated_state = db.update_state(
-                        tenant_id,
-                        {
-                            "matter_id": mid,
-                            "event": (
-                                f"Stage 02c compiled static site {site_zip_name} "
-                                f"({result.file_count} files · {zip_bytes} bytes · brand={brand['entity']} "
-                                f"· sha256={zip_sha256})"
-                            ),
-                        },
-                    )
-                ctx.data["state"] = updated_state
-                ctx.data["site_build"] = {
-                    "status": "PASS",
-                    "exit_code": result.exit_code,
-                    "zola_version": result.zola_version,
-                    "brand": brand["entity"],
-                    "site_file": site_zip_name,
-                    "site_bytes": zip_bytes,
-                    "site_sha256": zip_sha256,
-                    "manifest_sha256": result.manifest_sha256,
-                    "site_manifest": manifest_file,
-                    "site_url": site_url,
-                    "file_count": result.file_count,
-                    "total_bytes": result.total_bytes,
-                    "index_sha256": result.index_sha256,
-                    "built_at": built_at,
-                    "build_log": persisted_log_name or site_build_log_name,
-                    "manifest_file": manifest_file,
-                    "site_tree_persisted": True,
-                }
-                return f"Compiled static site {site_zip_name} ({result.file_count} files)"
-            except job_runner.JobCanceledError:
-                raise
-            except Exception as exc:
-                print(
-                    f"[stage02c] Zola static site build failed for {mid}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                err_exit = int(getattr(exc, "exit_code", 1))
-                err_stderr = str(getattr(exc, "stderr", "") or str(exc))
-                err_zola_ver = str(getattr(exc, "zola_version", "") or "")
-                err_code = str(getattr(exc, "error_code", "") or "zola_build_failed")
-                with STATE_LOCK:
-                    hold_state = db.update_state(
-                        tenant_id,
-                        {
-                            "matter_id": mid,
-                            "gates": {"02c": "HOLD"},
-                            "event": (
-                                f"Stage 02c HOLD: static site build failed "
-                                f"(brand={brand['entity']} · exit_code={err_exit}): {exc}"
-                            )[:240],
-                        },
-                    )
-                site_err: dict[str, Any] = {
-                    "status": "ERROR",
-                    "exit_code": err_exit,
-                    "error": str(exc),
-                    "stderr": err_stderr,
-                    "zola_version": err_zola_ver,
-                    "brand": brand["entity"],
-                }
-                if persisted_log_name:
-                    site_err["build_log"] = persisted_log_name
-                ctx.data["state"] = hold_state
-                ctx.data["site_build"] = site_err
-                ctx.data["error_result"] = {
-                    "status": "ERROR",
-                    "error_code": err_code,
-                    "exit_code": err_exit,
-                    "error": str(exc),
-                    "stderr": err_stderr,
-                    "brand": brand["entity"],
-                    "site_build": site_err,
-                    "state": hold_state,
-                }
-                raise
+            return _run_stage02c_zola_site_build(
+                ctx,
+                tenant_id=tenant_id,
+                mid=mid,
+                rev=rev,
+                state=state,
+                body=body,
+                brand=brand,
+                white_label=white_label,
+                site_zip_name=site_zip_name,
+                site_build_log_name=site_build_log_name,
+                site_manifest_name=site_manifest_name,
+                is_async=is_async,
+                non_blocking=True,
+            )
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
             resp: dict[str, Any] = {
@@ -1038,10 +1082,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ("prepare_typst", "Assemble Typst Deliverable Source", _step_prepare_typst),
             ("qa_scan", "Run Pre-Compile QA & Firewall Checks", _step_qa_scan),
             ("typst_compile", "Compile PDF with Typst", _step_typst_compile),
+            ("state_update", "Record Gate 02c PASS", _step_state_update),
         ]
         if include_static_site:
             steps.append(("zola_site_build", "Compile Branded Static Site with Zola", _step_zola_site_build))
-        steps.append(("state_update", "Record Gate 02c PASS", _step_state_update))
 
         if is_async:
             try:
@@ -1076,14 +1120,171 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             raise
         try:
             _step_typst_compile(sync_ctx)
+            _step_state_update(sync_ctx)
             if include_static_site:
                 _step_zola_site_build(sync_ctx)
-            _step_state_update(sync_ctx)
             self._send_json(200, _finalize_02c(sync_ctx))
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
+        except Exception as e:
+            if isinstance(sync_ctx.data.get("error_result"), dict):
+                self._send_json(500, sync_ctx.data["error_result"])
+            else:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
+        return True
+
+    if path == "/api/stage02c/compile-site":
+        if not db.require_write(self):
+            return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
+        if tenant_id is None:
+            return True
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
+            return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                try:
+                    rev = validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02c/compile-site", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
+            return True
+        slug = mid
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
+        if not ok_brand or brand is None:
+            return True
+        typ_name = f"{slug}_Deliverable_{rev}.typ"
+        pdf_name = f"{slug}_Deliverable_{rev}.pdf"
+        meta_name = f"{slug}_Deliverable_{rev}.meta.json"
+        build_log_name = f"{slug}_Deliverable_{rev}_build_log.json"
+        site_zip_name = f"{slug}_Site_{rev}.zip"
+        site_build_log_name = f"{slug}_Site_{rev}_build_log.json"
+        site_manifest_name = doc_helpers.site_manifest_filename(mid, rev)
+        is_async = bool(body.get("async", False))
+        try:
+            for _out_name in (site_zip_name, site_build_log_name, site_manifest_name):
+                doc_helpers.matter_object_key(mid, _out_name, tenant_id=tenant_id)
+            if not doc_helpers.is_s3_enabled():
+                local_mdir = matter_dir(tenant_id, mid)
+                safe_join(local_mdir, site_zip_name)
+                safe_join(local_mdir, site_build_log_name)
+                safe_join(local_mdir, site_manifest_name)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+
+        ts_override = body.get("creation_timestamp")
+        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+            ts_override = body.get("build_timestamp")
+
+        def _step_prepare_site_payload(ctx: job_runner.JobContext) -> str:
+            ctx.check_canceled()
+            self_generated_names = {
+                typ_name,
+                pdf_name,
+                meta_name,
+                build_log_name,
+                site_zip_name,
+                site_build_log_name,
+                site_manifest_name,
+            }
+            payload = _assemble_stage02c_payload(
+                tenant_id=tenant_id,
+                mid=mid,
+                slug=slug,
+                rev=rev,
+                state=state,
+                white_label=white_label,
+                self_generated_names=self_generated_names,
+                ts_override=ts_override,
+            )
+            ctx.data.update(
+                {
+                    "stage02c_payload": payload,
+                    "spec_text": payload["spec_text"],
+                    "bom_lines": payload["bom_lines"],
+                    "build_ts_epoch": payload["build_ts_epoch"],
+                }
+            )
+            return f"Assembled static site payload for {mid} ({rev})"
+
+        def _step_zola_site_build_standalone(ctx: job_runner.JobContext) -> str:
+            return _run_stage02c_zola_site_build(
+                ctx,
+                tenant_id=tenant_id,
+                mid=mid,
+                rev=rev,
+                state=state,
+                body=body,
+                brand=brand,
+                white_label=white_label,
+                site_zip_name=site_zip_name,
+                site_build_log_name=site_build_log_name,
+                site_manifest_name=site_manifest_name,
+                is_async=is_async,
+                non_blocking=False,
+            )
+
+        def _finalize_02c_site(ctx: job_runner.JobContext) -> dict[str, Any]:
+            site_build = ctx.data.get("site_build") or {}
+            return {
+                "status": "PASS",
+                "exit_code": site_build.get("exit_code", 0),
+                "zola_version": site_build.get("zola_version", ""),
+                "brand": brand["entity"],
+                "site_build": site_build,
+                "state": ctx.data["state"],
+            }
+
+        steps = [
+            ("prepare_site_payload", "Assemble Scrubbed Static Site Payload", _step_prepare_site_payload),
+            ("zola_site_build", "Compile Branded Static Site with Zola", _step_zola_site_build_standalone),
+        ]
+
+        if is_async:
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="02c-site",
+                    steps=steps,
+                    finalize_fn=_finalize_02c_site,
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
+            self._send_json(202, job)
+            return True
+
+        sync_ctx = job_runner.JobContext(job_runner.RUNNER, "sync", mid, {})
+        try:
+            _step_prepare_site_payload(sync_ctx)
+            _step_zola_site_build_standalone(sync_ctx)
+            self._send_json(200, _finalize_02c_site(sync_ctx))
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except Exception as e:
             if isinstance(sync_ctx.data.get("error_result"), dict):
                 self._send_json(500, sync_ctx.data["error_result"])
