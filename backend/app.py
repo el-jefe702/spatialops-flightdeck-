@@ -2242,6 +2242,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         if err_code == "invalid_matter_id":
                             self._send_json(400, {"error": "invalid_matter_id", "job_id": job_id})
                             return
+                        if err_code == "job_runner_shutting_down":
+                            self._send_json(503, {"error": err_code, "job_id": job_id})
+                            return
                         if err_code is not None or job is None:
                             self._send_json(409, {"error": err_code or "retry_rejected", "job_id": job_id})
                             return
@@ -2703,8 +2706,20 @@ def main() -> None:
         server.serve_forever()
     finally:
         server.server_close()
+        try:
+            shutdown_timeout = float(os.environ.get("FLIGHTDECK_SHUTDOWN_TIMEOUT", "5.0"))
+        except ValueError:
+            shutdown_timeout = 5.0
+        try:
+            job_runner.shutdown_job_runner(timeout=shutdown_timeout)
+        except Exception as exc:
+            print(f"[flightdeck-api] JobRunner shutdown warning: {exc}", flush=True)
+        try:
+            db.close_pg_pools()
+        except Exception as exc:
+            print(f"[flightdeck-api] PostgreSQL pool close warning: {exc}", flush=True)
         _checkpoint_wal_truncate()
-        print("[flightdeck-api] Shutdown complete (WAL checkpointed).", flush=True)
+        print("[flightdeck-api] Shutdown complete (jobs drained, pools closed, WAL checkpointed).", flush=True)
 
 
 if __name__ == "__main__":

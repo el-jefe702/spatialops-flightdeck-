@@ -719,13 +719,17 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         steps.append(("state_update", "Update Matter State & Gate 02", _step_state_update))
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="02",
-                steps=steps,
-                finalize_fn=_finalize_stage02,
-                initial_data={"generated": [], "cad_archetype_used": None},
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="02",
+                    steps=steps,
+                    finalize_fn=_finalize_stage02,
+                    initial_data={"generated": [], "cad_archetype_used": None},
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 
