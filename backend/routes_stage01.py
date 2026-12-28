@@ -724,7 +724,20 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
                     return True
-                state = db.update_state(tenant_id, sanitized_body)
+                current_gates = current.get("gates") if isinstance(current.get("gates"), dict) else {}
+                clearing_parity_hold = (
+                    str(current_gates.get("02") or "").strip().upper() == "PARITY_HOLD"
+                    and str(current_gates.get("03-m1") or "").strip().upper() in stage_guards.APPROVED_QUOTE_VERDICTS
+                    and any(
+                        str(k).strip().lower() == "02" and str(v or "").strip().upper() == "FILES_PRODUCED"
+                        for k, v in incoming_gates.items()
+                    )
+                )
+                state = db.update_state(
+                    tenant_id,
+                    sanitized_body,
+                    allow_protected_gates=clearing_parity_hold,
+                )
         except db.StateConflictError as exc:
             self._send_json(
                 409,
