@@ -1,0 +1,113 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/qa_audit_certificate.schema.json",
+  "title": "Stage 05 QA, Isolation & Determinism Audit Certificate",
+  "description": "Schema for qa_audit_certificate.typ covering stage gate verification, parent-brand scrub audit, isolation checks, determinism parity runs, and auditor sign-off.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "default": "QA-AUDIT-CERT-01",
+      "maxLength": 64
+    },
+    "certificate_id": {
+      "type": "string",
+      "title": "Certificate ID",
+      "maxLength": 64
+    },
+    "matter_id": {
+      "type": "string",
+      "title": "Matter ID",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "enum": ["CLIENT-ISOLATED", "CONFIDENTIAL", "INTERNAL", "WHITE-LABEL TENANT"],
+      "default": "CLIENT-ISOLATED"
+    },
+    "timestamp": {
+      "type": "string",
+      "title": "Build Timestamp",
+      "maxLength": 40
+    },
+    "status": {
+      "type": "string",
+      "title": "Audit Status",
+      "enum": ["VERIFIED", "PASSED", "PENDING", "FAILED"],
+      "default": "VERIFIED"
+    },
+    "verified_stamp_path": {
+      "type": "string",
+      "title": "Verified Stamp Asset Path",
+      "maxLength": 256
+    },
+    "parent_brand_scrub": {
+      "type": "object",
+      "title": "Parent-Brand Scrub Policy",
+      "properties": {
+        "white_label_mode": { "type": "boolean", "title": "White-Label Mode", "default": true },
+        "scrub_executed": { "type": "boolean", "title": "Scrub Executed", "default": true },
+        "leaks_detected": { "type": "integer", "title": "Leaks Detected", "minimum": 0, "maximum": 1000, "default": 0 },
+        "checked_surfaces": { "type": "string", "title": "Checked Surfaces", "maxLength": 240 },
+        "summary": { "type": "string", "title": "Scrub Summary", "maxLength": 500 }
+      }
+    },
+    "isolation_check": {
+      "type": "object",
+      "title": "Isolation Verification",
+      "properties": {
+        "boundary_tag": { "type": "string", "title": "Boundary Tag", "default": "[CLIENT-ISOLATED]", "maxLength": 64 },
+        "isolated_flag": { "type": "boolean", "title": "Isolated Flag", "default": true },
+        "qdrant_firewall": { "type": "string", "title": "Qdrant Firewall", "maxLength": 160 },
+        "drive_route_prefix": { "type": "string", "title": "Storage Route Prefix", "maxLength": 160 },
+        "cross_tenant_leakage": { "type": "string", "title": "Cross-Tenant Leakage", "maxLength": 120 },
+        "status": { "type": "string", "title": "Isolation Status", "enum": ["PASS", "WARN", "FAIL"], "default": "PASS" }
+      }
+    },
+    "auditor": {
+      "type": "object",
+      "title": "Auditor Sign-Off",
+      "properties": {
+        "name": { "type": "string", "title": "Auditor Name", "maxLength": 120 },
+        "role": { "type": "string", "title": "Auditor Role", "default": "Release & QA Lead", "maxLength": 120 },
+        "audited_at": { "type": "string", "title": "Audited Timestamp", "maxLength": 40 },
+        "notes": { "type": "string", "title": "Audit Notes", "maxLength": 600 }
+      }
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "stage": { "type": "string" },
+          "gate": { "type": "string" },
+          "status": { "type": "string" },
+          "evidence": { "type": "string" },
+          "verifier": { "type": "string" }
+        }
+      }
+    },
+    "determinism_runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifact": { "type": "string" },
+          "creation_ts": { "type": "string" },
+          "run1_sha256": { "type": "string" },
+          "run2_sha256": { "type": "string" },
+          "match": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}
