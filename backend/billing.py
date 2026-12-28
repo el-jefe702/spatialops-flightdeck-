@@ -32,14 +32,18 @@ _TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 BILLABLE_STAGE_ROUTES: Dict[str, str] = {
     "/api/matters": "matter_create",
+    "/api/matters/import": "matter_create",
+    "/api/matters/demo/seed": "matter_create",
     "/api/state": "stage_mutation",
     "/api/matter/nickname": "stage_mutation",
     "/api/matter/fail_hard": "stage_mutation",
     "/api/stage01/voice": "stage_mutation",
     "/api/stage01b/score": "stage_mutation",
     "/api/stage01/discover": "stage_mutation",
+    "/api/stage01/discovery_brief": "typst_compile",
     "/api/stage01/lock_specs": "stage_mutation",
     "/api/stage03m1/estimate": "stage_mutation",
+    "/api/stage03m1/quote_sow": "typst_compile",
     "/api/stage02/generate": "stage_mutation",
     "/api/stage02/revise": "stage_mutation",
     "/api/stage02/save": "stage_mutation",
@@ -48,6 +52,11 @@ BILLABLE_STAGE_ROUTES: Dict[str, str] = {
     "/api/stage02c/compile-site": "typst_compile",
     "/api/stage03m2/invoice": "invoice_compile",
     "/api/stage04/commit": "stage_mutation",
+    "/api/stage04/handoff_signoff": "typst_compile",
+    "/api/print-pack/compile": "typst_compile",
+    "/api/print-pack/batch": "typst_compile",
+    "/api/templates/letterhead/compile": "typst_compile",
+    "/api/templates/compile": "typst_compile",
 }
 
 
@@ -526,7 +535,7 @@ def _extract_seats_from_sub_obj(obj: Dict[str, Any]) -> Optional[int]:
     return None
 
 
-def _resolve_webhook_tenant(obj: Dict[str, Any]) -> str:
+def _resolve_webhook_tenant(obj: Dict[str, Any]) -> Optional[str]:
     meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
     for candidate in (meta.get("tenant_id"), obj.get("client_reference_id")):
         if candidate and str(candidate).strip():
@@ -543,7 +552,7 @@ def _resolve_webhook_tenant(obj: Dict[str, Any]) -> str:
     existing = db.find_subscription_by_stripe(stripe_subscription_id=sub_id, stripe_customer_id=cust_id)
     if existing:
         return existing["tenant_id"]
-    return "default"
+    return None
 
 
 def handle_webhook(
@@ -579,7 +588,29 @@ def handle_webhook(
 
     data_wrap = event.get("data") if isinstance(event.get("data"), dict) else {}
     obj = data_wrap.get("object") if isinstance(data_wrap.get("object"), dict) else {}
-    tenant_id = _resolve_webhook_tenant(obj)
+    resolved_tenant = _resolve_webhook_tenant(obj)
+    if not resolved_tenant:
+        return (
+            400,
+            {
+                "ok": False,
+                "error": "unresolved_webhook_tenant",
+                "message": "Unable to resolve tenant_id from Stripe webhook metadata or existing subscription.",
+                "event_id": event_id,
+            },
+        )
+    try:
+        tenant_id = normalize_tenant_id(resolved_tenant, default="")
+    except ValueError:
+        return (
+            400,
+            {
+                "ok": False,
+                "error": "invalid_tenant_id",
+                "message": "Stripe webhook resolved an invalid tenant_id.",
+                "event_id": event_id,
+            },
+        )
     payload_sha = hashlib.sha256(bytes(raw_body)).hexdigest()
 
     now_ts = time.time() if now is None else float(now)
@@ -593,7 +624,8 @@ def handle_webhook(
         seat_count = _extract_seats_from_sub_obj(obj) or 1
         cust_id = str(obj.get("customer") or "").strip()
         sub_id = str(obj.get("subscription") or "").strip()
-        period_end = _iso_from_unix(obj.get("expires_at")) or _iso_from_unix(now_ts + 30 * 86400)
+        # Never write checkout session expires_at (~24h) into current_period_end;
+        # leave current_period_end unset until customer.subscription.created or invoice.paid arrives.
         subscription_updates = {
             "plan_id": plan_id,
             "stripe_customer_id": cust_id or None,
@@ -601,7 +633,7 @@ def handle_webhook(
             "status": "active",
             "seat_count": seat_count,
             "current_period_start": now_iso,
-            "current_period_end": period_end,
+            "current_period_end": None,
             "clear_grace_until": True,
             "cancel_at_period_end": False,
             "provisioned": True,

@@ -155,7 +155,7 @@ def _resolve_matter_brand(
         brand = branding.load_brand(
             effective_base_key,
             white_label=locked_white_label,
-            tenant_id=brand_tenant_id,
+            tenant_id=brand_tenant_id or tenant_id,
             tenant_slug=tenant_slug,
         )
     except LookupError as exc:
@@ -218,14 +218,18 @@ def _assemble_stage02c_payload(
         )
 
     # Read produced Spec & BOM from tenant-scoped object storage if present (exact rev first, else highest rev)
-    spec_name_opt, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=rev)
+    spec_name_opt, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "Spec", ".md", rev=rev, tenant_id=tenant_id
+    )
     spec_name_found = spec_name_opt or ""
     spec_raw = spec_raw_opt or ""
     spec_text = strip_forbidden_markers(spec_raw).strip()
     if white_label and spec_text:
         spec_text = branding.scrub_parent_brands(spec_text).strip()
 
-    bom_name_opt, bom_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "BOM_Pricing", ".csv", rev=rev)
+    bom_name_opt, bom_raw_opt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "BOM_Pricing", ".csv", rev=rev, tenant_id=tenant_id
+    )
     bom_name_found = bom_name_opt or ""
     bom_raw_text = bom_raw_opt or ""
     bom_lines = strip_forbidden_markers(bom_raw_text).strip()
@@ -233,7 +237,9 @@ def _assemble_stage02c_payload(
         bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
     # Check for latest schematic SVG in tenant-scoped object storage (exact rev first, else highest rev)
-    svg_name_opt, svg_bytes = doc_helpers.resolve_and_get_matter_bytes(mid, slug, "LaserLayout", ".svg", rev=rev)
+    svg_name_opt, svg_bytes = doc_helpers.resolve_and_get_matter_bytes(
+        mid, slug, "LaserLayout", ".svg", rev=rev, tenant_id=tenant_id
+    )
     svg_name_found = svg_name_opt or ""
     svg_rel_typst = f"/assets/{svg_name_found}" if svg_bytes else ""
 
@@ -374,7 +380,7 @@ def _run_stage02c_zola_site_build(
                     build_log_path=tmp_log_path,
                     expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
                     source_date_epoch=build_ts_epoch,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
+                    tenant_id=tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                     run_cmd=_run_zola_cancellable if is_async else None,
                 )
@@ -795,7 +801,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     has_valid_cad = False
                     found_arches: list[str] = []
                     for sf_name in scads:
-                        scad_text = doc_helpers.get_matter_text(mid, sf_name)
+                        scad_text = doc_helpers.get_matter_text(mid, sf_name, tenant_id=tenant_id)
                         if scad_text is None:
                             continue
                         parsed_arch = cad_router.parse_scad_archetype(scad_text[:16384])
@@ -905,7 +911,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 raise RuntimeError("; ".join(qa_issues))
 
             doc_helpers.put_matter_text(
-                mid, typ_name, typ_source, content_type="text/plain; charset=utf-8", scope="root"
+                mid, typ_name, typ_source, tenant_id=tenant_id, content_type="text/plain; charset=utf-8", scope="root"
             )
             return "Pre-compile QA scan passed (0 issues)"
 
@@ -946,7 +952,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
                     assets=compile_assets,
-                    tenant_id=compile_brand_tenant_id,
+                    tenant_id=compile_brand_tenant_id or tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                     run_cmd=ctx.run_subprocess_cancellable if is_async else None,
                 )
@@ -958,12 +964,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         build_log_raw = blf.read()
             pdf_bytes = result.pdf_bytes
             pdf_sha256 = result.pdf_sha256
-            doc_helpers.put_matter_bytes(mid, pdf_name, pdf_raw, content_type="application/pdf", scope="root")
+            doc_helpers.put_matter_bytes(
+                mid, pdf_name, pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="root"
+            )
             if not doc_helpers.is_s3_enabled():
-                doc_helpers.put_matter_bytes(mid, pdf_name, pdf_raw, content_type="application/pdf", scope="workspace")
+                doc_helpers.put_matter_bytes(
+                    mid, pdf_name, pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="workspace"
+                )
             if build_log_raw:
                 doc_helpers.put_matter_text(
-                    mid, build_log_name, build_log_raw, content_type="application/json; charset=utf-8", scope="workspace"
+                    mid,
+                    build_log_name,
+                    build_log_raw,
+                    tenant_id=tenant_id,
+                    content_type="application/json; charset=utf-8",
+                    scope="workspace",
                 )
             compiled_at = db.utc_now()
             meta_payload = {
@@ -1430,7 +1445,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         inv_meta_name = f"{inv_name}.meta.json"
         inv_draft_name = f"{inv_name}_gmail_draft.json"
 
-        issuer = strip_forbidden_markers(brand["issuer_line"])
+        tenant_defaults = doc_helpers.get_tenant_shared_defaults(tenant_id)
+        if tenant_defaults.get("issuer_line") and not str(body.get("issuer_line") or "").strip():
+            raw_issuer = tenant_defaults["issuer_line"]
+        else:
+            raw_issuer = str(body.get("issuer_line") or brand["issuer_line"])
+        issuer = strip_forbidden_markers(raw_issuer)
+        if white_label:
+            issuer = branding.scrub_parent_brands(issuer)
+        if tenant_defaults.get("payment_terms") and not str(body.get("payment_terms") or "").strip() and not str(state.get("payment_terms") or "").strip():
+            payment_terms = strip_forbidden_markers(tenant_defaults["payment_terms"])
+            if white_label:
+                payment_terms = branding.scrub_parent_brands(payment_terms)
+        if tenant_defaults.get("default_classification") and not str(body.get("classification") or "").strip() and not state.get("isolated"):
+            classification = strip_forbidden_markers(tenant_defaults["default_classification"])
+            if white_label:
+                classification = branding.scrub_parent_brands(classification)
         display_name = strip_forbidden_markers(brand["display_name"])
         project_line = strip_forbidden_markers(f"{display_nick} ({mid})" if display_nick else mid)
         staged_at_now = db.utc_now()
@@ -1583,7 +1613,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             '#callout_box("DISPATCH & REMITTANCE POLICY", "Delivered as a PLAIN_TEXT Gmail draft only (automated send disabled). Reference invoice number on remittance.")\n'
         )
         doc_helpers.put_matter_text(
-            mid, inv_typ_name, inv_typ, content_type="text/plain; charset=utf-8", scope="root"
+            mid, inv_typ_name, inv_typ, tenant_id=tenant_id, content_type="text/plain; charset=utf-8", scope="root"
         )
 
         inv_build_log_name = f"{inv_name}_build_log.json"
@@ -1612,7 +1642,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     build_log_path=tmp_build_log,
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
-                    tenant_id=inv_brand_tenant_id,
+                    tenant_id=inv_brand_tenant_id or tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                 )
                 with open(tmp_pdf, "rb") as pf:
@@ -1624,15 +1654,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             pdf_bytes = result.pdf_bytes
             pdf_sha256 = result.pdf_sha256
             inv_put = doc_helpers.put_matter_bytes(
-                mid, inv_pdf_name, inv_pdf_raw, content_type="application/pdf", scope="root"
+                mid, inv_pdf_name, inv_pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="root"
             )
             if not doc_helpers.is_s3_enabled():
                 doc_helpers.put_matter_bytes(
-                    mid, inv_pdf_name, inv_pdf_raw, content_type="application/pdf", scope="workspace"
+                    mid, inv_pdf_name, inv_pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="workspace"
                 )
             if inv_build_log_raw:
                 doc_helpers.put_matter_text(
-                    mid, inv_build_log_name, inv_build_log_raw, content_type="application/json; charset=utf-8", scope="workspace"
+                    mid,
+                    inv_build_log_name,
+                    inv_build_log_raw,
+                    tenant_id=tenant_id,
+                    content_type="application/json; charset=utf-8",
+                    scope="workspace",
                 )
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
@@ -1657,7 +1692,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "creation_timestamp": build_ts_epoch,
         }
         doc_helpers.put_matter_text(
-            mid, inv_meta_name, json.dumps(meta_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
+            mid,
+            inv_meta_name,
+            json.dumps(meta_payload, indent=2),
+            tenant_id=tenant_id,
+            content_type="application/json; charset=utf-8",
+            scope="root",
         )
 
         include_payment_link = bool(body.get("include_payment_link", False))
@@ -1754,7 +1794,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "staged_at": staged_at_now,
         }
         doc_helpers.put_matter_text(
-            mid, inv_draft_name, json.dumps(draft_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
+            mid,
+            inv_draft_name,
+            json.dumps(draft_payload, indent=2),
+            tenant_id=tenant_id,
+            content_type="application/json; charset=utf-8",
+            scope="root",
         )
 
         state_patch: dict[str, Any] = {
@@ -2042,7 +2087,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
 
             manifest_put = doc_helpers.put_matter_text(
-                mid, manifest_name, json.dumps(manifest, indent=2), content_type="application/json; charset=utf-8", scope="root"
+                mid,
+                manifest_name,
+                json.dumps(manifest, indent=2),
+                tenant_id=tenant_id,
+                content_type="application/json; charset=utf-8",
+                scope="root",
             )
             ctx.data["manifest"] = manifest
             ctx.data["manifest_path"] = manifest_put["uri"]
@@ -2112,7 +2162,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             if (not qdrant_blocked) or allow_fieldit_tenant_vault:
                 if cur_state.get("intake_summary"):
                     two_tier_docs.append({"id": f"{slug}_intake", "text": str(cur_state["intake_summary"])})
-                spec_name_found, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=rev)
+                spec_name_found, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(
+                    mid, slug, "Spec", ".md", rev=rev, tenant_id=tenant_id
+                )
                 spec_txt = (spec_raw_opt or "").strip() if spec_name_found else ""
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})
@@ -2302,8 +2354,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
-            explicit_wl = bool(body.get("white_label", False))
-            req_tenant_slug = request_tenant_slug(self, body)
+            ok_scope, req_tenant_slug, brand_tid = resolve_brand_tenant_scope(self, body)
+            if not ok_scope:
+                return True
+            explicit_wl = bool(body.get("white_label", False)) or bool(req_tenant_slug)
             raw_entity = body.get("entity")
             if (raw_entity is None or not str(raw_entity).strip()) and (explicit_wl or req_tenant_slug):
                 raw_entity = "it_whitelabel"
@@ -2314,7 +2368,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     str(raw_entity or ""),
                     brand_override=body.get("brand_override"),
                     white_label=explicit_wl,
-                    tenant_id=tenant_id,
+                    tenant_id=brand_tid or tenant_id,
                     tenant_slug=req_tenant_slug,
                 )
             except LookupError as exc:
@@ -2336,11 +2390,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         import template_schemas
 
-        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
         raw_payload = template_schemas.load_merged_tenant_payload(
             tenant_id or resolved_slug,
             "letterhead",
             raw_payload,
+        )
+        raw_payload = doc_helpers.merge_tenant_template_defaults(
+            raw_payload,
+            tenant_id,
+            template_name="letterhead",
         )
         lh_errors = template_schemas.validate_template_payload("letterhead", raw_payload)
         if lh_errors:
@@ -2817,6 +2876,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             tenant_id or resolved_slug,
             template_name,
             payload_overrides if isinstance(payload_overrides, dict) else {},
+        )
+        merged_overrides = doc_helpers.merge_tenant_template_defaults(
+            merged_overrides,
+            tenant_id,
+            template_name=template_name,
         )
         if template_name == "discovery_brief":
             built_payload = doc_helpers.build_discovery_brief_payload(

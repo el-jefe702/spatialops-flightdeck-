@@ -609,7 +609,7 @@ def test_migration_script_moves_internal_avenues_with_verified_sha256(tmp_path: 
             assert matters[mid]["entity"] == entity
             assert matters[mid]["nickname"] == nickname
             # Verify S3 object checksum matches local file
-            spec_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Spec_v1.1.md")
+            spec_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Spec_v1.1.md", tenant_id="internal")
             assert spec_bytes is not None
             expected_sha = hashlib.sha256((legacy_dir / mid / f"{mid}_Spec_v1.1.md").read_bytes()).hexdigest()
             assert hashlib.sha256(spec_bytes).hexdigest() == expected_sha

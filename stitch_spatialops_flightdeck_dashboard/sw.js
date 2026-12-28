@@ -94,6 +94,55 @@ self.addEventListener('install', function (event) {
   );
 });
 
+function purgeTenantBrandCache() {
+  return caches.open(STATIC_CACHE)
+    .then(function (cache) {
+      if (typeof cache.keys !== 'function') {
+        return Promise.all(
+          Array.from(TENANT_BRAND_PATHS).map(function (path) {
+            return cache.delete(path);
+          })
+        );
+      }
+      return cache.keys().then(function (requests) {
+        return Promise.all(
+          requests
+            .filter(function (req) {
+              const rawUrl = typeof req === 'string' ? req : (req && req.url ? req.url : '');
+              if (!rawUrl) return false;
+              let pathname = rawUrl;
+              try {
+                const base = (self.location && self.location.origin) ? self.location.origin : 'http://localhost';
+                pathname = new URL(rawUrl, base).pathname;
+              } catch (_) {
+                pathname = rawUrl;
+              }
+              return isTenantBrandPath(pathname);
+            })
+            .map(function (req) {
+              return cache.delete(req);
+            })
+        );
+      });
+    })
+    .catch(function (err) {
+      if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
+        console.warn('[flightdeck-sw] tenant brand cache purge failed:', err);
+      }
+    });
+}
+
+self.addEventListener('message', function (event) {
+  const data = event && event.data;
+  if (!data || data.type !== 'CLEAR_TENANT_CACHE') {
+    return;
+  }
+  const purgePromise = purgeTenantBrandCache();
+  if (event && typeof event.waitUntil === 'function') {
+    event.waitUntil(purgePromise);
+  }
+});
+
 self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys()
@@ -138,8 +187,19 @@ function isHtmlNavigation(request, url) {
   return url.pathname === '/' || url.pathname.endsWith('.html');
 }
 
+function isTenantBrandPath(pathname) {
+  return Boolean(pathname) && (
+    TENANT_BRAND_PATHS.has(pathname) ||
+    pathname === '/brand' ||
+    pathname.startsWith('/brand/')
+  );
+}
+
 function isStaticAsset(url) {
   const pathname = url.pathname;
+  if (pathname === '/brand' || pathname.startsWith('/brand/')) {
+    return false;
+  }
   return (
     pathname.startsWith('/assets/') ||
     ROOT_STATIC_PATHS.has(pathname) ||
@@ -261,7 +321,7 @@ self.addEventListener('fetch', function (event) {
   }
 
   /* Network-first for tenant-scoped brand assets with offline cache fallback */
-  if (TENANT_BRAND_PATHS.has(url.pathname)) {
+  if (isTenantBrandPath(url.pathname)) {
     event.respondWith(
       fetch(request)
         .then(function (networkResponse) {

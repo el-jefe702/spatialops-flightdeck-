@@ -237,6 +237,7 @@ def test_import_csv_and_json_validation_id_generation_and_guardrails(
     tmp_path: Path,
 ) -> None:
     _setup_fresh_db(monkeypatch, tmp_path)
+    db.upsert_subscription("internal", "fieldit_pro", status="active", provisioned=True)
     server, base_url, thread = _start_server()
     try:
         # 1. CSV import with HoneyBook-style column names, valid + invalid rows
@@ -388,6 +389,8 @@ def test_import_enforces_avenue_authorization_and_scoped_default_entity(
     tmp_path: Path,
 ) -> None:
     _setup_fresh_db(monkeypatch, tmp_path)
+    db.upsert_subscription("acme-fieldit", "fieldit_pro", status="active", provisioned=True)
+    db.upsert_subscription("spatialops-internal", "fieldit_pro", status="active", provisioned=True)
     admin_token = "test-admin-import-token"
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
     server, base_url, thread = _start_server()

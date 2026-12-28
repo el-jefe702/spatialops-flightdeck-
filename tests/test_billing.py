@@ -1472,3 +1472,303 @@ def test_n8n_billing_proxy_enforces_tenant_ownership_and_customer_isolation(
         api_server.server_close()
         n8n_server.shutdown()
         n8n_server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 10. Fail-Closed Webhook Tenant Resolution, Period Sync & Newly Wrapped Routes
+# ---------------------------------------------------------------------------
+
+
+def test_webhook_rejects_unresolved_tenant_without_mutating_default_or_recording_replay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    db_path = data_dir / "flightdeck.db"
+    secret = "whsec_unresolved_tenant_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_767_000_000.0
+
+    def _send(event: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+        return billing.handle_webhook(raw, sig, now=now)
+
+    # 1) Signed webhook with no metadata.tenant_id, no client_reference_id, and no matching Stripe IDs
+    code, res = _send(
+        {
+            "id": "evt_unresolved_001",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_unresolved_001",
+                    "customer": "cus_unknown_999",
+                    "subscription": "sub_unknown_999",
+                    "metadata": {"plan_id": "fieldit_pro"},
+                }
+            },
+        }
+    )
+    assert code == 400
+    assert res["ok"] is False
+    assert res["error"] == "unresolved_webhook_tenant"
+
+    # Must not mutate "default" tenant or record a deduplication entry
+    assert db.get_subscription("default") is None
+    with sqlite3.connect(db_path) as conn:
+        ev_count = conn.execute(
+            "SELECT COUNT(*) FROM stripe_webhook_events WHERE event_id = ?",
+            ("evt_unresolved_001",),
+        ).fetchone()[0]
+    assert ev_count == 0
+
+    # 2) Signed webhook with invalid tenant_id in metadata -> 400 and no replay entry
+    code_bad, res_bad = _send(
+        {
+            "id": "evt_invalid_tid_001",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_bad_tid",
+                    "customer": "cus_bad_tid",
+                    "subscription": "sub_bad_tid",
+                    "metadata": {"tenant_id": "../evil-tenant", "plan_id": "fieldit_pro"},
+                }
+            },
+        }
+    )
+    assert code_bad == 400
+    assert res_bad["error"] == "invalid_tenant_id"
+    with sqlite3.connect(db_path) as conn:
+        bad_ev_count = conn.execute(
+            "SELECT COUNT(*) FROM stripe_webhook_events WHERE event_id = ?",
+            ("evt_invalid_tid_001",),
+        ).fetchone()[0]
+    assert bad_ev_count == 0
+
+
+def test_checkout_session_completed_does_not_store_expires_at_as_current_period_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    secret = "whsec_period_sync_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    monkeypatch.setenv("BILLING_OFFLINE_GRACE_HOURS", "72")
+    now = 1_767_100_000.0
+    checkout_expires_24h = int(now + 24 * 3600)
+    sub_period_end_30d = int(now + 30 * 86400)
+
+    def _send(event: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+        return billing.handle_webhook(raw, sig, now=now)
+
+    # 1) checkout.session.completed carries 24h checkout expires_at -> MUST NOT be stored in current_period_end
+    code1, res1 = _send(
+        {
+            "id": "evt_chk_period_001",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_period_001",
+                    "customer": "cus_period_001",
+                    "subscription": "sub_period_001",
+                    "expires_at": checkout_expires_24h,
+                    "client_reference_id": "tenant_period",
+                    "metadata": {"tenant_id": "tenant_period", "plan_id": "fieldit_pro", "seat_count": "2"},
+                }
+            },
+        }
+    )
+    assert code1 == 200
+    assert not res1["subscription"]["current_period_end"]
+    assert res1["subscription"]["current_period_end"] != billing._iso_from_unix(checkout_expires_24h)
+
+    # Tenant remains entitled well past the 24h checkout session expiration while waiting for subscription event
+    ent_after_48h = billing.check_entitlement("FieldIT", tenant_id="tenant_period", action="matter_create", now=now + 48 * 3600)
+    assert ent_after_48h["allowed"] is True
+
+    # 2) customer.subscription.created populates accurate 30-day current_period_end
+    code2, res2 = _send(
+        {
+            "id": "evt_sub_period_002",
+            "type": "customer.subscription.created",
+            "data": {
+                "object": {
+                    "id": "sub_period_001",
+                    "object": "subscription",
+                    "customer": "cus_period_001",
+                    "status": "active",
+                    "current_period_start": int(now),
+                    "current_period_end": sub_period_end_30d,
+                    "items": {"data": [{"quantity": 2, "price": {"id": "price_fieldit_pro_monthly"}}]},
+                    "metadata": {"tenant_id": "tenant_period"},
+                }
+            },
+        }
+    )
+    assert code2 == 200
+    assert res2["subscription"]["current_period_end"] == billing._iso_from_unix(sub_period_end_30d)
+
+    # 72h offline grace window past real current_period_end remains intact
+    ent_in_grace = billing.check_entitlement(
+        "FieldIT", tenant_id="tenant_period", action="matter_create", now=sub_period_end_30d + 24 * 3600
+    )
+    assert ent_in_grace["allowed"] is True
+    assert ent_in_grace["in_grace_period"] is True
+
+
+def test_newly_wrapped_creation_and_typst_routes_enforce_quotas_and_exempt_internal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_BILLING_ENFORCE", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_BILLING_HMAC_SECRET", raising=False)
+
+    # Guarantee zero HTTP calls on hot paths
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("Hot path attempted external HTTP call")),
+    )
+
+    def _call_post(
+        path: str,
+        payload: Dict[str, Any],
+        headers: Optional[Dict[str, str]] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(payload).encode("utf-8")
+        hdrs: Dict[str, str] = {"Content-Type": "application/json", "Content-Length": str(len(raw))}
+        if headers:
+            hdrs.update(headers)
+        h = _CapturingHandler(path, hdrs, raw)
+        h.do_POST()
+        assert h.sent, f"No response for POST {path}"
+        return h.sent[-1]
+
+    newly_wrapped_routes: List[Tuple[str, Dict[str, Any], str]] = [
+        ("/api/matters/import", {"rows": [{"entity": "FieldIT", "intake_summary": "Imported rack"}]}, "matter_create"),
+        ("/api/matters/demo/seed", {"entity": "FieldIT"}, "matter_create"),
+        ("/api/print-pack/compile", {"entity": "FieldIT", "template": "datasheet", "payload": {}}, "typst_compile"),
+        ("/api/print-pack/batch", {"items": [{"entity": "FieldIT", "template": "datasheet", "payload": {}}]}, "typst_compile"),
+        ("/api/templates/letterhead/compile", {"entity": "FieldIT", "title": "Letter"}, "typst_compile"),
+        ("/api/templates/compile", {"entity": "FieldIT", "template": "print_pack_datasheet", "payload": {}}, "typst_compile"),
+        ("/api/stage01/discovery_brief", {"entity": "FieldIT"}, "typst_compile"),
+        ("/api/stage03m1/quote_sow", {"entity": "FieldIT"}, "typst_compile"),
+        ("/api/stage04/handoff_signoff", {"entity": "FieldIT"}, "typst_compile"),
+    ]
+
+    # 1) All 9 routes registered in both billing.BILLABLE_STAGE_ROUTES and app._BILLABLE_STAGE_ROUTES
+    for route, _, expected_action in newly_wrapped_routes:
+        assert billing.BILLABLE_STAGE_ROUTES.get(route) == expected_action
+        assert route in flightdeck_app._BILLABLE_STAGE_ROUTES
+
+    # 2) Unsubscribed FieldIT tenant receives HTTP 402 on every newly wrapped route
+    for route, payload, _ in newly_wrapped_routes:
+        code, body = _call_post(route, payload, headers={"X-Tenant-Id": "tenant_unsub_routes"})
+        assert code == 402, f"Expected 402 for unsubscribed FieldIT on {route}, got {code}: {body}"
+        assert body["error"] == "subscription_required"
+
+    # Also verify CSV import body with FieldIT row is blocked with 402
+    csv_raw = b"entity,intake_summary\nFieldIT,CSV rack import\n"
+    h_csv = _CapturingHandler(
+        "/api/matters/import",
+        {"Content-Type": "text/csv", "Content-Length": str(len(csv_raw)), "X-Tenant-Id": "tenant_unsub_routes"},
+        csv_raw,
+    )
+    h_csv.do_POST()
+    assert h_csv.sent[-1][0] == 402
+
+    # 3) Over-quota subscribed FieldIT tenant receives HTTP 402 on every newly wrapped route
+    db.upsert_subscription(
+        "tenant_overquota_routes",
+        "fieldit_starter",
+        status="active",
+        seat_count=2,
+        active_seats=1,
+        provisioned=True,
+    )
+    starter_plan = db.get_plan("fieldit_starter")
+    assert starter_plan is not None
+    db.record_usage_event("tenant_overquota_routes", "matter_create", quantity=int(starter_plan["monthly_matter_quota"]))
+    db.record_usage_event("tenant_overquota_routes", "typst_compile", quantity=int(starter_plan["monthly_compile_quota"]))
+
+    for route, payload, expected_action in newly_wrapped_routes:
+        code, body = _call_post(route, payload, headers={"X-Tenant-Id": "tenant_overquota_routes"})
+        assert code == 402, f"Expected 402 for over-quota FieldIT on {route}, got {code}: {body}"
+        if expected_action == "matter_create":
+            assert body["error"] == "monthly_matter_quota_exceeded"
+        else:
+            assert body["error"] == "monthly_compile_quota_exceeded"
+
+    # 4) Internal avenues bypass billing gate on newly wrapped routes (e.g. demo/seed and import succeed with 201)
+    for internal_ent in ("SpatialOps", "SLCreations", "Defiant Fungi"):
+        code_imp, body_imp = _call_post(
+            "/api/matters/import",
+            {"rows": [{"entity": internal_ent, "intake_summary": f"Internal {internal_ent} import"}]},
+            headers={"X-Tenant-Id": "internal"},
+        )
+        assert code_imp == 201, f"Internal avenue {internal_ent} should not be blocked on import: {body_imp}"
+
+    code_seed, body_seed = _call_post("/api/matters/demo/seed", {}, headers={"X-Tenant-Id": "internal"})
+    assert code_seed == 201, f"Internal demo seed must succeed: {body_seed}"
+
+    # 5) Subscribed FieldIT tenant with remaining quota succeeds on /api/matters/import and records usage
+    db.upsert_subscription(
+        "tenant_ok_routes",
+        "fieldit_pro",
+        status="active",
+        seat_count=5,
+        active_seats=1,
+        provisioned=True,
+    )
+    code_ok, body_ok = _call_post(
+        "/api/matters/import",
+        {"rows": [{"entity": "FieldIT", "intake_summary": "Entitled FieldIT import"}]},
+        headers={"X-Tenant-Id": "tenant_ok_routes"},
+    )
+    assert code_ok == 201, f"Subscribed FieldIT import should succeed: {body_ok}"
+    usage_ok = db.get_monthly_usage("tenant_ok_routes")
+    assert usage_ok["matters_used"] == 1
+
+    # 6) RBAC and avenue authorization take precedence over 402 billing gates, and internal imports
+    #    are not blocked by an unrelated active FieldIT matter on the same tenant.
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "billing-rbac-admin-token")
+    viewer_key = db.create_tenant_api_key(
+        tenant_id="tenant_unsub_viewer",
+        role=db.ROLE_TENANT_VIEWER,
+        allowed_avenues=("FieldIT",),
+        label="unsub-viewer",
+    )["api_key"]
+    code_v, _ = _call_post(
+        "/api/print-pack/compile",
+        {"entity": "FieldIT", "template": "datasheet", "payload": {}},
+        headers={"Authorization": f"Bearer {viewer_key}", "X-Tenant-Id": "tenant_unsub_viewer"},
+    )
+    assert code_v == 403
+
+    op_key = db.create_tenant_api_key(
+        tenant_id="tenant_unsub_op",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        label="unsub-op",
+    )["api_key"]
+    code_forb, body_forb = _call_post(
+        "/api/matters/import",
+        {"rows": [{"entity": "SpatialOps", "intake_summary": "Forbidden avenue"}]},
+        headers={"Authorization": f"Bearer {op_key}", "X-Tenant-Id": "tenant_unsub_op"},
+    )
+    assert code_forb == 403
+    assert body_forb["error"] == "FORBIDDEN_AVENUE"
+
+    # Active FieldIT-WhiteLabel matter on unsubscribed internal tenant does not block internal import
+    db.create_matter("internal", "MAT-20261227-901", entity="FieldIT-WhiteLabel", isolated=True)
+    code_int2, body_int2 = _call_post(
+        "/api/matters/import",
+        {"rows": [{"entity": "Defiant Fungi", "intake_summary": "Internal import after FieldIT active"}]},
+        headers={"Authorization": "Bearer billing-rbac-admin-token", "X-Tenant-Id": "internal"},
+    )
+    assert code_int2 == 201, f"Internal import should ignore unrelated active FieldIT matter: {body_int2}"
+
