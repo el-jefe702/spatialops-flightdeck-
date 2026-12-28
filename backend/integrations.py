@@ -257,6 +257,8 @@ def is_isolated_classification(payload: dict[str, Any] | None) -> bool:
     return False
 INTERNAL_TENANT_IDS = frozenset({
     "spatialops",
+    "spatialops-internal",
+    "spatialops_internal",
     "spatialops-llc",
     "spatialops_llc",
     "slcreations",
@@ -468,7 +470,19 @@ def _post_n8n_webhook(
         "X-FlightDeck-Proxy": "authenticated-api",
     }
     if tenant_id:
-        headers["X-FlightDeck-Tenant-Id"] = str(tenant_id).strip()
+        clean_tid = str(tenant_id).strip()
+        headers["X-FlightDeck-Tenant-Id"] = clean_tid
+        headers["X-Tenant-Id"] = clean_tid
+        if isinstance(payload, dict) and "is_external_tenant" in payload:
+            is_ext = bool(payload.get("is_external_tenant"))
+        else:
+            is_ext = is_external_tenant(
+                clean_tid,
+                entity=payload.get("entity") if isinstance(payload, dict) else "",
+                avenue=payload.get("avenue") if isinstance(payload, dict) else "",
+                brand=payload.get("brand") if isinstance(payload, dict) else "",
+            )
+        headers["X-Tenant-Scope"] = "external" if is_ext else "internal"
     if extra_headers:
         for k, v in extra_headers.items():
             if k.lower() != "authorization":
@@ -492,6 +506,55 @@ def _post_n8n_webhook(
         }
 
 
+def stamp_tenant_n8n_payload(
+    tenant_id: str,
+    payload: dict[str, Any] | None,
+    *,
+    entity: str = "",
+    avenue: str = "",
+    brand: str = "",
+    force_isolated: bool = False,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Validate tenant_id and stamp fail-closed tenant/isolation fields and headers for outbound n8n calls."""
+    validated_tenant = validate_tenant_id(tenant_id)
+    body = dict(payload) if isinstance(payload, dict) else {}
+    resolved_entity = str(entity or body.get("entity") or "").strip()
+    resolved_avenue = str(avenue or body.get("avenue") or "").strip()
+    resolved_brand = str(brand or body.get("brand") or "").strip()
+    external = is_external_tenant(
+        validated_tenant,
+        entity=resolved_entity,
+        avenue=resolved_avenue,
+        brand=resolved_brand,
+    )
+    isolated_payload = (
+        external
+        or force_isolated
+        or is_isolated_classification(body)
+        or is_client_isolated_payload(body)
+    )
+
+    body["tenant_id"] = validated_tenant
+    body["is_external_tenant"] = external
+    body["internal_connectors_allowed"] = not external
+    if isolated_payload:
+        body["isolation"] = "CLIENT-ISOLATED"
+        body["classification"] = "CLIENT-ISOLATED"
+        body["isolated"] = True
+        body["client_isolated"] = True
+        body["is_client_isolated"] = True
+        body["qdrant_768d_indexing"] = False
+        body["allow_qdrant_768d"] = False
+        body["qdrant_allowed"] = False
+        body["create_gmail_draft"] = False
+
+    tenant_headers = {
+        "X-Tenant-Id": validated_tenant,
+        "X-Tenant-Scope": "external" if external else "internal",
+    }
+    return body, tenant_headers
+
+
 def dispatch_tenant_n8n_workflow(
     workflow_slug: str,
     tenant_id: str,
@@ -509,40 +572,19 @@ def dispatch_tenant_n8n_workflow(
     if slug not in TENANT_ALLOWED_N8N_WORKFLOWS:
         raise ValueError(f"Unsupported n8n workflow slug: {workflow_slug!r}")
 
-    body = dict(payload) if isinstance(payload, dict) else {}
-    resolved_entity = str(entity or body.get("entity") or "").strip()
-    resolved_avenue = str(avenue or body.get("avenue") or "").strip()
-    resolved_brand = str(body.get("brand") or "").strip()
-    external = is_external_tenant(
+    body, tenant_headers = stamp_tenant_n8n_payload(
         validated_tenant,
-        entity=resolved_entity,
-        avenue=resolved_avenue,
-        brand=resolved_brand,
+        payload,
+        entity=entity,
+        avenue=avenue,
     )
-
-    body["tenant_id"] = validated_tenant
-    body["is_external_tenant"] = external
-    body["internal_connectors_allowed"] = not external
-    if external:
-        body["isolation"] = "CLIENT-ISOLATED"
-        body["classification"] = "CLIENT-ISOLATED"
-        body["isolated"] = True
-        body["client_isolated"] = True
-        body["is_client_isolated"] = True
-        body["qdrant_768d_indexing"] = False
-        body["allow_qdrant_768d"] = False
-        body["qdrant_allowed"] = False
-        body["create_gmail_draft"] = False
 
     base_url = (os.environ.get("N8N_BASE_URL") or "https://n8n.defiantfungi.com").strip().rstrip("/")
     target_url = f"{base_url}/webhook/{slug}"
     return _post_n8n_webhook(
         body,
         target_url=target_url,
-        extra_headers={
-            "X-Tenant-Id": validated_tenant,
-            "X-Tenant-Scope": "external" if external else "internal",
-        },
+        extra_headers=tenant_headers,
     )
 
 

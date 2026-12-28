@@ -2291,6 +2291,44 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 dispatched_payload["entity"] = entity_val
                 dispatched_payload["tenant_id"] = principal.tenant_id
                 dispatched_payload["dispatched_by"] = principal.user_id
+                matter_isolated = bool(
+                    isinstance(nested_payload, dict)
+                    and (
+                        integrations.is_isolated_classification(nested_payload)
+                        or integrations.is_client_isolated_payload(nested_payload)
+                    )
+                )
+                if not matter_isolated:
+                    for mid in dict.fromkeys(m for m in (dispatch_mid, nested_mid) if m is not None):
+                        with db.STATE_LOCK:
+                            matter_rec = db.get_matter(mid, tenant_id=principal.tenant_id)
+                            if matter_rec is None and principal.is_admin():
+                                matter_rec = db.get_matter(mid, unscoped=True)
+                        if isinstance(matter_rec, dict) and (
+                            bool(matter_rec.get("isolated"))
+                            or integrations.is_isolated_classification(matter_rec)
+                            or integrations.is_client_isolated_payload(matter_rec)
+                        ):
+                            matter_isolated = True
+                            break
+                resolved_avenue = str(
+                    body.get("avenue")
+                    or (nested_payload.get("avenue") if isinstance(nested_payload, dict) else "")
+                    or ""
+                ).strip()
+                resolved_brand = str(
+                    body.get("brand")
+                    or (nested_payload.get("brand") if isinstance(nested_payload, dict) else "")
+                    or ""
+                ).strip()
+                dispatched_payload, _ = integrations.stamp_tenant_n8n_payload(
+                    principal.tenant_id,
+                    dispatched_payload,
+                    entity=entity_val,
+                    avenue=resolved_avenue,
+                    brand=resolved_brand,
+                    force_isolated=matter_isolated,
+                )
                 res = integrations._post_n8n_webhook(dispatched_payload, tenant_id=principal.tenant_id)
                 self._send_json(200, {"ok": True, "tenant_id": principal.tenant_id, "entity": entity_val, "n8n": res})
                 return

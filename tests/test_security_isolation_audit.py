@@ -1540,3 +1540,196 @@ def test_dockerfile_typst_download_enforces_tls_and_sha256(tmp_path: Path) -> No
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_n8n_dispatch_fallback_stamps_external_and_isolated_matter_guards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fallback POST /api/n8n/dispatch (omitting workflow) stamps fail-closed isolation
+    metadata and X-Tenant-Id / X-Tenant-Scope headers for external/FieldIT tenants and
+    preserves fail-closed isolation flags when an internal tenant references an isolated matter.
+    """
+    import http.client
+    import socket
+    import socketserver
+    import threading
+    import urllib.request
+
+    import app as flightdeck_app
+    import db as flightdeck_db
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(flightdeck_db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(flightdeck_db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    flightdeck_db.init_db()
+
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def _patched_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if host in ("127.0.0.1", "localhost"):
+            return orig_getaddrinfo(host, port, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _patched_getaddrinfo)
+
+    admin_token = "inbound-admin-token-fallback-01"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "dedicated-n8n-webhook-token-fallback-02")
+    for env_key in (
+        "N8N_INTERNAL_SERVICE_TOKEN",
+        "N8N_OIDC_TOKEN_URL",
+        "N8N_OIDC_CLIENT_ID",
+        "N8N_OIDC_CLIENT_SECRET",
+        "OIDC_TOKEN_URL",
+        "OIDC_CLIENT_ID",
+        "OIDC_CLIENT_SECRET",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+    monkeypatch.setitem(integ._N8N_OAUTH_CACHE, "access_token", "")
+    monkeypatch.setitem(integ._N8N_OAUTH_CACHE, "expires_at", 0.0)
+
+    # Create external FieldIT tenant key and internal matters (one isolated, one internal)
+    fieldit_key = flightdeck_db.create_tenant_api_key(
+        tenant_id="tenant-fieldit-fallback",
+        role="tenant_operator",
+        allowed_avenues=["FieldIT"],
+        label="fieldit-fallback-op",
+    )["api_key"]
+    flightdeck_db.create_matter("tenant-fieldit-fallback", "MAT-20261228-601", entity="FieldIT", isolated=True)
+    flightdeck_db.create_matter("internal", "MAT-20261228-602", entity="SpatialOps", isolated=True)
+    flightdeck_db.create_matter("internal", "MAT-20261228-603", entity="SpatialOps", isolated=False)
+
+    sent_requests: list[urllib.request.Request] = []
+
+    class _FakeResp:
+        status = 200
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: object) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return b'{"ok":true}'
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=6: (sent_requests.append(req) or _FakeResp()),
+    )
+
+    class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    server = _ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _post_dispatch(body: dict[str, object], token: str) -> tuple[int, dict[str, object]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        raw = json.dumps(body).encode("utf-8")
+        hdrs = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(raw)),
+        }
+        try:
+            conn.request("POST", "/api/n8n/dispatch", body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # 1. External/FieldIT tenant without workflow slug stamps all fail-closed guards & headers
+        st_ext, resp_ext = _post_dispatch(
+            {
+                "matter_id": "MAT-20261228-601",
+                "action": "intake",
+                "classification": "INTERNAL",
+                "isolation": "INTERNAL",
+                "create_gmail_draft": True,
+                "qdrant_768d_indexing": True,
+            },
+            fieldit_key,
+        )
+        assert st_ext == 200
+        assert resp_ext["ok"] is True
+        assert len(sent_requests) == 1
+        ext_req = sent_requests[-1]
+        assert ext_req.get_header("X-tenant-id") == "tenant-fieldit-fallback"
+        assert ext_req.get_header("X-tenant-scope") == "external"
+        assert ext_req.data is not None
+        ext_body = json.loads(ext_req.data.decode("utf-8"))
+        assert ext_body["is_external_tenant"] is True
+        assert ext_body["internal_connectors_allowed"] is False
+        assert ext_body["isolation"] == "CLIENT-ISOLATED"
+        assert ext_body["classification"] == "CLIENT-ISOLATED"
+        assert ext_body["isolated"] is True
+        assert ext_body["client_isolated"] is True
+        assert ext_body["is_client_isolated"] is True
+        assert ext_body["qdrant_768d_indexing"] is False
+        assert ext_body["allow_qdrant_768d"] is False
+        assert ext_body["qdrant_allowed"] is False
+        assert ext_body["create_gmail_draft"] is False
+
+        # 2. Internal tenant referencing an isolated matter preserves fail-closed isolation flags
+        st_iso, resp_iso = _post_dispatch(
+            {
+                "entity": "SpatialOps",
+                "matter_id": "MAT-20261228-602",
+                "action": "sync",
+                "classification": "INTERNAL",
+                "create_gmail_draft": True,
+            },
+            admin_token,
+        )
+        assert st_iso == 200
+        assert resp_iso["ok"] is True
+        assert len(sent_requests) == 2
+        iso_req = sent_requests[-1]
+        assert iso_req.get_header("X-tenant-id") == "spatialops-internal"
+        assert iso_req.get_header("X-tenant-scope") == "internal"
+        assert iso_req.data is not None
+        iso_body = json.loads(iso_req.data.decode("utf-8"))
+        assert iso_body["is_external_tenant"] is False
+        assert iso_body["internal_connectors_allowed"] is True
+        assert iso_body["isolation"] == "CLIENT-ISOLATED"
+        assert iso_body["classification"] == "CLIENT-ISOLATED"
+        assert iso_body["isolated"] is True
+        assert iso_body["client_isolated"] is True
+        assert iso_body["is_client_isolated"] is True
+        assert iso_body["qdrant_768d_indexing"] is False
+        assert iso_body["allow_qdrant_768d"] is False
+        assert iso_body["qdrant_allowed"] is False
+        assert iso_body["create_gmail_draft"] is False
+
+        # 3. Internal tenant referencing a non-isolated matter stays internal and non-isolated
+        st_int, resp_int = _post_dispatch(
+            {
+                "entity": "SpatialOps",
+                "matter_id": "MAT-20261228-603",
+                "action": "sync",
+            },
+            admin_token,
+        )
+        assert st_int == 200
+        assert resp_int["ok"] is True
+        assert len(sent_requests) == 3
+        int_req = sent_requests[-1]
+        assert int_req.get_header("X-tenant-id") == "spatialops-internal"
+        assert int_req.get_header("X-tenant-scope") == "internal"
+        assert int_req.data is not None
+        int_body = json.loads(int_req.data.decode("utf-8"))
+        assert int_body["is_external_tenant"] is False
+        assert int_body["internal_connectors_allowed"] is True
+        assert int_body.get("classification") != "CLIENT-ISOLATED"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
