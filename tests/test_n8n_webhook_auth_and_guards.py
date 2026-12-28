@@ -1,9 +1,13 @@
 """Tests for n8n webhook header auth, Telegram allowlist, /reinject matterId guard, and Job ID path-traversal guards."""
 from __future__ import annotations
 
+import email.message
+import importlib.util
+import io
 import json
 import shutil
 import subprocess
+import urllib.error
 from pathlib import Path
 from typing import Any
 
@@ -427,3 +431,348 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _load_smoke_module() -> Any:
+    spec = importlib.util.spec_from_file_location("n8n_webhook_smoke_test", SMOKE_TEST_PATH)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _make_headers(mapping: dict[str, str]) -> email.message.Message:
+    msg = email.message.Message()
+    for key, value in mapping.items():
+        msg[key] = value
+    return msg
+
+
+class _FakeHTTPResponse:
+    def __init__(
+        self,
+        status: int,
+        body: bytes,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        self.status = status
+        self._body = body
+        self.headers = _make_headers(headers or {})
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> _FakeHTTPResponse:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        return None
+
+
+def _make_http_error(
+    url: str,
+    code: int,
+    msg: str,
+    body: bytes = b"",
+    headers: dict[str, str] | None = None,
+) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        url=url,
+        code=code,
+        msg=msg,
+        hdrs=_make_headers(headers or {}),
+        fp=io.BytesIO(body),
+    )
+
+
+def test_no_redirect_handler_disables_automatic_redirects() -> None:
+    mod = _load_smoke_module()
+    handler = mod._NoRedirectHandler()
+    req = mod.urllib.request.Request("https://n8n.defiantfungi.com/webhook/wf-00-intake")
+    result = handler.redirect_request(
+        req,
+        io.BytesIO(b""),
+        302,
+        "Found",
+        _make_headers({"Location": "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login"}),
+        "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login",
+    )
+    assert result is None
+
+
+def test_send_probe_detects_302_cloudflare_access_redirect_without_following(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_smoke_module()
+    captured_requests: list[Any] = []
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            captured_requests.append(req)
+            raise _make_http_error(
+                req.full_url,
+                302,
+                "Found",
+                body=b"",
+                headers={"Location": login_url, "Content-Type": "text/html"},
+            )
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
+
+    res = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/webhook/wf-00-intake",
+        body_bytes=b'{"summary":"probe"}',
+        auth_token="Bearer test-token",
+    )
+    assert len(captured_requests) == 1
+    assert res.status == 302
+    assert res.parsed is None
+    assert res.diagnostic is not None
+    assert "302" in res.diagnostic
+    assert "Cloudflare Access" in res.diagnostic
+    assert "spatialops.cloudflareaccess.com" in res.diagnostic
+    assert login_url in res.diagnostic
+
+
+@pytest.mark.parametrize("status_code", [301, 303, 307, 308])
+def test_send_probe_reports_non_access_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    mod = _load_smoke_module()
+    target = "https://edge.example.test/moved"
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            raise _make_http_error(
+                req.full_url,
+                status_code,
+                "Redirect",
+                headers={"Location": target},
+            )
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
+
+    res = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/webhook/wf-00-intake",
+        body_bytes=b"{}",
+    )
+    assert res.status == status_code
+    assert res.diagnostic is not None
+    assert str(status_code) in res.diagnostic
+    assert target in res.diagnostic
+    assert "edge.example.test" in res.diagnostic
+
+
+@pytest.mark.parametrize("status_code", [502, 503, 504])
+def test_send_probe_reports_origin_5xx_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    mod = _load_smoke_module()
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            raise _make_http_error(
+                req.full_url,
+                status_code,
+                "Bad Gateway",
+                body=b"error code: 502",
+                headers={
+                    "server": "cloudflare",
+                    "cf-ray": "a7062a15185cd836-ORD",
+                    "Content-Type": "text/plain; charset=UTF-8",
+                },
+            )
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
+
+    res = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/mcp-server/http",
+        body_bytes=None,
+        method="GET",
+        expect_json=False,
+    )
+    assert res.status == status_code
+    assert res.diagnostic is not None
+    assert str(status_code) in res.diagnostic
+    assert "Origin/gateway error" in res.diagnostic
+    assert "server=cloudflare" in res.diagnostic
+    assert "cf-ray=a7062a15185cd836-ORD" in res.diagnostic
+
+
+def test_send_probe_flags_unexpected_html_on_json_webhook(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_smoke_module()
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            return _FakeHTTPResponse(
+                200,
+                b"<html><body>Cloudflare Access Sign In</body></html>",
+                headers={"Content-Type": "text/html; charset=utf-8"},
+            )
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
+
+    res = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/webhook/wf-00-intake",
+        body_bytes=b"{}",
+        expect_json=True,
+    )
+    assert res.status == 200
+    assert res.parsed is None
+    assert res.diagnostic is not None
+    assert "text/html" in res.diagnostic
+
+
+def test_send_probe_preserves_cloudflare_access_and_auth_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_smoke_module()
+    captured: list[Any] = []
+
+    class _FakeOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            captured.append(req)
+            return _FakeHTTPResponse(
+                200,
+                b'{"ok": true}',
+                headers={"Content-Type": "application/json"},
+            )
+
+    monkeypatch.setenv("CF_ACCESS_JWT", "jwt-sample-value")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cid-sample")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "csec-sample")
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
+
+    res = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/webhook/wf-05-audit",
+        body_bytes=b'{"matter_id":"MAT-20261225-010"}',
+        auth_token="Bearer fd-token",
+    )
+    assert res.status == 200
+    assert res.parsed == {"ok": True}
+    assert res.diagnostic is None
+    headers = {k.lower(): v for k, v in captured[0].header_items()}
+    assert headers["cf-access-jwt-assertion"] == "jwt-sample-value"
+    assert headers["cf-access-client-id"] == "cid-sample"
+    assert headers["cf-access-client-secret"] == "csec-sample"
+    assert headers["authorization"] == "Bearer fd-token"
+
+
+def test_check_origin_cli_exits_zero_when_healthy_without_auth_token(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_smoke_module()
+    for env_key in ("N8N_WEBHOOK_AUTH_TOKEN", "N8N_HEADER_AUTH_VALUE", "FLIGHTDECK_API_TOKEN"):
+        monkeypatch.delenv(env_key, raising=False)
+
+    class _HealthyOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            if req.full_url.endswith("/mcp-server/http"):
+                raise _make_http_error(
+                    req.full_url,
+                    405,
+                    "Method Not Allowed",
+                    body=b'{"error":"method not allowed"}',
+                    headers={"Content-Type": "application/json"},
+                )
+            if req.full_url.endswith("/webhook/nonexistent-probe-readonly"):
+                raise _make_http_error(
+                    req.full_url,
+                    404,
+                    "Not Found",
+                    body=b'{"code":404,"message":"not registered"}',
+                    headers={"Content-Type": "application/json"},
+                )
+            raise AssertionError(f"Unexpected URL probed: {req.full_url}")
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _HealthyOpener())
+
+    rc = mod.main(["--check-origin", "--base-url", "https://n8n.defiantfungi.com"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "N8N ORIGIN PRE-FLIGHT PASSED" in out
+    assert "[PASS] Pre-flight GET /mcp-server/http" in out
+    assert "[PASS] Pre-flight GET /webhook/nonexistent-probe-readonly" in out
+
+
+def test_check_origin_cli_exits_nonzero_on_502_origin_and_302_access_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_smoke_module()
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+
+    class _OutageOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            if req.full_url.endswith("/mcp-server/http"):
+                raise _make_http_error(
+                    req.full_url,
+                    502,
+                    "Bad Gateway",
+                    body=b"error code: 502",
+                    headers={"server": "cloudflare", "cf-ray": "a7062a15185cd836-ORD"},
+                )
+            if req.full_url.endswith("/webhook/nonexistent-probe-readonly"):
+                raise _make_http_error(
+                    req.full_url,
+                    302,
+                    "Found",
+                    body=b"",
+                    headers={"Location": login_url},
+                )
+            raise AssertionError(f"Unexpected URL probed: {req.full_url}")
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _OutageOpener())
+
+    rc = mod.main(["--check-origin", "--base-url", "https://n8n.defiantfungi.com"])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "N8N ORIGIN PRE-FLIGHT FAILED" in out
+    assert "Origin/gateway error (HTTP 502)" in out
+    assert "Cloudflare Access redirect (HTTP 302)" in out
+    assert "spatialops.cloudflareaccess.com" in out
+
+
+def test_full_suite_aborts_on_preflight_failure_unless_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mod = _load_smoke_module()
+    monkeypatch.setenv("N8N_WEBHOOK_AUTH_TOKEN", "Bearer test-token")
+
+    suite_called = False
+
+    def _fake_run_smoke_suite(**kwargs: Any) -> tuple[int, int, list[str]]:
+        nonlocal suite_called
+        suite_called = True
+        return 31, 12, []
+
+    monkeypatch.setattr(mod, "run_smoke_suite", _fake_run_smoke_suite)
+    monkeypatch.setattr(
+        mod,
+        "check_origin",
+        lambda base_url, timeout=20.0: (False, ["Pre-flight GET /mcp-server/http (status=502)"]),
+    )
+
+    rc_abort = mod.main(["--base-url", "https://n8n.defiantfungi.com"])
+    out_abort = capsys.readouterr().out
+    assert rc_abort == 1
+    assert suite_called is False
+    assert "aborting 12-endpoint smoke suite" in out_abort
+
+    rc_skip = mod.main(["--skip-preflight", "--base-url", "https://n8n.defiantfungi.com"])
+    out_skip = capsys.readouterr().out
+    assert rc_skip == 0
+    assert suite_called is True
+    assert "N8N WEBHOOK SMOKE TEST PASSED" in out_skip

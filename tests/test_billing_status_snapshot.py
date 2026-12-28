@@ -349,3 +349,89 @@ def test_direct_helper_calls_preserve_backward_compatible_defaults(
     assert app_status["ok"] is True
     assert app_status["entitled"] is True
     assert app_status["usage"]["active_fieldit_matters"] == 4
+
+
+def test_billing_status_snapshot_isolates_active_fieldit_matters_by_tenant_sqlite_and_postgres(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sqlite3
+
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    db_path = data_dir / "flightdeck.db"
+    now = db.utc_now()
+    with db.get_conn() as conn:
+        for tid in ("tenant-a", "tenant-b"):
+            conn.execute(
+                "INSERT OR IGNORE INTO tenants (tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (tid, f"Tenant {tid}", now, now),
+            )
+        rows = [
+            ("MAT-20261227-101", "FieldIT", 0, "tenant-a"),
+            ("MAT-20261227-102", "FieldIT-WhiteLabel", 0, "tenant-a"),
+            ("MAT-20261227-103", "FieldIT", 1, "tenant-a"),  # archived
+            ("MAT-20261227-201", "FieldIT", 0, "tenant-b"),
+            ("MAT-20261227-202", "it_whitelabel", 0, "tenant-b"),
+            ("MAT-20261227-203", "IT Field Services", 0, "tenant-b"),
+            ("MAT-20261227-204", "SpatialOps", 0, "tenant-b"),  # internal exempt
+        ]
+        for mid, entity, archived, tid in rows:
+            conn.execute(
+                """
+                INSERT INTO matters (
+                    matter_id, revision, entity, isolated, selected_stage, frozen_release,
+                    pricing_tier, quote_usd, webhook_queue_count, idempotency_locked,
+                    created_at, updated_at, archived, tenant_id
+                ) VALUES (?, 'v1.1', ?, 1, '00', 0, 'PARTNER_25', 3600.0, 0, 1, ?, ?, ?, ?)
+                """,
+                (mid, entity, now, now, archived, tid),
+            )
+
+    # SQLite snapshot & HTTP endpoint isolation
+    snap_a = db.get_billing_status_snapshot("tenant-a")
+    snap_b = db.get_billing_status_snapshot("tenant-b")
+    assert snap_a["usage_summary"]["active_fieldit_matters"] == 2
+    assert snap_b["usage_summary"]["active_fieldit_matters"] == 3
+
+    code_a, body_a, _, _, _ = _trace_billing_status_request(
+        monkeypatch, "/api/billing/status?tenant_id=tenant-a&entity=FieldIT", {"X-Tenant-Id": "tenant-a"}
+    )
+    code_b, body_b, _, _, _ = _trace_billing_status_request(
+        monkeypatch, "/api/billing/status?tenant_id=tenant-b&entity=FieldIT", {"X-Tenant-Id": "tenant-b"}
+    )
+    assert code_a == 200 and body_a["usage"]["active_fieldit_matters"] == 2
+    assert code_b == 200 and body_b["usage"]["active_fieldit_matters"] == 3
+
+    # PostgreSQL path: explicit pg_transaction(tid) binding + tenant_id = %s predicate
+    recorded_tenants: List[Any] = []
+    executed_sql: List[str] = []
+
+    class _FakePgConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, params: Any = ()) -> Any:
+            executed_sql.append(" ".join(sql.strip().split()))
+            return self._inner.execute(sql.replace("%s", "?"), params)
+
+    @contextlib.contextmanager
+    def _fake_pg_transaction(tenant_id: str | None = None, *, dsn: str | None = None):
+        recorded_tenants.append(tenant_id)
+        conn = sqlite3.connect(db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield _FakePgConn(conn)
+            conn.commit()
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+
+    pg_snap_a = db.get_billing_status_snapshot("tenant-a")
+    pg_snap_b = db.get_billing_status_snapshot("tenant-b")
+    assert pg_snap_a["usage_summary"]["active_fieldit_matters"] == 2
+    assert pg_snap_b["usage_summary"]["active_fieldit_matters"] == 3
+    assert recorded_tenants == ["tenant-a", "tenant-b"]
+    assert any("FROM matters" in sql and "tenant_id = %s" in sql for sql in executed_sql)
+

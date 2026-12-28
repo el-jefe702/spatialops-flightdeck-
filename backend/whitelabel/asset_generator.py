@@ -24,11 +24,11 @@ import urllib.request
 from typing import Any
 
 try:
-    from colab_cad_client import sanitize_error_text
+    from colab_cad_client import open_no_redirects, sanitize_error_text
     from doc_helpers import safe_join
     from whitelabel import engine as tb
 except ImportError:  # pragma: no cover - package-style import fallback
-    from backend.colab_cad_client import sanitize_error_text  # type: ignore[no-redef]
+    from backend.colab_cad_client import open_no_redirects, sanitize_error_text  # type: ignore[no-redef]
     from backend.doc_helpers import safe_join  # type: ignore[no-redef]
     from backend.whitelabel import engine as tb  # type: ignore[no-redef]
 
@@ -88,7 +88,7 @@ def _validate_slot(slot: Any) -> str:
 
 def _staging_dir(slug: str) -> str:
     clean_slug = tb.validate_tenant_slug(slug)
-    return safe_join(tb._tenant_dir(clean_slug), _STAGING_DIR_NAME)
+    return safe_join(tb._tenant_assets_dir(clean_slug), _STAGING_DIR_NAME)
 
 
 def _consent_path(slug: str) -> str:
@@ -304,7 +304,7 @@ def _call_gemini_image_api(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+        with open_no_redirects(req, timeout=float(timeout)) as resp:
             raw_text = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         err_body = ""

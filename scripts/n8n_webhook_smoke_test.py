@@ -34,10 +34,109 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, NamedTuple
 
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
+ORIGIN_ERROR_STATUS_CODES = frozenset({502, 503, 504})
+PREFLIGHT_MCP_PATH = "/mcp-server/http"
+PREFLIGHT_WEBHOOK_PATH = "/webhook/nonexistent-probe-readonly"
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disable automatic HTTP redirect following so edge 3xx responses surface immediately."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
+class ProbeResult(NamedTuple):
+    status: int
+    raw: str
+    parsed: Any | None
+    diagnostic: str | None = None
+
+
+def _get_header(headers: Any, name: str) -> str:
+    if headers is None:
+        return ""
+    val = headers.get(name) if hasattr(headers, "get") else None
+    if val is not None:
+        return str(val).strip()
+    if hasattr(headers, "items"):
+        target = name.lower()
+        for key, value in headers.items():
+            if str(key).lower() == target:
+                return str(value).strip()
+    return ""
+
+
+def _diagnose_response(
+    *,
+    path: str,
+    status: int,
+    headers: Any,
+    expect_json: bool,
+) -> str | None:
+    if status in REDIRECT_STATUS_CODES:
+        location = _get_header(headers, "Location")
+        loc_host = urllib.parse.urlparse(location).netloc if location else ""
+        lower_loc = location.lower()
+        if "cloudflareaccess.com" in lower_loc or "/cdn-cgi/access/login" in lower_loc:
+            return (
+                f"Cloudflare Access redirect (HTTP {status}) to {location} "
+                f"(host={loc_host or '<unknown>'}) — verify CF_ACCESS_CLIENT_ID/"
+                f"CF_ACCESS_CLIENT_SECRET or CF_ACCESS_JWT and Access policy for {path}"
+            )
+        host_note = f" (host={loc_host})" if loc_host else ""
+        return (
+            f"Unexpected HTTP {status} redirect on {path} -> "
+            f"Location: {location or '<missing>'}{host_note}"
+        )
+
+    if status in ORIGIN_ERROR_STATUS_CODES:
+        server = _get_header(headers, "server")
+        cf_ray = _get_header(headers, "cf-ray")
+        meta_parts: list[str] = []
+        if server:
+            meta_parts.append(f"server={server}")
+        if cf_ray:
+            meta_parts.append(f"cf-ray={cf_ray}")
+        meta_str = f" [{', '.join(meta_parts)}]" if meta_parts else ""
+        return (
+            f"Origin/gateway error (HTTP {status}) on {path}{meta_str} — "
+            f"check cloudflared tunnel and n8n origin process"
+        )
+
+    if expect_json:
+        resp_ct = _get_header(headers, "Content-Type")
+        if "text/html" in resp_ct.lower():
+            return (
+                f"Unexpected text/html response on JSON webhook endpoint {path} "
+                f"(HTTP {status}, Content-Type: {resp_ct})"
+            )
+
+    return None
+
+
+def _is_unexpected_html(diagnostic: str | None) -> bool:
+    return bool(diagnostic and "Unexpected text/html" in diagnostic)
+
+
+def _format_detail(detail: str, diagnostic: str | None) -> str:
+    if not diagnostic:
+        return detail
+    return f"{detail}; {diagnostic}" if detail else diagnostic
 
 
 def _resolve_base_url(cli_base_url: str | None = None) -> str:
@@ -83,41 +182,57 @@ def send_probe(
     base_url: str,
     path: str,
     *,
-    body_bytes: bytes,
+    body_bytes: bytes | None = None,
+    method: str = "POST",
     content_type: str = "application/json",
     auth_token: str | None = None,
     auth_header: str = "Authorization",
     extra_headers: dict[str, str] | None = None,
     timeout: float = 20.0,
-) -> tuple[int, str, Any | None]:
-    """Send an HTTP POST probe and return (status_code, raw_text, parsed_json_or_none)."""
+    expect_json: bool = True,
+) -> ProbeResult:
+    """Send an HTTP probe without following redirects and return a ProbeResult."""
     url = f"{base_url}{path}"
     headers: dict[str, str] = {
-        "Content-Type": content_type,
         "Accept": "application/json",
         "User-Agent": "SpatialOpsFlightDeck-N8nWebhookSmokeTest/1.0",
     }
+    if body_bytes is not None:
+        headers["Content-Type"] = content_type
     headers.update(_build_cf_headers())
     if auth_token is not None:
         headers[auth_header] = auth_token
     if extra_headers:
         headers.update(extra_headers)
 
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method)
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    resp_headers: Any = None
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
-            status = resp.status
+            status = int(resp.status)
+            resp_headers = getattr(resp, "headers", None)
     except urllib.error.HTTPError as exc:
-        status = exc.code
+        status = int(exc.code)
+        resp_headers = exc.headers
         try:
             raw = exc.read().decode("utf-8", errors="replace")
         except Exception as read_exc:
             print(f"[n8n-smoke] Failed reading HTTP {status} error body: {type(read_exc).__name__}: {read_exc}", file=sys.stderr, flush=True)
             raw = str(exc)
+        finally:
+            exc.close()
     except Exception as exc:
         print(f"[n8n-smoke] Webhook request failed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-        return 0, str(exc), None
+        return ProbeResult(0, str(exc), None, f"Network error on {path}: {exc}")
+
+    diagnostic = _diagnose_response(
+        path=path,
+        status=status,
+        headers=resp_headers,
+        expect_json=expect_json,
+    )
 
     parsed: Any | None = None
     if raw.strip():
@@ -125,7 +240,44 @@ def send_probe(
             parsed = json.loads(raw)
         except json.JSONDecodeError:
             parsed = None
-    return status, raw, parsed
+    return ProbeResult(status, raw, parsed, diagnostic)
+
+
+def check_origin(
+    base_url: str,
+    timeout: float = 20.0,
+) -> tuple[bool, list[str]]:
+    """Run lightweight pre-flight probes against /mcp-server/http and a read-only /webhook/* path."""
+    failures: list[str] = []
+    probes = (
+        (PREFLIGHT_MCP_PATH, False, "Origin MCP endpoint"),
+        (PREFLIGHT_WEBHOOK_PATH, True, "Read-only webhook route"),
+    )
+
+    for path, expect_json, label in probes:
+        res = send_probe(
+            base_url,
+            path,
+            body_bytes=None,
+            method="GET",
+            auth_token=None,
+            timeout=timeout,
+            expect_json=expect_json,
+        )
+        ok = (
+            res.status != 0
+            and res.status not in REDIRECT_STATUS_CODES
+            and res.status not in ORIGIN_ERROR_STATUS_CODES
+            and not _is_unexpected_html(res.diagnostic)
+        )
+        detail = _format_detail(f"status={res.status}", res.diagnostic)
+        tag = "PASS" if ok else "FAIL"
+        line = f"Pre-flight GET {path} ({label}) ({detail})"
+        print(f"[{tag}] {line}")
+        if not ok:
+            failures.append(line)
+
+    return len(failures) == 0, failures
 
 
 def _json_bytes(payload: dict[str, Any]) -> bytes:
@@ -151,18 +303,19 @@ def run_smoke_suite(
     total_checks = 0
     passed_endpoints = 0
 
-    def record(ok: bool, label: str, detail: str = "") -> bool:
+    def record(ok: bool, label: str, detail: str = "", diagnostic: str | None = None) -> bool:
         nonlocal total_checks
         total_checks += 1
         tag = "PASS" if ok else "FAIL"
-        suffix = f" ({detail})" if detail else ""
+        full_detail = _format_detail(detail, diagnostic)
+        suffix = f" ({full_detail})" if full_detail else ""
         print(f"[{tag}] {label}{suffix}")
         if not ok:
             failures.append(f"{label}{suffix}")
         return ok
 
     def probe_missing_tenant(ep_prefix: str, path: str, payload: dict[str, Any]) -> bool:
-        code, _, parsed = send_probe(
+        code, _, parsed, diag = send_probe(
             base_url,
             path,
             body_bytes=_json_bytes(payload),
@@ -172,9 +325,13 @@ def run_smoke_suite(
         )
         data = _extract_dict(parsed)
         return record(
-            code == 400 and data.get("ok") is False and data.get("rejected") is True,
+            code == 400
+            and not _is_unexpected_html(diag)
+            and data.get("ok") is False
+            and data.get("rejected") is True,
             f"{ep_prefix}. POST {path} rejects missing tenant_id with HTTP 400",
             f"status={code}, ok={data.get('ok')}, rejected={data.get('rejected')}",
+            diag,
         )
 
     # ------------------------------------------------------------------
@@ -182,13 +339,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep1_ok = True
     path1 = "/webhook/wf-00-intake"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path1, body_bytes=_json_bytes({"summary": "unauth probe"}), auth_token=None, timeout=timeout
     )
     ep1_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"1a. POST {path1} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep1_ok &= probe_missing_tenant(
@@ -197,7 +355,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-001", "summary": "missing tenant_id probe"},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path1,
         body_bytes=_json_bytes(
@@ -212,12 +370,13 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep1_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"1c. POST {path1} rejects non-canonical matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path1,
         body_bytes=_json_bytes(
@@ -235,11 +394,13 @@ def run_smoke_suite(
     data = _extract_dict(parsed)
     ep1_ok &= record(
         code == 200
+        and not _is_unexpected_html(diag)
         and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("allow_qdrant_768d") is False
         and bool(CANONICAL_MATTER_ID_RE.fullmatch(str(data.get("matter_id", "")))),
         f"1d. POST {path1} classifies body.client as CLIENT-ISOLATED and blocks Qdrant",
         f"status={code}, isolation={data.get('isolation')}, allow_qdrant_768d={data.get('allow_qdrant_768d')}",
+        diag,
     )
     if ep1_ok:
         passed_endpoints += 1
@@ -249,13 +410,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep2_ok = True
     path2 = "/webhook/wf-00b-fieldit-wo"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path2, body_bytes=_json_bytes({"dispatch_date": "2026-12-26"}), auth_token=None, timeout=timeout
     )
     ep2_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"2a. POST {path2} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep2_ok &= probe_missing_tenant(
@@ -265,7 +427,7 @@ def run_smoke_suite(
     )
 
     # 2026-12-26 is Saturday; omit avenue to verify default FieldIT + weekend gate
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path2,
         body_bytes=_json_bytes(
@@ -283,14 +445,16 @@ def run_smoke_suite(
     data = _extract_dict(parsed)
     ep2_ok &= record(
         400 <= code < 500
+        and not _is_unexpected_html(diag)
         and data.get("status") == "REJECTED_WEEKEND_DISPATCH"
         and data.get("avenue") == "FieldIT",
         f"2c. POST {path2} defaults avenue to FieldIT and blocks weekend dispatch with 4xx",
         f"status={code}, body_status={data.get('status')}, avenue={data.get('avenue')}",
+        diag,
     )
 
     # 2026-12-28 is Monday; omit avenue to verify FieldIT default on weekday
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path2,
         body_bytes=_json_bytes(
@@ -307,9 +471,13 @@ def run_smoke_suite(
     )
     data = _extract_dict(parsed)
     ep2_ok &= record(
-        code == 200 and data.get("avenue") == "FieldIT" and data.get("isolation") == "CLIENT-ISOLATED",
+        code == 200
+        and not _is_unexpected_html(diag)
+        and data.get("avenue") == "FieldIT"
+        and data.get("isolation") == "CLIENT-ISOLATED",
         f"2d. POST {path2} accepts weekday dispatch with canonical FieldIT avenue and CLIENT-ISOLATED",
         f"status={code}, avenue={data.get('avenue')}, isolation={data.get('isolation')}",
+        diag,
     )
     if ep2_ok:
         passed_endpoints += 1
@@ -319,13 +487,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep3_ok = True
     path3 = "/webhook/spatialops-flightdeck-intake"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path3, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
     )
     ep3_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"3a. POST {path3} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep3_ok &= probe_missing_tenant(
@@ -334,7 +503,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-003", "entity": "FieldIT", "dry_run": True},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path3,
         body_bytes=_json_bytes(
@@ -350,12 +519,13 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep3_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"3c. POST {path3} rejects invalid matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path3,
         body_bytes=_json_bytes(
@@ -375,11 +545,13 @@ def run_smoke_suite(
     data = _extract_dict(parsed)
     ep3_ok &= record(
         code == 200
+        and not _is_unexpected_html(diag)
         and data.get("entity") == "FieldIT"
         and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("dry_run") is True,
         f"3d. POST {path3} preserves FieldIT and classifies body.client as CLIENT-ISOLATED in dry_run",
         f"status={code}, entity={data.get('entity')}, isolation={data.get('isolation')}, dry_run={data.get('dry_run')}",
+        diag,
     )
     if ep3_ok:
         passed_endpoints += 1
@@ -389,13 +561,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep4_ok = True
     path4 = "/webhook/flightdeck-doc-autodraft"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path4, body_bytes=_json_bytes({"matter_id": "MAT-20261225-004"}), auth_token=None, timeout=timeout
     )
     ep4_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"4a. POST {path4} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep4_ok &= probe_missing_tenant(
@@ -404,7 +577,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-004"},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path4,
         body_bytes=_json_bytes({"tenant_id": "spatialops"}),
@@ -413,12 +586,13 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep4_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"4c. POST {path4} rejects missing matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path4,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "MAT-2026-BAD"}),
@@ -427,9 +601,10 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep4_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"4d. POST {path4} rejects non-canonical matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
     if ep4_ok:
         passed_endpoints += 1
@@ -439,13 +614,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep5_ok = True
     path5 = "/webhook/flightdeck-print-batch"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path5, body_bytes=_json_bytes({"matter_id": "MAT-20261225-005"}), auth_token=None, timeout=timeout
     )
     ep5_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"5a. POST {path5} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep5_ok &= probe_missing_tenant(
@@ -455,7 +631,7 @@ def run_smoke_suite(
     )
 
     # Probe malformed JSON string inside payload so Encode Payload B's try/catch is exercised
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path5,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "payload": "{not-valid-json"}),
@@ -464,12 +640,13 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep5_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"5c. POST {path5} rejects malformed JSON payload with HTTP 400 (not 200 or 500)",
         f"status={code}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path5,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "INVALID-PRINT-ID"}),
@@ -478,12 +655,13 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep5_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"5d. POST {path5} rejects invalid matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path5,
         body_bytes=_json_bytes(
@@ -499,9 +677,10 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep5_ok &= record(
-        code in (200, 502),
+        code in (200, 502) and not _is_unexpected_html(diag),
         f"5e. POST {path5} accepts valid MAT-YYYYMMDD-NNN payload (HTTP 200 or 502 if host runner offline, never 400)",
         f"status={code}",
+        diag,
     )
     if ep5_ok:
         passed_endpoints += 1
@@ -511,13 +690,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep6_ok = True
     path6 = "/webhook/wf-02c-docs"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path6, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
     )
     ep6_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"6a. POST {path6} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep6_ok &= probe_missing_tenant(
@@ -526,7 +706,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-006", "dry_run": True},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path6,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "NOT-A-MATTER", "dry_run": True}),
@@ -535,12 +715,13 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep6_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"6c. POST {path6} rejects invalid matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path6,
         body_bytes=_json_bytes(
@@ -559,6 +740,7 @@ def run_smoke_suite(
     mcp_server = str((data.get("doc_engine") or {}).get("mcp_server") or "")
     ep6_ok &= record(
         code == 200
+        and not _is_unexpected_html(diag)
         and data.get("dry_run") is True
         and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("qdrant_allowed") is False
@@ -566,6 +748,7 @@ def run_smoke_suite(
         and bool(mcp_server),
         f"6d. POST {path6} dry-run enforces CLIENT-ISOLATED and uses routable mcp_server URL",
         f"status={code}, dry_run={data.get('dry_run')}, isolation={data.get('isolation')}, mcp_server={mcp_server!r}",
+        diag,
     )
     if ep6_ok:
         passed_endpoints += 1
@@ -575,13 +758,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep7_ok = True
     path7 = "/webhook/wf-01-lock-gate"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path7, body_bytes=_json_bytes({"matter_id": "MAT-20261225-007"}), auth_token=None, timeout=timeout
     )
     ep7_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"7a. POST {path7} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep7_ok &= probe_missing_tenant(
@@ -590,7 +774,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-007", "isolation": "CLIENT-ISOLATED"},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path7,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-ID"}),
@@ -600,12 +784,13 @@ def run_smoke_suite(
     )
     data = _extract_dict(parsed)
     ep7_ok &= record(
-        code == 400 and data.get("error") == "invalid_matter_id",
+        code == 400 and not _is_unexpected_html(diag) and data.get("error") == "invalid_matter_id",
         f"7c. POST {path7} rejects invalid matter_id with HTTP 400",
         f"status={code}, error={data.get('error')}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path7,
         body_bytes=_json_bytes(
@@ -622,11 +807,13 @@ def run_smoke_suite(
     data = _extract_dict(parsed)
     ep7_ok &= record(
         code == 200
+        and not _is_unexpected_html(diag)
         and data.get("ok") is True
         and data.get("isolation") == "CLIENT-ISOLATED"
         and data.get("qdrant_allowed") is False,
         f"7d. POST {path7} accepts authenticated request and enforces CLIENT-ISOLATED",
         f"status={code}, ok={data.get('ok')}, isolation={data.get('isolation')}, qdrant_allowed={data.get('qdrant_allowed')}",
+        diag,
     )
     if ep7_ok:
         passed_endpoints += 1
@@ -636,13 +823,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep8_ok = True
     path8 = "/webhook/wf-03-quote"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path8, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
     )
     ep8_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"8a. POST {path8} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep8_ok &= probe_missing_tenant(
@@ -651,7 +839,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-008", "dry_run": True},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path8,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-QUOTE-ID", "dry_run": True}),
@@ -660,9 +848,10 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep8_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"8c. POST {path8} rejects invalid matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
     if ep8_ok:
         passed_endpoints += 1
@@ -672,13 +861,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep9_ok = True
     path9 = "/webhook/wf-04-catalog"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path9, body_bytes=_json_bytes({"dry_run": True}), auth_token=None, timeout=timeout
     )
     ep9_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"9a. POST {path9} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep9_ok &= probe_missing_tenant(
@@ -687,7 +877,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-009", "dry_run": True},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path9,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-CATALOG-ID", "dry_run": True}),
@@ -696,9 +886,10 @@ def run_smoke_suite(
         timeout=timeout,
     )
     ep9_ok &= record(
-        code == 400,
+        code == 400 and not _is_unexpected_html(diag),
         f"9c. POST {path9} rejects invalid matter_id with HTTP 400",
         f"status={code}",
+        diag,
     )
     if ep9_ok:
         passed_endpoints += 1
@@ -708,13 +899,14 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep10_ok = True
     path10 = "/webhook/wf-05-audit"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url, path10, body_bytes=_json_bytes({"matter_id": "MAT-20261225-010"}), auth_token=None, timeout=timeout
     )
     ep10_ok &= record(
-        code in (401, 403),
+        code in (401, 403) and not _is_unexpected_html(diag),
         f"10a. POST {path10} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
     ep10_ok &= probe_missing_tenant(
@@ -723,7 +915,7 @@ def run_smoke_suite(
         {"matter_id": "MAT-20261225-010", "isolation": "CLIENT-ISOLATED"},
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path10,
         body_bytes=_json_bytes({"tenant_id": "spatialops", "matter_id": "BAD-ID"}),
@@ -733,12 +925,13 @@ def run_smoke_suite(
     )
     data = _extract_dict(parsed)
     ep10_ok &= record(
-        code == 400 and data.get("error") == "invalid_matter_id",
+        code == 400 and not _is_unexpected_html(diag) and data.get("error") == "invalid_matter_id",
         f"10c. POST {path10} rejects invalid matter_id with HTTP 400",
         f"status={code}, error={data.get('error')}",
+        diag,
     )
 
-    code, raw, parsed = send_probe(
+    code, raw, parsed, diag = send_probe(
         base_url,
         path10,
         body_bytes=_json_bytes(
@@ -754,9 +947,13 @@ def run_smoke_suite(
     )
     data = _extract_dict(parsed)
     ep10_ok &= record(
-        code == 200 and data.get("ok") is True and data.get("isolation") == "CLIENT-ISOLATED",
+        code == 200
+        and not _is_unexpected_html(diag)
+        and data.get("ok") is True
+        and data.get("isolation") == "CLIENT-ISOLATED",
         f"10d. POST {path10} accepts authenticated request and emits CLIENT-ISOLATED",
         f"status={code}, ok={data.get('ok')}, isolation={data.get('isolation')}",
+        diag,
     )
     if ep10_ok:
         passed_endpoints += 1
@@ -766,7 +963,7 @@ def run_smoke_suite(
     # ------------------------------------------------------------------
     ep11_ok = True
     path11 = "/webhook/billing-checkout-portal"
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url,
         path11,
         body_bytes=_json_bytes({"action": "checkout", "tenant_id": "fieldit-smoke", "plan_code": "starter"}),
@@ -777,9 +974,10 @@ def run_smoke_suite(
         code in (401, 403),
         f"11a. POST {path11} rejects unauthenticated request (401/403)",
         f"status={code}",
+        diag,
     )
 
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url,
         path11,
         body_bytes=_json_bytes({"action": "checkout", "tenant_id": "fieldit-smoke", "plan_code": "starter"}),
@@ -792,6 +990,7 @@ def run_smoke_suite(
         code in (401, 403),
         f"11b. POST {path11} rejects invalid X-Billing-Signature (401/403)",
         f"status={code}",
+        diag,
     )
     if ep11_ok:
         passed_endpoints += 1
@@ -804,7 +1003,7 @@ def run_smoke_suite(
     stripe_probe_body = _json_bytes(
         {"id": "evt_smoke_probe", "type": "invoice.payment_failed", "data": {"object": {}}}
     )
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url,
         path12,
         body_bytes=stripe_probe_body,
@@ -815,9 +1014,10 @@ def run_smoke_suite(
         code in (401, 403),
         f"12a. POST {path12} rejects unsigned request (401/403)",
         f"status={code}",
+        diag,
     )
 
-    code, _, _ = send_probe(
+    code, _, _, diag = send_probe(
         base_url,
         path12,
         body_bytes=stripe_probe_body,
@@ -829,6 +1029,7 @@ def run_smoke_suite(
         code in (401, 403),
         f"12b. POST {path12} rejects invalid Stripe-Signature (401/403)",
         f"status={code}",
+        diag,
     )
     if ep12_ok:
         passed_endpoints += 1
@@ -851,9 +1052,33 @@ def main(argv: list[str] | None = None) -> int:
         default=float(os.environ.get("SMOKE_TIMEOUT_SEC", "20")),
         help="Per-request HTTP timeout in seconds (default: 20)",
     )
+    parser.add_argument(
+        "--check-origin",
+        action="store_true",
+        help="Run lightweight origin and Cloudflare Access pre-flight checks only, then exit.",
+    )
+    parser.add_argument(
+        "--skip-preflight",
+        action="store_true",
+        help="Skip automatic origin/Access pre-flight check before running the 12-endpoint suite.",
+    )
     args = parser.parse_args(argv)
 
     base_url = _resolve_base_url(args.base_url)
+
+    if args.check_origin:
+        print(f"Running n8n origin & Cloudflare Access pre-flight check against {base_url} ...")
+        ok, preflight_failures = check_origin(base_url=base_url, timeout=args.timeout)
+        print("-" * 64)
+        if not ok:
+            print(
+                f"N8N ORIGIN PRE-FLIGHT FAILED: {len(preflight_failures)} check(s) failed "
+                f"against {base_url}."
+            )
+            return 1
+        print(f"N8N ORIGIN PRE-FLIGHT PASSED: origin and webhook route reachable at {base_url}.")
+        return 0
+
     auth_token = _resolve_auth_token()
     auth_header = _resolve_auth_header_name()
 
@@ -864,6 +1089,17 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if not args.skip_preflight:
+        print(f"Running n8n origin & Cloudflare Access pre-flight check against {base_url} ...")
+        ok, preflight_failures = check_origin(base_url=base_url, timeout=args.timeout)
+        if not ok:
+            print("-" * 64)
+            print(
+                f"N8N ORIGIN PRE-FLIGHT FAILED: aborting 12-endpoint smoke suite "
+                f"({len(preflight_failures)} pre-flight check(s) failed against {base_url})."
+            )
+            return 1
 
     print(f"Running 12-endpoint n8n webhook contract smoke test against {base_url} ...")
     total_checks, passed_endpoints, failures = run_smoke_suite(
