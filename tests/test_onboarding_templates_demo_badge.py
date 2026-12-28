@@ -74,12 +74,9 @@ def _extract_html_csp_from_nginx() -> str:
     raise AssertionError("HTML Content-Security-Policy directive not found in nginx configs")
 
 
-def test_onboarding_templates_demo_badge_e2e_playwright(
+def _start_launchpad_test_server(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """End-to-end browser verification of Launchpad onboarding, templates, demo badge, and modal parity."""
-    playwright_sync = pytest.importorskip("playwright.sync_api")
-
+) -> tuple[Any, ThreadingHTTPServer, str]:
     import db
     from backend import app as flightdeck_app
 
@@ -133,6 +130,16 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
     base_url = f"http://127.0.0.1:{port}"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    return db, server, base_url
+
+
+def test_onboarding_templates_demo_badge_e2e_playwright(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End-to-end browser verification of Launchpad onboarding, templates, demo badge, and modal parity."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    db, server, base_url = _start_launchpad_test_server(monkeypatch, tmp_path)
 
     try:
         with playwright_sync.sync_playwright() as p:
@@ -309,6 +316,86 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             assert page.locator("#panel-getting-started").is_hidden()
 
             browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_launchpad_mobile_overflow_menu_clickable_above_main_playwright(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify #lp-more-menu paints above main#main-content and stays clickable on 320px and 390px viewports."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    _, server, base_url = _start_launchpad_test_server(monkeypatch, tmp_path)
+    expected_item_ids = [
+        "btn-open-onboarding-modal",
+        "nav-brand-studio-link",
+        "fd-tma-link",
+        "fd-hud-link",
+    ]
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                for width, height in ((320, 568), (390, 844)):
+                    context = browser.new_context(viewport={"width": width, "height": height})
+                    page = context.new_page()
+                    try:
+                        page.goto(f"{base_url}/index.html", wait_until="load")
+                        page.wait_for_selector("#lp-more-menu-btn")
+                        page.wait_for_selector("#lp-more-menu button#btn-open-onboarding-modal", state="attached")
+
+                        page.locator("#lp-more-menu-btn").click()
+                        page.wait_for_selector("#lp-more-menu:not([hidden])")
+
+                        hit_results = page.evaluate(
+                            """() => {
+                                const menu = document.getElementById('lp-more-menu');
+                                const main = document.getElementById('main-content');
+                                const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+                                return items.map((item) => {
+                                    const rect = item.getBoundingClientRect();
+                                    const cx = rect.left + rect.width / 2;
+                                    const cy = rect.top + rect.height / 2;
+                                    const stack = document.elementsFromPoint(cx, cy);
+                                    const topEl = stack[0] || null;
+                                    return {
+                                        id: item.id,
+                                        width: rect.width,
+                                        height: rect.height,
+                                        topTag: topEl ? topEl.tagName.toLowerCase() : null,
+                                        topId: topEl ? (topEl.id || null) : null,
+                                        hitsItem: Boolean(topEl && item.contains(topEl)),
+                                        interceptedByMain: Boolean(topEl && main && main.contains(topEl)),
+                                    };
+                                });
+                            }"""
+                        )
+
+                        assert [r["id"] for r in hit_results] == expected_item_ids, (
+                            f"Unexpected #lp-more-menu items at {width}x{height}: {hit_results}"
+                        )
+                        for res in hit_results:
+                            assert res["width"] > 0 and res["height"] > 0, (
+                                f"Menu item {res['id']} has empty box at {width}x{height}: {res}"
+                            )
+                            assert not res["interceptedByMain"], (
+                                f"Menu item {res['id']} intercepted by main#main-content at {width}x{height}: {res}"
+                            )
+                            assert res["hitsItem"], (
+                                f"Menu item {res['id']} not topmost at elementsFromPoint ({width}x{height}): {res}"
+                            )
+
+                        # Real Playwright click (no force=True) must open #onboarding-billing-modal without interception
+                        page.locator("#lp-more-menu button#btn-open-onboarding-modal").click(timeout=5000)
+                        page.wait_for_selector("#onboarding-billing-modal:not([hidden])")
+                        assert page.locator("#onboarding-billing-modal").is_visible()
+                    finally:
+                        context.close()
+            finally:
+                browser.close()
     finally:
         server.shutdown()
         server.server_close()
