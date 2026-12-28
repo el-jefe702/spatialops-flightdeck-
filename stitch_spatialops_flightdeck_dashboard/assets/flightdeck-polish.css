@@ -4711,7 +4711,10 @@ pre {
   font-family: 'JetBrains Mono', monospace;
   font-size: 12px;
   line-height: 1.45;
-  color: var(--fd-text-secondary, #CBD5E1);
+  color: #CBD5E1;
+}
+.fd-conflict-table-wrap .fd-conflict-empty {
+  color: #CBD5E1;
 }
 .fd-conflict-diff-table {
   width: 100%;

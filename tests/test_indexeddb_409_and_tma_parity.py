@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -774,3 +775,78 @@ def test_tma_client_entity_stage03_actions_busy_progress_and_deliverable_downloa
     assert out["fileReqHeaders"].get("X-Telegram-Init-Data") == "user=%7B%22id%22%3A42%7D&hash=abc123"
     assert out["fileReqHeaders"].get("X-Tenant-Id") == "acme-wl"
     assert out["blobDownloadsCount"] == 1
+
+
+def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    def _rel_lum(hex_color: str) -> float:
+        h = hex_color.lstrip("#")
+        channels = [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        linear = [
+            c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+            for c in channels
+        ]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    l1, l2 = _rel_lum(fg_hex), _rel_lum(bg_hex)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_tma_light_theme_conflict_controls_contrast_overrides() -> None:
+    tma_css = (ASSETS_DIR / "flightdeck-tma.css").read_text(encoding="utf-8")
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+
+    def _rule_body(css: str, selector_regex: str) -> str:
+        match = re.search(selector_regex + r"\s*\{([^}]*)\}", css, re.DOTALL)
+        assert match is not None, f"Missing CSS rule matching {selector_regex}"
+        return match.group(1)
+
+    # 1. TMA light-theme banner and status conflict row overrides
+    light_banner = _rule_body(tma_css, r"html\.fd-tma-light\s+\.tma-conflict-banner")
+    assert "background: #FEF2F2;" in light_banner
+    assert "border-color: rgba(185, 28, 28, 0.45);" in light_banner
+
+    light_banner_title = _rule_body(tma_css, r"html\.fd-tma-light\s+\.tma-conflict-banner-title")
+    assert "color: #991B1B;" in light_banner_title
+
+    light_kv_row = _rule_body(tma_css, r"html\.fd-tma-light\s+\.tma-kv-row-error")
+    assert "background: #FEF2F2;" in light_kv_row
+    assert "border-color: rgba(185, 28, 28, 0.45);" in light_kv_row
+
+    light_kv_val = _rule_body(tma_css, r"html\.fd-tma-light\s+\.tma-kv-row-error\s+\.tma-kv-val")
+    assert "color: #991B1B;" in light_kv_val
+
+    # 2. TMA light-theme danger button overrides
+    light_danger_btn = _rule_body(tma_css, r"html\.fd-tma-light\s+\.tma-btn-danger")
+    assert "color: #FFFFFF;" in light_danger_btn
+
+    light_danger_btn_states = _rule_body(
+        tma_css,
+        r"html\.fd-tma-light\s+\.tma-btn-danger:hover,\s*html\.fd-tma-light\s+\.tma-btn-danger:focus-visible",
+    )
+    assert "border-color: #7F1D1D;" in light_danger_btn_states
+
+    # Dark-theme base rules remain intact
+    dark_danger_btn = _rule_body(tma_css, r"(?<!html\.fd-tma-light )\.tma-btn-danger")
+    assert "color: #0B0A10;" in dark_danger_btn
+    dark_banner = _rule_body(tma_css, r"(?<!html\.fd-tma-light )\.tma-conflict-banner")
+    assert "background: rgba(127, 29, 29, 0.24);" in dark_banner
+
+    # 3. Conflict modal empty-state foreground pinned inside dark .fd-conflict-table-wrap
+    conflict_empty = _rule_body(polish_css, r"\.fd-conflict-empty")
+    assert "var(--fd-text-secondary" not in conflict_empty
+    assert "color: #CBD5E1;" in conflict_empty
+    wrapped_empty = _rule_body(polish_css, r"\.fd-conflict-table-wrap\s+\.fd-conflict-empty")
+    assert "color: #CBD5E1;" in wrapped_empty
+    tma_modal_empty = _rule_body(
+        tma_css,
+        r'body\[data-tma-app="true"\]\s+\.fd-modal-body\s+\.fd-conflict-table-wrap\s+\.fd-conflict-empty',
+    )
+    assert "color: #CBD5E1;" in tma_modal_empty
+
+    # 4. Verify WCAG 2.2 AA (>= 4.5:1) contrast on all four TMA light-mode conflict surfaces
+    assert _contrast_ratio("#991B1B", "#FEF2F2") >= 4.5  # .tma-conflict-banner-title & .tma-kv-row-error .tma-kv-val
+    assert _contrast_ratio("#0F172A", "#FEF2F2") >= 4.5  # .tma-conflict-banner body copy
+    assert _contrast_ratio("#FFFFFF", "#B91C1C") >= 4.5  # .tma-btn-danger on light --tma-danger
+    assert _contrast_ratio("#CBD5E1", "#0B0A10") >= 4.5  # .fd-conflict-empty on .fd-conflict-table-wrap
+
