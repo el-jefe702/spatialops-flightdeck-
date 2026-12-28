@@ -23,6 +23,10 @@ import brand_publisher
 import branding
 import db
 import doc_helpers
+try:
+    import font_manifest
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import font_manifest  # type: ignore[no-redef]
 import svg_sanitizer
 import zola_runner
 from doc_helpers import safe_join
@@ -63,11 +67,7 @@ ALLOWED_ASSET_SLOTS = frozenset({"logo", "mark", "hero_graphic", "card_motif"})
 GENERATED_ASSET_SLOTS = frozenset({"emblem", "wordmark", "favicon", "hero_backdrop", "card_motif"})
 ALLOWED_EMBLEM_STYLES = ("compass-grid", "hex-frame", "precision-monogram", "orbital-aperture", "isometric-cube")
 ALLOWED_BACKDROP_STYLES = ("coordinate-grid", "blueprint-datum", "circuit-matrix")
-ALLOWED_FONTS = {
-    "display": ("Space Grotesk", "Inter", "Barlow", "Lora"),
-    "body": ("Inter", "Barlow", "Lora"),
-    "mono": ("JetBrains Mono", "IBM Plex Mono", "Fira Code", "Roboto Mono", "Source Code Pro"),
-}
+ALLOWED_FONTS = font_manifest.get_allowed_studio_fonts()
 
 RENDERABLE_DOCUMENT_SCHEMAS: tuple[dict[str, str], ...] = (
     {"id": "discovery_brief", "label": "Discovery Brief", "category": "Intake"},

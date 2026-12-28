@@ -56,7 +56,13 @@ ARG FONT_UNIFRAKTURMAGUNTIA_SHA256=d64afc0547059dd2e4a78da48bda0aba0a9901be58c7f
 ARG FONT_UNIFRAKTURCOOK_SHA256=ea002fa9c65f1a612af100e00d87ab65f16381f450020ec3d021f3dbf79a6dcd
 ARG FONT_BARLOW_REGULAR_SHA256=95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea
 ARG FONT_BARLOW_BOLD_SHA256=84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9
+ARG FONT_LORA_REGULAR_SHA256=822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7
 ARG FONT_LORA_ITALIC_SHA256=22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3
+ARG FONT_IBMPLEXMONO_REGULAR_SHA256=6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46
+ARG FONT_IBMPLEXMONO_BOLD_SHA256=ac27abd6450a64dd94467580a02fe6235156d5b92f2926ebbc8e7489df64e0be
+ARG FONT_FIRACODE_SHA256=9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb
+ARG FONT_ROBOTOMONO_SHA256=66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b
+ARG FONT_SOURCECODEPRO_SHA256=b400fc584e10aff25d0e775ce181b4fc1c5ea1b5dc37b81aeb2084375b945790
 
 RUN apk add --no-cache python3 py3-pip curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
   && curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz \
@@ -76,8 +82,20 @@ RUN apk add --no-cache python3 py3-pip curl xz ca-certificates fontconfig font-i
   && echo "${FONT_BARLOW_REGULAR_SHA256}  /usr/share/fonts/truetype/flightdeck/Barlow-Regular.ttf" | sha256sum -c - \
   && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/barlow/Barlow-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf \
   && echo "${FONT_BARLOW_BOLD_SHA256}  /usr/share/fonts/truetype/flightdeck/Barlow-Bold.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/lora/Lora%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Lora.ttf \
+  && echo "${FONT_LORA_REGULAR_SHA256}  /usr/share/fonts/truetype/flightdeck/Lora.ttf" | sha256sum -c - \
   && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/lora/Lora-Italic%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf \
   && echo "${FONT_LORA_ITALIC_SHA256}  /usr/share/fonts/truetype/flightdeck/Lora-Italic.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/ibmplexmono/IBMPlexMono-Regular.ttf" -o /usr/share/fonts/truetype/flightdeck/IBMPlexMono-Regular.ttf \
+  && echo "${FONT_IBMPLEXMONO_REGULAR_SHA256}  /usr/share/fonts/truetype/flightdeck/IBMPlexMono-Regular.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/ibmplexmono/IBMPlexMono-Bold.ttf" -o /usr/share/fonts/truetype/flightdeck/IBMPlexMono-Bold.ttf \
+  && echo "${FONT_IBMPLEXMONO_BOLD_SHA256}  /usr/share/fonts/truetype/flightdeck/IBMPlexMono-Bold.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/firacode/FiraCode%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/FiraCode.ttf \
+  && echo "${FONT_FIRACODE_SHA256}  /usr/share/fonts/truetype/flightdeck/FiraCode.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/robotomono/RobotoMono%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/RobotoMono.ttf \
+  && echo "${FONT_ROBOTOMONO_SHA256}  /usr/share/fonts/truetype/flightdeck/RobotoMono.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/sourcecodepro/SourceCodePro%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/SourceCodePro.ttf \
+  && echo "${FONT_SOURCECODEPRO_SHA256}  /usr/share/fonts/truetype/flightdeck/SourceCodePro.ttf" | sha256sum -c - \
   && fc-cache -f
 
 WORKDIR /app

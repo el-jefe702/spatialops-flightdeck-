@@ -18,6 +18,7 @@ import branding
 import db
 import doc_helpers
 try:
+    import font_manifest
     import typst_runner
     from request_helpers import (
         is_white_label_locked,
@@ -25,6 +26,7 @@ try:
         resolve_effective_white_label,
     )
 except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import font_manifest  # type: ignore[no-redef]
     from backend import typst_runner  # type: ignore[no-redef]
     from backend.request_helpers import (  # type: ignore[no-redef]
         is_white_label_locked,
@@ -47,18 +49,7 @@ _PREVIEW_RATE_LOCK = threading.Lock()
 _PREVIEW_RATE_BUCKETS: dict[str, list[float]] = {}
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
-_SAFE_FONT_NAMES = frozenset(
-    {
-        "Space Grotesk",
-        "Inter",
-        "JetBrains Mono",
-        "Barlow",
-        "Lora",
-        "UnifrakturMaguntia",
-        "UnifrakturCook",
-        "DejaVu Sans",
-    }
-)
+_SAFE_FONT_NAMES = font_manifest.SAFE_FONT_NAMES
 
 CANONICAL_TEMPLATES: dict[str, dict[str, Any]] = {
     "discovery_brief": {
