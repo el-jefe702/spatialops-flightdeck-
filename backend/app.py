@@ -786,8 +786,17 @@ def request_n8n_billing_session(
         "User-Agent": "SpatialOpsFlightDeck/1.2",
     }
     secret = os.environ.get("FLIGHTDECK_BILLING_HMAC_SECRET", "").strip()
-    if secret:
-        headers["X-Billing-Signature"] = build_billing_hmac_header(secret, raw_bytes)
+    if not secret:
+        return (
+            503,
+            {
+                "ok": False,
+                "error": "billing_hmac_not_configured",
+                "workflow": "WF_Billing_Checkout_Portal",
+                "message": "FLIGHTDECK_BILLING_HMAC_SECRET must be configured before calling WF_Billing_Checkout_Portal.",
+            },
+        )
+    headers["X-Billing-Signature"] = build_billing_hmac_header(secret, raw_bytes)
 
     req = urllib.request.Request(webhook_url, data=raw_bytes, headers=headers, method="POST")
     timeout = float(os.environ.get("N8N_BILLING_TIMEOUT", "10.0"))

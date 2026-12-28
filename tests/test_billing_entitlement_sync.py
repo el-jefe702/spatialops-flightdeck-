@@ -717,6 +717,39 @@ def test_n8n_billing_fail_closed_auth_stripe_form_and_subworkflow_wiring() -> No
     assert empty_secret_res["http_code"] == 503
     assert empty_secret_res["error"] == "billing_hmac_not_configured"
 
+    # Configured secret with missing or invalid X-Billing-Signature MUST fail closed with 401
+    [missing_sig_res] = _run_code_node(
+        cp_js,
+        [
+            {
+                "headers": {"content-type": "application/json"},
+                "rawBody": raw_body,
+                "body": json.loads(raw_body),
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert missing_sig_res["ok"] is False
+    assert missing_sig_res["http_code"] == 401
+    assert missing_sig_res["error"] == "invalid_billing_signature"
+
+    [invalid_sig_res] = _run_code_node(
+        cp_js,
+        [
+            {
+                "headers": {"X-Billing-Signature": f"t={now_epoch},v1={'0' * 64}"},
+                "rawBody": raw_body,
+                "body": json.loads(raw_body),
+                "_billing_hmac_secret": fd_secret,
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert invalid_sig_res["ok"] is False
+    assert invalid_sig_res["http_code"] == 401
+    assert invalid_sig_res["error"] == "invalid_billing_signature"
+
     # Valid signature on webhook call succeeds and builds stripe_form with customer_email + entity metadata
     valid_sig = hmac.new(
         fd_secret.encode("utf-8"),
@@ -887,9 +920,11 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     assert "metadata%5Bseat_count%5D=5" in encoded_body
     assert "subscription_data%5Bmetadata%5D%5Bseat_count%5D=5" in encoded_body
 
-    # Backend n8n bridge forwards seats and blocks active subscribers with 409
+    # Backend n8n bridge fails closed without HMAC secret, signs outbound requests when configured,
+    # forwards seats, and blocks active subscribers with 409
     monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", "https://n8n.example.test/webhook/billing-checkout-portal")
     captured_payloads: list[dict[str, Any]] = []
+    captured_requests: list[tuple[dict[str, str], bytes]] = []
 
     class _FakeResp:
         def read(self) -> bytes:
@@ -902,11 +937,27 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
             return False
 
     def _fake_urlopen(req: urllib.request.Request, timeout: float = 10.0) -> _FakeResp:
-        captured_payloads.append(json.loads((req.data or b"{}").decode("utf-8")))
+        raw_req = req.data or b"{}"
+        captured_payloads.append(json.loads(raw_req.decode("utf-8")))
+        captured_requests.append(({k.lower(): v for k, v in req.header_items()}, raw_req))
         return _FakeResp()
 
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
 
+    # Unset FLIGHTDECK_BILLING_HMAC_SECRET must fail closed with 503 without calling n8n
+    monkeypatch.delenv("FLIGHTDECK_BILLING_HMAC_SECRET", raising=False)
+    code_503, res_503 = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_new",
+    )
+    assert code_503 == 503
+    assert res_503["ok"] is False
+    assert res_503["error"] == "billing_hmac_not_configured"
+    assert len(captured_payloads) == 0
+
+    # With FLIGHTDECK_BILLING_HMAC_SECRET set, outbound request includes a valid X-Billing-Signature header
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "whsec_test_checkout_bridge_secret")
     code, res = billing.request_n8n_billing_session(
         "checkout",
         {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
@@ -916,6 +967,13 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     assert res["ok"] is True
     assert captured_payloads[-1]["seats"] == 5
     assert captured_payloads[-1]["plan_code"] == "pro"
+    req_headers, req_raw_bytes = captured_requests[-1]
+    assert "x-billing-signature" in req_headers
+    sig_ok, _, _ = billing.verify_billing_hmac_signature(
+        {"X-Billing-Signature": req_headers["x-billing-signature"]},
+        req_raw_bytes,
+    )
+    assert sig_ok is True
 
     # Active subscriber is rejected with 409 without calling n8n
     db.upsert_subscription(
