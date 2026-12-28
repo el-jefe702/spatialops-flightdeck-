@@ -23,7 +23,7 @@ RUN /usr/local/bin/tailwindcss \
 
 FROM rust:1-alpine3.24@sha256:8dff9d92dbf2ec89a5f1dca2cc9f1e8fff245268023e8697a1c219c5c175f31d AS zola-builder
 
-ARG INSTALL_ZOLA=false
+ARG INSTALL_ZOLA=true
 ARG ZOLA_VERSION=0.23.6
 ARG ZOLA_SOURCE_SHA256=193db594222cd9c1097387ce17272cbbe672c3a894c263f6f4c436a7fedb379f
 

@@ -29,6 +29,7 @@ if _SCRIPT_DIR not in sys.path:
 
 import branding  # noqa: E402
 import db  # noqa: E402
+import zola_runner  # noqa: E402
 
 DEFAULT_TENANTS_OUTPUT_DIR = os.environ.get(
     "FLIGHTDECK_TENANTS_DIR", "/usr/share/nginx/tenants"
@@ -64,6 +65,9 @@ def _build_public_meta(
     validated: dict[str, str],
     logo_url: str,
     tenant_id: str = "",
+    *,
+    site_enabled: bool = False,
+    site_published: bool = False,
 ) -> dict[str, Any]:
     """Build the canonical brand.json public metadata dict for a tenant."""
     resolved_tid = (tenant_id or slug).strip() or slug
@@ -88,6 +92,9 @@ def _build_public_meta(
         "font_body": validated["font_body"],
         "font_mono": validated["font_mono"],
         "font_caption": validated["font_caption"],
+        "site_enabled": site_enabled,
+        "site_published": site_published,
+        "site_preview_path": "/site/" if site_published else "",
     }
 
 
@@ -148,7 +155,7 @@ _SHARED_ASSET_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _TECHNICAL_HTML_ATTR_RE = re.compile(
-    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo"|(?:id|aria-controls|aria-labelledby)="(?:tab|panel)-fieldit-billing")',
+    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo"|id="tab-fieldit-billing"|aria-controls="panel-fieldit-billing"|id="panel-fieldit-billing"|aria-labelledby="tab-fieldit-billing")',
 )
 _SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 
@@ -732,13 +739,22 @@ def render_tenant_html(
     out = out.replace(">SpatialOps, LLC<", f">{esc_name}<")
     out = out.replace(">SpatialOps<", f">{esc_name}<")
 
-    # Neutralize default subdomain-live-link placeholder in branding.html
+    # Neutralize default subdomain-live-link and site-preview-link placeholders in branding.html
     out = re.sub(
         r'(<a[^>]*id="subdomain-live-link"[^>]*\bhref=")[^"]*("[^>]*>).*?(</a>)',
         rf'\1/\2{esc_name} Portal\3',
         out,
         flags=re.DOTALL,
     )
+    out = re.sub(
+        r'(<a[^>]*id="site-preview-link"[^>]*\bhref=")[^"]*("[^>]*>).*?(</a>)',
+        rf'\1/site/\2{esc_name} Site\3',
+        out,
+        flags=re.DOTALL,
+    )
+    out = out.replace("https://your-slug.fieldit.app/site/", "/site/")
+    out = out.replace("<slug>.fieldit.app/site/", "/site/")
+    out = out.replace(".fieldit.app/site/", "/site/")
 
     # Neutralize any remaining aria-label or title references
     out = re.sub(
@@ -820,11 +836,63 @@ def _prune_old_releases(releases_dir: str, slug: str, keep_name: str) -> None:
             shutil.rmtree(os.path.join(releases_dir, entry), ignore_errors=True)
 
 
+def _stage_validated_site_tree(
+    source_dir: str,
+    dest_site_dir: str,
+    bundle_hash: Any,
+) -> list[str]:
+    """Validate a compiled Zola output tree (zero-JS, zero parent marks, no symlinks) and copy into stage_dir/site."""
+    if not source_dir or os.path.islink(source_dir) or not os.path.isdir(source_dir):
+        raise ValueError(f"Invalid compiled site directory: {source_dir!r}")
+
+    violations = zola_runner.validate_compiled_site(source_dir, white_label=True)
+    if violations:
+        raise ValueError(
+            "Compiled tenant site failed white-label/zero-JS validation: "
+            + "; ".join(violations)
+        )
+
+    abs_src = os.path.abspath(source_dir)
+    if not os.path.isfile(os.path.join(abs_src, "index.html")):
+        raise ValueError(f"Compiled tenant site missing index.html: {source_dir!r}")
+
+    staged_rel_files: list[str] = []
+    os.makedirs(dest_site_dir, exist_ok=True)
+    for root, dirs, files in os.walk(abs_src, followlinks=False):
+        dirs.sort()
+        files.sort()
+        for dname in dirs:
+            dpath = os.path.join(root, dname)
+            if os.path.islink(dpath):
+                raise ValueError(f"Symlink directory not allowed in compiled site: {dname!r}")
+        for fname in files:
+            fpath = os.path.join(root, fname)
+            if os.path.islink(fpath):
+                raise ValueError(f"Symlink file not allowed in compiled site: {fname!r}")
+            rel = os.path.relpath(fpath, abs_src).replace("\\", "/")
+            if rel.startswith("..") or os.path.isabs(rel):
+                raise ValueError(f"Illegal path in compiled site: {rel!r}")
+            dst = os.path.join(dest_site_dir, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(fpath, "rb") as src_fh:
+                raw = src_fh.read()
+            bundle_hash.update(f"site/{rel}".encode("utf-8"))
+            bundle_hash.update(raw)
+            with open(dst, "wb") as dst_fh:
+                dst_fh.write(raw)
+                dst_fh.flush()
+                os.fsync(dst_fh.fileno())
+            staged_rel_files.append(f"site/{rel}")
+
+    return sorted(staged_rel_files)
+
+
 def publish_tenant_brand(
     subdomain_slug: str,
     *,
     output_dir: str | None = None,
     dashboard_dir: str | None = None,
+    site_source_dir: str | None = None,
 ) -> dict[str, Any]:
     """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
     slug = db.validate_tenant_slug(subdomain_slug)
@@ -840,6 +908,12 @@ def publish_tenant_brand(
     if validated["logo_path"] and not resolved_logo:
         raise ValueError(
             f"Configured tenant logo {validated['logo_path']!r} not found inside tenant upload store"
+        )
+
+    site_enabled = bool(row.get("site_enabled"))
+    if site_source_dir is not None and not site_enabled:
+        raise ValueError(
+            f"Static website is disabled for tenant {slug!r}; enable site_enabled before publishing."
         )
 
     tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
@@ -867,11 +941,32 @@ def publish_tenant_brand(
             shutil.copy2(resolved_logo, os.path.join(brand_assets_dir, logo_name))
             logo_url = f"/brand/{logo_name}"
 
+        bundle_hash = hashlib.sha256()
+        site_files: list[str] = []
+        effective_site_src = site_source_dir
+        if effective_site_src is None and site_enabled:
+            existing_site_dir = os.path.join(tenants_root, slug, "site")
+            if os.path.isdir(existing_site_dir) and not os.path.islink(existing_site_dir):
+                effective_site_src = existing_site_dir
+        if effective_site_src is not None:
+            site_files = _stage_validated_site_tree(
+                effective_site_src,
+                os.path.join(stage_dir, "site"),
+                bundle_hash,
+            )
+
         css_content = render_tenant_brand_css(slug, validated, logo_url=logo_url)
         manifest_content = render_tenant_manifest(slug, validated, logo_url=logo_url)
         favicon_svg = render_tenant_favicon_svg(slug, validated)
         pwa_icons = render_tenant_pwa_icons(validated, resolved_logo=resolved_logo)
-        public_meta = _build_public_meta(slug, validated, logo_url, tenant_id=tenant_id)
+        public_meta = _build_public_meta(
+            slug,
+            validated,
+            logo_url,
+            tenant_id=tenant_id,
+            site_enabled=site_enabled,
+            site_published=bool(site_files),
+        )
         meta_json = json.dumps(public_meta, indent=2) + "\n"
         _assert_clean_output(meta_json, f"{slug}/brand.json")
 
@@ -890,8 +985,6 @@ def publish_tenant_brand(
                 tenant_id=tenant_id,
                 page_name=rel_page,
             )
-
-        bundle_hash = hashlib.sha256()
         for rel_name, text in sorted(files_to_write.items()):
             encoded = text.encode("utf-8")
             bundle_hash.update(rel_name.encode("utf-8"))
@@ -927,6 +1020,7 @@ def publish_tenant_brand(
             list(files_to_write.keys())
             + list(pwa_icons.keys())
             + ([logo_url.lstrip("/")] if logo_url else [])
+            + site_files
         )
         return {
             "status": "published",
@@ -938,6 +1032,9 @@ def publish_tenant_brand(
             "release_path": release_dir,
             "logo_url": logo_url or "/favicon.svg",
             "files": published_files,
+            "site_published": bool(site_files),
+            "site_files": site_files,
+            "site_preview_path": "/site/" if site_files else "",
             "sha256": bundle_hash.hexdigest(),
             "published_at": published_at,
         }
@@ -947,6 +1044,22 @@ def publish_tenant_brand(
         if release_dir and os.path.isdir(release_dir):
             shutil.rmtree(release_dir, ignore_errors=True)
         raise
+
+
+def publish_tenant_site(
+    subdomain_slug: str,
+    site_source_dir: str,
+    *,
+    output_dir: str | None = None,
+    dashboard_dir: str | None = None,
+) -> dict[str, Any]:
+    """Validate and atomically publish a compiled Zola static site under <slug>.fieldit.app/site/."""
+    return publish_tenant_brand(
+        subdomain_slug,
+        output_dir=output_dir,
+        dashboard_dir=dashboard_dir,
+        site_source_dir=site_source_dir,
+    )
 
 
 def get_tenant_publish_status(
@@ -975,6 +1088,24 @@ def get_tenant_publish_status(
     published_at = _format_utc_mtime(brand_css_path)
     bundle_hash = hashlib.sha256()
     published_files: list[str] = []
+
+    site_dir = os.path.join(target_path, "site")
+    site_files: list[str] = []
+    if os.path.isdir(site_dir) and not os.path.islink(site_dir):
+        abs_site = os.path.abspath(site_dir)
+        for root, dirs, files in os.walk(abs_site, followlinks=False):
+            dirs.sort()
+            files.sort()
+            for fname in files:
+                fpath = os.path.join(root, fname)
+                if os.path.isfile(fpath) and not os.path.islink(fpath):
+                    rel = os.path.relpath(fpath, abs_site).replace("\\", "/")
+                    with open(fpath, "rb") as sfh:
+                        raw = sfh.read()
+                    bundle_hash.update(f"site/{rel}".encode("utf-8"))
+                    bundle_hash.update(raw)
+                    site_files.append(f"site/{rel}")
+
     for rel_name in _CORE_BUNDLE_FILES:
         fpath = os.path.join(target_path, rel_name)
         if os.path.isfile(fpath):
@@ -989,6 +1120,7 @@ def get_tenant_publish_status(
         for entry in sorted(os.listdir(brand_dir)):
             if os.path.isfile(os.path.join(brand_dir, entry)):
                 published_files.append(f"brand/{entry}")
+    published_files.extend(sorted(site_files))
 
     status = "stale"
     row = db.get_tenant_brand(slug)
@@ -1030,6 +1162,8 @@ def get_tenant_publish_status(
                         validated,
                         logo_url,
                         tenant_id=str(row.get("tenant_id") or slug).strip() or slug,
+                        site_enabled=bool(row.get("site_enabled")),
+                        site_published=bool(site_files),
                     )
                     if disk_meta == expected_meta:
                         status = "published"

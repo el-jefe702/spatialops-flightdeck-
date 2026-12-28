@@ -105,6 +105,7 @@ def _setup_isolated_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tupl
     monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     db.reset_init_state()
     db.init_db()
