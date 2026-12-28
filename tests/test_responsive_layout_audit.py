@@ -1,11 +1,23 @@
 """Regression tests for compact mobile header, responsive Stage 00 drawer, Cockpit inspector tabs, and Stage 03 controls."""
 from __future__ import annotations
 
+import mimetypes
+import sys
+import threading
+import urllib.parse
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 ASSETS_DIR = DASHBOARD_DIR / "assets"
+
+for _p in (str(REPO_ROOT), str(REPO_ROOT / "backend")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 def test_stage00_hides_backdrop_below_lg_and_expands_drawer_full_width() -> None:
@@ -216,3 +228,190 @@ def test_stage03_order_column_fits_unobstructed_reorder_buttons() -> None:
 
     stages_js = (ASSETS_DIR / "flightdeck-stages.js").read_text(encoding="utf-8")
     assert "orderWrap.className = 'fd-li-order-group inline-flex flex-nowrap items-center gap-1';" in stages_js
+
+
+def test_pipeline_stepper_autoscroll_and_lifecycle_slot_wrapping_guards() -> None:
+    shell_js = (ASSETS_DIR / "flightdeck-shell.js").read_text(encoding="utf-8")
+    assert "flex flex-wrap items-center justify-between gap-sm z-20" in shell_js
+    assert "function scrollActiveStepperPillIntoView(" in shell_js
+    assert '.fd-step-pill[aria-current="page"], .fd-step-pill[aria-current="step"]' in shell_js
+    assert "prefers-reduced-motion: reduce" in shell_js
+    assert "stepper._scrollActiveStepperPillIntoView" in shell_js
+    assert "stepperNav._syncStepperFade" in shell_js
+    assert "stepperNav._scrollActiveStepperPillIntoView" in shell_js
+
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert "#fd-pipeline-stepper:has(#fd-stepper-right #fd-lifecycle-status-bar) #fd-stepper-right" in polish_css
+    assert "@media (min-width: 768px) and (max-width: 1279px)" in polish_css
+    assert "#fd-stepper-right .fd-lifecycle-bar.fd-lifecycle-inline #fd-lifecycle-readiness { display: none; }" in polish_css
+
+
+def _start_stepper_test_server(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[ThreadingHTTPServer, str]:
+    import db
+    from backend import app as flightdeck_app
+
+    db.reset_init_state()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
+    db.init_db()
+
+    class _TestHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path.startswith("/api/"):
+                super().do_GET()
+                return
+
+            rel = parsed.path.lstrip("/") or "index.html"
+            candidate = (DASHBOARD_DIR / rel).resolve()
+            if candidate.is_dir():
+                candidate = candidate / "code.html"
+            if not str(candidate).startswith(str(DASHBOARD_DIR.resolve())) or not candidate.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            ctype, _ = mimetypes.guess_type(str(candidate))
+            body = candidate.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _TestHandler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, base_url
+
+
+def test_playwright_pipeline_stepper_active_pill_visible_and_reachable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify active stage pill sits within #fd-pipeline-stepper-track across Stages 00-05 and 320/768/1440px."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    server, base_url = _start_stepper_test_server(monkeypatch, tmp_path)
+
+    stage_routes = [
+        ("00", "/stage_00_intake_router_canonical_json/code.html"),
+        ("01", "/stage_01_build_solution_planner_01b/code.html"),
+        ("03-m1", "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1"),
+        ("02", "/stage_02_build_doc_executor_02b/code.html"),
+        ("02c", "/stage_02c_pre_compile_qa_colab_status/code.html"),
+        ("03-m2", "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=2"),
+        ("04", "/stage_04_drive_catalog_architect/code.html"),
+        ("05", "/stage_05_self_improvement_architect/code.html"),
+    ]
+    expected_keys = [key for key, _ in stage_routes]
+    viewports = ((320, 568), (768, 1024), (1440, 900))
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                for width, height in viewports:
+                    context = browser.new_context(viewport={"width": width, "height": height})
+                    page = context.new_page()
+                    page_errors: list[str] = []
+                    page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                    try:
+                        for stage_key, route in stage_routes:
+                            page.goto(f"{base_url}{route}", wait_until="load")
+                            page.wait_for_selector('#fd-pipeline-stepper-track .fd-step-pill[aria-current="page"]')
+                            page.wait_for_timeout(220)
+
+                            metrics = page.evaluate(
+                                """() => {
+                                    const track = document.getElementById('fd-pipeline-stepper-track');
+                                    const active = track.querySelector('.fd-step-pill[aria-current="page"], .fd-step-pill[aria-current="step"]');
+                                    const pills = Array.from(track.querySelectorAll('.fd-step-pill'));
+                                    const tr = track.getBoundingClientRect();
+                                    const ar = active ? active.getBoundingClientRect() : null;
+                                    const rightSlot = document.getElementById('fd-stepper-right');
+                                    const rr = rightSlot ? rightSlot.getBoundingClientRect() : null;
+                                    const lifecycle = document.getElementById('fd-lifecycle-status-bar');
+                                    const readiness = document.getElementById('fd-lifecycle-readiness');
+                                    const readinessDisplay = readiness ? window.getComputedStyle(readiness).display : null;
+                                    return {
+                                        activeKey: active ? active.dataset.stepKey : null,
+                                        pillKeys: pills.map((el) => el.dataset.stepKey),
+                                        allPillsMeasured: pills.every((el) => el.offsetWidth > 0 && el.offsetHeight >= 24),
+                                        trackLeft: tr.left,
+                                        trackRight: tr.right,
+                                        trackBottom: tr.bottom,
+                                        activeLeft: ar ? ar.left : null,
+                                        activeRight: ar ? ar.right : null,
+                                        activeWidth: ar ? ar.width : 0,
+                                        activeHeight: ar ? ar.height : 0,
+                                        hasLifecycleInRight: Boolean(rightSlot && lifecycle && rightSlot.contains(lifecycle)),
+                                        rightTop: rr ? rr.top : null,
+                                        readinessDisplay,
+                                    };
+                                }"""
+                            )
+
+                            assert metrics["activeKey"] == stage_key, (
+                                f"Expected active stage {stage_key} at {width}x{height}, got {metrics}"
+                            )
+                            assert metrics["pillKeys"] == expected_keys
+                            assert metrics["allPillsMeasured"], f"Some pills collapsed at {width}x{height}: {metrics}"
+                            assert metrics["activeWidth"] > 0 and metrics["activeHeight"] >= 24
+                            assert metrics["activeLeft"] >= metrics["trackLeft"] - 1.0, (
+                                f"Active pill {stage_key} clipped left at {width}x{height}: {metrics}"
+                            )
+                            assert metrics["activeRight"] <= metrics["trackRight"] + 1.0, (
+                                f"Active pill {stage_key} clipped right at {width}x{height}: {metrics}"
+                            )
+
+                            if stage_key in ("04", "05") and width >= 768:
+                                assert metrics["hasLifecycleInRight"], f"Lifecycle bar not in #fd-stepper-right at {width}x{height}"
+                                assert metrics["rightTop"] >= metrics["trackBottom"] - 2.0, (
+                                    f"#fd-stepper-right did not wrap below track on stage {stage_key} at {width}x{height}: {metrics}"
+                                )
+                                if 768 <= width <= 1279:
+                                    assert metrics["readinessDisplay"] == "none", (
+                                        f"#fd-lifecycle-readiness should hide at {width}x{height}: {metrics}"
+                                    )
+
+                        # Verify resize from 1440x900 down to 320x568 keeps Stage 05 active pill visible
+                        if (width, height) == (1440, 900):
+                            page.set_viewport_size({"width": 320, "height": 568})
+                            page.wait_for_timeout(220)
+                            resized = page.evaluate(
+                                """() => {
+                                    const track = document.getElementById('fd-pipeline-stepper-track');
+                                    const active = track.querySelector('.fd-step-pill[aria-current="page"]');
+                                    const tr = track.getBoundingClientRect();
+                                    const ar = active.getBoundingClientRect();
+                                    return { trackLeft: tr.left, trackRight: tr.right, activeLeft: ar.left, activeRight: ar.right };
+                                }"""
+                            )
+                            assert resized["activeLeft"] >= resized["trackLeft"] - 1.0, f"Resize left clip: {resized}"
+                            assert resized["activeRight"] <= resized["trackRight"] + 1.0, f"Resize right clip: {resized}"
+
+                        # Verify route without an active .fd-step-pill (Rail) does not error
+                        page.goto(f"{base_url}/pipeline.html", wait_until="load")
+                        page.wait_for_selector("#fd-pipeline-stepper-track")
+                        assert not page_errors, f"Page errors at {width}x{height}: {page_errors}"
+                    finally:
+                        page.close()
+                        context.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
