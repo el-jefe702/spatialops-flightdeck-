@@ -3,13 +3,32 @@
   'use strict';
 
   const ACTIVE_TENANT_KEY = 'flightdeck_active_tenant_v1';
+  const ACTIVE_TENANT_PREFIX = 'flightdeck_active_tenant_v1:';
   const DRAFT_BRAND_KEY = 'flightdeck_brand_draft_v1';
-  const DRAFT_BRAND_PREFIX = 'wl_brand_draft_v2:';
+  const DRAFT_BRAND_PREFIX = 'flightdeck_brand_draft_v1:';
   const LAST_DRAFT_SLUG_KEY = 'wl_brand_last_draft_slug_v2';
-  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s+Deck|FlightDeck|FieldIT/i;
+  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT|FlightDeck|FieldIT/i;
   const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/i;
   const CURTAIN_ID = 'fd-wl-hydration-curtain';
   const CURTAIN_STYLE_ID = 'fd-wl-hydration-curtain-style';
+
+  function _hostScope() {
+    try {
+      const host = (window.location && window.location.host ? window.location.host : 'local').toLowerCase();
+      return host.replace(/[^a-z0-9.-]/g, '_') || 'local';
+    } catch (_) {
+      return 'local';
+    }
+  }
+
+  function activeTenantStorageKey() {
+    return ACTIVE_TENANT_PREFIX + _hostScope();
+  }
+
+  function draftStorageKey(slug) {
+    const clean = String(slug || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+    return DRAFT_BRAND_PREFIX + (clean || 'new-tenant');
+  }
 
   function isTenantSubdomainHost() {
     try {
@@ -483,7 +502,7 @@
       console.warn('[flightdeck-branding] hostname tenant match failed:', err);
     }
     try {
-      return (localStorage.getItem(ACTIVE_TENANT_KEY) || '').trim().toLowerCase();
+      return (localStorage.getItem(activeTenantStorageKey()) || '').trim().toLowerCase();
     } catch (_) {
       return '';
     }
@@ -492,9 +511,9 @@
   function setActiveTenantSlug(slug) {
     try {
       if (slug) {
-        localStorage.setItem(ACTIVE_TENANT_KEY, String(slug).trim().toLowerCase());
+        localStorage.setItem(activeTenantStorageKey(), String(slug).trim().toLowerCase());
       } else {
-        localStorage.removeItem(ACTIVE_TENANT_KEY);
+        localStorage.removeItem(activeTenantStorageKey());
       }
     } catch (err) {
       console.warn('[flightdeck-branding] unable to persist active tenant slug:', err);
@@ -502,28 +521,28 @@
   }
 
   function draftKeyForTenant(slug) {
-    const clean = String(slug || '').trim().toLowerCase();
-    return DRAFT_BRAND_PREFIX + (clean || '__new__');
+    return draftStorageKey(slug);
   }
 
   function loadLocalDraft(slug) {
     try {
-      const clean = String(slug || '').trim().toLowerCase();
-      const scopedKey = draftKeyForTenant(clean);
-      const rawScoped = localStorage.getItem(scopedKey);
-      if (rawScoped) return JSON.parse(rawScoped);
-      if (!clean) {
+      const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
+      const raw = localStorage.getItem(draftStorageKey(targetSlug));
+      if (raw) return JSON.parse(raw);
+      if (!targetSlug) {
         const lastSlug = (localStorage.getItem(LAST_DRAFT_SLUG_KEY) || '').trim().toLowerCase();
         if (lastSlug) {
-          const rawLast = localStorage.getItem(draftKeyForTenant(lastSlug));
+          const rawLast = localStorage.getItem(draftStorageKey(lastSlug));
           if (rawLast) return JSON.parse(rawLast);
         }
       }
-      const rawLegacy = localStorage.getItem(DRAFT_BRAND_KEY);
-      if (!rawLegacy) return null;
-      const parsed = JSON.parse(rawLegacy);
-      if (!clean || (parsed && String(parsed.slug || '').trim().toLowerCase() === clean)) {
-        return parsed;
+      const legacyRaw = localStorage.getItem(DRAFT_BRAND_KEY);
+      if (legacyRaw) {
+        const parsed = JSON.parse(legacyRaw);
+        const parsedSlug = parsed && typeof parsed.slug === 'string' ? parsed.slug.trim().toLowerCase() : '';
+        if (!targetSlug || parsedSlug === targetSlug) {
+          return parsed;
+        }
       }
       return null;
     } catch (_) {
@@ -533,12 +552,15 @@
 
   function saveLocalDraft(draft, slug) {
     try {
-      const resolvedSlug = String(slug !== undefined ? slug : (draft && draft.slug) || '').trim().toLowerCase();
+      const targetSlug = String(
+        slug !== undefined && slug !== null
+          ? slug
+          : ((draft && draft.slug) || getActiveTenantSlug())
+      ).trim().toLowerCase();
       const serialized = JSON.stringify(draft);
-      localStorage.setItem(draftKeyForTenant(resolvedSlug), serialized);
-      localStorage.setItem(DRAFT_BRAND_KEY, serialized);
-      if (resolvedSlug) {
-        localStorage.setItem(LAST_DRAFT_SLUG_KEY, resolvedSlug);
+      localStorage.setItem(draftStorageKey(targetSlug), serialized);
+      if (targetSlug) {
+        localStorage.setItem(LAST_DRAFT_SLUG_KEY, targetSlug);
       }
     } catch (err) {
       console.warn('[flightdeck-branding] unable to save local brand draft:', err);
@@ -547,8 +569,8 @@
 
   function clearLocalDraft(slug) {
     try {
-      const targetSlug = String(slug || '').trim().toLowerCase();
-      localStorage.removeItem(draftKeyForTenant(targetSlug));
+      const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
+      localStorage.removeItem(draftStorageKey(targetSlug));
       const lastSlug = (localStorage.getItem(LAST_DRAFT_SLUG_KEY) || '').trim().toLowerCase();
       if (!targetSlug || lastSlug === targetSlug) {
         localStorage.removeItem(LAST_DRAFT_SLUG_KEY);
@@ -566,6 +588,24 @@
     }
   }
 
+  function hydrateBrandingStudioChrome(kit) {
+    if (!kit || !kit.identity) return;
+    applyBrandTokens(kit);
+    const ident = kit.identity;
+    const svgs = kit.generated_svgs || {};
+    const brandName = ident.brand_name || 'Partner Workspace';
+    document.title = 'Branding Studio — ' + brandName;
+    if (svgs.favicon) applyFavicon(svgs.favicon);
+
+    const studioTitle = document.querySelector('[data-brand-slot="studio-title"], [data-brand-slot="topbar-title"]');
+    if (studioTitle) {
+      studioTitle.textContent = brandName.toUpperCase() + ' BRAND STUDIO';
+    }
+    const studioFooter = document.querySelector('[data-brand-slot="studio-footer"]');
+    if (studioFooter) {
+      studioFooter.textContent = ident.footer_label || (brandName + ' · Isolated White-Label Workspace');
+    }
+  }
   function normalizePublicBrandJson(meta, fallbackSlug) {
     if (!meta || typeof meta !== 'object') return null;
     const brandName = meta.display_name || meta.brand_name || 'Operations Partner';
@@ -599,16 +639,18 @@
 
   function hydrateActiveTenantIfPresent() {
     const slug = getActiveTenantSlug();
+    const isStudio = Boolean(document.body && document.body.dataset && document.body.dataset.brandingStudio);
+    const applyFn = isStudio ? hydrateBrandingStudioChrome : hydrateWhiteLabelLaunchpad;
     const tenantSubdomain = isTenantSubdomainHost();
     if (!slug) {
-      if (tenantSubdomain) {
+      if (tenantSubdomain && !isStudio) {
         ensureFailClosedCurtain('error');
       } else {
         removeFailClosedCurtain();
       }
       return Promise.resolve(null);
     }
-    if (tenantSubdomain) {
+    if (tenantSubdomain && !isStudio) {
       ensureFailClosedCurtain('pending');
     }
 
@@ -628,7 +670,7 @@
     return requestKit
       .then(function (kit) {
         if (kit && kit.white_label) {
-          hydrateWhiteLabelLaunchpad(kit);
+          applyFn(kit);
           removeFailClosedCurtain();
           return kit;
         }
@@ -638,7 +680,7 @@
           .then(function (meta) {
             const normalized = normalizePublicBrandJson(meta, slug);
             if (normalized && normalized.white_label) {
-              hydrateWhiteLabelLaunchpad(normalized);
+              applyFn(normalized);
               removeFailClosedCurtain();
               return normalized;
             }
@@ -648,14 +690,16 @@
       })
       .then(function (resolved) {
         if (resolved) return resolved;
-        const draft = loadLocalDraft();
+        const draft = loadLocalDraft(slug);
         if (draft && draft.slug === slug && draft.white_label) {
-          hydrateWhiteLabelLaunchpad(draft);
+          applyFn(draft);
           removeFailClosedCurtain();
           return draft;
         }
-        if (tenantSubdomain) {
+        if (tenantSubdomain && !isStudio) {
           ensureFailClosedCurtain('error');
+        } else if (isStudio) {
+          removeFailClosedCurtain();
         }
         return null;
       });
@@ -691,8 +735,11 @@
 
   window.FlightDeckBranding = {
     ACTIVE_TENANT_KEY: ACTIVE_TENANT_KEY,
+    ACTIVE_TENANT_PREFIX: ACTIVE_TENANT_PREFIX,
     DRAFT_BRAND_KEY: DRAFT_BRAND_KEY,
     DRAFT_BRAND_PREFIX: DRAFT_BRAND_PREFIX,
+    activeTenantStorageKey: activeTenantStorageKey,
+    draftStorageKey: draftStorageKey,
     draftKeyForTenant: draftKeyForTenant,
     containsParentBrand: containsParentBrand,
     isTenantSubdomainHost: isTenantSubdomainHost,
@@ -703,6 +750,7 @@
     applyBrandTokens: applyBrandTokens,
     applyFavicon: applyFavicon,
     hydrateWhiteLabelLaunchpad: hydrateWhiteLabelLaunchpad,
+    hydrateBrandingStudioChrome: hydrateBrandingStudioChrome,
     getActiveTenantSlug: getActiveTenantSlug,
     setActiveTenantSlug: setActiveTenantSlug,
     loadLocalDraft: loadLocalDraft,
@@ -725,8 +773,10 @@
   }
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bootHydration);
+    document.addEventListener('DOMContentLoaded', function () {
+      hydrateActiveTenantIfPresent();
+    });
   } else {
-    bootHydration();
+    hydrateActiveTenantIfPresent();
   }
 })();

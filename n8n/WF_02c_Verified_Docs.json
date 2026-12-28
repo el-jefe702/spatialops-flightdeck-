@@ -95,13 +95,13 @@
               "value": "application/json"
             },
             {
-              "value": "={{ $json.tenant_id || $json.tenantId || 'internal' }}",
+              "value": "={{ $json.tenant_id }}",
               "name": "X-Tenant-Id"
             }
           ]
         },
         "url": "http://host.docker.internal:8726/api/stage02c/compile",
-        "jsonBody": "={{ JSON.stringify({\n  matter_id: $json.matter_id || null,\n  entity: $json.entity || 'SpatialOps, LLC',\n  brand: $json.brand || 'spatialops',\n  tenant_id: $json.tenant_id || $json.tenantId || 'internal',\n  include_static_site: $json.include_static_site === true,\n  isolation: $json.isolation || 'CLIENT-ISOLATED',\n  qdrant_768d_indexing: $json.qdrant_768d_indexing === true,\n  qdrant_allowed: $json.qdrant_allowed === true,\n  dry_run: false,\n  source: 'n8n:wf-02c-docs',\n  content: $json.content || $json.args || $json.rawText || '',\n  doc_engine: $json.doc_engine || null\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  matter_id: $json.matter_id || null,\n  entity: $json.entity || 'SpatialOps, LLC',\n  brand: $json.brand || 'spatialops',\n  tenant_id: $json.tenant_id,\n  include_static_site: $json.include_static_site === true,\n  isolation: $json.isolation || 'CLIENT-ISOLATED',\n  qdrant_768d_indexing: $json.qdrant_768d_indexing === true,\n  qdrant_allowed: $json.qdrant_allowed === true,\n  dry_run: false,\n  source: 'n8n:wf-02c-docs',\n  content: $json.content || $json.args || $json.rawText || '',\n  doc_engine: $json.doc_engine || null\n}) }}",
         "contentType": "json",
         "sendHeaders": true,
         "method": "POST",

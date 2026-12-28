@@ -273,7 +273,7 @@
           aria-haspopup="dialog"
           aria-controls="onboarding-billing-modal"
           aria-expanded="false"
-          title="First-Run Onboarding Checklist and Workspace Billing Quotas"
+          title="Setup Checklist and Workspace Billing Quotas"
         >
           <span>Setup &amp; Billing</span>
         </button>
@@ -309,7 +309,7 @@
 
     <!-- SINGLE-PLANE LAUNCHPAD WORKSPACE -->
     <main id="main-content" tabindex="-1" class="flex-1 flex flex-col justify-center">
-      <section id="launchpad-deck" aria-label="Workspace Launchpad" class="mx-auto px-4 sm:px-6 py-4 flex flex-col items-center gap-4">
+      <section id="launchpad-deck" aria-label="Operations Launchpad" class="mx-auto px-4 sm:px-6 py-4 flex flex-col items-center gap-4">
 
         <!-- Dual Entry Panels: New Matter (Stage 00) vs Open Matter (Exact Resume) -->
         <section aria-label="Matter Launchpad" class="w-full grid grid-cols-1 lg:grid-cols-2 gap-5 items-stretch">
@@ -609,7 +609,7 @@
               <span class="fd-onboarding-check" aria-hidden="true">1</span>
               <span class="fd-onboarding-step-body">
                 <span class="fd-onboarding-step-title">Choose an operating entity</span>
-                <span class="fd-onboarding-step-sub">Select an operating workspace (including White-Label Partner)</span>
+                <span class="fd-onboarding-step-sub">Confirm your operating workspace profile</span>
               </span>
               <svg class="fd-onboarding-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
             </button>
@@ -671,7 +671,7 @@
             </div>
 
             <span data-internal-only="true" class="font-mono text-[10px] text-[#94A3B8] text-left">
-              Internal workspaces bypass billing gates
+              Internal workspaces bypass subscription billing gates
             </span>
 
             <div id="billing-feedback-msg" hidden role="status" aria-live="polite" class="fd-billing-feedback"></div>
@@ -1469,7 +1469,7 @@
       setBillingFeedback('Stripe Checkout completed — syncing verified workspace entitlements…', 'success');
     } else if (checkoutFlag === 'canceled') {
       setBillingPanelHidden(false, 'billing');
-      setBillingFeedback('Stripe Checkout was canceled. Select a FieldIT plan below whenever you are ready.', '');
+      setBillingFeedback('Stripe Checkout was canceled. Select a workspace plan below whenever you are ready.', '');
     } else if (billingParam === 'open') {
       setBillingPanelHidden(false, 'billing');
     }
@@ -2616,7 +2616,7 @@
           newBtn.disabled = false;
           newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
           setBillingPanelHidden(false, 'billing');
-          const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active FieldIT subscription required to create matters.';
+          const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active workspace subscription required to create matters.';
           setBillingFeedback(errMsg, 'error');
           loadBillingOnboarding();
           return;

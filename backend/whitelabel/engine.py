@@ -38,13 +38,15 @@ _RESERVED_PARENT_SLUGS = frozenset({
     "slcreations-llc",
     "defiant-fungi",
     "defiantfungi",
+    "flightdeck",
+    "fieldit",
     "default",
     "system",
     "admin",
 })
 
 _PARENT_BRAND_LEAK_RE = re.compile(
-    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT",
     re.IGNORECASE,
 )
 _SCRIPT_TAG_RE = re.compile(r"<\s*/?\s*script\b|javascript\s*:", re.IGNORECASE)
@@ -64,8 +66,24 @@ ALLOWED_BACKDROP_STYLES = ("coordinate-grid", "blueprint-datum", "circuit-matrix
 ALLOWED_FONTS = {
     "display": ("Space Grotesk", "Inter", "Barlow", "Lora"),
     "body": ("Inter", "Barlow", "Lora"),
-    "mono": ("JetBrains Mono", "IBM Plex Mono", "Fira Code", "Roboto Mono"),
+    "mono": ("JetBrains Mono", "IBM Plex Mono", "Fira Code", "Roboto Mono", "Source Code Pro"),
 }
+
+RENDERABLE_DOCUMENT_SCHEMAS: tuple[dict[str, str], ...] = (
+    {"id": "discovery_brief", "label": "Discovery Brief", "category": "Intake"},
+    {"id": "quote_sow", "label": "Quote & Statement of Work", "category": "Commercial"},
+    {"id": "field_runsheet", "label": "Field Runsheet", "category": "Operations"},
+    {"id": "handoff_signoff", "label": "Handoff & Sign-Off", "category": "Closeout"},
+    {"id": "qa_audit_certificate", "label": "QA Audit Certificate", "category": "Quality"},
+    {"id": "letterhead", "label": "Branded Letterhead", "category": "Identity"},
+    {"id": "whitelabel_brand_kit", "label": "White-Label Brand Kit Spec", "category": "Identity"},
+    {"id": "print_pack_brochure", "label": "Print Pack — Brochure", "category": "Print Pack"},
+    {"id": "print_pack_datasheet", "label": "Print Pack — Datasheet", "category": "Print Pack"},
+    {"id": "print_pack_cards", "label": "Print Pack — Business Cards", "category": "Print Pack"},
+    {"id": "print_pack_workbook", "label": "Print Pack — Field Workbook", "category": "Print Pack"},
+)
+ALLOWED_DOCUMENT_SCHEMA_IDS = frozenset(item["id"] for item in RENDERABLE_DOCUMENT_SCHEMAS)
+DEFAULT_DOCUMENT_SCHEMAS = ("discovery_brief", "quote_sow", "field_runsheet", "handoff_signoff")
 
 MAX_SVG_UPLOAD_BYTES = 512 * 1024  # 512 KiB
 MAX_RASTER_UPLOAD_BYTES = 2 * 1024 * 1024  # 2 MiB
@@ -230,24 +248,36 @@ def validate_website_config(raw_payload: dict[str, Any]) -> dict[str, Any]:
             return raw_payload[key]
         return default
 
-    website_enabled = _coerce_bool(_pick("website_enabled", False))
+    raw_enabled = _pick("website_enabled", None)
+    if raw_enabled is None:
+        raw_enabled = raw_web.get("enabled", False)
+    website_enabled = _coerce_bool(raw_enabled)
     site_title = assert_no_parent_brands(_pick("site_title", ""), "site_title")
     if len(site_title) > 120:
         raise ValueError("Field 'site_title' must be 120 characters or fewer.")
-    site_description = assert_no_parent_brands(_pick("site_description", ""), "site_description")
+    raw_desc = _pick("site_description", None)
+    if raw_desc is None:
+        raw_desc = raw_web.get("description", "")
+    site_description = assert_no_parent_brands(raw_desc, "site_description")
     if len(site_description) > 240:
         raise ValueError("Field 'site_description' must be 240 characters or fewer.")
     base_url = validate_website_base_url(_pick("base_url", ""), required=False)
     index_body = assert_no_parent_brands(_pick("index_body", ""), "index_body")
     if len(index_body) > 4000:
         raise ValueError("Field 'index_body' must be 4000 characters or fewer.")
+    contact_email = assert_no_parent_brands(
+        raw_web.get("contact_email") or "", "website.contact_email"
+    )[:120]
 
     return {
         "website_enabled": website_enabled,
+        "enabled": website_enabled,
         "site_title": site_title,
         "site_description": site_description,
+        "description": site_description,
         "base_url": base_url,
         "index_body": index_body,
+        "contact_email": contact_email,
     }
 
 
@@ -460,7 +490,7 @@ def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
-def _rgb_to_hex(r: int, g: int, b: int) -> str:
+def _rgb_to_hex(r: float | int, g: float | int, b: float | int) -> str:
     return f"#{max(0, min(255, int(round(r)))):02X}{max(0, min(255, int(round(g)))):02X}{max(0, min(255, int(round(b)))):02X}"
 
 
@@ -924,7 +954,8 @@ def build_brand_kit_payload(
     """Validate inputs, derive WCAG-checked tokens, and assemble a complete white-label brand kit."""
     clean_slug = validate_tenant_slug(slug)
 
-    raw_id = raw_payload.get("identity") if isinstance(raw_payload.get("identity"), dict) else raw_payload
+    raw_id_candidate = raw_payload.get("identity")
+    raw_id: dict[str, Any] = raw_id_candidate if isinstance(raw_id_candidate, dict) else raw_payload
     brand_name = assert_no_parent_brands(
         raw_id.get("brand_name") or raw_payload.get("brand_name") or "", "brand_name"
     )
@@ -956,6 +987,30 @@ def build_brand_kit_payload(
         raw_id.get("support_label") or raw_payload.get("support_label") or "",
         "support_label",
     )[:120]
+    legal_entity = assert_no_parent_brands(
+        raw_id.get("legal_entity") or raw_payload.get("legal_entity") or "",
+        "legal_entity",
+    )[:120]
+    street_address = assert_no_parent_brands(
+        raw_id.get("street_address") or raw_payload.get("street_address") or "",
+        "street_address",
+    )[:200]
+    phone = assert_no_parent_brands(
+        raw_id.get("phone") or raw_payload.get("phone") or "",
+        "phone",
+    )[:40]
+    industry = assert_no_parent_brands(
+        raw_id.get("industry") or raw_payload.get("industry") or "",
+        "industry",
+    )[:80]
+    core_services = assert_no_parent_brands(
+        raw_id.get("core_services") or raw_payload.get("core_services") or "",
+        "core_services",
+    )[:300]
+    brand_tone = assert_no_parent_brands(
+        raw_id.get("brand_tone") or raw_payload.get("brand_tone") or "",
+        "brand_tone",
+    )[:80]
 
     identity = {
         "brand_name": brand_name,
@@ -964,9 +1019,26 @@ def build_brand_kit_payload(
         "domain": domain,
         "footer_label": footer_label,
         "support_label": support_label,
+        "legal_entity": legal_entity,
+        "street_address": street_address,
+        "phone": phone,
+        "industry": industry,
+        "core_services": core_services,
+        "brand_tone": brand_tone,
     }
 
-    raw_theme = raw_payload.get("theme") if isinstance(raw_payload.get("theme"), dict) else raw_payload
+    raw_schemas = raw_payload.get("document_schemas")
+    if isinstance(raw_schemas, list):
+        document_schemas = [
+            str(s).strip()
+            for s in raw_schemas
+            if isinstance(s, str) and str(s).strip() in ALLOWED_DOCUMENT_SCHEMA_IDS
+        ]
+    else:
+        document_schemas = list(DEFAULT_DOCUMENT_SCHEMAS)
+
+    raw_theme_candidate = raw_payload.get("theme")
+    raw_theme: dict[str, Any] = raw_theme_candidate if isinstance(raw_theme_candidate, dict) else raw_payload
     preset_id = str(raw_theme.get("preset_id") or "").strip()
     preset_match = next((p for p in CURATED_PRESETS if p["id"] == preset_id), None)
 
@@ -990,7 +1062,8 @@ def build_brand_kit_payload(
     wcag = evaluate_wcag_contrast(tokens)
     css_vars = tokens_to_css_vars(tokens)
 
-    raw_visuals = raw_payload.get("visuals") if isinstance(raw_payload.get("visuals"), dict) else raw_payload
+    raw_visuals_candidate = raw_payload.get("visuals")
+    raw_visuals: dict[str, Any] = raw_visuals_candidate if isinstance(raw_visuals_candidate, dict) else raw_payload
     emblem_style = str(
         raw_visuals.get("emblem_style")
         or (preset_match["emblem_style"] if preset_match else "compass-grid")
@@ -1112,10 +1185,12 @@ def build_brand_kit_payload(
     )
     if has_explicit_site and not has_explicit_website:
         website["website_enabled"] = bool(site_cfg.get("enabled", False))
+        website["enabled"] = website["website_enabled"]
         if not website["site_title"] and site_cfg.get("title"):
             website["site_title"] = str(site_cfg["title"])
         if not website["site_description"] and site_cfg.get("description"):
             website["site_description"] = str(site_cfg["description"])
+            website["description"] = website["site_description"]
         if not website["index_body"] and site_cfg.get("index_body"):
             website["index_body"] = str(site_cfg["index_body"])
 
@@ -1155,6 +1230,7 @@ def build_brand_kit_payload(
         "site_description": website["site_description"],
         "base_url": website["base_url"],
         "index_body": website["index_body"],
+        "document_schemas": document_schemas,
         "site": site_cfg,
         "generated_svgs": svg_pack,
         "updated_at": now_iso,
@@ -1203,22 +1279,32 @@ def _attach_website_fields(kit: dict[str, Any], row: dict[str, Any]) -> dict[str
     """Ensure a hydrated Studio brand kit includes both nested and top-level website fields."""
     raw_web_candidate = kit.get("website")
     raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
+    website_enabled = bool(
+        row["website_enabled"]
+        if "website_enabled" in row
+        else raw_web.get("website_enabled", raw_web.get("enabled", kit.get("website_enabled", False)))
+    )
+    site_desc = str(
+        row["site_description"]
+        if ("site_description" in row and row["site_description"] != "")
+        else (
+            raw_web.get("site_description")
+            or raw_web.get("description")
+            or kit.get("site_description")
+            or row.get("site_description")
+            or ""
+        )
+    )
     website = {
-        "website_enabled": bool(
-            row["website_enabled"]
-            if "website_enabled" in row
-            else raw_web.get("website_enabled", kit.get("website_enabled", False))
-        ),
+        "website_enabled": website_enabled,
+        "enabled": website_enabled,
         "site_title": str(
             row["site_title"]
             if ("site_title" in row and row["site_title"] != "")
             else (raw_web.get("site_title") or kit.get("site_title") or row.get("site_title") or "")
         ),
-        "site_description": str(
-            row["site_description"]
-            if ("site_description" in row and row["site_description"] != "")
-            else (raw_web.get("site_description") or kit.get("site_description") or row.get("site_description") or "")
-        ),
+        "site_description": site_desc,
+        "description": site_desc,
         "base_url": str(
             row["base_url"]
             if ("base_url" in row and row["base_url"] != "")
@@ -1229,6 +1315,7 @@ def _attach_website_fields(kit: dict[str, Any], row: dict[str, Any]) -> dict[str
             if ("index_body" in row and row["index_body"] != "")
             else (raw_web.get("index_body") or kit.get("index_body") or row.get("index_body") or "")
         ),
+        "contact_email": str(raw_web.get("contact_email") or ""),
     }
     kit["website"] = website
     kit["website_enabled"] = website["website_enabled"]
@@ -1505,6 +1592,143 @@ def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> tuple
     raise LookupError(f"Asset '{clean_slot}' not uploaded for tenant '{clean_slug}'.")
 
 
+def remove_tenant_asset(slug: str, slot: str) -> dict[str, Any]:
+    """Remove a tenant's uploaded asset for a slot so it reverts to generated SVG."""
+    clean_slug = validate_tenant_slug(slug)
+    clean_slot = str(slot or "").strip().lower()
+    if clean_slot not in ALLOWED_ASSET_SLOTS:
+        raise ValueError(f"Invalid asset slot {slot!r}. Allowed: {', '.join(sorted(ALLOWED_ASSET_SLOTS))}.")
+
+    assets_dir = _tenant_assets_dir(clean_slug)
+    removed_files = 0
+    if os.path.isdir(assets_dir):
+        for ext in (".svg", ".png", ".webp"):
+            cand = safe_join(assets_dir, f"{clean_slot}{ext}")
+            if os.path.isfile(cand):
+                os.remove(cand)
+                removed_files += 1
+
+    existing_row = db.get_tenant_brand(clean_slug)
+    if existing_row is not None:
+        try:
+            kit = _row_to_studio_kit(clean_slug, existing_row)
+            visuals = kit.get("visuals")
+            if isinstance(visuals, dict):
+                custom_assets = visuals.get("custom_assets")
+                if isinstance(custom_assets, dict):
+                    custom_assets.pop(clean_slot, None)
+                asset_urls = visuals.get("asset_urls")
+                if isinstance(asset_urls, dict):
+                    asset_urls.pop(clean_slot, None)
+            updated_kit_json = json.dumps(kit)
+            updated_row = dict(existing_row)
+            logo_mime = existing_row.get("logo_mime") or None
+            if clean_slot == "logo":
+                updated_row["logo_path"] = ""
+                logo_mime = None
+            validated = branding.validate_tenant_brand_config(
+                clean_slug, updated_row, source=f"studio:{clean_slug}"
+            )
+            db.upsert_tenant_brand(
+                clean_slug,
+                validated,
+                logo_mime=logo_mime,
+                studio_kit_json=updated_kit_json,
+            )
+        except (LookupError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            print(f"[tenant-branding] failed syncing asset removal into tenant_brands: {exc}", flush=True)
+
+    return {"slot": clean_slot, "removed": True, "files_removed": removed_files}
+
+
+def build_onboarding_assist_fallback(
+    slug: str,
+    summary: str = "",
+    brand_name: str = "",
+    industry: str = "",
+) -> dict[str, Any]:
+    """Return deterministic, parent-brand-free onboarding dossier suggestions."""
+    clean_slug = validate_tenant_slug(slug)
+    derived_name = brand_name.strip() or " ".join(part.capitalize() for part in clean_slug.split("-") if part)
+    if not derived_name or contains_parent_brand(derived_name):
+        derived_name = "Operations Partner"
+    clean_industry = industry.strip() if industry and not contains_parent_brand(industry) else "Field Engineering & Managed Infrastructure"
+    summary_clean = summary.strip()
+    if summary_clean and not contains_parent_brand(summary_clean):
+        services_text = summary_clean[:240]
+    else:
+        services_text = "On-site technical dispatch, infrastructure commissioning, and compliance documentation"
+
+    return {
+        "brand_name": derived_name[:80],
+        "workspace_title": "OPERATIONS COMMAND",
+        "tagline": f"{clean_industry[:60]} · Isolated Partner Dispatch"[:140],
+        "footer_label": f"{derived_name[:70]} · Private White-Label Workspace"[:120],
+        "support_label": f"support@{clean_slug}.example"[:120],
+        "legal_entity": f"{derived_name[:80]}, LLC"[:120],
+        "industry": clean_industry[:80],
+        "core_services": services_text[:300],
+        "brand_tone": "Technical & Precise",
+        "recommended_preset": "arctic-telemetry",
+        "recommended_schemas": list(DEFAULT_DOCUMENT_SCHEMAS),
+    }
+
+
+def sanitize_onboarding_suggestions(
+    raw_suggestions: dict[str, Any],
+    fallback: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """Fail-closed sanitizer for LLM-generated onboarding suggestions.
+
+    Any field containing a restricted parent-brand identifier is rejected and replaced
+    with its clean fallback value.
+    """
+    string_limits: dict[str, int] = {
+        "brand_name": 80,
+        "workspace_title": 64,
+        "tagline": 140,
+        "footer_label": 120,
+        "support_label": 120,
+        "legal_entity": 120,
+        "street_address": 200,
+        "phone": 40,
+        "industry": 80,
+        "core_services": 300,
+        "brand_tone": 80,
+    }
+    cleaned: dict[str, Any] = dict(fallback)
+    rejected_fields: list[str] = []
+
+    for key, max_len in string_limits.items():
+        val = raw_suggestions.get(key)
+        if not isinstance(val, str):
+            continue
+        text = val.strip()[:max_len]
+        if not text:
+            continue
+        if contains_parent_brand(text):
+            rejected_fields.append(key)
+            continue
+        cleaned[key] = text
+
+    preset_ids = {p["id"] for p in CURATED_PRESETS}
+    raw_preset = raw_suggestions.get("recommended_preset")
+    if isinstance(raw_preset, str) and raw_preset.strip() in preset_ids:
+        cleaned["recommended_preset"] = raw_preset.strip()
+
+    raw_schemas = raw_suggestions.get("recommended_schemas")
+    if isinstance(raw_schemas, list):
+        valid_schemas = [
+            str(s).strip()
+            for s in raw_schemas
+            if isinstance(s, str) and str(s).strip() in ALLOWED_DOCUMENT_SCHEMA_IDS
+        ]
+        if valid_schemas:
+            cleaned["recommended_schemas"] = valid_schemas
+
+    return cleaned, rejected_fields
+
+
 def build_export_manifest(slug: str) -> dict[str, Any]:
     """Build a portable, parent-brand-free white-label brand kit manifest JSON."""
     kit = load_tenant_brand(slug)
@@ -1521,11 +1745,15 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
         "visuals": kit["visuals"],
         "website": kit.get("website") or {
             "website_enabled": False,
+            "enabled": False,
             "site_title": "",
             "site_description": "",
+            "description": "",
             "base_url": "",
             "index_body": "",
+            "contact_email": "",
         },
+        "document_schemas": kit.get("document_schemas", list(DEFAULT_DOCUMENT_SCHEMAS)),
         "site": kit.get("site")
         or default_site_config(
             str((kit.get("identity") or {}).get("brand_name") or kit["slug"]),
@@ -1534,7 +1762,19 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
         "generated_svgs": kit["generated_svgs"],
         "exported_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    serialized = json.dumps(manifest)
+    audit_payload = {k: v for k, v in manifest.items() if k != "manifest_type"}
+    if isinstance(audit_payload.get("site"), dict):
+        site_audit = dict(audit_payload["site"])
+        canonical_prefix = f"https://{kit['slug']}.fieldit.app/"
+        if isinstance(site_audit.get("preview_url"), str) and site_audit["preview_url"].startswith(canonical_prefix):
+            site_audit["preview_url"] = "/site/"
+        if isinstance(site_audit.get("last_build"), dict):
+            lb_audit = dict(site_audit["last_build"])
+            if isinstance(lb_audit.get("preview_url"), str) and lb_audit["preview_url"].startswith(canonical_prefix):
+                lb_audit["preview_url"] = "/site/"
+            site_audit["last_build"] = lb_audit
+        audit_payload["site"] = site_audit
+    serialized = json.dumps(audit_payload)
     if contains_parent_brand(serialized):
         raise ValueError("Refusing to export white-label manifest containing parent-brand identifiers.")
     return manifest
