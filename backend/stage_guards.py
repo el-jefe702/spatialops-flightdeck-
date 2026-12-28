@@ -9,6 +9,7 @@ PRE_QUOTE_STAGES = frozenset({"00", "01", "01b", "03-m1"})
 APPROVED_QUOTE_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
 PROTECTED_DOWNSTREAM_GATES = frozenset({"02", "02c", "03-m2", "04"})
 ALLOWED_CLIENT_HOLD_VERDICTS = frozenset({"HELD", "HOLD", "PARITY_HOLD"})
+STAGE04_CATALOG_MODE_VERDICTS = frozenset({"DRAFT_V1_1", "MASTER_V1_1"})
 UNTRUSTED_BYPASS_KEYS = frozenset({"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"})
 STAGE02C_WAIVER_KEYS = frozenset(
     {"waive_cad_check", "cad_required", "waive_reference_photo", "reference_photo_required"}
@@ -55,7 +56,61 @@ def _is_stage02c_pass(verdict: str) -> bool:
 
 
 def _is_stage04_committed(verdict: str) -> bool:
-    return str(verdict or "").strip().startswith("COMMITTED_")
+    return str(verdict or "").strip().upper().startswith("COMMITTED_")
+
+
+def _is_allowed_state_protected_gate_transition(
+    gates: dict[str, Any],
+    gate_code: str,
+    requested_verdict: str,
+    *,
+    has_stage02_output: bool = False,
+) -> bool:
+    """Return True when a POST /api/state protected gate transition matches a narrow toggle allowlist."""
+    if gate_code == "02":
+        persisted_02 = str(gates.get("02") or "").strip().upper()
+        persisted_m1 = str(gates.get("03-m1", "UNAPPROVED") or "UNAPPROVED").strip().upper()
+        return (
+            requested_verdict == "FILES_PRODUCED"
+            and persisted_02 == "PARITY_HOLD"
+            and persisted_m1 in APPROVED_QUOTE_VERDICTS
+            and bool(has_stage02_output)
+        )
+    if gate_code == "04":
+        persisted_04 = str(gates.get("04") or "").strip().upper()
+        return requested_verdict in STAGE04_CATALOG_MODE_VERDICTS and not _is_stage04_committed(persisted_04)
+    return False
+
+
+def allowed_state_protected_gates(
+    state: dict[str, Any] | None,
+    incoming_gates: dict[str, Any] | None,
+    *,
+    has_stage02_output: bool = False,
+) -> frozenset[str]:
+    """Return the exact set of protected gate codes explicitly allowlisted for a POST /api/state transition."""
+    current_state = state if isinstance(state, dict) else {}
+    gates = dict(current_state.get("gates") or {})
+    inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
+    allowed: set[str] = set()
+    disallowed: set[str] = set()
+    for raw_gate_code, raw_verdict in inc_gates.items():
+        gate_code = str(raw_gate_code).strip().lower()
+        if gate_code not in PROTECTED_DOWNSTREAM_GATES:
+            continue
+        requested_verdict = str(raw_verdict or "").strip().upper()
+        if requested_verdict in ALLOWED_CLIENT_HOLD_VERDICTS:
+            continue
+        if _is_allowed_state_protected_gate_transition(
+            gates,
+            gate_code,
+            requested_verdict,
+            has_stage02_output=has_stage02_output,
+        ):
+            allowed.add(gate_code)
+        else:
+            disallowed.add(gate_code)
+    return frozenset(allowed - disallowed)
 
 
 @dataclass(frozen=True)
@@ -280,6 +335,7 @@ def check_route_preconditions(
     target_stage: str | None = None,
     incoming_gates: dict[str, Any] | None = None,
     incoming_pricing_tier: str | None = None,
+    has_stage02_output: bool = False,
 ) -> tuple[bool, int, dict[str, Any]]:
     """Evaluate declarative stage-gate preconditions for a route.
 
@@ -404,6 +460,13 @@ def check_route_preconditions(
                     },
                 )
             if gate_code in PROTECTED_DOWNSTREAM_GATES and requested_verdict not in ALLOWED_CLIENT_HOLD_VERDICTS:
+                if _is_allowed_state_protected_gate_transition(
+                    gates,
+                    gate_code,
+                    requested_verdict,
+                    has_stage02_output=has_stage02_output,
+                ):
+                    continue
                 actual_verdict = str(gates.get(gate_code) or "PENDING").strip() or "PENDING"
                 return (
                     False,

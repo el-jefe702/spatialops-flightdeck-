@@ -952,14 +952,35 @@ function wireStageFooters() {
     }
     refreshStage02ParityGuardUI(loadState());
     const handleParityHoldToggle = function () {
-      const held = isStage02ParityHeld(loadState());
-      if (held) {
-        saveState({ gates: { '02': 'FILES_PRODUCED' } }, 'Stage 02 cleared parity hold');
-        showToast('Parity hold cleared · Stage 02 ready for 02c Pre-Compile QA', 'ok');
-      } else {
-        saveState({ gates: { '02': 'PARITY_HOLD' } }, 'Stage 02 flagged parity drift');
-        showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
-      }
+      const toggleBtn = document.getElementById('stage02-parity-hold-toggle');
+      if (toggleBtn && toggleBtn.disabled) return;
+      const prevState = loadState();
+      const held = isStage02ParityHeld(prevState);
+      const prevGate02 = (prevState.gates && prevState.gates['02']) || (held ? 'PARITY_HOLD' : 'FILES_PRODUCED');
+      const nextGate02 = held ? 'FILES_PRODUCED' : 'PARITY_HOLD';
+      const eventMsg = held ? 'Stage 02 cleared parity hold' : 'Stage 02 flagged parity drift';
+      if (toggleBtn) toggleBtn.disabled = true;
+      saveState(
+        { gates: { '02': nextGate02 } },
+        eventMsg,
+        {
+          onSuccess: function () {
+            if (toggleBtn) toggleBtn.disabled = false;
+            refreshStage02ParityGuardUI(loadState());
+            if (held) {
+              showToast('Parity hold cleared · Stage 02 ready for 02c Pre-Compile QA', 'ok');
+            } else {
+              showToast('Parity drift flagged · build held prior to 02c QA', 'hold');
+            }
+          },
+          onError: function (res) {
+            if (toggleBtn) toggleBtn.disabled = false;
+            saveLocalOnly({ gates: { '02': prevGate02 } });
+            refreshStage02ParityGuardUI(loadState());
+            showToast((res && res.errorMessage) || 'Failed to update Stage 02 parity hold — reverted', 'error');
+          }
+        }
+      );
       refreshStage02ParityGuardUI(loadState());
     };
     const parityToggleBtn = document.getElementById('stage02-parity-hold-toggle');

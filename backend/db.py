@@ -33,7 +33,7 @@ import threading
 import urllib.parse
 from collections import deque
 from contextlib import contextmanager
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -3969,7 +3969,13 @@ def update_state(
     create_if_missing: bool = False,
     allow_quote_approval: bool = False,
     allow_protected_gates: bool = False,
+    allowed_protected_gates: Iterable[str] | None = None,
 ) -> dict[str, Any]:
+    allowed_protected_set = (
+        {str(code).strip().lower() for code in allowed_protected_gates if str(code).strip()}
+        if allowed_protected_gates is not None
+        else set()
+    )
     tid = validate_tenant_id(tenant_id)
     raw_mid = body.get("matter_id")
     if raw_mid is None or (isinstance(raw_mid, str) and raw_mid.strip() == ""):
@@ -4122,7 +4128,11 @@ def update_state(
                 if (
                     code_norm in _PROTECTED_DOWNSTREAM_GATES
                     and verdict_norm not in _ALLOWED_CLIENT_HOLD_VERDICTS
-                    and not (allow_protected_gates or allow_quote_approval)
+                    and not (
+                        allow_protected_gates
+                        or allow_quote_approval
+                        or code_norm in allowed_protected_set
+                    )
                 ):
                     continue
                 if is_pg:
