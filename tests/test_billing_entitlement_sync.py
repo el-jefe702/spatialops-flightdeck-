@@ -1306,3 +1306,204 @@ def test_n8n_billing_workflows_fail_closed_tenant_validation_and_normalization()
     assert dun_mixed["tenant_id"] == "acme_corp-01"
     assert dun_mixed["sync_payload"]["tenant_id"] == "acme_corp-01"
     assert dun_mixed["notification_payload"]["tenant_id"] == "acme_corp-01"
+
+
+def test_n8n_stripe_webhook_and_internal_sync_reconcile_matter_payment_without_touching_subscription(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_db(monkeypatch, tmp_path)
+    stripe_secret = "whsec_n8n_invoice_test_secret"
+    fd_secret = "whsec_n8n_fd_sync_secret"
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", fd_secret)
+    now_epoch = int(time.time())
+
+    # Seed existing SaaS subscription on acme-it that must never be overwritten by client invoice checkouts
+    db.upsert_subscription(
+        "acme-it",
+        "fieldit_pro",
+        stripe_customer_id="cus_pro_keep",
+        stripe_subscription_id="sub_pro_keep",
+        status="active",
+        seat_count=4,
+        active_seats=1,
+        provisioned=True,
+    )
+    sub_before = db.get_subscription("acme-it")
+    assert sub_before is not None
+
+    mid = "MAT-20261228-201"
+    db.create_matter("acme-it", matter_id=mid, entity="FieldIT", isolated=False)
+    db.update_state(
+        "acme-it",
+        {
+            "matter_id": mid,
+            "pricing_tier": "FULL",
+            "full_value_usd": 1200.0,
+            "quote_usd": 1200.0,
+            "deposit_type": "percent",
+            "deposit_value": 25.0,
+        },
+    )
+
+    wf_wh = _load_wf("WF_Billing_Stripe_Webhook.json")
+    wh_js = _get_node(wf_wh, "Verify Stripe-Signature & Sign Sync Payload")["parameters"]["jsCode"]
+
+    def _run_wh(evt: dict[str, Any]) -> dict[str, Any]:
+        raw = json.dumps(evt, separators=(",", ":"))
+        sig = hmac.new(
+            stripe_secret.encode("utf-8"),
+            f"{now_epoch}.{raw}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        [out] = _run_code_node(
+            wh_js,
+            [
+                {
+                    "headers": {"Stripe-Signature": f"t={now_epoch},v1={sig}"},
+                    "rawBody": raw,
+                    "body": evt,
+                    "_stripe_webhook_secret": stripe_secret,
+                    "_billing_hmac_secret": fd_secret,
+                    "_now_epoch": now_epoch,
+                }
+            ],
+        )
+        return out
+
+    # 1. Paid deposit invoice checkout -> emits dedicated matter_payment sync payload (no plan_code/status)
+    dep_evt = {
+        "id": "evt_n8n_inv_dep_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_n8n_dep_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid,
+                    "payment_kind": "deposit",
+                },
+            }
+        },
+    }
+    wh_dep = _run_wh(dep_evt)
+    assert wh_dep["ok"] is True
+    assert wh_dep["signature_valid"] is True
+    assert wh_dep["ignored"] is False
+    assert wh_dep["tenant_valid"] is True
+    assert wh_dep["trigger_dunning"] is False
+    assert "plan_code" not in wh_dep["sync_payload"]
+    assert "status" not in wh_dep["sync_payload"]
+    assert wh_dep["sync_payload"]["matter_payment"]["matter_id"] == mid
+    assert wh_dep["sync_payload"]["matter_payment"]["payment_kind"] == "deposit"
+    assert wh_dep["sync_payload"]["matter_payment"]["payment_status"] == "paid"
+
+    sync_raw = wh_dep["sync_body_raw"].encode("utf-8")
+    sync_code, sync_res = billing.handle_internal_billing_sync(
+        {"X-Billing-Signature": wh_dep["billing_signature"], "Idempotency-Key": wh_dep["event_id"]},
+        sync_raw,
+        json.loads(wh_dep["sync_body_raw"]),
+        now=float(now_epoch),
+    )
+    assert sync_code == 200
+    assert sync_res["ok"] is True
+    assert sync_res["applied"] is True
+    assert sync_res["subscription"] is None
+    assert sync_res["matter_payment"]["payment_status"] == "DEPOSIT_PAID"
+    assert db.get_state("acme-it", mid)["payment_status"] == "DEPOSIT_PAID"
+    assert db.get_subscription("acme-it") == sub_before
+
+    # Replay same event_id -> 409 with no DB mutation
+    rep_code, rep_res = billing.handle_internal_billing_sync(
+        {"X-Billing-Signature": wh_dep["billing_signature"], "Idempotency-Key": wh_dep["event_id"]},
+        sync_raw,
+        json.loads(wh_dep["sync_body_raw"]),
+        now=float(now_epoch),
+    )
+    assert rep_code == 409
+    assert rep_res["error"] == "replayed_event_id"
+    assert db.get_subscription("acme-it") == sub_before
+
+    # 2. Unpaid invoice checkout -> ignored in n8n workflow
+    unpaid_evt = {
+        "id": "evt_n8n_inv_unpaid_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_n8n_unpaid_1",
+                "mode": "payment",
+                "payment_status": "unpaid",
+                "client_reference_id": mid,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid,
+                    "payment_kind": "balance",
+                },
+            }
+        },
+    }
+    wh_unpaid = _run_wh(unpaid_evt)
+    assert wh_unpaid["ok"] is True
+    assert wh_unpaid["ignored"] is True
+
+    # 3. Missing metadata.tenant_id on invoice checkout -> fail closed with 400 (must not use client_reference_id as tenant)
+    missing_tid_evt = {
+        "id": "evt_n8n_inv_notenant_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_n8n_notenant_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid,
+                "metadata": {
+                    "matter_id": mid,
+                    "payment_kind": "balance",
+                },
+            }
+        },
+    }
+    wh_notenant = _run_wh(missing_tid_evt)
+    assert wh_notenant["ok"] is False
+    assert wh_notenant["tenant_valid"] is False
+    assert wh_notenant["http_code"] == 400
+    assert wh_notenant["error"] == "missing_tenant_id"
+
+    # 4. Paid balance invoice checkout -> reconciles matter to PAID without mutating subscription
+    bal_evt = {
+        "id": "evt_n8n_inv_bal_1",
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_n8n_bal_1",
+                "mode": "payment",
+                "payment_status": "paid",
+                "client_reference_id": mid,
+                "metadata": {
+                    "tenant_id": "acme-it",
+                    "matter_id": mid,
+                    "payment_kind": "balance",
+                },
+            }
+        },
+    }
+    wh_bal = _run_wh(bal_evt)
+    assert wh_bal["ok"] is True
+    assert wh_bal["ignored"] is False
+    bal_code, bal_res = billing.handle_internal_billing_sync(
+        {"X-Billing-Signature": wh_bal["billing_signature"], "Idempotency-Key": wh_bal["event_id"]},
+        wh_bal["sync_body_raw"].encode("utf-8"),
+        json.loads(wh_bal["sync_body_raw"]),
+        now=float(now_epoch),
+    )
+    assert bal_code == 200
+    assert bal_res["applied"] is True
+    assert bal_res["matter_payment"]["payment_status"] == "PAID"
+    st_final = db.get_state("acme-it", mid)
+    assert st_final["payment_status"] == "PAID"
+    assert st_final["paid_at"].endswith("Z")
+    assert st_final["deposit_paid_at"].endswith("Z")
+    assert db.get_subscription("acme-it") == sub_before
+

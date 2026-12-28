@@ -5648,6 +5648,124 @@ def upsert_subscription(
         return _run(conn, "?")
 
 
+def _apply_matter_payment_in_conn(
+    conn: Any,
+    ph: str,
+    tid: str,
+    matter_payment_update: dict[str, Any],
+    *,
+    now: str,
+) -> dict[str, Any]:
+    """Reconcile a paid client invoice checkout onto a tenant-owned matter inside an active transaction."""
+    matter_id = str(matter_payment_update.get("matter_id") or "").strip()
+    payment_kind = str(matter_payment_update.get("payment_kind") or "full").strip().lower()
+    checkout_payment_status = str(matter_payment_update.get("payment_status") or "").strip().lower()
+    paid_at_ts = str(matter_payment_update.get("paid_at") or "").strip() or now
+    session_id = str(matter_payment_update.get("stripe_session_id") or "").strip()
+
+    if not matter_id or checkout_payment_status != "paid":
+        return {
+            "updated": False,
+            "reason": "unpaid_or_missing_matter_id",
+            "tenant_id": tid,
+            "matter_id": matter_id,
+            "payment_kind": payment_kind,
+        }
+
+    if payment_kind not in ("deposit", "balance", "full"):
+        return {
+            "updated": False,
+            "reason": "unsupported_payment_kind",
+            "tenant_id": tid,
+            "matter_id": matter_id,
+            "payment_kind": payment_kind,
+        }
+
+    m = conn.execute(
+        f"SELECT * FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+        (tid, matter_id),
+    ).fetchone()
+    if m is None:
+        return {
+            "updated": False,
+            "reason": "matter_not_found",
+            "tenant_id": tid,
+            "matter_id": matter_id,
+            "payment_kind": payment_kind,
+        }
+
+    current_status = str(m["payment_status"] or "UNPAID").strip().upper()
+    if current_status not in VALID_PAYMENT_STATUSES:
+        current_status = "UNPAID"
+    current_deposit_paid_at = str(m["deposit_paid_at"] or "").strip()
+    current_paid_at = str(m["paid_at"] or "").strip()
+
+    next_status = current_status
+    next_deposit_paid_at = current_deposit_paid_at
+    next_paid_at = current_paid_at
+
+    if payment_kind == "deposit":
+        if current_status != "PAID":
+            next_status = "DEPOSIT_PAID"
+            next_deposit_paid_at = current_deposit_paid_at or paid_at_ts
+    else:
+        line_items = _read_line_items(conn, matter_id, tenant_id=tid)
+        issue_date = m["issue_date"] or (m["created_at"][:10] if m["created_at"] else now[:10])
+        payment_terms = m["payment_terms"] or "Net 15"
+        due_date = m["due_date"] or calculate_due_date(issue_date, payment_terms)
+        quote_totals = compute_quote_totals(
+            line_items=line_items,
+            pricing_tier=m["pricing_tier"],
+            overhead_floor_usd=float(m["overhead_floor_usd"] or 0.0),
+            tax_rate_pct=float(m["tax_rate_pct"] or 0.0),
+            tax_exempt=bool(m["tax_exempt"]),
+            deposit_type=m["deposit_type"] or "percent",
+            deposit_value=float(m["deposit_value"] or 0.0),
+            fallback_full_usd=float(m["full_value_usd"] or 0.0),
+            issue_date=issue_date,
+            payment_terms=payment_terms,
+            custom_due_date=due_date,
+        )
+        deposit_due = float(quote_totals.get("deposit_due") or 0.0)
+        next_status = "PAID"
+        next_paid_at = current_paid_at or paid_at_ts
+        if deposit_due > 0 and not next_deposit_paid_at:
+            next_deposit_paid_at = paid_at_ts
+
+    changed = (
+        next_status != current_status
+        or next_deposit_paid_at != current_deposit_paid_at
+        or next_paid_at != current_paid_at
+    )
+    if changed:
+        conn.execute(
+            f"""
+            UPDATE matters
+            SET payment_status = {ph}, deposit_paid_at = {ph}, paid_at = {ph}, updated_at = {ph}
+            WHERE tenant_id = {ph} AND matter_id = {ph}
+            """,
+            (next_status, next_deposit_paid_at, next_paid_at, now, tid, matter_id),
+        )
+        ev_msg = (
+            f"Stripe invoice payment ({payment_kind}) reconciled -> {next_status}"
+            + (f" ({session_id})" if session_id else ".")
+        )[:240]
+        conn.execute(
+            f"INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES ({ph}, {ph}, {ph}, 'stripe-webhook', {ph})",
+            (tid, matter_id, now, ev_msg),
+        )
+
+    return {
+        "updated": changed,
+        "tenant_id": tid,
+        "matter_id": matter_id,
+        "payment_kind": payment_kind,
+        "payment_status": next_status,
+        "deposit_paid_at": next_deposit_paid_at,
+        "paid_at": next_paid_at,
+    }
+
+
 def apply_stripe_webhook_event(
     *,
     event_id: str,
@@ -5655,8 +5773,9 @@ def apply_stripe_webhook_event(
     tenant_id: str,
     payload_sha256: str,
     subscription_updates: dict[str, Any] | None = None,
+    matter_payment_update: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Atomically deduplicate event_id, upsert subscription (when provided), and record event_id."""
+    """Atomically deduplicate event_id, upsert subscription or reconcile matter payment, and record event_id."""
     eid = str(event_id or "").strip()
     if not eid:
         raise ValueError("event_id is required")
@@ -5686,6 +5805,7 @@ def apply_stripe_webhook_event(
                 "event_id": eid,
                 "first_seen_at": existing["received_at"] if existing else now,
                 "subscription": None,
+                "matter_payment": None,
             }
 
         subscription: dict[str, Any] | None = None
@@ -5698,6 +5818,16 @@ def apply_stripe_webhook_event(
                 **subscription_updates,
             )
 
+        matter_payment: dict[str, Any] | None = None
+        if matter_payment_update is not None:
+            matter_payment = _apply_matter_payment_in_conn(
+                conn,
+                ph,
+                tid,
+                matter_payment_update,
+                now=now,
+            )
+
         return {
             "accepted": True,
             "applied": True,
@@ -5705,6 +5835,7 @@ def apply_stripe_webhook_event(
             "event_id": eid,
             "received_at": now,
             "subscription": subscription,
+            "matter_payment": matter_payment,
         }
 
     if is_postgres_enabled():

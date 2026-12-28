@@ -537,6 +537,12 @@ def _extract_seats_from_sub_obj(obj: Dict[str, Any]) -> Optional[int]:
 
 def _resolve_webhook_tenant(obj: Dict[str, Any]) -> Optional[str]:
     meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
+    mode = str(obj.get("mode") or "").strip().lower()
+    is_matter_payment = mode == "payment" or bool(str(meta.get("matter_id") or "").strip())
+    if is_matter_payment:
+        tid = str(meta.get("tenant_id") or "").strip()
+        return tid or None
+
     for candidate in (meta.get("tenant_id"), obj.get("client_reference_id")):
         if candidate and str(candidate).strip():
             return str(candidate).strip()
@@ -616,30 +622,48 @@ def handle_webhook(
     now_ts = time.time() if now is None else float(now)
     now_iso = _iso_from_unix(now_ts) or db.utc_now()
     subscription_updates: Optional[Dict[str, Any]] = None
+    matter_payment_update: Optional[Dict[str, Any]] = None
     handled = True
 
     if event_type == "checkout.session.completed":
         meta = obj.get("metadata") if isinstance(obj.get("metadata"), dict) else {}
-        plan_id = str(meta.get("plan_id") or "fieldit_starter").strip()
-        seat_count = _extract_seats_from_sub_obj(obj) or 1
-        cust_id = str(obj.get("customer") or "").strip()
-        sub_id = str(obj.get("subscription") or "").strip()
-        # Never write checkout session expires_at (~24h) into current_period_end;
-        # leave current_period_end unset until customer.subscription.created or invoice.paid arrives.
-        subscription_updates = {
-            "plan_id": plan_id,
-            "stripe_customer_id": cust_id or None,
-            "stripe_subscription_id": sub_id or None,
-            "status": "active",
-            "seat_count": seat_count,
-            "current_period_start": now_iso,
-            "current_period_end": None,
-            "clear_grace_until": True,
-            "cancel_at_period_end": False,
-            "provisioned": True,
-            "last_payment_error": "",
-            "last_synced_at": now_iso,
-        }
+        mode = str(obj.get("mode") or "").strip().lower()
+        meta_matter_id = str(meta.get("matter_id") or "").strip()
+        if mode == "payment" or meta_matter_id:
+            matter_id = meta_matter_id or str(obj.get("client_reference_id") or "").strip()
+            checkout_payment_status = str(obj.get("payment_status") or "").strip().lower()
+            payment_kind = str(meta.get("payment_kind") or "full").strip().lower() or "full"
+            if checkout_payment_status == "paid" and matter_id:
+                matter_payment_update = {
+                    "matter_id": matter_id,
+                    "payment_kind": payment_kind,
+                    "payment_status": checkout_payment_status,
+                    "stripe_session_id": str(obj.get("id") or "").strip(),
+                    "paid_at": now_iso,
+                }
+            else:
+                handled = False
+        else:
+            plan_id = str(meta.get("plan_id") or "fieldit_starter").strip()
+            seat_count = _extract_seats_from_sub_obj(obj) or 1
+            cust_id = str(obj.get("customer") or "").strip()
+            sub_id = str(obj.get("subscription") or "").strip()
+            # Never write checkout session expires_at (~24h) into current_period_end;
+            # leave current_period_end unset until customer.subscription.created or invoice.paid arrives.
+            subscription_updates = {
+                "plan_id": plan_id,
+                "stripe_customer_id": cust_id or None,
+                "stripe_subscription_id": sub_id or None,
+                "status": "active",
+                "seat_count": seat_count,
+                "current_period_start": now_iso,
+                "current_period_end": None,
+                "clear_grace_until": True,
+                "cancel_at_period_end": False,
+                "provisioned": True,
+                "last_payment_error": "",
+                "last_synced_at": now_iso,
+            }
 
     elif event_type in ("customer.subscription.created", "customer.subscription.updated"):
         sub_id = str(obj.get("id") or "").strip()
@@ -734,6 +758,7 @@ def handle_webhook(
             tenant_id=tenant_id,
             payload_sha256=payload_sha,
             subscription_updates=subscription_updates,
+            matter_payment_update=matter_payment_update,
         )
     except Exception as exc:
         print(
@@ -762,6 +787,7 @@ def handle_webhook(
         )
 
     subscription = tx_res.get("subscription")
+    matter_payment = tx_res.get("matter_payment")
     return (
         200,
         {
@@ -771,6 +797,7 @@ def handle_webhook(
             "event_type": event_type,
             "tenant_id": tenant_id,
             "subscription": subscription,
+            "matter_payment": matter_payment,
         },
     )
 

@@ -1718,26 +1718,48 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "status": "NOT_REQUESTED",
             "payment_link_url": payment_link_url,
         }
+        charge_label = "Total"
         if include_payment_link:
-            charge_amount = deposit_due if deposit_due > 0 else net_total
-            charge_kind = "deposit" if deposit_due > 0 else "full"
-            charge_label = "Deposit" if charge_kind == "deposit" else "Total"
-            _, payment_link_result = billing.create_matter_payment_link(
-                tenant_id=tenant_id,
-                matter_id=mid,
-                amount_usd=charge_amount,
-                description=f"Invoice {inv_name} ({charge_label})",
-                entity=brand["entity"],
-                white_label=white_label,
-                isolated=isolated,
-                customer_email=client_email or None,
-                payment_kind=charge_kind,
-                success_url=body.get("payment_success_url"),
-                cancel_url=body.get("payment_cancel_url"),
-            )
-            if payment_link_result.get("ok") and payment_link_result.get("payment_link_url"):
-                generated_payment_link_url = str(payment_link_result["payment_link_url"]).strip()
-                payment_link_url = generated_payment_link_url
+            if payment_status == "PAID":
+                payment_link_result = {
+                    "ok": False,
+                    "status": "SKIPPED_ALREADY_PAID",
+                    "reason": "already_paid",
+                    "payment_link_url": "",
+                }
+            else:
+                if payment_status == "DEPOSIT_PAID" and balance_due > 0:
+                    charge_amount = balance_due
+                    charge_kind = "balance"
+                    charge_label = "Balance"
+                elif payment_status == "UNPAID" and deposit_due > 0:
+                    charge_amount = deposit_due
+                    charge_kind = "deposit"
+                    charge_label = "Deposit"
+                elif payment_status == "DEPOSIT_PAID":
+                    charge_amount = balance_due
+                    charge_kind = "balance"
+                    charge_label = "Balance"
+                else:
+                    charge_amount = net_total
+                    charge_kind = "full"
+                    charge_label = "Total"
+                _, payment_link_result = billing.create_matter_payment_link(
+                    tenant_id=tenant_id,
+                    matter_id=mid,
+                    amount_usd=charge_amount,
+                    description=f"Invoice {inv_name} ({charge_label})",
+                    entity=brand["entity"],
+                    white_label=white_label,
+                    isolated=isolated,
+                    customer_email=client_email or None,
+                    payment_kind=charge_kind,
+                    success_url=body.get("payment_success_url"),
+                    cancel_url=body.get("payment_cancel_url"),
+                )
+                if payment_link_result.get("ok") and payment_link_result.get("payment_link_url"):
+                    generated_payment_link_url = str(payment_link_result["payment_link_url"]).strip()
+                    payment_link_url = generated_payment_link_url
 
         greeting = f"{client_name}," if client_name else "Hello,"
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
@@ -1748,7 +1770,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             else ""
         )
         pay_online_line = (
-            f"Pay Online ({'Deposit' if deposit_due > 0 else 'Total'}): {generated_payment_link_url}\n"
+            f"Pay Online ({charge_label}): {generated_payment_link_url}\n"
             if generated_payment_link_url
             else ""
         )
