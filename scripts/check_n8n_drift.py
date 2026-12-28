@@ -697,9 +697,9 @@ def check_n8n_directory(
                 }
             )
 
-    # Verify canonical CLIENT_ISOLATED output enum (no hyphenated CLIENT-ISOLATED emissions)
-    hyphen_output_re = re.compile(
-        r"""(?:isolation|classification)\s*[:=]\s*['"]CLIENT-ISOLATED['"]|\?\s*['"]CLIENT-ISOLATED['"]"""
+    # Verify canonical CLIENT-ISOLATED output enum (no underscore CLIENT_ISOLATED emissions)
+    underscore_output_re = re.compile(
+        r"""(?:isolation|classification)\s*[:=]\s*['"]CLIENT_ISOLATED['"]|\?\s*['"]CLIENT_ISOLATED['"]"""
     )
     for wf_id, wf in sorted(by_id.items()):
         source_name = seen_ids[wf_id].name
@@ -712,18 +712,19 @@ def check_n8n_directory(
             assignments = json.dumps(params.get("assignments") or {})
             form_fields = json.dumps(params.get("formFields") or {})
             if (
-                hyphen_output_re.search(js_code)
-                or hyphen_output_re.search(json_body)
-                or "CLIENT-ISOLATED" in assignments
-                or "CLIENT-ISOLATED" in form_fields
+                underscore_output_re.search(js_code)
+                or underscore_output_re.search(json_body)
+                or underscore_output_re.search(assignments)
+                or '"CLIENT_ISOLATED"' in assignments
+                or '"CLIENT_ISOLATED"' in form_fields
             ):
                 findings.append(
                     {
                         "rule": "isolation-enum-drift",
                         "source": source_name,
                         "message": (
-                            f"Node '{node.get('name')}' emits hyphenated 'CLIENT-ISOLATED'; "
-                            "use canonical 'CLIENT_ISOLATED'."
+                            f"Node '{node.get('name')}' emits underscore 'CLIENT_ISOLATED'; "
+                            "use canonical 'CLIENT-ISOLATED'."
                         ),
                     }
                 )

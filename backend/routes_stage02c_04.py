@@ -1012,6 +1012,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(body)
+        if not ok_iso_cls and iso_cls_err is not None:
+            self._send_json(400, iso_cls_err)
+            return True
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
@@ -1601,6 +1605,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
+        ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(body)
+        if not ok_iso_cls and iso_cls_err is not None:
+            self._send_json(400, iso_cls_err)
+            return True
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True

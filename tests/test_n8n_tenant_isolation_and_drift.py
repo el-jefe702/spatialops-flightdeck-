@@ -138,7 +138,7 @@ def test_wf03_blocks_external_fieldit_gmail_draft_while_preserving_internal() ->
     [guarded] = _run_code_node(guard_js, _run_isolation_guard([ext_payload]))
     assert guarded["is_external_tenant"] is True
     assert guarded["internal_connectors_allowed"] is False
-    assert guarded["isolation"] == "CLIENT_ISOLATED"
+    assert guarded["isolation"] == "CLIENT-ISOLATED"
 
     [computed] = _run_code_node(compute_js, [guarded])
     assert computed["create_gmail_draft"] is False
@@ -201,7 +201,7 @@ def test_wf03_blocks_internal_tenant_client_isolated_gmail_draft() -> None:
         [guarded] = _run_code_node(guard_js, _run_isolation_guard([payload]))
         [computed] = _run_code_node(compute_js, [guarded])
         assert computed["is_external_tenant"] is False
-        assert computed["isolation"] == "CLIENT_ISOLATED"
+        assert computed["isolation"] == "CLIENT-ISOLATED"
         assert computed["create_gmail_draft"] is False
         assert computed["gmail_draft_blocked"] is True
         assert _eval_if_node(if_node, computed) is False
@@ -239,7 +239,7 @@ def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -
     assert cataloged["is_external_tenant"] is True
     assert cataloged["drive_search_allowed"] is False
     assert cataloged["internal_connectors_allowed"] is False
-    assert cataloged["isolation"] == "CLIENT_ISOLATED"
+    assert cataloged["isolation"] == "CLIENT-ISOLATED"
     assert cataloged["qdrant_collection"] == "BLOCKED"
     assert "SpatialOps_" not in cataloged["drive_base_path"]
     assert cataloged["drive_base_path"] == "tenants/tenant-fieldit-42/matters/MAT-20261226-020"
@@ -286,7 +286,7 @@ def test_wf04_blocks_internal_tenant_client_isolated_drive_search() -> None:
         [guarded] = _run_code_node(guard_js, _run_isolation_guard([iso_payload]))
         [cataloged] = _run_code_node(org_js, [guarded])
         assert cataloged["is_external_tenant"] is False
-        assert cataloged["isolation"] == "CLIENT_ISOLATED"
+        assert cataloged["isolation"] == "CLIENT-ISOLATED"
         assert cataloged["drive_search_allowed"] is False
         assert "SpatialOps_Client_Isolated" in cataloged["drive_base_path"]
         assert _eval_if_node(if_node, cataloged) is False
@@ -319,7 +319,7 @@ def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> No
         classify_js,
         [{"id": "msg-001", "From": "sender@external.example", "Subject": "Urgent update", "snippet": "Please review"}],
     )
-    assert unclassified["isolation"] == "CLIENT_ISOLATED"
+    assert unclassified["isolation"] == "CLIENT-ISOLATED"
     assert unclassified["allow_internal_telegram"] is False
     assert _eval_if_node(gate_node, unclassified) is False
 
@@ -337,7 +337,7 @@ def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> No
             }
         ],
     )
-    assert isolated_email["isolation"] == "CLIENT_ISOLATED"
+    assert isolated_email["isolation"] == "CLIENT-ISOLATED"
     assert isolated_email["allow_internal_telegram"] is False
     assert _eval_if_node(gate_node, isolated_email) is False
 
@@ -356,7 +356,7 @@ def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> No
         ],
     )
     assert fieldit_email["avenue"] == "FieldIT"
-    assert fieldit_email["isolation"] == "CLIENT_ISOLATED"
+    assert fieldit_email["isolation"] == "CLIENT-ISOLATED"
     assert fieldit_email["allow_internal_telegram"] is False
     assert _eval_if_node(gate_node, fieldit_email) is False
     # Spoofed INTERNAL flags with FieldIT avenue must still fail the IF gate
@@ -489,7 +489,7 @@ def test_error_alert_system_fails_closed_on_standard_errortrigger_and_unverified
     ):
         [res] = _run_code_node(classify_js, [unverified_payload])
         assert res["allow_internal_telegram"] is False
-        assert res["isolation"] == "CLIENT_ISOLATED"
+        assert res["isolation"] == "CLIENT-ISOLATED"
         assert res["alertText"] == ""
         assert secret_err not in json.dumps(res)
         redacted = res["redacted_event"]
@@ -560,7 +560,7 @@ def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> 
     )
     assert res_a["compiled_pdf"] == "/data/compiled/tenant-alpha/MAT-20261226-201.pdf"
     assert res_b["compiled_pdf"] == "/data/compiled/tenant-beta/MAT-20261226-201.pdf"
-    assert res_a["isolation"] == "CLIENT_ISOLATED"
+    assert res_a["isolation"] == "CLIENT-ISOLATED"
     assert res_a["tenant_id"] == "tenant-alpha"
 
     # Path traversal attempts must fail closed
@@ -606,7 +606,7 @@ def test_whitelabel_token_classified_external_and_isolated_across_workflows(toke
     [wf03_computed] = _run_code_node(wf03_compute_js, [wf03_guarded])
     assert wf03_guarded["is_external_tenant"] is True
     assert wf03_guarded["isolated"] is True
-    assert wf03_guarded["isolation"] == "CLIENT_ISOLATED"
+    assert wf03_guarded["isolation"] == "CLIENT-ISOLATED"
     assert wf03_guarded["qdrant_collection"] == "BLOCKED"
     assert wf03_computed["is_external_tenant"] is True
     assert wf03_computed["is_fieldit_billing"] is True
@@ -628,7 +628,7 @@ def test_whitelabel_token_classified_external_and_isolated_across_workflows(toke
     [wf04_cataloged] = _run_code_node(wf04_org_js, [wf04_guarded])
     assert wf04_cataloged["is_external_tenant"] is True
     assert wf04_cataloged["isolated"] is True
-    assert wf04_cataloged["isolation"] == "CLIENT_ISOLATED"
+    assert wf04_cataloged["isolation"] == "CLIENT-ISOLATED"
     assert wf04_cataloged["drive_search_allowed"] is False
     assert wf04_cataloged["qdrant_collection"] == "BLOCKED"
 
@@ -647,7 +647,7 @@ def test_whitelabel_token_classified_external_and_isolated_across_workflows(toke
     [norm_res] = _run_code_node(norm_js, [tier1])
     assert norm_res["is_fieldit"] is True
     assert norm_res["is_external_tenant"] is True
-    assert norm_res["isolation"] == "CLIENT_ISOLATED"
+    assert norm_res["isolation"] == "CLIENT-ISOLATED"
     assert norm_res["is_internal"] is False
 
     # 4. FlightDeck_Real_Time_Error_Alert_System
