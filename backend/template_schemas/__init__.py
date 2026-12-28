@@ -4,12 +4,9 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as dt
-import hashlib
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -21,12 +18,14 @@ import branding
 import db
 import doc_helpers
 try:
+    import typst_runner
     from request_helpers import (
         is_white_label_locked,
         resolve_brand_tenant_scope,
         resolve_effective_white_label,
     )
 except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import typst_runner  # type: ignore[no-redef]
     from backend.request_helpers import (  # type: ignore[no-redef]
         is_white_label_locked,
         resolve_brand_tenant_scope,
@@ -496,14 +495,6 @@ def reset_preview_rate_limits() -> None:
         _PREVIEW_RATE_BUCKETS.clear()
 
 
-def _sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _extract_warnings(stderr_text: str) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     missing_fonts: list[str] = []
@@ -576,43 +567,147 @@ def _apply_draft_brand_preview(
     return updated
 
 
-def _brand_input_args(brand: dict[str, str], logo_input: str) -> list[str]:
-    return [
-        "--input",
-        f"brand_entity={brand['entity']}",
-        "--input",
-        f"brand_name={brand['display_name']}",
-        "--input",
-        f"brand_tagline={brand['tagline']}",
-        "--input",
-        f"brand_issuer={brand['issuer_line']}",
-        "--input",
-        f"brand_primary={brand['primary']}",
-        "--input",
-        f"brand_bg={brand['background']}",
-        "--input",
-        f"brand_accent={brand['accent']}",
-        "--input",
-        f"brand_panel={brand['panel']}",
-        "--input",
-        f"brand_masthead_text={brand['masthead_text']}",
-        "--input",
-        f"brand_rule={brand['rule']}",
-        "--input",
-        f"brand_muted={brand['muted']}",
-        "--input",
-        f"brand_text={brand['text']}",
-        "--input",
-        f"brand_logo={logo_input}",
-        "--input",
-        f"brand_font_heading={brand['font_heading']}",
-        "--input",
-        f"brand_font_body={brand['font_body']}",
-        "--input",
-        f"brand_font_mono={brand['font_mono']}",
-        "--input",
-        f"brand_font_caption={brand['font_caption']}",
-    ]
+_PREVIEW_IMAGE_FIELDS: tuple[str, ...] = (
+    "signature_image",
+    "watermark_image",
+    "stamp_image",
+    "verified_stamp_path",
+)
+
+
+def _has_symlink_component(path: str, base_dir: str) -> bool:
+    """Return True if path or any intermediate component below base_dir is a symlink."""
+    abs_base = os.path.abspath(base_dir)
+    abs_path = os.path.abspath(path)
+    try:
+        rel = os.path.relpath(abs_path, abs_base)
+    except ValueError:
+        return True
+    if rel == ".." or rel.startswith(".." + os.sep):
+        return True
+    cur = abs_base
+    for part in rel.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False
+
+
+def _resolve_preview_image_asset(
+    raw_path: str,
+    root_dir: str,
+    *,
+    white_label: bool,
+) -> tuple[str, str]:
+    """Resolve a payload image asset strictly inside root_dir without following symlinks.
+
+    Returns ``(root_relative_posix_path, resolved_abs_path)`` or ``("", "")`` if
+    missing, out-of-root, traversing, symlinked, or disallowed under white-label mode.
+    """
+    raw = str(raw_path or "").strip()
+    if not raw or "\x00" in raw or any(ord(ch) < 32 for ch in raw):
+        return "", ""
+
+    normalized = raw.replace("\\", "/")
+    if ".." in normalized.split("/"):
+        return "", ""
+
+    if white_label and any(tok in raw.lower() for tok in branding._PARENT_ASSET_TOKENS):
+        return "", ""
+
+    if os.path.isabs(raw):
+        if os.path.islink(raw):
+            return "", ""
+        root_rel_cand = os.path.join(root_dir, raw.lstrip("/"))
+        if os.path.islink(root_rel_cand) or (
+            os.path.exists(root_rel_cand) and _has_symlink_component(root_rel_cand, root_dir)
+        ):
+            return "", ""
+        if os.path.exists(raw):
+            if not branding._is_within_dir(raw, root_dir):
+                return "", ""
+            if _has_symlink_component(raw, root_dir):
+                return "", ""
+    else:
+        rel_cand = os.path.join(root_dir, raw)
+        if os.path.islink(rel_cand) or (
+            os.path.exists(rel_cand) and _has_symlink_component(rel_cand, root_dir)
+        ):
+            return "", ""
+
+    resolved = branding._resolve_project_asset(raw, root_dir)
+    if (
+        not resolved
+        or not os.path.isfile(resolved)
+        or os.path.islink(resolved)
+        or not branding._is_within_dir(resolved, root_dir)
+    ):
+        return "", ""
+
+    try:
+        rel_posix = branding.typst_asset_path(resolved, root=root_dir)
+    except ValueError:
+        return "", ""
+    if not rel_posix:
+        return "", ""
+
+    # Reject if the matched file inside root_dir was reached through a symlink
+    matched_inside_root = os.path.join(root_dir, rel_posix.lstrip("/"))
+    if _has_symlink_component(matched_inside_root, root_dir):
+        return "", ""
+
+    if white_label and any(tok in rel_posix.lower() for tok in branding._PARENT_ASSET_TOKENS):
+        return "", ""
+
+    return rel_posix, resolved
+
+
+def _stage_preview_payload_assets(
+    payload: dict[str, Any],
+    root_dir: str,
+    *,
+    white_label: bool,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Inspect payload image fields, stage valid project-confined assets, and clear invalid paths."""
+    updated = copy.deepcopy(payload)
+    staged_assets: dict[str, str] = {}
+
+    for field in _PREVIEW_IMAGE_FIELDS:
+        if field in updated and isinstance(updated[field], str):
+            raw_val = updated[field].strip()
+            if not raw_val:
+                updated[field] = ""
+                continue
+            rel_posix, abs_path = _resolve_preview_image_asset(
+                raw_val, root_dir, white_label=white_label
+            )
+            if rel_posix and abs_path:
+                staged_assets[rel_posix] = abs_path
+                updated[field] = rel_posix
+            else:
+                updated[field] = ""
+
+    lockups = updated.get("logo_lockups")
+    if isinstance(lockups, list):
+        for item in lockups:
+            if not isinstance(item, dict) or not isinstance(item.get("asset_path"), str):
+                continue
+            raw_val = item["asset_path"].strip()
+            if not raw_val:
+                item["asset_path"] = ""
+                continue
+            rel_posix, abs_path = _resolve_preview_image_asset(
+                raw_val, root_dir, white_label=white_label
+            )
+            if rel_posix and abs_path:
+                staged_assets[rel_posix] = abs_path
+                item["asset_path"] = rel_posix
+            else:
+                item["asset_path"] = ""
+
+    return updated, staged_assets
 
 
 def _sanitize_for_preview(value: Any, *, white_label: bool) -> Any:
@@ -639,6 +734,8 @@ def compile_template_preview(
     creation_timestamp: Any | None = 0,
     typst_bin: str = "typst",
     timeout_seconds: float | None = None,
+    strict_warnings: bool | None = None,
+    build_log_path: str | None = None,
 ) -> dict[str, Any]:
     """Compile a deterministic onboarding preview PDF + .meta.json sidecar in an isolated temp root."""
     canonical = resolve_canonical_template_name(template_name)
@@ -713,6 +810,10 @@ def compile_template_preview(
     if "timestamp" in sanitized and not str(sanitized.get("timestamp") or "").strip():
         sanitized["timestamp"] = build_ts_iso
 
+    sanitized, staged_payload_assets = _stage_preview_payload_assets(
+        sanitized, root_dir, white_label=effective_wl
+    )
+
     # Enforce serialized payload size bound
     serialized_payload = json.dumps(sanitized, ensure_ascii=False, sort_keys=True)
     if len(serialized_payload.encode("utf-8")) > MAX_PREVIEW_PAYLOAD_BYTES:
@@ -732,72 +833,55 @@ def compile_template_preview(
     )
 
     with tempfile.TemporaryDirectory(prefix="flightdeck_preview_") as stage_dir:
-        stage_templates = os.path.join(stage_dir, "templates")
-        os.makedirs(stage_templates, exist_ok=True)
-        for partial in sorted(TEMPLATE_PARTIALS):
-            src_partial = os.path.join(root_dir, "templates", partial)
-            if os.path.isfile(src_partial):
-                shutil.copy2(src_partial, os.path.join(stage_templates, partial))
-        staged_tpl = os.path.join(stage_templates, spec["filename"])
-        shutil.copy2(template_src, staged_tpl)
-
-        logo_input = ""
-        logo_src = brand.get("logo_path", "")
-        if logo_src and os.path.isfile(logo_src):
-            logo_dst = os.path.join(
-                stage_templates, "assets", "brand", os.path.basename(logo_src)
-            )
-            os.makedirs(os.path.dirname(logo_dst), exist_ok=True)
-            shutil.copy2(logo_src, logo_dst)
-            logo_input = branding.typst_asset_path(logo_dst, root=stage_dir)
-
         payload_file_abs = os.path.join(stage_dir, "payload.json")
         with open(payload_file_abs, "w", encoding="utf-8") as pf:
             pf.write(serialized_payload)
 
+        assets = dict(staged_payload_assets)
+        assets["/payload.json"] = payload_file_abs
+
         out_pdf_abs = os.path.join(stage_dir, f"{canonical}_preview.pdf")
-        out_meta_abs = f"{out_pdf_abs}.meta.json"
+        out_meta_abs = typst_runner.sidecar_meta_path(out_pdf_abs)
+        out_build_log_abs = (
+            os.path.abspath(build_log_path)
+            if build_log_path
+            else os.path.join(stage_dir, f"{canonical}_preview_build_log.json")
+        )
 
-        cmd = [
-            typst_bin,
-            "compile",
-            "--root",
-            stage_dir,
-            "--creation-timestamp",
-            str(int(build_ts_epoch)),
-            *_brand_input_args(brand, logo_input),
-            "--input",
-            "payload_file=/payload.json",
-            "--input",
-            f"white_label={'true' if effective_wl else 'false'}",
-            staged_tpl,
+        extra_inputs = {
+            "payload_file": "/payload.json",
+            "white_label": "true" if effective_wl else "false",
+        }
+        extra_templates = sorted(TEMPLATE_PARTIALS - {"brand_theme.typ"})
+
+        compile_res = typst_runner.compile_typst(
+            template_src,
             out_pdf_abs,
-        ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=max(1.0, eff_timeout),
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError(
-                f"Typst preview compile timed out after {eff_timeout:.1f}s for {canonical}"
-            ) from exc
+            brand["entity"],
+            white_label=effective_wl,
+            build_log_path=out_build_log_abs,
+            strict_warnings=strict_warnings,
+            creation_timestamp=build_ts_epoch,
+            binary=typst_bin,
+            assets=assets,
+            tenant_id=effective_tenant_id,
+            tenant_slug=clean_slug,
+            extra_inputs=extra_inputs,
+            extra_templates=extra_templates,
+            brand_config=brand,
+            timeout=max(1.0, eff_timeout),
+        )
 
-        if proc.returncode != 0:
-            err_detail = (
-                proc.stderr or proc.stdout or f"typst exited with code {proc.returncode}"
-            ).strip()
-            raise RuntimeError(f"Typst preview compile failed for {canonical}: {err_detail}")
-
-        warnings, missing_font_warnings = _extract_warnings(proc.stderr)
-        pdf_raw = open(out_pdf_abs, "rb").read()
-        pdf_bytes = len(pdf_raw)
-        pdf_sha256 = _sha256_file(out_pdf_abs)
+        _, missing_font_warnings = _extract_warnings(compile_res.stderr)
+        warnings = list(compile_res.warnings)
+        with open(out_pdf_abs, "rb") as pdf_fh:
+            pdf_raw = pdf_fh.read()
+        pdf_bytes = compile_res.pdf_bytes
+        pdf_sha256 = compile_res.pdf_sha256
         compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         pdf_name = os.path.basename(out_pdf_abs)
+        meta_name = os.path.basename(out_meta_abs)
+        build_log_name = os.path.basename(out_build_log_abs)
 
         meta_payload: dict[str, Any] = {
             "template": spec["path"],
@@ -813,6 +897,7 @@ def compile_template_preview(
             "tenant_id": effective_tenant_id or "",
             "tenant_slug": clean_slug or "",
             "white_label": effective_wl,
+            "typst_version": compile_res.typst_version,
             "warnings": warnings,
         }
         with open(out_meta_abs, "w", encoding="utf-8") as mf:
@@ -823,6 +908,7 @@ def compile_template_preview(
         "exit_code": 0,
         "template": canonical,
         "template_path": spec["path"],
+        "typst_version": compile_res.typst_version,
         "brand": brand["entity"],
         "brand_display_name": brand["display_name"],
         "tenant_id": effective_tenant_id or "",
@@ -832,6 +918,8 @@ def compile_template_preview(
         "build_timestamp": build_ts_iso,
         "compiled_at": compiled_at,
         "pdf_file": pdf_name,
+        "meta_file": meta_name,
+        "build_log": build_log_name,
         "pdf_bytes": pdf_bytes,
         "pdf_sha256": pdf_sha256,
         "warnings": warnings,
@@ -1203,6 +1291,14 @@ def handle_post_put_template_schemas(
             return True
         except TimeoutError as exc:
             handler._send_json(504, {"status": "ERROR", "error": "preview_timeout", "detail": str(exc)})
+            return True
+        except typst_runner.TypstError as exc:
+            print(
+                f"[flightdeck-api] POST /api/templates/{canonical}/preview typst error: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            handler._send_json(500, exc.to_error_payload())
             return True
         except Exception as exc:
             print(

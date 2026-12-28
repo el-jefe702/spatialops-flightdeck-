@@ -714,16 +714,21 @@ def typst_brand_args(
     logo_path_override: str | None = None,
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
+    brand_config: dict[str, str] | None = None,
 ) -> list[str]:
     """Return `--input` CLI flags to pass to `typst compile`."""
-    brand = load_brand(
-        entity,
-        white_label=white_label,
-        tenant_id=tenant_id,
-        tenant_slug=tenant_slug,
+    brand = (
+        brand_config
+        if brand_config is not None
+        else load_brand(
+            entity,
+            white_label=white_label,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+        )
     )
-    effective_logo = brand["logo_path"] if logo_path_override is None else logo_path_override
-    if (white_label or brand["entity"] == "it_whitelabel") and effective_logo:
+    effective_logo = brand.get("logo_path", "") if logo_path_override is None else logo_path_override
+    if (white_label or brand.get("entity") == "it_whitelabel") and effective_logo:
         if any(tok in effective_logo.lower() for tok in _PARENT_ASSET_TOKENS):
             effective_logo = ""
     logo_input = typst_asset_path(effective_logo, root=root) if effective_logo else ""
@@ -814,6 +819,7 @@ def typst_compile_cmd(
     tenant_slug: str | None = None,
     extra_inputs: dict[str, str] | None = None,
     font_paths: list[str] | None = None,
+    brand_config: dict[str, str] | None = None,
 ) -> list[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     scoped_root = _typst_root_dir(typ_path, root_override=root)
@@ -842,6 +848,7 @@ def typst_compile_cmd(
             logo_path_override=logo_path_override,
             tenant_id=tenant_id,
             tenant_slug=tenant_slug,
+            brand_config=brand_config,
         ),
         *extra_args,
         typ_path,
@@ -889,16 +896,21 @@ def prepare_typst_compile(
     extra_inputs: dict[str, str] | None = None,
     font_paths: list[str] | None = None,
     extra_templates: list[str] | None = None,
+    brand_config: dict[str, str] | None = None,
 ) -> Iterator[list[str]]:
     """Yield a scoped `typst compile` argv, staging into a temp root if inputs or tenant logos lie outside _PROJECT_ROOT."""
     project_root = _typst_root_dir()
-    brand = load_brand(
-        entity,
-        white_label=white_label,
-        tenant_id=tenant_id,
-        tenant_slug=tenant_slug,
+    brand = (
+        brand_config
+        if brand_config is not None
+        else load_brand(
+            entity,
+            white_label=white_label,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+        )
     )
-    effective_wl = bool(white_label) or brand["entity"] == "it_whitelabel"
+    effective_wl = bool(white_label) or brand.get("entity") == "it_whitelabel"
     logo_src = brand.get("logo_path", "")
     logo_abs = logo_src if logo_src and os.path.isfile(logo_src) else ""
     if effective_wl and logo_abs and any(tok in logo_abs.lower() for tok in _PARENT_ASSET_TOKENS):
@@ -938,6 +950,7 @@ def prepare_typst_compile(
             tenant_slug=tenant_slug,
             extra_inputs=extra_inputs,
             font_paths=font_paths,
+            brand_config=brand_config,
         )
         return
 
@@ -995,6 +1008,7 @@ def prepare_typst_compile(
             tenant_slug=tenant_slug,
             extra_inputs=extra_inputs,
             font_paths=font_paths,
+            brand_config=brand_config,
         )
 
 
