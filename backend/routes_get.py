@@ -1211,6 +1211,7 @@ def _parse_raw_or_multipart_logo(
         return None, None, None, (413, {"error": "logo_too_large", "max_bytes": MAX_TENANT_LOGO_BYTES})
 
     raw_bytes = handler.rfile.read(length)
+    handler._body_consumed = True
     if media_type in _ALLOWED_LOGO_MIMES:
         filename = (qs.get("filename", [""])[0] or "").strip() or f"logo{_ALLOWED_LOGO_MIMES[media_type]}"
         return filename, media_type, raw_bytes, None

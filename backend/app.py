@@ -15,13 +15,15 @@ import io
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as _StdlibThreadingHTTPServer
 from typing import Any
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -87,6 +89,30 @@ ALLOWED_SUBSCRIPTION_STATUSES = frozenset(
 DEFAULT_BILLING_TENANT_ID = "fieldit-default"
 DEFAULT_STALE_SYNC_GRACE_HOURS = 72.0
 DEFAULT_HMAC_MAX_SKEW_SECONDS = 300.0
+DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS = 30.0
+DEFAULT_HTTP_WORKERS = 64
+
+
+def _get_http_idle_timeout(default: float = DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS) -> float:
+    raw = os.environ.get("FLIGHTDECK_HTTP_IDLE_TIMEOUT", "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _get_http_workers(default: int = DEFAULT_HTTP_WORKERS) -> int:
+    raw = os.environ.get("FLIGHTDECK_HTTP_WORKERS", "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
 
 
 def _now_utc(now: float | None = None) -> dt.datetime:
@@ -1557,10 +1583,52 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
 
 
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
     server_version = "SpatialOpsFlightDeckAPI/1.2"
     _ollama_generate = staticmethod(ollama_helpers._ollama_generate)
     _generate_nickname = staticmethod(ollama_helpers._generate_nickname)
     _estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
+
+    def setup(self) -> None:
+        if self.timeout is None:
+            self.timeout = _get_http_idle_timeout()
+        super().setup()
+
+    def _set_server_idle(self, idle: bool) -> None:
+        setter = getattr(getattr(self, "server", None), "_set_connection_idle", None)
+        if callable(setter):
+            conn = getattr(self, "connection", None)
+            if conn is not None:
+                setter(conn, idle)
+
+    def handle_one_request(self) -> None:
+        self._body_consumed = False
+        self._set_server_idle(True)
+        try:
+            super().handle_one_request()
+        finally:
+            self._set_server_idle(False)
+
+    def parse_request(self) -> bool:
+        self._set_server_idle(False)
+        return super().parse_request()
+
+    def _has_unconsumed_request_body(self) -> bool:
+        if getattr(self, "_body_consumed", False):
+            return False
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return False
+        if (headers.get("Transfer-Encoding") or "").strip():
+            return True
+        raw_len = (headers.get("Content-Length") or "").strip()
+        if not raw_len:
+            return False
+        try:
+            return int(raw_len) != 0
+        except ValueError:
+            return True
 
     def log_message(self, fmt: str, *args: Any) -> None:
         pass
@@ -1569,11 +1637,16 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
         self._last_status_code = int(code)
         self._last_json_payload = payload
         raw = json.dumps(payload).encode("utf-8")
+        force_close = bool(getattr(self, "close_connection", False)) or self._has_unconsumed_request_body()
+        if force_close:
+            self.close_connection = True
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if force_close:
+            self.send_header("Connection", "close")
         self.end_headers()
         if send_body:
             self.wfile.write(raw)
@@ -1584,6 +1657,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     def _read_raw_body(self) -> bytes | None:
         raw_len = (self.headers.get("Content-Length") or "").strip()
         if not raw_len:
+            self._body_consumed = True
             return b""
         try:
             length = int(raw_len)
@@ -1604,6 +1678,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "invalid_content_length", "message": "Content-Length must be non-negative."})
             return None
         if length == 0:
+            self._body_consumed = True
             return b""
         if length > MAX_JSON_BODY_BYTES:
             print(
@@ -1620,7 +1695,9 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 },
             )
             return None
-        return self.rfile.read(length)
+        data = self.rfile.read(length)
+        self._body_consumed = True
+        return data
 
     def _parse_json_object(self, raw: bytes) -> dict[str, Any] | None:
         if not raw:
@@ -2089,6 +2166,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if len(raw) > max_bytes:
                 self._send_json(413, {"error": "payload_too_large", "max_bytes": max_bytes})
                 return
+            self._body_consumed = True
             ctype = db.get_header_ci(self.headers, "Content-Type").lower()
             text = raw.decode("utf-8-sig", errors="replace")
             if "text/csv" in ctype or "text/plain" in ctype:
@@ -2805,6 +2883,74 @@ def _checkpoint_wal_truncate() -> None:
             db.close_sqlite_pools()
     except Exception as exc:
         print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", flush=True)
+
+
+class BoundedThreadingHTTPServer(_StdlibThreadingHTTPServer):
+    """ThreadingHTTPServer with a deeper listen backlog and bounded worker thread pool."""
+
+    request_queue_size = 128
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseHTTPRequestHandler],
+        bind_and_activate: bool = True,
+        *,
+        max_workers: int | None = None,
+    ) -> None:
+        self.max_workers = max(1, int(max_workers)) if max_workers is not None else _get_http_workers()
+        self._idle_lock = threading.Lock()
+        self._idle_connections: set[socket.socket] = set()
+        self._closing = False
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate=bind_and_activate)
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.max_workers,
+            thread_name_prefix="flightdeck-http",
+        )
+
+    def _set_connection_idle(self, conn: socket.socket, idle: bool) -> None:
+        close_now = False
+        with self._idle_lock:
+            if idle:
+                if self._closing:
+                    close_now = True
+                else:
+                    self._idle_connections.add(conn)
+            else:
+                self._idle_connections.discard(conn)
+        if close_now:
+            try:
+                conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        try:
+            self._executor.submit(self.process_request_thread, request, client_address)
+        except RuntimeError:
+            self.shutdown_request(request)
+
+    def server_close(self) -> None:
+        with self._idle_lock:
+            self._closing = True
+            idle_sockets = list(self._idle_connections)
+            self._idle_connections.clear()
+        for sock in idle_sockets:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        try:
+            super().server_close()
+        finally:
+            executor = getattr(self, "_executor", None)
+            if executor is not None:
+                executor.shutdown(wait=True, cancel_futures=True)
+
+
+# Preserve module-level attribute name used by main() and tests/test_job_runner_hardening.py
+ThreadingHTTPServer = BoundedThreadingHTTPServer
 
 
 def main() -> None:
