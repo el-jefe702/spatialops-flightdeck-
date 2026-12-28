@@ -293,7 +293,7 @@ function updateOfflineMutation(record, tenantId) {
    } else {
     const delReq = store.delete(next.id);
     delReq.onsuccess = () => {
-     const addReq = store.add(next);
+     const addReq = store.add(Object.assign({}, next, { _fifoOrder: next._fifoOrder != null ? next._fifoOrder : next.id }));
      addReq.onsuccess = () => { _closeIdb(db); resolve(Object.assign({}, next, { id: addReq.result })); };
      addReq.onerror = () => { _closeIdb(db); reject(addReq.error || new Error('IndexedDB add failed')); };
     };
@@ -313,7 +313,11 @@ function readOfflineMutations(tenantId) {
    const getReq = db.transaction(OFFLINE_STORE_NAME, 'readonly').objectStore(OFFLINE_STORE_NAME).getAll();
    getReq.onsuccess = () => {
     const items = Array.isArray(getReq.result) ? getReq.result.slice() : [];
-    items.sort((a, b) => (Number(a.id) || 0) - (Number(b.id) || 0));
+    items.sort((a, b) => {
+     const ak = a._fifoOrder != null ? Number(a._fifoOrder) : (Number(a.id) || 0);
+     const bk = b._fifoOrder != null ? Number(b._fifoOrder) : (Number(b.id) || 0);
+     return ak - bk || (Number(a.id) || 0) - (Number(b.id) || 0);
+    });
     _closeIdb(db);
     resolve(items);
    };
@@ -710,6 +714,7 @@ function replayOfflineQueue(tenantId) {
        const status = Number(r && r.status) || 0;
        if (r && r.ok) {
         replayed += 1;
+        delete _authPausedByTenant[tid];
         return deleteOfflineMutation(item.id, tid);
        }
        if (status === 401 || status === 403) {

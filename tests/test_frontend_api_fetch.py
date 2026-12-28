@@ -930,6 +930,7 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
   const authEvents = [];
 
   let authExpired = true;
+  let forbidden = true;
   const fetchImpl = async (url, opts) => {
     if (!onlineMode) {
       throw new Error('network offline');
@@ -943,7 +944,7 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
     if (url === '/api/auth-expired' && authExpired) {
       return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'unauthorized' }) };
     }
-    if (url === '/api/forbidden') {
+    if (url === '/api/forbidden' && forbidden) {
       return { ok: false, status: 403, text: async () => JSON.stringify({ error: 'forbidden' }) };
     }
     return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
@@ -995,12 +996,23 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
   const pendingAfter401 = await sandbox.getPendingMutationCount();
   const authEventsAfter401 = authEvents.slice();
 
-  // Simulate re-authentication and resume replay -> q2 succeeds, q3 (403) is dropped, q4 succeeds
+  // Simulate re-authentication and resume replay -> q2 succeeds, q3 (403) pauses non-destructively (preserving q3 and q4)
   authExpired = false;
   await sandbox.replayOfflineQueue();
 
-  const pendingAfterResume = await sandbox.getPendingMutationCount();
+  const pendingAfter403 = await sandbox.getPendingMutationCount();
+  const authSlot = doc.getElementById('fd-auth-notification-slot');
+  const authMsg = doc.getElementById('flightdeck-auth-banner-msg');
   const toast = doc.getElementById('flightdeck-toast');
+  const authStatus = (authSlot && authSlot.dataset && authSlot.dataset.status) || '';
+  const toastText = (authMsg && authMsg.textContent) || (toast && toast.textContent) || '';
+  const toastTone = (authSlot && authSlot.dataset && authSlot.dataset.tone) || (toast && toast.dataset && toast.dataset.tone) || '';
+
+  // Once 403 permission is restored, resuming replay flushes q3 and q4 in FIFO order
+  forbidden = false;
+  await sandbox.replayOfflineQueue();
+
+  const pendingAfterResume = await sandbox.getPendingMutationCount();
 
   process.stdout.write(JSON.stringify({
     q1Queued: q1.queued,
@@ -1009,12 +1021,14 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
     q4Key: q4.idempotencyKey,
     pendingBefore,
     pendingAfter401,
+    pendingAfter403,
     pendingAfterResume,
     replayedCalls,
     authEventsAfter401,
     authEvents,
-    toastText: toast ? toast.textContent : '',
-    toastTone: toast ? toast.dataset.tone : ''
+    authStatus,
+    toastText,
+    toastTone
   }) + '\\n');
 })();
 """
@@ -1026,22 +1040,24 @@ def test_idempotency_key_and_indexeddb_fifo_replay_and_auth_drop() -> None:
     assert out["q1Key"] != out["q4Key"]
     assert out["pendingBefore"] == 4
     assert out["pendingAfter401"] == 3
+    assert out["pendingAfter403"] == 2
     assert out["pendingAfterResume"] == 0
 
-    # Strict FIFO order with preserved Idempotency-Key headers (q2 retried after 401 pause)
+    # Strict FIFO order with preserved Idempotency-Key headers (q2 retried after 401 pause; q3 retried after 403 pause)
     urls = [c["url"] for c in out["replayedCalls"]]
-    assert urls == ["/api/state", "/api/auth-expired", "/api/auth-expired", "/api/forbidden", "/api/state"]
+    assert urls == ["/api/state", "/api/auth-expired", "/api/auth-expired", "/api/forbidden", "/api/forbidden", "/api/state"]
     assert out["replayedCalls"][0]["idemKey"] == out["q1Key"]
     assert out["replayedCalls"][1]["idemKey"] == "custom-idem-2"
     assert out["replayedCalls"][2]["idemKey"] == "custom-idem-2"
-    assert out["replayedCalls"][4]["idemKey"] == out["q4Key"]
+    assert out["replayedCalls"][5]["idemKey"] == out["q4Key"]
 
-    # 401 paused replay and emitted auth-required once; 403 dropped and emitted auth-required + toast
+    # 401 paused replay and emitted auth-required once; 403 paused non-destructively and emitted auth-required + auth notification
     assert len(out["authEventsAfter401"]) == 1
     assert out["authEventsAfter401"][0]["status"] == 401
     assert len(out["authEvents"]) == 2
     assert out["authEvents"][1]["status"] == 403
-    assert "403" in out["toastText"]
+    assert out["authStatus"] == "403"
+    assert "forbidden" in out["toastText"].lower()
     assert out["toastTone"] == "error"
 
 
