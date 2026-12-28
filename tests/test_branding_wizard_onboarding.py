@@ -276,16 +276,15 @@ def test_frontend_wizard_and_isolation_contracts() -> None:
         'id="btn-wizard-back"',
         'id="btn-wizard-next"',
         'id="btn-reset-draft"',
-        'id="btn-ai-autofill"',
         'id="input-legal-entity"',
         'id="input-street-address"',
         'id="input-phone"',
         'id="input-industry"',
         'id="input-core-services"',
         'id="input-brand-tone"',
-        'id="btn-remove-mark"',
-        'id="btn-remove-logo"',
-        'id="btn-remove-hero_graphic"',
+        'id="btn-reset-mark"',
+        'id="btn-reset-logo"',
+        'id="btn-reset-hero_graphic"',
         'id="select-font-mono"',
         'id="toggle-zola-website"',
         'id="document-schemas-grid"',
@@ -313,3 +312,481 @@ def test_frontend_wizard_and_isolation_contracts() -> None:
     assert "FB.clearLocalDraft(" in branding_ui_js
     assert "/onboarding/assist" in branding_ui_js
     assert ".innerHTML" not in branding_ui_js
+
+
+def test_branding_studio_consolidated_controls_and_collapsed_assistant_markup() -> None:
+    import re as _re
+
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+    branding_ui_js = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").read_text(encoding="utf-8")
+
+    # 1. Header action bar reduced to 3 primary buttons
+    header_match = _re.search(
+        r'<div id="branding-header-actions"[^>]*>(.*?)</div>',
+        branding_html,
+        _re.DOTALL,
+    )
+    assert header_match is not None, "Missing #branding-header-actions container"
+    header_button_ids = _re.findall(r'<button[^>]*\bid="([^"]+)"', header_match.group(1))
+    assert header_button_ids == [
+        "btn-save-kit",
+        "btn-publish-subdomain",
+        "btn-apply-launchpad",
+    ]
+
+    # Secondary utilities live inside #branding-more-menu and More button is visible on desktop
+    assert 'id="branding-more-wrap" class="fd-overflow-wrap shrink-0"' in branding_html
+    more_match = _re.search(
+        r'<div id="branding-more-menu"[^>]*>(.*?)</div>',
+        branding_html,
+        _re.DOTALL,
+    )
+    assert more_match is not None, "Missing #branding-more-menu dropdown"
+    more_button_ids = _re.findall(r'<button[^>]*\bid="([^"]+)"', more_match.group(1))
+    assert more_button_ids == [
+        "btn-save-draft",
+        "btn-export-kit",
+        "btn-export-brand-kit-pdf",
+        "btn-reset-draft",
+    ]
+
+    # 2. Step 5 deduplicated: only Publish Subdomain + Apply & Open Launchpad
+    review_actions_match = _re.search(
+        r'<div id="wizard-review-actions"[^>]*>(.*?)</div>',
+        branding_html,
+        _re.DOTALL,
+    )
+    assert review_actions_match is not None, "Missing #wizard-review-actions container"
+    review_button_ids = _re.findall(r'<button[^>]*\bid="([^"]+)"', review_actions_match.group(1))
+    assert review_button_ids == [
+        "btn-review-publish-subdomain",
+        "btn-review-apply-launchpad",
+    ]
+    for removed_id in ("btn-review-save-draft", "btn-review-export-kit", "btn-review-save-kit"):
+        assert f'id="{removed_id}"' not in branding_html
+
+    # 3. Single Reset to SVG control per asset slot (no duplicate Remove button)
+    for slot in ("mark", "logo", "hero_graphic"):
+        assert f'id="btn-reset-{slot}"' in branding_html
+        assert f'id="btn-remove-{slot}"' not in branding_html
+        assert f'data-reset-slot="{slot}"' in branding_html
+    assert branding_html.count(">Reset to SVG</button>") == 3
+    assert ">Remove / Reset</button>" not in branding_html
+
+    # 4. Step 1 Local AI Dossier Assist box removed; Column 3 AI Assistant collapsed by default
+    assert "Local AI Dossier Assist" not in branding_html
+    assert 'id="btn-ai-autofill"' not in branding_html
+    assert 'id="input-ai-summary"' not in branding_html
+    assert 'id="brand-studio-shell" class="fd-brand-shell"' in branding_html
+    assert 'id="brand-studio-shell" class="fd-brand-shell has-assistant"' not in branding_html
+    assert _re.search(r'<aside id="onboarding-assistant-panel"[^>]*\bhidden\b', branding_html) is not None
+    assert _re.search(r'<button id="btn-toggle-assistant"[^>]*aria-expanded="false"', branding_html) is not None
+    assert "function runAiAutofill(" not in branding_ui_js
+
+
+def test_branding_studio_runtime_autosave_isolation_reset_and_assistant_busy() -> None:
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+
+    branding_js_path = (DASHBOARD_DIR / "assets" / "flightdeck-branding.js").resolve()
+    branding_ui_path = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").resolve()
+
+    harness = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const brandingSrc = fs.readFileSync({json.dumps(str(branding_js_path))}, 'utf8');
+const brandingUiSrc = fs.readFileSync({json.dumps(str(branding_ui_path))}, 'utf8');
+
+function makeClassList(el) {{
+  const set = new Set();
+  return {{
+    add(...cls) {{ cls.forEach(c => set.add(c)); el.className = Array.from(set).join(' '); }},
+    remove(...cls) {{ cls.forEach(c => set.delete(c)); el.className = Array.from(set).join(' '); }},
+    toggle(c, force) {{
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c); else set.delete(c);
+      el.className = Array.from(set).join(' ');
+      return next;
+    }},
+    contains(c) {{ return set.has(c); }}
+  }};
+}}
+
+function createEl(tag, id, init) {{
+  const listeners = {{}};
+  const attrs = {{}};
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id: id || '',
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    textContent: '',
+    className: '',
+    dataset: {{}},
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    children: [],
+    options: [],
+    scrollTop: 0,
+    scrollHeight: 0,
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    hasAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    addEventListener(type, fn) {{ (listeners[type] = listeners[type] || []).push(fn); }},
+    dispatch(type, extra) {{
+      const ev = Object.assign({{ type, target: el, preventDefault() {{}} }}, extra || {{}});
+      (listeners[type] || []).forEach(fn => fn(ev));
+    }},
+    click() {{ this.dispatch('click'); }},
+    focus() {{}},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }}
+  }};
+  el.classList = makeClassList(el);
+  if (init) Object.assign(el, init);
+  return el;
+}}
+
+function flushMicrotasks() {{
+  return new Promise(r => setImmediate(r)).then(() => new Promise(r => setImmediate(r)));
+}}
+
+async function run() {{
+  const byId = {{}};
+  const add = (tag, id, init) => (byId[id] = createEl(tag, id, init));
+
+  add('div', 'brand-studio-shell');
+  add('aside', 'onboarding-assistant-panel', {{ hidden: true }});
+  add('button', 'btn-toggle-assistant');
+  add('button', 'btn-close-assistant');
+  add('button', 'btn-clear-assistant');
+  add('select', 'saved-tenants-select', {{ value: '' }});
+  add('button', 'btn-save-kit', {{ textContent: 'Save Brand Kit' }});
+  add('button', 'btn-publish-subdomain', {{ textContent: 'Publish Subdomain' }});
+  add('button', 'btn-review-publish-subdomain', {{ textContent: 'Publish Subdomain' }});
+  add('button', 'btn-apply-launchpad', {{ textContent: 'Apply & Open Launchpad' }});
+  add('button', 'btn-review-apply-launchpad', {{ textContent: 'Apply & Open Launchpad' }});
+  add('div', 'brand-status-banner', {{ hidden: true }});
+  add('span', 'brand-unsaved-badge', {{ hidden: true }});
+  add('span', 'subdomain-publish-pill');
+  add('span', 'subdomain-publish-pill-text');
+  add('a', 'subdomain-live-link');
+
+  add('input', 'input-brand-name', {{ value: 'Apex Field Systems' }});
+  add('input', 'input-slug', {{ value: 'apex-field' }});
+  add('input', 'input-workspace-title', {{ value: 'OPERATIONS COMMAND' }});
+  add('input', 'input-domain', {{ value: 'ops.apexfield.example' }});
+  add('input', 'input-tagline', {{ value: 'Deterministic Field Engineering' }});
+  add('input', 'input-footer-label', {{ value: 'Apex Field Systems · Private Workspace' }});
+  add('input', 'input-support-label', {{ value: 'noc@apexfield.example' }});
+  add('select', 'select-isolation-mode', {{ value: 'STANDARD' }});
+
+  add('input', 'upload-mark', {{ value: 'custom.svg' }});
+  add('button', 'btn-reset-mark', {{ textContent: 'Reset to SVG' }});
+  add('span', 'asset-status-mark', {{ textContent: 'Custom mark uploaded' }});
+  add('input', 'toggle-gen-consent', {{ type: 'checkbox', checked: false }});
+  add('button', 'btn-gen-draft', {{ textContent: 'Generate Draft' }});
+  add('span', 'gen-consent-pill');
+  add('p', 'gen-policy-notice');
+
+  add('span', 'assistant-isolation-badge');
+  add('div', 'assistant-isolated-notice', {{ hidden: true }});
+  add('input', 'toggle-assist-gemini', {{ type: 'checkbox', checked: false }});
+  add('input', 'input-assist-url', {{ value: '' }});
+  add('button', 'btn-assist-scrape', {{ textContent: 'Scrape' }});
+  add('textarea', 'input-assist-prompt', {{ value: '' }});
+  add('button', 'btn-assist-send', {{ textContent: 'Send →' }});
+  add('span', 'assistant-status-text', {{ textContent: 'Proposals require explicit approval' }});
+  add('div', 'assistant-messages');
+  add('span', 'pv-status-badge');
+
+  const apiCalls = [];
+  let failSave = false;
+  let pendingAssistResolve = null;
+
+  const storage = {{}};
+  const makeStorage = () => ({{
+    getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
+    setItem(k, v) {{ storage[k] = String(v); }},
+    removeItem(k) {{ delete storage[k]; }}
+  }});
+
+  const ctx = {{
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    Promise,
+    Date,
+    Math,
+    JSON,
+    encodeURIComponent,
+    decodeURIComponent,
+    localStorage: makeStorage(),
+    sessionStorage: makeStorage(),
+    document: {{
+      readyState: 'complete',
+      body: {{ dataset: {{ brandingStudio: 'true' }}, appendChild() {{}} }},
+      documentElement: {{ dataset: {{}}, style: {{ setProperty() {{}} }} }},
+      getElementById(id) {{ return byId[id] || null; }},
+      createElement(tag) {{ return createEl(tag, ''); }},
+      querySelector() {{ return null; }},
+      querySelectorAll() {{ return []; }},
+      addEventListener() {{}}
+    }},
+    window: {{
+      location: {{ pathname: '/branding.html', href: 'http://localhost/branding.html', search: '', hash: '' }},
+      addEventListener() {{}},
+      FlightDeckCore: {{
+        apiFetch(url, opts) {{
+          const method = (opts && opts.method) || 'GET';
+          const body = opts && opts.body ? JSON.parse(opts.body) : null;
+          apiCalls.push({{ url, method, body }});
+          if (url.endsWith('/onboarding/assist') || url.endsWith('/onboarding/scrape')) {{
+            return new Promise(resolve => {{ pendingAssistResolve = resolve; }});
+          }}
+          if (url.endsWith('/brand') && method === 'POST') {{
+            if (failSave) {{
+              return Promise.resolve({{ ok: false, status: 422, data: {{ message: 'Validation failed' }} }});
+            }}
+            return Promise.resolve({{
+              ok: true,
+              status: 200,
+              data: {{
+                brand_kit: {{
+                  slug: body.slug,
+                  identity: body.identity,
+                  theme: body.theme,
+                  visuals: body.visuals || {{}},
+                  tokens: {{}}
+                }}
+              }}
+            }});
+          }}
+          if (url.endsWith('/assets') && method === 'POST') {{
+            return Promise.resolve({{ ok: true, status: 200, data: {{ asset: {{ removed: true }} }} }});
+          }}
+          if (url.endsWith('/brand/publish') && method === 'POST') {{
+            return Promise.resolve({{
+              ok: true,
+              status: 200,
+              data: {{
+                status: 'published',
+                subdomain_slug: 'apex-field',
+                subdomain_url: 'https://apex-field.fieldit.app',
+                sha256: 'abcdef1234567890'
+              }}
+            }});
+          }}
+          if (url.endsWith('/generative/consent') && method === 'POST') {{
+            return Promise.resolve({{ ok: true, status: 200, data: {{ consent: {{ cloud_egress_consent: Boolean(body.cloud_egress_consent) }} }} }});
+          }}
+          return Promise.resolve({{ ok: true, status: 200, data: {{}} }});
+        }}
+      }}
+    }}
+  }};
+  ctx.window.document = ctx.document;
+  ctx.window.localStorage = ctx.localStorage;
+  ctx.window.sessionStorage = ctx.sessionStorage;
+  ctx.apiFetch = ctx.window.FlightDeckCore.apiFetch;
+  ctx.window.apiFetch = ctx.apiFetch;
+  ctx.self = ctx.window;
+
+  vm.createContext(ctx);
+  vm.runInContext(brandingSrc, ctx);
+  vm.runInContext(brandingUiSrc, ctx);
+  await flushMicrotasks();
+
+  // 1. Assistant starts collapsed by default
+  const initialAssistant = {{
+    panelHidden: byId['onboarding-assistant-panel'].hidden,
+    shellHasClass: byId['brand-studio-shell'].classList.contains('has-assistant'),
+    toggleExpanded: byId['btn-toggle-assistant'].getAttribute('aria-expanded')
+  }};
+  byId['btn-toggle-assistant'].click();
+  const openedAssistant = {{
+    panelHidden: byId['onboarding-assistant-panel'].hidden,
+    shellHasClass: byId['brand-studio-shell'].classList.contains('has-assistant'),
+    toggleExpanded: byId['btn-toggle-assistant'].getAttribute('aria-expanded')
+  }};
+
+  // 2. CLIENT-ISOLATED locks Gemini chat AND Step 2 generative consent + Generate Draft button
+  byId['toggle-gen-consent'].checked = true;
+  byId['toggle-gen-consent'].dispatch('change');
+  await flushMicrotasks();
+  const standardConsent = {{
+    checked: byId['toggle-gen-consent'].checked,
+    disabled: byId['toggle-gen-consent'].disabled,
+    genBtnDisabled: byId['btn-gen-draft'].disabled
+  }};
+
+  byId['toggle-assist-gemini'].checked = true;
+  byId['select-isolation-mode'].value = 'CLIENT-ISOLATED';
+  byId['select-isolation-mode'].dispatch('change');
+  await flushMicrotasks();
+  const isolatedState = {{
+    geminiChecked: byId['toggle-assist-gemini'].checked,
+    geminiDisabled: byId['toggle-assist-gemini'].disabled,
+    genConsentChecked: byId['toggle-gen-consent'].checked,
+    genConsentDisabled: byId['toggle-gen-consent'].disabled,
+    genBtnDisabled: byId['btn-gen-draft'].disabled,
+    urlDisabled: byId['input-assist-url'].disabled,
+    scrapeDisabled: byId['btn-assist-scrape'].disabled
+  }};
+
+  // Switch back to STANDARD for assistant busy & publish checks
+  byId['select-isolation-mode'].value = 'STANDARD';
+  byId['select-isolation-mode'].dispatch('change');
+  await flushMicrotasks();
+
+  // 3. Reset to SVG clears local state without immediate server delete, then Save Brand Kit removes persisted asset
+  apiCalls.length = 0;
+  byId['btn-reset-mark'].click();
+  await flushMicrotasks();
+  const callsAfterResetClick = apiCalls.map(c => c.method + ' ' + c.url);
+  byId['btn-save-kit'].click();
+  await flushMicrotasks();
+  const callsAfterSave = apiCalls.map(c => ({{ method: c.method, url: c.url, body: c.body }}));
+
+  // 4. publishSubdomain() auto-saves dirty edits first and publishes saved state
+  apiCalls.length = 0;
+  byId['input-brand-name'].value = 'Apex Updated Ops';
+  byId['input-brand-name'].dispatch('input');
+  byId['btn-publish-subdomain'].click();
+  await flushMicrotasks();
+  const publishDirtyCalls = apiCalls.map(c => c.method + ' ' + c.url);
+
+  // 5. publishSubdomain() aborts if saveBrandKit() fails
+  apiCalls.length = 0;
+  failSave = true;
+  byId['input-brand-name'].value = 'Apex Failing Save';
+  byId['input-brand-name'].dispatch('input');
+  byId['btn-publish-subdomain'].click();
+  await flushMicrotasks();
+  const publishAbortCalls = apiCalls.map(c => c.method + ' ' + c.url);
+  failSave = false;
+
+  // 6. sendAssistantRequest() disables all 4 controls with aria-busy="true" while busy and restores in finally
+  byId['input-assist-prompt'].value = 'Sharpen tagline';
+  byId['btn-assist-send'].click();
+  const duringBusy = {{
+    sendDisabled: byId['btn-assist-send'].disabled,
+    sendAriaBusy: byId['btn-assist-send'].getAttribute('aria-busy'),
+    sendLabel: byId['btn-assist-send'].textContent,
+    scrapeDisabled: byId['btn-assist-scrape'].disabled,
+    scrapeAriaBusy: byId['btn-assist-scrape'].getAttribute('aria-busy'),
+    promptDisabled: byId['input-assist-prompt'].disabled,
+    promptAriaBusy: byId['input-assist-prompt'].getAttribute('aria-busy'),
+    urlDisabled: byId['input-assist-url'].disabled,
+    urlAriaBusy: byId['input-assist-url'].getAttribute('aria-busy')
+  }};
+
+  pendingAssistResolve({{ ok: true, status: 200, data: {{ reply: 'Draft ready', provider: 'ollama', proposed_diff: [] }} }});
+  await flushMicrotasks();
+  const afterBusy = {{
+    sendDisabled: byId['btn-assist-send'].disabled,
+    sendAriaBusy: byId['btn-assist-send'].getAttribute('aria-busy'),
+    sendLabel: byId['btn-assist-send'].textContent,
+    scrapeDisabled: byId['btn-assist-scrape'].disabled,
+    scrapeAriaBusy: byId['btn-assist-scrape'].getAttribute('aria-busy'),
+    promptDisabled: byId['input-assist-prompt'].disabled,
+    promptAriaBusy: byId['input-assist-prompt'].getAttribute('aria-busy'),
+    urlDisabled: byId['input-assist-url'].disabled,
+    urlAriaBusy: byId['input-assist-url'].getAttribute('aria-busy')
+  }};
+
+  console.log(JSON.stringify({{
+    initialAssistant,
+    openedAssistant,
+    standardConsent,
+    isolatedState,
+    callsAfterResetClick,
+    callsAfterSave,
+    publishDirtyCalls,
+    publishAbortCalls,
+    duringBusy,
+    afterBusy
+  }}));
+}}
+
+run().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+    res = subprocess.run([node_bin, "-e", harness], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node harness failed: {res.stderr or res.stdout}"
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+
+    # 1. Collapsed by default, toggles open on click
+    assert out["initialAssistant"] == {
+        "panelHidden": True,
+        "shellHasClass": False,
+        "toggleExpanded": "false",
+    }
+    assert out["openedAssistant"] == {
+        "panelHidden": False,
+        "shellHasClass": True,
+        "toggleExpanded": "true",
+    }
+
+    # 2. CLIENT-ISOLATED disables Gemini AND Step 2 generative consent/draft button
+    assert out["standardConsent"] == {"checked": True, "disabled": False, "genBtnDisabled": False}
+    assert out["isolatedState"] == {
+        "geminiChecked": False,
+        "geminiDisabled": True,
+        "genConsentChecked": False,
+        "genConsentDisabled": True,
+        "genBtnDisabled": True,
+        "urlDisabled": True,
+        "scrapeDisabled": True,
+    }
+
+    # 3. Reset to SVG does not immediately DELETE on server; Save Brand Kit persists removal
+    assert not any("/assets" in call for call in out["callsAfterResetClick"])
+    asset_remove_calls = [
+        c for c in out["callsAfterSave"]
+        if c["method"] == "POST" and c["url"].endswith("/assets") and (c["body"] or {}).get("action") == "remove"
+    ]
+    assert len(asset_remove_calls) == 1
+    assert asset_remove_calls[0]["body"]["slot"] == "mark"
+
+    # 4. publishSubdomain() saves dirty edits before publishing
+    brand_save_idx = out["publishDirtyCalls"].index("POST /api/tenants/apex-field/brand")
+    publish_idx = out["publishDirtyCalls"].index("POST /api/tenants/apex-field/brand/publish")
+    assert brand_save_idx < publish_idx
+
+    # 5. publishSubdomain() aborts publish when saveBrandKit() fails
+    assert "POST /api/tenants/apex-field/brand" in out["publishAbortCalls"]
+    assert "POST /api/tenants/apex-field/brand/publish" not in out["publishAbortCalls"]
+
+    # 6. sendAssistantRequest() disables inputs + aria-busy="true" while busy and restores in finally
+    assert out["duringBusy"] == {
+        "sendDisabled": True,
+        "sendAriaBusy": "true",
+        "sendLabel": "Sending…",
+        "scrapeDisabled": True,
+        "scrapeAriaBusy": "true",
+        "promptDisabled": True,
+        "promptAriaBusy": "true",
+        "urlDisabled": True,
+        "urlAriaBusy": "true",
+    }
+    assert out["afterBusy"] == {
+        "sendDisabled": False,
+        "sendAriaBusy": None,
+        "sendLabel": "Send →",
+        "scrapeDisabled": False,
+        "scrapeAriaBusy": None,
+        "promptDisabled": False,
+        "promptAriaBusy": None,
+        "urlDisabled": False,
+        "urlAriaBusy": None,
+    }
+
