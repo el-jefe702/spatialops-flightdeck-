@@ -2316,6 +2316,13 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self.headers, principal=self.principal, query=qs
         )
         if not ok_tenant:
+            if parsed.path == "/api/billing/status":
+                self._send_json(
+                    400,
+                    {"ok": False, "error": tenant_err.get("error", "invalid_tenant_id")},
+                    send_body=send_body,
+                )
+                return
             self._send_json(400, tenant_err, send_body=send_body)
             return
         verified_jwt_tid = _resolve_verified_cf_jwt_tenant_id(self.headers, self.principal)
