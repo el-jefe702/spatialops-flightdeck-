@@ -596,6 +596,13 @@ html.fd-tma-light .tma-btn-danger:focus-visible {
 }
 
 /* Stage Stepper Grid */
+.tma-stepper-position {
+  font-size: 10.5px;
+  line-height: 1.3;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .tma-stepper {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -618,6 +625,23 @@ html.fd-tma-light .tma-btn-danger:focus-visible {
   gap: 6px;
   cursor: pointer;
   text-align: left;
+  min-width: 0;
+}
+
+.tma-stage-label {
+  min-width: 0;
+  flex: 1;
+  line-height: 1.25;
+}
+
+.tma-stage-index {
+  color: var(--tma-muted);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.tma-stage-btn.is-active .tma-stage-index {
+  color: var(--tma-accent);
 }
 
 .tma-stage-btn:hover,
@@ -638,6 +662,7 @@ html.fd-tma-light .tma-btn-danger:focus-visible {
   border-radius: 3px;
   border: 1px solid var(--tma-border);
   color: var(--tma-muted);
+  flex-shrink: 0;
 }
 
 .tma-stage-btn.is-cleared .tma-stage-gate {

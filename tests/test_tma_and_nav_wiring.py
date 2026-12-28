@@ -6,6 +6,7 @@ import hmac
 import json
 import mimetypes
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -219,6 +220,289 @@ def test_all_html_pages_internal_links_and_tma_compatibility() -> None:
         assert not direct_fetch_re.findall(js_src), f"{fname} contains unauthenticated direct fetch('/api/...')"
 
 
+def test_tma_stages_canonical_order_fallback_and_prev_next_navigation() -> None:
+    """Verify TMA_STAGES matches PIPELINE_STEPS order, handles fallback, and wires Prev/Next on 03-m1."""
+    core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
+    tma_js = (ASSETS_DIR / "flightdeck-tma-app.js").read_text(encoding="utf-8")
+
+    # Extract canonical desktop PIPELINE_STEPS keys directly from flightdeck-core.js
+    steps_match = re.search(r"const\s+PIPELINE_STEPS\s*=\s*\[(.*?)\];", core_js, re.S)
+    assert steps_match, "PIPELINE_STEPS manifest not found in flightdeck-core.js"
+    desktop_keys = re.findall(r"key:\s*'([^']+)'", steps_match.group(1))
+    expected_canonical = ["00", "01", "03-m1", "02", "02c", "03-m2", "04", "05"]
+    assert desktop_keys == expected_canonical
+
+    # Static check: Prev and Next handlers both call updateDesktopLinks()
+    prev_handler = re.search(
+        r"prevBtn\.addEventListener\('click',\s*function\s*\(\)\s*\{(.*?)\n      \}\);",
+        tma_js,
+        re.S,
+    )
+    next_handler = re.search(
+        r"nextBtn\.addEventListener\('click',\s*function\s*\(\)\s*\{(.*?)\n      \}\);",
+        tma_js,
+        re.S,
+    )
+    assert prev_handler and "updateDesktopLinks()" in prev_handler.group(1), "Prev handler must call updateDesktopLinks()"
+    assert next_handler and "updateDesktopLinks()" in next_handler.group(1), "Next handler must call updateDesktopLinks()"
+
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const corePath = process.argv[1];
+const tmaPath = process.argv[2];
+const coreSrc = fs.readFileSync(corePath, 'utf8');
+const tmaSrc = fs.readFileSync(tmaPath, 'utf8');
+const stepsMatch = coreSrc.match(/const\s+PIPELINE_STEPS\s*=\s*\[[\s\S]*?\];/);
+if (!stepsMatch) throw new Error('PIPELINE_STEPS missing');
+
+function makeNode(tag, id) {
+  const listeners = {};
+  const attrs = {};
+  const children = [];
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: id || '',
+    type: '',
+    value: '',
+    href: '',
+    disabled: false,
+    hidden: false,
+    dataset: {},
+    style: { setProperty() {} },
+    children,
+    parentElement: null,
+    parentNode: null,
+    previousElementSibling: null,
+    _text: '',
+    get textContent() {
+      if (this.children.length) {
+        return this.children.map((c) => c.textContent).join('');
+      }
+      return this._text;
+    },
+    set textContent(v) {
+      this._text = String(v == null ? '' : v);
+      this.children.length = 0;
+    },
+    set className(v) {
+      classSet.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+    },
+    get className() {
+      return Array.from(classSet).join(' ');
+    },
+    classList: {
+      add(c) { classSet.add(c); },
+      remove(c) { classSet.delete(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (classSet.has(c)) classSet.delete(c); else classSet.add(c);
+        } else if (force) {
+          classSet.add(c);
+        } else {
+          classSet.delete(c);
+        }
+      },
+      contains(c) { return classSet.has(c); }
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    appendChild(child) {
+      child.parentElement = this;
+      child.parentNode = this;
+      if (this.children.length > 0) {
+        child.previousElementSibling = this.children[this.children.length - 1];
+      }
+      this.children.push(child);
+      return child;
+    },
+    querySelector(sel) {
+      const cls = sel.startsWith('.') ? sel.slice(1) : null;
+      for (const child of this.children) {
+        if (cls && child.classList.contains(cls)) return child;
+        const nested = child.querySelector(sel);
+        if (nested) return nested;
+      }
+      return null;
+    },
+    addEventListener(ev, fn) {
+      if (!listeners[ev]) listeners[ev] = [];
+      listeners[ev].push(fn);
+    },
+    click() {
+      (listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    }
+  };
+  return node;
+}
+
+function runTmaEnv(preambleCode) {
+  const byId = {};
+  function register(tag, id, cls) {
+    const el = makeNode(tag, id);
+    if (cls) el.className = cls;
+    if (id) byId[id] = el;
+    return el;
+  }
+
+  const stepperCard = makeNode('div', '');
+  const stepperHeader = makeNode('div', '');
+  stepperHeader.className = 'tma-card-header';
+  const stepperSub = makeNode('span', '');
+  stepperSub.className = 'tma-mono tma-muted';
+  stepperSub.textContent = 'Tap stage to switch';
+  stepperHeader.appendChild(stepperSub);
+  const stepperEl = register('div', 'tma-stage-stepper', 'tma-stepper');
+  stepperCard.appendChild(stepperHeader);
+  stepperCard.appendChild(stepperEl);
+
+  const prevBtn = register('button', 'tma-btn-prev-stage');
+  const nextBtn = register('button', 'tma-btn-next-stage');
+  const openStageBtn = register('a', 'tma-btn-open-stage-window');
+  const headerMatter = register('span', 'tma-header-matter');
+  const actionTitle = register('h2', 'tma-stage-action-title');
+  const actionBtn = register('button', 'tma-btn-run-stage-action');
+  register('select', 'tma-pipeline-matter-select');
+  register('span', 'tma-pipeline-entity-badge');
+  register('span', 'tma-pipeline-iso-badge');
+  register('h2', 'tma-pipeline-matter-title');
+  register('div', 'tma-deliverables-list');
+
+  const haptics = [];
+  const mainButtonTexts = [];
+  const doc = {
+    readyState: 'complete',
+    documentElement: { dataset: {}, classList: { add() {}, remove() {} }, style: { setProperty() {} } },
+    getElementById(id) {
+      if (byId[id]) return byId[id];
+      if (id === 'tma-stage-stepper-position' && stepperSub.id === id) return stepperSub;
+      return null;
+    },
+    createElement(tag) { return makeNode(tag, ''); },
+    querySelectorAll() { return []; },
+    addEventListener() {}
+  };
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    document: doc,
+    location: { pathname: '/tma.html', search: '?view=pipeline&matter=MAT-20261216-001&stage=03-m1' },
+    history: { replaceState() {} },
+    fetch: () => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) }),
+    Telegram: {
+      WebApp: {
+        initData: 'user=1',
+        platform: 'ios',
+        colorScheme: 'dark',
+        ready() {},
+        expand() {},
+        onEvent() {},
+        HapticFeedback: { impactOccurred(s) { haptics.push(s); } },
+        BackButton: { show() {}, hide() {}, onClick() {} },
+        MainButton: { setText(t) { mainButtonTexts.push(t); }, show() {}, hide() {}, onClick() {} }
+      }
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  if (preambleCode) {
+    vm.runInContext(preambleCode, sandbox);
+  }
+  vm.runInContext(tmaSrc, sandbox);
+  return { sandbox, stepperEl, stepperSub, prevBtn, nextBtn, openStageBtn, headerMatter, actionTitle, actionBtn, haptics, mainButtonTexts };
+}
+
+// 1. Loaded with flightdeck-core.js PIPELINE_STEPS (global lexical const)
+const withCore = runTmaEnv(stepsMatch[0]);
+const keysWithCore = withCore.sandbox.FlightDeckTmaApp.stages.map((s) => s.key);
+const labelsWithCore = withCore.stepperEl.children.map((btn) => btn.children[0].textContent);
+const subtitleOn03m1 = withCore.stepperSub.textContent;
+const prevTextOn03m1 = withCore.prevBtn.textContent;
+const nextTextOn03m1 = withCore.nextBtn.textContent;
+
+// Click Next from 03-m1 -> should move to 02 and update Open Full Stage Window link
+withCore.nextBtn.click();
+const stageAfterNext = withCore.sandbox.FlightDeckTmaApp.state.selectedStage;
+const stageHrefAfterNext = withCore.openStageBtn.href;
+const actionTitleAfterNext = withCore.actionTitle.textContent;
+const subtitleAfterNext = withCore.stepperSub.textContent;
+
+// Click Prev back to 03-m1, then Prev again -> should move to 01 and update link
+withCore.prevBtn.click();
+withCore.prevBtn.click();
+const stageAfterPrev = withCore.sandbox.FlightDeckTmaApp.state.selectedStage;
+const stageHrefAfterPrev = withCore.openStageBtn.href;
+
+// 2. Fallback when flightdeck-core.js is absent
+const withoutCore = runTmaEnv('');
+const keysWithoutCore = withoutCore.sandbox.FlightDeckTmaApp.stages.map((s) => s.key);
+
+// 3. Reordered PIPELINE_STEPS manifest is respected dynamically
+const reordered = runTmaEnv("const PIPELINE_STEPS = [{ key: '00' }, { key: '03-m1' }, { key: '01' }, { key: '02' }];");
+const keysReordered = reordered.sandbox.FlightDeckTmaApp.stages.map((s) => s.key);
+
+console.log(JSON.stringify({
+  keysWithCore,
+  labelsWithCore,
+  subtitleOn03m1,
+  prevTextOn03m1,
+  nextTextOn03m1,
+  stageAfterNext,
+  stageHrefAfterNext,
+  actionTitleAfterNext,
+  subtitleAfterNext,
+  stageAfterPrev,
+  stageHrefAfterPrev,
+  keysWithoutCore,
+  keysReordered,
+  hapticsCount: withCore.haptics.length,
+  lastMainButton: withCore.mainButtonTexts[withCore.mainButtonTexts.length - 1]
+}));
+"""
+
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(ASSETS_DIR / "flightdeck-core.js"), str(ASSETS_DIR / "flightdeck-tma-app.js")],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+    res = json.loads(proc.stdout.strip())
+
+    assert res["keysWithCore"] == expected_canonical
+    assert res["keysWithoutCore"] == expected_canonical
+    assert res["keysReordered"] == ["00", "03-m1", "01", "02"]
+    assert res["labelsWithCore"] == [
+        "1. 00 Intake",
+        "2. 01 Lock Gate",
+        "3. 03-M1 Quote",
+        "4. 02 Build",
+        "5. 02c Docs",
+        "6. 03-M2 Invoice",
+        "7. 04 Catalog",
+        "8. 05 Audit",
+    ]
+    assert "Step 3 of 8" in res["subtitleOn03m1"]
+    assert res["prevTextOn03m1"] == "← 01 Lock Gate"
+    assert res["nextTextOn03m1"] == "02 Build →"
+    assert res["stageAfterNext"] == "02"
+    assert "/stage_02_build_doc_executor_02b/code.html" in res["stageHrefAfterNext"]
+    assert "MAT-20261216-001" in res["stageHrefAfterNext"]
+    assert res["actionTitleAfterNext"] == "Stage 02 · Build & Doc Executor"
+    assert "Step 4 of 8" in res["subtitleAfterNext"]
+    assert res["stageAfterPrev"] == "01"
+    assert "/stage_01_build_solution_planner_01b/code.html" in res["stageHrefAfterPrev"]
+    assert res["hapticsCount"] >= 3
+    assert res["lastMainButton"] == "LOCK PRE-WORK SPECS"
+
+
 def test_playwright_full_window_flow_and_mobile_tma(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -351,12 +635,34 @@ def test_playwright_full_window_flow_and_mobile_tma(
                 assert mob_page.locator("#tma-btn-health").is_visible()
                 assert mob_page.locator("#tma-btn-open-desktop").is_visible()
 
-                # Navigate to Pipeline view & click Next Stage
+                # Navigate to Pipeline view & verify canonical stage order + Prev/Next around 03-M1
                 mob_page.locator(".tma-tab[data-view='pipeline']").click()
                 mob_page.wait_for_timeout(150)
-                assert mob_page.locator("#tma-stage-stepper button").count() == 8
+                stepper_btns = mob_page.locator("#tma-stage-stepper button")
+                assert stepper_btns.count() == 8
+                step_labels = mob_page.locator("#tma-stage-stepper .tma-stage-label").all_text_contents()
+                assert step_labels == [
+                    "1. 00 Intake",
+                    "2. 01 Lock Gate",
+                    "3. 03-M1 Quote",
+                    "4. 02 Build",
+                    "5. 02c Docs",
+                    "6. 03-M2 Invoice",
+                    "7. 04 Catalog",
+                    "8. 05 Audit",
+                ]
+                mob_page.locator("#tma-stage-stepper button[data-stage-key='03-m1']").click()
+                mob_page.wait_for_timeout(100)
+                assert "Step 3 of 8" in (mob_page.locator("#tma-stage-stepper-position").text_content() or "")
+                assert mob_page.locator("#tma-btn-prev-stage").text_content() == "← 01 Lock Gate"
+                assert mob_page.locator("#tma-btn-next-stage").text_content() == "02 Build →"
+
                 mob_page.locator("#tma-btn-next-stage").click()
                 mob_page.wait_for_timeout(100)
+                assert mob_page.locator("#tma-stage-action-title").text_content() == "Stage 02 · Build & Doc Executor"
+                stage02_href = mob_page.locator("#tma-btn-open-stage-window").get_attribute("href") or ""
+                assert "/stage_02_build_doc_executor_02b/code.html" in stage02_href
+                assert seed_mid in stage02_href
 
                 # Navigate to Intake view & create a FieldIT White-Label matter
                 mob_page.locator(".tma-tab[data-view='intake']").click()
