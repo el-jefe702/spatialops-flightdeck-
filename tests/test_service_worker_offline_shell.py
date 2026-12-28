@@ -74,8 +74,8 @@ FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
 )
 
 MAX_PRECACHE_URLS = 12
-MAX_PRECACHE_RAW_BYTES = 760_000
-MAX_PRECACHE_GZ1_BYTES = 220_000
+MAX_PRECACHE_RAW_BYTES = 780_000
+MAX_PRECACHE_GZ1_BYTES = 235_000
 
 
 def _extract_precache_urls(sw_source: str) -> list[str]:

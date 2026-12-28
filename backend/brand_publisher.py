@@ -148,7 +148,7 @@ _SHARED_ASSET_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _TECHNICAL_HTML_ATTR_RE = re.compile(
-    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo")',
+    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo"|(?:id|aria-controls|aria-labelledby)="(?:tab|panel)-fieldit-billing")',
 )
 _SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 
@@ -713,6 +713,7 @@ def render_tenant_html(
     out = out.replace("Workspace Onboarding &amp; FieldIT Billing", "Workspace Onboarding &amp; Billing")
     out = out.replace("Workspace Onboarding and FieldIT Billing", "Workspace Onboarding and Billing")
     out = out.replace("Onboarding Checklist and FieldIT Billing Quotas", "Onboarding Checklist and Workspace Quotas")
+    out = out.replace("FieldIT Billing", "Workspace Billing")
     out = out.replace("(including FieldIT White-Label)", "(White-Label Workspace)")
     out = out.replace("FieldIT Plan and Quota Status", "Workspace Plan and Quota Status")
     out = out.replace("FieldIT Plan:", "Workspace Plan:")
