@@ -2912,7 +2912,7 @@ function wireCommandPalette() {
     const activeRow = rows[cmdkState.selectedIndex];
     if (activeRow && activeRow.id) {
       input.setAttribute('aria-activedescendant', activeRow.id);
-    } else {
+    } else if (input.removeAttribute) {
       input.removeAttribute('aria-activedescendant');
     }
     if (activeRow && typeof activeRow.scrollIntoView === 'function') {
@@ -3005,7 +3005,7 @@ function wireCommandPalette() {
       empty.textContent = 'No matching matters, stages, or actions.';
       list.appendChild(empty);
       cmdkState.selectedIndex = -1;
-      input.removeAttribute('aria-activedescendant');
+      if (input.removeAttribute) input.removeAttribute('aria-activedescendant');
     } else {
       if (cmdkState.selectedIndex < 0 || cmdkState.selectedIndex >= cmdkState.visibleItems.length) {
         cmdkState.selectedIndex = 0;
@@ -3059,7 +3059,7 @@ function wireCommandPalette() {
       cmdkState.open = false;
       backdrop.hidden = true;
       input.setAttribute('aria-expanded', 'false');
-      input.removeAttribute('aria-activedescendant');
+      if (input.removeAttribute) input.removeAttribute('aria-activedescendant');
     }
   });
 

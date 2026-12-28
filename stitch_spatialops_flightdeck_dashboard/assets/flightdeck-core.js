@@ -4293,7 +4293,7 @@ function openPromptModal(options) {
   if (msg) {
    inputEl.setAttribute('aria-invalid', 'true');
    inputEl.setAttribute('aria-describedby', errorId);
-  } else {
+  } else if (inputEl.removeAttribute) {
    inputEl.removeAttribute('aria-invalid');
    inputEl.removeAttribute('aria-describedby');
   }
