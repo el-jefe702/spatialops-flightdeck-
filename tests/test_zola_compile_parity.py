@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
-import re
+import os
 import shutil
 import subprocess
 import sys
@@ -25,6 +24,15 @@ import branding
 import db
 import doc_helpers
 import integrations
+from zola_runner import (
+    REQUIRED_ZOLA_VERSION,
+    ZolaBuildError,
+    ZolaError,
+    ZolaVersionError,
+    build_zola_site,
+    render_zola_brand_css,
+    verify_zola_version,
+)
 
 ALL_ENTITIES: tuple[tuple[str, bool, str], ...] = (
     ("SpatialOps", False, "spatialops"),
@@ -35,20 +43,14 @@ ALL_ENTITIES: tuple[tuple[str, bool, str], ...] = (
 )
 
 _REQUIRES_ZOLA = pytest.mark.skipif(
-    shutil.which("zola") is None,
-    reason="zola binary not installed on PATH",
+    shutil.which(os.environ.get("ZOLA_BIN", "zola")) is None,
+    reason="zola binary not installed on PATH or ZOLA_BIN",
 )
 
-PINNED_ZOLA_VERSION = "0.19.2"
-_ZOLA_VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
-
-# Canonical mapping from the 17 brand.schema.json keys to CSS custom properties
-# matching backend/brand_publisher.py:L89-L103 and Zola [extra] token keys.
+# Canonical mapping from brand.schema.json CSS-rendered keys to CSS custom properties
+# matching backend/zola_runner.py and backend/brand_publisher.py.
 _SCHEMA_KEY_TO_CSS_VAR: dict[str, str] = {
-    "entity": "--fd-brand-entity",
     "display_name": "--fd-tenant-name",
-    "tagline": "--fd-brand-tagline",
-    "issuer_line": "--fd-brand-issuer",
     "logo_path": "--fd-tenant-logo-url",
     "primary": "--fd-brand-primary",
     "background": "--fd-brand-bg",
@@ -63,6 +65,8 @@ _SCHEMA_KEY_TO_CSS_VAR: dict[str, str] = {
     "font_mono": "--fd-font-mono",
     "font_caption": "--fd-font-caption",
 }
+
+_CONFIG_ONLY_SCHEMA_KEYS: frozenset[str] = frozenset({"entity", "tagline", "issuer_line"})
 
 _CANONICAL_PUBLISHER_CSS_VARS: dict[str, str] = {
     "primary": "--fd-brand-primary",
@@ -88,33 +92,6 @@ _FORBIDDEN_PARENT_MARKS: tuple[str, ...] = (
     "Defiant_Fungi",
     "defiant-fungi",
 )
-
-
-class ZolaError(RuntimeError):
-    """Structured error mirroring TypstError for Zola CLI invocations."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        exit_code: int = 1,
-        stderr: str = "",
-        stdout: str = "",
-        zola_version: str = "",
-    ) -> None:
-        super().__init__(message)
-        self.exit_code = int(exit_code)
-        self.stderr = str(stderr or "")
-        self.stdout = str(stdout or "")
-        self.zola_version = str(zola_version or "")
-
-
-class ZolaVersionError(ZolaError):
-    """Raised when `zola` is missing or does not match the pinned version."""
-
-
-class ZolaBuildError(ZolaError):
-    """Raised when `zola build` returns a non-zero exit code."""
 
 
 def _init_isolated_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
@@ -159,38 +136,6 @@ def _toml_escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
 
 
-def _render_zola_theme_tokens_css(brand: dict[str, str], *, logo_url: str = "") -> str:
-    """Render canonical Zola CSS custom properties covering all 17 brand.schema.json keys."""
-    heading_font = brand_publisher._css_font_token(brand["font_heading"], "sans-serif")
-    body_font = brand_publisher._css_font_token(brand["font_body"], "sans-serif")
-    mono_font = brand_publisher._css_font_token(brand["font_mono"], "monospace")
-    caption_font = brand_publisher._css_font_token(brand["font_caption"], "sans-serif")
-    effective_logo = logo_url or brand.get("logo_path", "")
-    logo_css = f'url("{brand_publisher._css_string_escape(effective_logo)}")' if effective_logo else "none"
-
-    return (
-        ":root {\n"
-        f'  --fd-brand-entity: "{brand_publisher._css_string_escape(brand["entity"])}";\n'
-        f'  --fd-tenant-name: "{brand_publisher._css_string_escape(brand["display_name"])}";\n'
-        f'  --fd-brand-tagline: "{brand_publisher._css_string_escape(brand["tagline"])}";\n'
-        f'  --fd-brand-issuer: "{brand_publisher._css_string_escape(brand["issuer_line"])}";\n'
-        f"  --fd-tenant-logo-url: {logo_css};\n"
-        f"  --fd-brand-primary: {brand['primary']};\n"
-        f"  --fd-brand-bg: {brand['background']};\n"
-        f"  --fd-brand-accent: {brand['accent']};\n"
-        f"  --fd-brand-panel: {brand['panel']};\n"
-        f"  --fd-brand-masthead-text: {brand['masthead_text']};\n"
-        f"  --fd-brand-rule: {brand['rule']};\n"
-        f"  --fd-brand-muted: {brand['muted']};\n"
-        f"  --fd-brand-text: {brand['text']};\n"
-        f"  --fd-font-heading: {heading_font};\n"
-        f"  --fd-font-body: {body_font};\n"
-        f"  --fd-font-mono: {mono_font};\n"
-        f"  --fd-font-caption: {caption_font};\n"
-        "}\n"
-    )
-
-
 def _render_zola_config_toml(
     brand: dict[str, str],
     *,
@@ -215,101 +160,6 @@ def _render_zola_config_toml(
     return "\n".join(lines) + "\n"
 
 
-def _verify_zola_version(
-    expected_version: str = PINNED_ZOLA_VERSION,
-    *,
-    binary: str = "zola",
-) -> str:
-    """Verify `zola --version` using subprocess.run with structured exit_code reporting."""
-    try:
-        proc = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise ZolaVersionError(
-            f"Zola binary '{binary}' not found; required version is {expected_version}.",
-            exit_code=127,
-            stderr=str(exc),
-        ) from exc
-
-    stdout_text = (proc.stdout or "").strip()
-    stderr_text = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        raise ZolaVersionError(
-            f"Failed to query Zola version (required {expected_version}): "
-            f"exit_code={proc.returncode} stderr={stderr_text or stdout_text}",
-            exit_code=proc.returncode,
-            stderr=stderr_text or stdout_text,
-            stdout=stdout_text,
-            zola_version=stdout_text,
-        )
-
-    match = _ZOLA_VERSION_RE.search(stdout_text)
-    detected = match.group(1) if match else ""
-    if detected != expected_version:
-        raise ZolaVersionError(
-            f"Zola version mismatch: required {expected_version}, found '{stdout_text or 'unknown'}'.",
-            exit_code=1,
-            stderr=stderr_text or f"Zola version mismatch: required {expected_version}, found '{stdout_text or 'unknown'}'.",
-            stdout=stdout_text,
-            zola_version=stdout_text,
-        )
-    return stdout_text
-
-
-def _run_zola_build(
-    site_root: Path,
-    output_dir: Path,
-    *,
-    binary: str = "zola",
-    expected_version: str | None = PINNED_ZOLA_VERSION,
-) -> subprocess.CompletedProcess[str]:
-    """Run `zola build` via subprocess.run and surface exact stderr and exit_code on failure."""
-    zola_version = ""
-    if expected_version is not None:
-        zola_version = _verify_zola_version(expected_version, binary=binary)
-    try:
-        proc = subprocess.run(
-            [binary, "--root", str(site_root), "build", "--output-dir", str(output_dir), "--force"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise ZolaVersionError(
-            f"Zola binary '{binary}' not found.",
-            exit_code=127,
-            stderr=str(exc),
-        ) from exc
-
-    if proc.returncode != 0:
-        raise ZolaBuildError(
-            f"Zola build failed with exit code {proc.returncode}: {(proc.stderr or '').strip() or 'no stderr'}",
-            exit_code=proc.returncode,
-            stderr=proc.stderr or "",
-            stdout=proc.stdout or "",
-            zola_version=zola_version,
-        )
-    return proc
-
-
-def _hash_directory_tree(root: Path) -> str:
-    """Compute a deterministic SHA-256 digest over all relative file paths and contents under root."""
-    hasher = hashlib.sha256()
-    files = sorted(p for p in root.rglob("*") if p.is_file())
-    assert files, f"Expected rendered bundle files under {root}"
-    for file_path in files:
-        rel = file_path.relative_to(root).as_posix()
-        hasher.update(rel.encode("utf-8"))
-        hasher.update(b"\x00")
-        hasher.update(file_path.read_bytes())
-        hasher.update(b"\x00")
-    return hasher.hexdigest()
-
-
 # ---------------------------------------------------------------------------
 # 1. Brand-token parity checks (5-avenue matrix & 17-key schema contract)
 # ---------------------------------------------------------------------------
@@ -321,7 +171,7 @@ def test_brand_schema_has_all_17_canonical_keys_mapped_for_zola() -> None:
     required_keys = list(schema["required"])
     assert len(required_keys) == 17
     assert set(required_keys) == set(branding._BRAND_SCHEMA_KEYS)
-    assert set(required_keys) == set(_SCHEMA_KEY_TO_CSS_VAR.keys())
+    assert set(required_keys) == set(_SCHEMA_KEY_TO_CSS_VAR.keys()) | _CONFIG_ONLY_SCHEMA_KEYS
 
 
 @pytest.mark.parametrize("entity_label,white_label,expected_canonical", ALL_ENTITIES)
@@ -341,7 +191,7 @@ def test_zola_brand_token_parity_all_five_avenues(
     validated = branding.validate_brand_config(schema_subset, source=f"zola:{entity_label}")
     assert set(validated.keys()) == set(branding._BRAND_SCHEMA_KEYS)
 
-    css = _render_zola_theme_tokens_css(validated)
+    css = render_zola_brand_css(validated, white_label=white_label)
     for schema_key, css_var in _SCHEMA_KEY_TO_CSS_VAR.items():
         assert f"{css_var}:" in css, f"Missing CSS variable {css_var} for key {schema_key}"
         if schema_key in (
@@ -399,7 +249,7 @@ def test_zola_token_parity_db_backed_tenant_slug_override(
     assert loaded["display_name"] == "Alpine Signal Works"
     assert loaded["primary"] == "#22C55E"
 
-    zola_css = _render_zola_theme_tokens_css(loaded)
+    zola_css = render_zola_brand_css(loaded, white_label=True)
     publisher_css = brand_publisher.render_tenant_brand_css("alpine-signal", loaded)
     for schema_key, css_var in _CANONICAL_PUBLISHER_CSS_VARS.items():
         if not schema_key.startswith("font_"):
@@ -451,7 +301,7 @@ def test_static_it_whitelabel_and_db_tenant_slug_both_block_parent_leaks(
     # Static backend/brands/it_whitelabel.json defaults must contain zero parent marks
     static_defaults = branding.load_static_brand_defaults("it_whitelabel")
     branding.assert_no_parent_brand_marks(static_defaults, source="static:it_whitelabel")
-    static_css = _render_zola_theme_tokens_css(static_defaults)
+    static_css = render_zola_brand_css(static_defaults, white_label=True)
     static_toml = _render_zola_config_toml(
         static_defaults,
         build_timestamp_iso="2026-12-25T00:00:00Z",
@@ -474,7 +324,7 @@ def test_static_it_whitelabel_and_db_tenant_slug_both_block_parent_leaks(
     clean_payload = _valid_tenant_brand_payload(display_name="Summit Dispatch IT")
     db.upsert_tenant_brand("summit-it", clean_payload)
     loaded = branding.load_brand("FieldIT-WhiteLabel", white_label=True, tenant_slug="summit-it")
-    clean_css = _render_zola_theme_tokens_css(loaded)
+    clean_css = render_zola_brand_css(loaded, white_label=True)
     clean_toml = _render_zola_config_toml(
         loaded,
         build_timestamp_iso="2026-12-25T00:00:00Z",
@@ -611,25 +461,31 @@ def test_zola_routes_and_publishers_never_call_subprocess_check_call() -> None:
 
 
 def test_zola_missing_binary_returns_exit_code_127(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ZOLA_ENABLED", "true")
+    monkeypatch.delenv("ZOLA_BIN", raising=False)
+
     def fake_run(*args: Any, **kwargs: Any) -> Any:
         raise FileNotFoundError("zola not found")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(ZolaVersionError) as exc_info:
-        _verify_zola_version()
+        verify_zola_version()
     assert exc_info.value.exit_code == 127
-    assert PINNED_ZOLA_VERSION in str(exc_info.value)
+    assert REQUIRED_ZOLA_VERSION in str(exc_info.value)
 
 
 def test_zola_version_mismatch_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ZOLA_ENABLED", "true")
+    monkeypatch.delenv("ZOLA_BIN", raising=False)
+
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.17.2\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(ZolaVersionError) as exc_info:
-        _verify_zola_version()
+        verify_zola_version()
     assert exc_info.value.exit_code == 1
-    assert PINNED_ZOLA_VERSION in str(exc_info.value)
+    assert REQUIRED_ZOLA_VERSION in str(exc_info.value)
     assert "0.17.2" in str(exc_info.value)
 
 
@@ -637,16 +493,19 @@ def test_zola_nonzero_build_exit_reports_exact_stderr_and_exit_code(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    monkeypatch.setenv("ZOLA_ENABLED", "true")
+    monkeypatch.delenv("ZOLA_BIN", raising=False)
     expected_stderr = "Error: Failed to parse config.toml: invalid token at line 7\n"
 
     def fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if len(cmd) >= 2 and cmd[1] == "--version":
-            return subprocess.CompletedProcess(cmd, 0, stdout=f"zola {PINNED_ZOLA_VERSION}\n", stderr="")
+            return subprocess.CompletedProcess(cmd, 0, stdout=f"zola {REQUIRED_ZOLA_VERSION}\n", stderr="")
         return subprocess.CompletedProcess(cmd, 2, stdout="", stderr=expected_stderr)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    with pytest.raises(ZolaBuildError) as exc_info:
-        _run_zola_build(tmp_path / "site", tmp_path / "public")
+    assert issubclass(ZolaBuildError, ZolaError)
+    with pytest.raises(ZolaError) as exc_info:
+        build_zola_site(str(tmp_path / "public"), "SpatialOps")
     assert exc_info.value.exit_code == 2
     assert exc_info.value.stderr == expected_stderr
 
@@ -669,77 +528,32 @@ def test_resolve_build_timestamp_is_deterministic_for_zola_builds() -> None:
     assert (ov_iso, ov_epoch) == (fixed_iso, epoch_1)
 
 
-def _write_minimal_zola_site(
-    site_root: Path,
-    brand: dict[str, str],
-    *,
-    build_timestamp_iso: str,
-    build_epoch: int,
-) -> None:
-    (site_root / "content").mkdir(parents=True, exist_ok=True)
-    (site_root / "templates").mkdir(parents=True, exist_ok=True)
-    (site_root / "static").mkdir(parents=True, exist_ok=True)
-
-    (site_root / "config.toml").write_text(
-        _render_zola_config_toml(
-            brand,
-            build_timestamp_iso=build_timestamp_iso,
-            build_epoch=build_epoch,
-        ),
-        encoding="utf-8",
-    )
-    (site_root / "static" / "brand.css").write_text(
-        _render_zola_theme_tokens_css(brand),
-        encoding="utf-8",
-    )
-    (site_root / "content" / "_index.md").write_text(
-        "+++\n"
-        f'title = "{_toml_escape(brand["display_name"])}"\n'
-        "+++\n\n"
-        f"Deterministic portal bundle for {brand['entity']}.\n",
-        encoding="utf-8",
-    )
-    (site_root / "templates" / "index.html").write_text(
-        "<!doctype html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '  <meta charset="utf-8" />\n'
-        "  <title>{{ config.title }}</title>\n"
-        '  <link rel="stylesheet" href="/brand.css" />\n'
-        "</head>\n"
-        '<body data-build-ts="{{ config.extra.build_timestamp }}">\n'
-        "  <h1>{{ section.title }}</h1>\n"
-        "  <main>{{ section.content | safe }}</main>\n"
-        "</body>\n"
-        "</html>\n",
-        encoding="utf-8",
-    )
-
-
 @_REQUIRES_ZOLA
 def test_zola_build_is_byte_identical_across_all_avenues_with_delay(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     _init_isolated_db(monkeypatch, tmp_path)
-    build_iso, build_epoch = branding.resolve_build_timestamp("2026-12-25T15:30:00Z")
+    _build_iso, build_epoch = branding.resolve_build_timestamp("2026-12-25T15:30:00Z")
 
     first_hashes: dict[str, str] = {}
-    site_roots: dict[str, Path] = {}
+    first_files: dict[str, dict[str, Any]] = {}
     for entity_label, white_label, expected_canonical in ALL_ENTITIES:
         brand = branding.load_brand(entity_label, white_label=white_label)
         assert brand["entity"] == expected_canonical
 
         slug = doc_helpers.safe_slug(entity_label)
-        site_root = tmp_path / f"site_{slug}"
         out_1 = tmp_path / f"public_{slug}_1"
-        _write_minimal_zola_site(
-            site_root,
-            brand,
-            build_timestamp_iso=build_iso,
-            build_epoch=build_epoch,
+        res_1 = build_zola_site(
+            str(out_1),
+            entity_label,
+            white_label=white_label,
+            site_title=f"{brand['display_name']} Portal",
+            index_body=f"Deterministic portal bundle for {brand['entity']}.",
+            source_date_epoch=build_epoch,
         )
-        _run_zola_build(site_root, out_1, expected_version=None)
+        assert res_1.entity == expected_canonical
+        assert REQUIRED_ZOLA_VERSION in res_1.zola_version
 
         if expected_canonical == "it_whitelabel":
             for rendered in sorted(p for p in out_1.rglob("*") if p.is_file()):
@@ -749,17 +563,26 @@ def test_zola_build_is_byte_identical_across_all_avenues_with_delay(
                         f"{slug}/{rendered.name}",
                     )
 
-        first_hashes[entity_label] = _hash_directory_tree(out_1)
-        site_roots[entity_label] = site_root
+        first_hashes[entity_label] = res_1.manifest_sha256
+        first_files[entity_label] = res_1.files
 
     # Advance wall-clock time cleanly before second build pass
     time.sleep(2.1)
 
-    for entity_label, _white_label, _expected_canonical in ALL_ENTITIES:
+    for entity_label, white_label, expected_canonical in ALL_ENTITIES:
+        brand = branding.load_brand(entity_label, white_label=white_label)
         slug = doc_helpers.safe_slug(entity_label)
         out_2 = tmp_path / f"public_{slug}_2"
-        _run_zola_build(site_roots[entity_label], out_2, expected_version=None)
-        second_hash = _hash_directory_tree(out_2)
-        assert second_hash == first_hashes[entity_label], (
-            f"Zola build SHA-256 drift for {entity_label}: {first_hashes[entity_label]} != {second_hash}"
+        res_2 = build_zola_site(
+            str(out_2),
+            entity_label,
+            white_label=white_label,
+            site_title=f"{brand['display_name']} Portal",
+            index_body=f"Deterministic portal bundle for {brand['entity']}.",
+            source_date_epoch=build_epoch,
         )
+        assert res_2.entity == expected_canonical
+        assert res_2.manifest_sha256 == first_hashes[entity_label], (
+            f"Zola build SHA-256 drift for {entity_label}: {first_hashes[entity_label]} != {res_2.manifest_sha256}"
+        )
+        assert res_2.files == first_files[entity_label]

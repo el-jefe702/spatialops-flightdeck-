@@ -24,4 +24,4 @@ ALTER ROLE flightdeck_app WITH LOGIN PASSWORD '<NEW_STRONG_PASSWORD>'
     NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 ```
 
-Then apply `deploy/postgres/init-rls.sql` (which is idempotent) to create `stripe_webhook_events` if missing, enable and force RLS on `subscriptions`, `usage_events`, `billing_sync_events`, `stripe_webhook_events`, and `tenant_api_keys`, create `public.lookup_tenant_api_key_by_prefix` and `public.find_subscription_by_stripe`, and grant DML + `EXECUTE` privileges to `flightdeck_app`.
+Then apply `deploy/postgres/init-rls.sql` (which is idempotent) to create `stripe_webhook_events` if missing, enable and force RLS on `subscriptions`, `usage_events`, `billing_sync_events`, `stripe_webhook_events`, and `tenant_api_keys`, create `resolve_tenant_api_key_by_prefix`, `list_tenant_api_keys_admin`, `revoke_tenant_api_key_scoped`, and `resolve_subscription_by_stripe`, and grant DML + `EXECUTE` privileges to `flightdeck_app`.

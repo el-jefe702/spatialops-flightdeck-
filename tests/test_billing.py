@@ -937,7 +937,7 @@ class _FakePostgresConn:
     def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> sqlite3.Cursor:
         assert "?" not in sql, f"PostgreSQL query must use %s placeholders, not ?: {sql}"
         self._executed_sql.append(sql)
-        if "public.find_subscription_by_stripe(" in sql:
+        if "resolve_subscription_by_stripe(" in sql:
             sub_id, cust_id = params
             return self._conn.execute(
                 """

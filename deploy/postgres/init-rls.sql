@@ -190,6 +190,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
     quantity INTEGER NOT NULL DEFAULT 1,
     stage_code TEXT NOT NULL DEFAULT '',
     billing_period TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT NOT NULL DEFAULT '',
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
 );
@@ -278,6 +279,9 @@ CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_sub ON subscriptions (stripe
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_period ON usage_events (tenant_id, billing_period, event_type);
 CREATE INDEX IF NOT EXISTS idx_usage_events_matter_id ON usage_events (matter_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_tenant_idempotency
+    ON usage_events (tenant_id, idempotency_key)
+    WHERE idempotency_key <> '';
 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_stripe_webhook_events_tenant ON stripe_webhook_events (tenant_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans (plan_id);
@@ -390,9 +394,8 @@ CREATE POLICY tenant_isolation ON tenant_api_keys
     USING (tenant_id = current_setting('app.current_tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
 
--- 10b. Narrow SECURITY DEFINER lookup functions for pre-tenant-resolution authentication
---      and Stripe webhook correlation (owned by migration role; RLS blocks direct cross-tenant reads).
-CREATE OR REPLACE FUNCTION public.lookup_tenant_api_key_by_prefix(p_key_prefix TEXT)
+-- 10b. Narrow SECURITY DEFINER resolvers for pre-tenant-resolution auth and Stripe webhook lookups.
+CREATE OR REPLACE FUNCTION resolve_tenant_api_key_by_prefix(p_key_prefix TEXT)
 RETURNS TABLE (
     id BIGINT,
     key_hash TEXT,
@@ -410,56 +413,78 @@ LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-    SELECT
-        k.id,
-        k.key_hash,
-        k.key_prefix,
-        k.tenant_id,
-        k.role,
-        k.allowed_avenues,
-        k.label,
-        k.expires_at,
-        k.revoked,
-        k.revoked_at,
-        k.created_at
-    FROM public.tenant_api_keys AS k
-    WHERE k.key_prefix = p_key_prefix
-    LIMIT 16;
+    SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues,
+           label, expires_at, revoked, revoked_at, created_at
+    FROM tenant_api_keys
+    WHERE key_prefix = p_key_prefix
 $$;
 
-REVOKE ALL ON FUNCTION public.lookup_tenant_api_key_by_prefix(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.lookup_tenant_api_key_by_prefix(TEXT) TO flightdeck_app;
-
-CREATE OR REPLACE FUNCTION public.find_subscription_by_stripe(
-    p_stripe_subscription_id TEXT DEFAULT '',
-    p_stripe_customer_id TEXT DEFAULT ''
+CREATE OR REPLACE FUNCTION list_tenant_api_keys_admin()
+RETURNS TABLE (
+    id BIGINT,
+    key_prefix TEXT,
+    tenant_id TEXT,
+    role TEXT,
+    allowed_avenues TEXT,
+    label TEXT,
+    expires_at TEXT,
+    revoked INTEGER,
+    revoked_at TEXT,
+    created_at TEXT
 )
-RETURNS SETOF public.subscriptions
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-    SELECT s.*
-    FROM public.subscriptions AS s
-    WHERE (
-        COALESCE(p_stripe_subscription_id, '') <> ''
-        AND s.stripe_subscription_id = p_stripe_subscription_id
-    )
-    OR (
-        COALESCE(p_stripe_customer_id, '') <> ''
-        AND s.stripe_customer_id = p_stripe_customer_id
-    )
-    ORDER BY
-        CASE
-            WHEN COALESCE(p_stripe_subscription_id, '') <> ''
-             AND s.stripe_subscription_id = p_stripe_subscription_id THEN 0
-            ELSE 1
-        END
-    LIMIT 1;
+    SELECT id, key_prefix, tenant_id, role, allowed_avenues,
+           label, expires_at, revoked, revoked_at, created_at
+    FROM tenant_api_keys
+    ORDER BY id DESC
 $$;
 
-REVOKE ALL ON FUNCTION public.find_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.find_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
+CREATE OR REPLACE FUNCTION revoke_tenant_api_key_scoped(
+    p_key_id BIGINT,
+    p_key_prefix TEXT,
+    p_revoked_at TEXT
+)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    affected INTEGER := 0;
+BEGIN
+    IF p_key_id IS NOT NULL THEN
+        UPDATE tenant_api_keys
+        SET revoked = 1, revoked_at = p_revoked_at
+        WHERE id = p_key_id AND revoked = 0;
+    ELSE
+        UPDATE tenant_api_keys
+        SET revoked = 1, revoked_at = p_revoked_at
+        WHERE key_prefix = p_key_prefix AND revoked = 0;
+    END IF;
+    GET DIAGNOSTICS affected = ROW_COUNT;
+    RETURN affected;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION resolve_subscription_by_stripe(
+    p_sub_id TEXT,
+    p_cust_id TEXT
+)
+RETURNS SETOF subscriptions
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT *
+    FROM subscriptions
+    WHERE (p_sub_id <> '' AND stripe_subscription_id = p_sub_id)
+       OR (p_cust_id <> '' AND stripe_customer_id = p_cust_id)
+    ORDER BY CASE WHEN p_sub_id <> '' AND stripe_subscription_id = p_sub_id THEN 0 ELSE 1 END
+    LIMIT 1
+$$;
 -- 11. Least-privilege grants for flightdeck_app (DML only, no DDL, no BYPASSRLS)
 GRANT USAGE ON SCHEMA public TO flightdeck_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
@@ -481,3 +506,11 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     tenant_api_keys
 TO flightdeck_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO flightdeck_app;
+REVOKE ALL ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) TO flightdeck_app;
+REVOKE ALL ON FUNCTION list_tenant_api_keys_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION list_tenant_api_keys_admin() TO flightdeck_app;
+REVOKE ALL ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) TO flightdeck_app;
+REVOKE ALL ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;

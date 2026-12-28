@@ -162,6 +162,8 @@ def test_compile_dynamic_template_mocked_scoped_root_timestamp_and_meta_sidecar(
     recorded: list[list[str]] = []
 
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         recorded.append(list(cmd))
         root_idx = cmd.index("--root")
         assert cmd[root_idx + 1] != "/"
@@ -245,6 +247,8 @@ def test_api_templates_list_and_compile_routes(
 
     # Mock typst subprocess and verify successful compile + workspace copy + sidecar
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         Path(cmd[-1]).write_bytes(b"%PDF-1.4\nmock-field-runsheet")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 

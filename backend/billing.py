@@ -45,6 +45,7 @@ BILLABLE_STAGE_ROUTES: Dict[str, str] = {
     "/api/stage02/save": "stage_mutation",
     "/api/stage02/upload": "stage_mutation",
     "/api/stage02c/compile": "typst_compile",
+    "/api/stage02c/compile-site": "typst_compile",
     "/api/stage03m2/invoice": "invoice_compile",
     "/api/stage04/commit": "stage_mutation",
 }

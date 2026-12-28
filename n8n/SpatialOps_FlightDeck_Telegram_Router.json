@@ -629,7 +629,7 @@
           "parameters": [
             {
               "name": "X-Tenant-Id",
-              "value": "={{ $json.tenantId || $json.tenant_id || 'internal' }}"
+              "value": "={{ $json.tenant_id }}"
             },
             {
               "name": "Accept",
@@ -639,7 +639,7 @@
         },
         "url": "=http://host.docker.internal:8726/api/matters/{{ encodeURIComponent($json.matterId) }}/reinject",
         "method": "POST",
-        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenantId || $json.tenant_id || 'internal', source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId }) }}",
+        "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id, source: 'telegram', chatId: $json.chatId, matterId: $json.matterId, args: $json.args, userId: $json.userId }) }}",
         "sendBody": true,
         "options": {
           "timeout": 60000

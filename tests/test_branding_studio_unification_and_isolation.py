@@ -376,8 +376,8 @@ def test_rls_tables_includes_tenant_brands_and_backfills_tenant_id(
         assert f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY;" in init_rls
         assert f"CREATE POLICY tenant_isolation ON {tbl}" in init_rls
 
-    assert "CREATE OR REPLACE FUNCTION public.lookup_tenant_api_key_by_prefix" in init_rls
-    assert "CREATE OR REPLACE FUNCTION public.find_subscription_by_stripe" in init_rls
+    assert "CREATE OR REPLACE FUNCTION resolve_tenant_api_key_by_prefix" in init_rls
+    assert "CREATE OR REPLACE FUNCTION resolve_subscription_by_stripe" in init_rls
     assert "SECURITY DEFINER" in init_rls
     assert "SET search_path = public, pg_temp" in init_rls
 
@@ -409,8 +409,8 @@ def test_rls_tables_includes_tenant_brands_and_backfills_tenant_id(
         assert any(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY" in s for s in executed_sql)
         assert any(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY" in s for s in executed_sql)
         assert any(f"CREATE POLICY tenant_isolation ON {tbl}" in s for s in executed_sql)
-    assert any("lookup_tenant_api_key_by_prefix" in s and "SECURITY DEFINER" in s for s in executed_sql)
-    assert any("find_subscription_by_stripe" in s and "SECURITY DEFINER" in s for s in executed_sql)
+    assert any("resolve_tenant_api_key_by_prefix" in s and "SECURITY DEFINER" in s for s in executed_sql)
+    assert any("resolve_subscription_by_stripe" in s and "SECURITY DEFINER" in s for s in executed_sql)
     assert any("UPDATE tenant_brands SET tenant_id = subdomain_slug" in s for s in executed_sql)
 
     # 3. SQLite migration backfills tenant_id from subdomain_slug on legacy DBs
@@ -554,7 +554,7 @@ def test_postgres_bootstrap_fail_fast_and_billing_apikey_tx_scoping(
                     "created_at": "2026-01-01T00:00:00Z",
                     "updated_at": "2026-01-01T00:00:00Z",
                 }
-            if "FROM subscriptions" in self._sql or "find_subscription_by_stripe" in self._sql:
+            if "FROM subscriptions" in self._sql or "resolve_subscription_by_stripe" in self._sql:
                 return {
                     "tenant_id": "tenant-target",
                     "entity": "FieldIT",
@@ -611,13 +611,13 @@ def test_postgres_bootstrap_fail_fast_and_billing_apikey_tx_scoping(
     assert recorded_tx[-1][0] == target
 
     db.lookup_tenant_api_key("fd_live_0123456789abcdef")
-    assert any("public.lookup_tenant_api_key_by_prefix(%s)" in s for s in recorded_tx[-1][1])
+    assert any("resolve_tenant_api_key_by_prefix(%s)" in s for s in recorded_tx[-1][1])
 
     db.get_subscription(target)
     assert recorded_tx[-1][0] == target
 
     db.find_subscription_by_stripe(stripe_subscription_id="sub_123")
-    assert any("public.find_subscription_by_stripe(%s, %s)" in s for s in recorded_tx[-1][1])
+    assert any("resolve_subscription_by_stripe(%s, %s)" in s for s in recorded_tx[-1][1])
 
     db.apply_billing_sync_event(
         event_id="evt_sync_1",

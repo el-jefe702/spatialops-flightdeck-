@@ -560,12 +560,24 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         nickname TEXT NOT NULL DEFAULT '',
         intake_summary TEXT NOT NULL DEFAULT '',
         discovery_json TEXT NOT NULL DEFAULT '',
+        tax_rate_pct DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        tax_exempt INTEGER NOT NULL DEFAULT 0,
+        deposit_type TEXT NOT NULL DEFAULT 'percent',
+        deposit_value DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+        payment_terms TEXT NOT NULL DEFAULT 'Net 15',
+        issue_date TEXT NOT NULL DEFAULT '',
+        due_date TEXT NOT NULL DEFAULT '',
+        client_name TEXT NOT NULL DEFAULT '',
+        client_company TEXT NOT NULL DEFAULT '',
+        client_email TEXT NOT NULL DEFAULT '',
+        client_address TEXT NOT NULL DEFAULT '',
         cad_archetype TEXT NOT NULL DEFAULT '',
         payment_status TEXT NOT NULL DEFAULT 'UNPAID',
         payment_link_url TEXT NOT NULL DEFAULT '',
         deposit_paid_at TEXT NOT NULL DEFAULT '',
         paid_at TEXT NOT NULL DEFAULT '',
         archived INTEGER NOT NULL DEFAULT 0,
+        is_demo INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (tenant_id, matter_id)
@@ -690,6 +702,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         quantity INTEGER NOT NULL DEFAULT 1,
         stage_code TEXT NOT NULL DEFAULT '',
         billing_period TEXT NOT NULL DEFAULT '',
+        idempotency_key TEXT NOT NULL DEFAULT '',
         metadata_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL
     )
@@ -816,9 +829,28 @@ _RLS_TABLES = (
     "tenant_api_keys",
 )
 
-_POSTGRES_SECURITY_DEFINER_STATEMENTS: tuple[str, ...] = (
+_POSTGRES_MATTERS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("tax_rate_pct", "DOUBLE PRECISION NOT NULL DEFAULT 0.0"),
+    ("tax_exempt", "INTEGER NOT NULL DEFAULT 0"),
+    ("deposit_type", "TEXT NOT NULL DEFAULT 'percent'"),
+    ("deposit_value", "DOUBLE PRECISION NOT NULL DEFAULT 0.0"),
+    ("payment_terms", "TEXT NOT NULL DEFAULT 'Net 15'"),
+    ("issue_date", "TEXT NOT NULL DEFAULT ''"),
+    ("due_date", "TEXT NOT NULL DEFAULT ''"),
+    ("client_name", "TEXT NOT NULL DEFAULT ''"),
+    ("client_company", "TEXT NOT NULL DEFAULT ''"),
+    ("client_email", "TEXT NOT NULL DEFAULT ''"),
+    ("client_address", "TEXT NOT NULL DEFAULT ''"),
+    ("payment_status", "TEXT NOT NULL DEFAULT 'UNPAID'"),
+    ("payment_link_url", "TEXT NOT NULL DEFAULT ''"),
+    ("deposit_paid_at", "TEXT NOT NULL DEFAULT ''"),
+    ("paid_at", "TEXT NOT NULL DEFAULT ''"),
+    ("is_demo", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+_POSTGRES_RLS_HELPER_FUNCTIONS: tuple[str, ...] = (
     """
-    CREATE OR REPLACE FUNCTION public.lookup_tenant_api_key_by_prefix(p_key_prefix TEXT)
+    CREATE OR REPLACE FUNCTION resolve_tenant_api_key_by_prefix(p_key_prefix TEXT)
     RETURNS TABLE (
         id BIGINT,
         key_hash TEXT,
@@ -836,60 +868,94 @@ _POSTGRES_SECURITY_DEFINER_STATEMENTS: tuple[str, ...] = (
     SECURITY DEFINER
     SET search_path = public, pg_temp
     AS $$
-        SELECT
-            k.id,
-            k.key_hash,
-            k.key_prefix,
-            k.tenant_id,
-            k.role,
-            k.allowed_avenues,
-            k.label,
-            k.expires_at,
-            k.revoked,
-            k.revoked_at,
-            k.created_at
-        FROM public.tenant_api_keys AS k
-        WHERE k.key_prefix = p_key_prefix
-        LIMIT 16;
+        SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues,
+               label, expires_at, revoked, revoked_at, created_at
+        FROM tenant_api_keys
+        WHERE key_prefix = p_key_prefix
     $$
     """,
-    "REVOKE ALL ON FUNCTION public.lookup_tenant_api_key_by_prefix(TEXT) FROM PUBLIC",
     """
-    CREATE OR REPLACE FUNCTION public.find_subscription_by_stripe(
-        p_stripe_subscription_id TEXT DEFAULT '',
-        p_stripe_customer_id TEXT DEFAULT ''
+    CREATE OR REPLACE FUNCTION list_tenant_api_keys_admin()
+    RETURNS TABLE (
+        id BIGINT,
+        key_prefix TEXT,
+        tenant_id TEXT,
+        role TEXT,
+        allowed_avenues TEXT,
+        label TEXT,
+        expires_at TEXT,
+        revoked INTEGER,
+        revoked_at TEXT,
+        created_at TEXT
     )
-    RETURNS SETOF public.subscriptions
     LANGUAGE sql
     SECURITY DEFINER
     SET search_path = public, pg_temp
     AS $$
-        SELECT s.*
-        FROM public.subscriptions AS s
-        WHERE (
-            COALESCE(p_stripe_subscription_id, '') <> ''
-            AND s.stripe_subscription_id = p_stripe_subscription_id
-        )
-        OR (
-            COALESCE(p_stripe_customer_id, '') <> ''
-            AND s.stripe_customer_id = p_stripe_customer_id
-        )
-        ORDER BY
-            CASE
-                WHEN COALESCE(p_stripe_subscription_id, '') <> ''
-                 AND s.stripe_subscription_id = p_stripe_subscription_id THEN 0
-                ELSE 1
-            END
-        LIMIT 1;
+        SELECT id, key_prefix, tenant_id, role, allowed_avenues,
+               label, expires_at, revoked, revoked_at, created_at
+        FROM tenant_api_keys
+        ORDER BY id DESC
     $$
     """,
-    "REVOKE ALL ON FUNCTION public.find_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC",
+    """
+    CREATE OR REPLACE FUNCTION revoke_tenant_api_key_scoped(
+        p_key_id BIGINT,
+        p_key_prefix TEXT,
+        p_revoked_at TEXT
+    )
+    RETURNS INTEGER
+    LANGUAGE plpgsql
+    SECURITY DEFINER
+    SET search_path = public, pg_temp
+    AS $$
+    DECLARE
+        affected INTEGER := 0;
+    BEGIN
+        IF p_key_id IS NOT NULL THEN
+            UPDATE tenant_api_keys
+            SET revoked = 1, revoked_at = p_revoked_at
+            WHERE id = p_key_id AND revoked = 0;
+        ELSE
+            UPDATE tenant_api_keys
+            SET revoked = 1, revoked_at = p_revoked_at
+            WHERE key_prefix = p_key_prefix AND revoked = 0;
+        END IF;
+        GET DIAGNOSTICS affected = ROW_COUNT;
+        RETURN affected;
+    END;
+    $$
+    """,
+    """
+    CREATE OR REPLACE FUNCTION resolve_subscription_by_stripe(
+        p_sub_id TEXT,
+        p_cust_id TEXT
+    )
+    RETURNS SETOF subscriptions
+    LANGUAGE sql
+    SECURITY DEFINER
+    SET search_path = public, pg_temp
+    AS $$
+        SELECT *
+        FROM subscriptions
+        WHERE (p_sub_id <> '' AND stripe_subscription_id = p_sub_id)
+           OR (p_cust_id <> '' AND stripe_customer_id = p_cust_id)
+        ORDER BY CASE WHEN p_sub_id <> '' AND stripe_subscription_id = p_sub_id THEN 0 ELSE 1 END
+        LIMIT 1
+    $$
+    """,
+    "REVOKE ALL ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION list_tenant_api_keys_admin() FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC",
     """
     DO $$
     BEGIN
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'flightdeck_app') THEN
-            GRANT EXECUTE ON FUNCTION public.lookup_tenant_api_key_by_prefix(TEXT) TO flightdeck_app;
-            GRANT EXECUTE ON FUNCTION public.find_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION list_tenant_api_keys_admin() TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
         END IF;
     END
     $$
@@ -1426,6 +1492,17 @@ def _apply_postgres_schema(dsn: str) -> None:
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=False) as conn:
         for stmt in _POSTGRES_SCHEMA_STATEMENTS:
             conn.execute(stmt)
+        for col_name, col_ddl in _POSTGRES_MATTERS_MIGRATION_COLUMNS:
+            conn.execute(
+                f"ALTER TABLE matters ADD COLUMN IF NOT EXISTS {col_name} {col_ddl}"
+            )
+        conn.execute(
+            "ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS idempotency_key TEXT NOT NULL DEFAULT ''"
+        )
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_tenant_idempotency "
+            "ON usage_events (tenant_id, idempotency_key) WHERE idempotency_key <> ''"
+        )
         conn.execute(
             "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''"
         )
@@ -1435,6 +1512,8 @@ def _apply_postgres_schema(dsn: str) -> None:
         conn.execute(
             "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS studio_kit_json TEXT NOT NULL DEFAULT ''"
         )
+        for fn_stmt in _POSTGRES_RLS_HELPER_FUNCTIONS:
+            conn.execute(fn_stmt)
         for tbl in _RLS_TABLES:
             conn.execute(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY")
             conn.execute(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY")
@@ -1444,8 +1523,6 @@ def _apply_postgres_schema(dsn: str) -> None:
                 "USING (tenant_id = current_setting('app.current_tenant_id', true)) "
                 "WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true))"
             )
-        for stmt in _POSTGRES_SECURITY_DEFINER_STATEMENTS:
-            conn.execute(stmt)
         conn.commit()
 
 
@@ -1956,6 +2033,7 @@ def _init_sqlite_db() -> None:
                 quantity INTEGER NOT NULL DEFAULT 1,
                 stage_code TEXT NOT NULL DEFAULT '',
                 billing_period TEXT NOT NULL DEFAULT '',
+                idempotency_key TEXT NOT NULL DEFAULT '',
                 metadata_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
@@ -2171,6 +2249,12 @@ def _init_sqlite_db() -> None:
         usage_cols = {r["name"] for r in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
         if "billing_period" not in usage_cols:
             conn.execute("ALTER TABLE usage_events ADD COLUMN billing_period TEXT NOT NULL DEFAULT ''")
+        if "idempotency_key" not in usage_cols:
+            conn.execute("ALTER TABLE usage_events ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_tenant_idempotency "
+            "ON usage_events(tenant_id, idempotency_key) WHERE idempotency_key <> ''"
+        )
         tb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tenant_brands)").fetchall()}
         if "logo_mime" not in tb_cols:
             conn.execute("ALTER TABLE tenant_brands ADD COLUMN logo_mime TEXT NOT NULL DEFAULT ''")
@@ -3989,16 +4073,6 @@ def update_state(
             _replace_line_items_conn(conn, mid, body["quote_line_items"], now, tenant_id=tid)
 
         if isinstance(body.get("gates"), dict):
-            existing_gates: dict[str, str] = {}
-            if not (allow_protected_gates or allow_quote_approval):
-                gate_rows = conn.execute(
-                    f"SELECT stage_code, verdict FROM stage_gates WHERE tenant_id = {ph} AND matter_id = {ph}",
-                    (tid, mid),
-                ).fetchall()
-                existing_gates = {
-                    str(r["stage_code"]).strip().lower(): str(r["verdict"] or "").strip().upper()
-                    for r in gate_rows
-                }
             for stage_code, verdict in body["gates"].items():
                 code_str = str(stage_code)
                 code_norm = code_str.strip().lower()
@@ -4010,16 +4084,10 @@ def update_state(
                     and not allow_quote_approval
                 ):
                     continue
-                is_clearing_parity_hold = (
-                    code_norm == "02"
-                    and verdict_norm == "FILES_PRODUCED"
-                    and existing_gates.get("02") == "PARITY_HOLD"
-                    and existing_gates.get("03-m1") in _QUOTE_APPROVAL_VERDICTS
-                )
                 if (
                     code_norm in _PROTECTED_DOWNSTREAM_GATES
                     and verdict_norm not in _ALLOWED_CLIENT_HOLD_VERDICTS
-                    and not (allow_protected_gates or allow_quote_approval or is_clearing_parity_hold)
+                    and not (allow_protected_gates or allow_quote_approval)
                 ):
                     continue
                 if is_pg:
@@ -4396,7 +4464,7 @@ def lookup_tenant_api_key(plaintext_key: str) -> dict[str, Any] | None:
                 rows = conn.execute(
                     "SELECT id, key_hash, key_prefix, tenant_id, role, allowed_avenues, "
                     "label, expires_at, revoked, revoked_at, created_at "
-                    "FROM public.lookup_tenant_api_key_by_prefix(%s)",
+                    "FROM resolve_tenant_api_key_by_prefix(%s)",
                     (prefix,),
                 ).fetchall()
         except Exception as exc:
@@ -4478,8 +4546,20 @@ def revoke_tenant_api_key(
         return cur.rowcount > 0
 
     if is_postgres_enabled():
-        with pg_transaction(tenant_id) as conn:
-            return _run(conn)
+        scoped_tid = str(tenant_id).strip() if tenant_id is not None and str(tenant_id).strip() else ""
+        if scoped_tid:
+            with pg_transaction(scoped_tid) as conn:
+                return _run(conn)
+        with pg_transaction(DEFAULT_TENANT_ID) as conn:
+            row = conn.execute(
+                "SELECT revoke_tenant_api_key_scoped(%s, %s, %s) AS affected",
+                (
+                    int(key_id) if key_id is not None else None,
+                    str(key_prefix).strip() if key_prefix is not None else "",
+                    now,
+                ),
+            ).fetchone()
+            return int(row["affected"] or 0) > 0 if row else False
     with get_write_conn() as conn:
         return _run(conn)
 
@@ -4488,14 +4568,21 @@ def list_tenant_api_keys(tenant_id: str | None = None) -> list[dict[str, Any]]:
     """List tenant API key metadata without exposing key_hash or plaintext secrets."""
     _ensure_initialized()
     ph = "%s" if is_postgres_enabled() else "?"
+    scoped_tid = str(tenant_id).strip() if tenant_id is not None and str(tenant_id).strip() else ""
 
     def _run(conn: Any) -> list[Any]:
-        if tenant_id is not None and str(tenant_id).strip():
+        if scoped_tid:
             return conn.execute(
                 "SELECT id, key_prefix, tenant_id, role, allowed_avenues, label, "
                 "expires_at, revoked, revoked_at, created_at "
                 f"FROM tenant_api_keys WHERE tenant_id = {ph} ORDER BY id DESC",
-                (str(tenant_id).strip(),),
+                (scoped_tid,),
+            ).fetchall()
+        if is_postgres_enabled():
+            return conn.execute(
+                "SELECT id, key_prefix, tenant_id, role, allowed_avenues, label, "
+                "expires_at, revoked, revoked_at, created_at "
+                "FROM list_tenant_api_keys_admin()"
             ).fetchall()
         return conn.execute(
             "SELECT id, key_prefix, tenant_id, role, allowed_avenues, label, "
@@ -4504,7 +4591,7 @@ def list_tenant_api_keys(tenant_id: str | None = None) -> list[dict[str, Any]]:
         ).fetchall()
 
     if is_postgres_enabled():
-        with pg_transaction(tenant_id) as conn:
+        with pg_transaction(scoped_tid or DEFAULT_TENANT_ID) as conn:
             rows = _run(conn)
     else:
         with get_conn(readonly=True) as conn:
@@ -4782,6 +4869,23 @@ def check_matter_access(
         return True, matter_id
 
     if matter_id:
+        scoped_existing = get_matter(matter_id, tenant_id=principal.tenant_id)
+        if scoped_existing is not None:
+            if not principal.can_access_matter(scoped_existing):
+                handler._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": (
+                            f"Caller '{principal.tenant_id}' is not authorized to access matter '{matter_id}'."
+                        ),
+                        "matter_id": matter_id,
+                    },
+                    send_body=send_body,
+                )
+                return False, None
+            return True, matter_id
+
         existing = get_matter(matter_id, unscoped=True)
         if existing is None:
             if allow_missing:
@@ -5001,30 +5105,43 @@ def find_subscription_by_stripe(
     if not sub_id and not cust_id:
         return None
     _ensure_initialized()
-    if is_postgres_enabled():
-        with pg_transaction(DEFAULT_TENANT_ID) as conn:
-            row = conn.execute(
-                "SELECT * FROM public.find_subscription_by_stripe(%s, %s)",
-                (sub_id, cust_id),
-            ).fetchone()
-            return _row_to_subscription(row) if row else None
-    with get_conn(readonly=True) as conn:
+
+    def _run(conn: Any, ph: str) -> dict[str, Any] | None:
         if sub_id:
             row = conn.execute(
-                "SELECT * FROM subscriptions WHERE stripe_subscription_id = ? LIMIT 1",
+                f"SELECT * FROM subscriptions WHERE stripe_subscription_id = {ph} LIMIT 1",
                 (sub_id,),
             ).fetchone()
             if row:
                 return _row_to_subscription(row)
         if cust_id:
             row = conn.execute(
-                "SELECT * FROM subscriptions WHERE stripe_customer_id = ? LIMIT 1",
+                f"SELECT * FROM subscriptions WHERE stripe_customer_id = {ph} LIMIT 1",
                 (cust_id,),
             ).fetchone()
             if row:
                 return _row_to_subscription(row)
         return None
 
+    if is_postgres_enabled():
+        with pg_transaction(DEFAULT_TENANT_ID) as conn:
+            try:
+                row = conn.execute(
+                    "SELECT * FROM resolve_subscription_by_stripe(%s, %s) LIMIT 1",
+                    (sub_id, cust_id),
+                ).fetchone()
+                return _row_to_subscription(row) if row else None
+            except Exception as exc:
+                if "resolve_subscription_by_stripe" not in str(exc):
+                    raise
+                print(
+                    f"[flightdeck-db] resolve_subscription_by_stripe fallback: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return _run(conn, "%s")
+    with get_conn(readonly=True) as conn:
+        return _run(conn, "?")
 
 def apply_billing_sync_event(
     *,
@@ -5597,8 +5714,13 @@ def record_usage_event(
     metadata: dict[str, Any] | None = None,
     billing_period: str | None = None,
     stage_code: str = "",
+    idempotency_key: str = "",
 ) -> dict[str, Any]:
-    """Record a local metered usage event without external calls."""
+    """Record a local metered usage event without external calls.
+
+    When ``idempotency_key`` is non-empty, duplicate ``(tenant_id, idempotency_key)``
+    inserts are deduplicated and the existing row is returned without double-counting.
+    """
     tid = str(tenant_id or "default").strip() or "default"
     etype = str(event_type or "").strip()
     if not etype:
@@ -5608,31 +5730,102 @@ def record_usage_event(
     meta_json = json.dumps(metadata if isinstance(metadata, dict) else {}, sort_keys=True)
     mid_val = str(matter_id or "").strip()
     stg_val = str(stage_code or "").strip()
+    idem_key = str(idempotency_key or "").strip()
     now = utc_now()
     _ensure_initialized()
+
+    def _row_to_usage_dict(row: Any, *, deduplicated: bool) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "tenant_id": str(row["tenant_id"]),
+            "matter_id": str(row["matter_id"] or ""),
+            "event_type": str(row["event_type"]),
+            "quantity": int(row["quantity"]),
+            "stage_code": str(row["stage_code"] or ""),
+            "billing_period": str(row["billing_period"] or ""),
+            "idempotency_key": str(row["idempotency_key"] or ""),
+            "created_at": str(row["created_at"]),
+            "deduplicated": deduplicated,
+        }
+
     if is_postgres_enabled():
         with pg_transaction(tid) as conn:
-            row = conn.execute(
-                """
-                INSERT INTO usage_events (
-                    tenant_id, matter_id, event_type, quantity, stage_code, billing_period, metadata_json, created_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-                RETURNING id
-                """,
-                (tid, mid_val, etype, qty, stg_val, period, meta_json, now),
-            ).fetchone()
-            ev_id = int(row["id"]) if row else 0
+            if idem_key:
+                row = conn.execute(
+                    """
+                    INSERT INTO usage_events (
+                        tenant_id, matter_id, event_type, quantity, stage_code,
+                        billing_period, idempotency_key, metadata_json, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (tenant_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING
+                    RETURNING id, tenant_id, matter_id, event_type, quantity,
+                              stage_code, billing_period, idempotency_key, created_at
+                    """,
+                    (tid, mid_val, etype, qty, stg_val, period, idem_key, meta_json, now),
+                ).fetchone()
+                if row is not None:
+                    return _row_to_usage_dict(row, deduplicated=False)
+                existing = conn.execute(
+                    """
+                    SELECT id, tenant_id, matter_id, event_type, quantity,
+                           stage_code, billing_period, idempotency_key, created_at
+                    FROM usage_events
+                    WHERE tenant_id = %s AND idempotency_key = %s
+                    """,
+                    (tid, idem_key),
+                ).fetchone()
+                if existing is not None:
+                    return _row_to_usage_dict(existing, deduplicated=True)
+                ev_id = 0
+            else:
+                row = conn.execute(
+                    """
+                    INSERT INTO usage_events (
+                        tenant_id, matter_id, event_type, quantity, stage_code,
+                        billing_period, idempotency_key, metadata_json, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING id
+                    """,
+                    (tid, mid_val, etype, qty, stg_val, period, "", meta_json, now),
+                ).fetchone()
+                ev_id = int(row["id"]) if row else 0
     else:
         with get_write_conn() as conn:
-            cur = conn.execute(
-                """
-                INSERT INTO usage_events (
-                    tenant_id, matter_id, event_type, quantity, stage_code, billing_period, metadata_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (tid, mid_val, etype, qty, stg_val, period, meta_json, now),
-            )
-            ev_id = int(cur.lastrowid or 0)
+            if idem_key:
+                cur = conn.execute(
+                    """
+                    INSERT INTO usage_events (
+                        tenant_id, matter_id, event_type, quantity, stage_code,
+                        billing_period, idempotency_key, metadata_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(tenant_id, idempotency_key) WHERE idempotency_key <> '' DO NOTHING
+                    """,
+                    (tid, mid_val, etype, qty, stg_val, period, idem_key, meta_json, now),
+                )
+                if cur.rowcount == 0:
+                    existing = conn.execute(
+                        """
+                        SELECT id, tenant_id, matter_id, event_type, quantity,
+                               stage_code, billing_period, idempotency_key, created_at
+                        FROM usage_events
+                        WHERE tenant_id = ? AND idempotency_key = ?
+                        """,
+                        (tid, idem_key),
+                    ).fetchone()
+                    if existing is not None:
+                        return _row_to_usage_dict(existing, deduplicated=True)
+                ev_id = int(cur.lastrowid or 0)
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO usage_events (
+                        tenant_id, matter_id, event_type, quantity, stage_code,
+                        billing_period, idempotency_key, metadata_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (tid, mid_val, etype, qty, stg_val, period, "", meta_json, now),
+                )
+                ev_id = int(cur.lastrowid or 0)
     return {
         "id": ev_id,
         "tenant_id": tid,
@@ -5641,7 +5834,9 @@ def record_usage_event(
         "quantity": qty,
         "stage_code": stg_val,
         "billing_period": period,
+        "idempotency_key": idem_key,
         "created_at": now,
+        "deduplicated": False,
     }
 
 
@@ -5830,11 +6025,11 @@ def record_stripe_webhook_event(
     eid = str(event_id or "").strip()
     if not eid:
         raise ValueError("event_id is required")
-    tid = str(tenant_id or "").strip()
+    tid = str(tenant_id or "").strip() or DEFAULT_TENANT_ID
     _ensure_initialized()
     now = utc_now()
 
-    def _run(conn: Any, ph: str, stored_tid: str) -> dict[str, Any]:
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
         p5 = ", ".join([ph] * 5)
         cur = conn.execute(
             f"""
@@ -5842,7 +6037,7 @@ def record_stripe_webhook_event(
             VALUES ({p5})
             ON CONFLICT(event_id) DO NOTHING
             """,
-            (eid, str(event_type or ""), stored_tid, str(payload_sha256 or ""), now),
+            (eid, str(event_type or ""), tid, str(payload_sha256 or ""), now),
         )
         if cur.rowcount == 0:
             existing = conn.execute(
@@ -5861,11 +6056,10 @@ def record_stripe_webhook_event(
         }
 
     if is_postgres_enabled():
-        pg_tid = tid or DEFAULT_TENANT_ID
-        with pg_transaction(pg_tid) as conn:
-            return _run(conn, "%s", pg_tid)
+        with pg_transaction(tid) as conn:
+            return _run(conn, "%s")
     with get_write_conn() as conn:
-        return _run(conn, "?", str(tenant_id or ""))
+        return _run(conn, "?")
 
 
 def _parse_site_config_json(raw: Any) -> dict[str, Any]:

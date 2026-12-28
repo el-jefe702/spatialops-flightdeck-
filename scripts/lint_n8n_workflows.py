@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Static linter for exported n8n workflow JSON definitions.
 
-Checks n8n-nodes-base.code v2 nodes for:
-1. ``$input.item`` usage outside ``runOnceForEachItem`` mode (crashes in n8n v2).
-2. Unguarded ``$input.first().json`` access without optional chaining (throws on
-   empty inputs and silently drops items 2..N in batch executions).
+Checks exported n8n workflows for:
+1. Code v2 ``$input.item`` usage outside ``runOnceForEachItem`` mode (crashes in n8n v2).
+2. Code v2 unguarded ``$input.first().json`` access without optional chaining.
+3. Missing immediate ``IF`` halt gate checking ``rejected`` and ``tenant_valid`` after
+   calling ``WF_Common_Isolation_Guard`` (``HHsaJGvWPIAg0JIU``).
+4. Silent ``'internal'`` / ``"internal"`` fallbacks for ``tenant_id`` or ``X-Tenant-Id``.
+5. Missing ``X-Tenant-Id`` header on tenant-scoped FlightDeck / Print Runner / Tier 3
+   worker HTTP callback nodes.
+6. Fail-open error alert gating in ``errorTrigger`` workflows.
+7. Non-atomic Redis ``GET`` -> ``IF`` -> ``DEL`` lock release chains.
 """
 
 from __future__ import annotations
@@ -18,6 +24,16 @@ from typing import Any
 
 INPUT_ITEM_RE = re.compile(r"\$input\.item\b")
 UNGUARDED_INPUT_FIRST_JSON_RE = re.compile(r"\$input\.first\s*\(\s*\)\s*\.json\b")
+TENANT_INTERNAL_FALLBACK_RE = re.compile(
+    r"""(?:\btenant_id\b|\btenantId\b|\bsafeTenantId\b)[^;\n,}\]]*(?:\|\||\?\?)\s*['"]internal['"]""",
+    re.IGNORECASE,
+)
+ANY_INTERNAL_FALLBACK_RE = re.compile(r"""(?:\|\||\?\?)\s*['"]internal['"]""", re.IGNORECASE)
+FAIL_OPEN_EXTERNAL_TENANT_RE = re.compile(
+    r"""Boolean\s*\(\s*tenantId\s*\)\s*&&\s*!INTERNAL_TENANT_IDS\.has\s*\(""",
+)
+ISOLATION_GUARD_WORKFLOW_ID = "HHsaJGvWPIAg0JIU"
+HTTP_NODE_TYPES = frozenset({"n8n-nodes-base.httpRequest", "n8n-nodes-base.httpRequestTool"})
 
 
 def strip_js_comments(code: str) -> str:
@@ -145,6 +161,247 @@ def lint_workflow_data(workflow: dict[str, Any], source: str = "<memory>") -> li
                     ),
                 }
             )
+
+    nodes_by_name: dict[str, dict[str, Any]] = {
+        str(n.get("name") or ""): n
+        for n in nodes
+        if isinstance(n, dict) and n.get("name")
+    }
+    connections = workflow.get("connections")
+    if not isinstance(connections, dict):
+        connections = {}
+
+    def _outgoing_targets(from_name: str) -> list[str]:
+        entry = connections.get(from_name)
+        if not isinstance(entry, dict):
+            return []
+        main_branches = entry.get("main")
+        if not isinstance(main_branches, list):
+            return []
+        targets: list[str] = []
+        for branch in main_branches:
+            if not isinstance(branch, list):
+                continue
+            for edge in branch:
+                if isinstance(edge, dict) and isinstance(edge.get("node"), str):
+                    targets.append(edge["node"])
+        return targets
+
+    is_error_workflow = any(
+        isinstance(n, dict) and n.get("type") == "n8n-nodes-base.errorTrigger"
+        for n in nodes
+    )
+
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+        node_type = str(node.get("type") or "")
+        params = node.get("parameters")
+        if not isinstance(params, dict):
+            params = {}
+
+        # Rule: Immediate IF halt gate after calling WF_Common_Isolation_Guard
+        if (
+            node_type == "n8n-nodes-base.executeWorkflow"
+            and ISOLATION_GUARD_WORKFLOW_ID in json.dumps(params)
+        ):
+            next_nodes = [
+                nodes_by_name[t]
+                for t in _outgoing_targets(node_name)
+                if t in nodes_by_name
+            ]
+            has_valid_gate = any(
+                n.get("type") == "n8n-nodes-base.if"
+                and "rejected" in json.dumps(n.get("parameters") or {})
+                and "tenant_valid" in json.dumps(n.get("parameters") or {})
+                for n in next_nodes
+            )
+            if not has_valid_gate:
+                findings.append(
+                    {
+                        "rule": "isolation-guard-missing-if-gate",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": node_name,
+                        "mode": "",
+                        "message": (
+                            f"Node '{node_name}' invokes WF_Common_Isolation_Guard "
+                            f"({ISOLATION_GUARD_WORKFLOW_ID}) without an immediate downstream "
+                            "IF halt gate verifying both 'rejected' and 'tenant_valid'."
+                        ),
+                    }
+                )
+
+        # Rule: Forbid silent 'internal' fallbacks for tenant_id or X-Tenant-Id
+        if node_type == "n8n-nodes-base.code":
+            js_code = params.get("jsCode")
+            if isinstance(js_code, str) and js_code.strip():
+                cleaned_js = strip_js_comments(js_code)
+                if TENANT_INTERNAL_FALLBACK_RE.search(cleaned_js):
+                    findings.append(
+                        {
+                            "rule": "tenant-id-internal-fallback",
+                            "source": source,
+                            "workflow": workflow_name,
+                            "node": node_name,
+                            "mode": str(params.get("mode") or "runOnceForAllItems"),
+                            "message": (
+                                f"Code node '{node_name}' falls back to 'internal' for tenant_id; "
+                                "require a validated tenant_id instead."
+                            ),
+                        }
+                    )
+                if is_error_workflow and FAIL_OPEN_EXTERNAL_TENANT_RE.search(cleaned_js):
+                    findings.append(
+                        {
+                            "rule": "error-alert-fail-open",
+                            "source": source,
+                            "workflow": workflow_name,
+                            "node": node_name,
+                            "mode": str(params.get("mode") or "runOnceForAllItems"),
+                            "message": (
+                                f"Error alert node '{node_name}' treats missing tenant_id as "
+                                "non-external (fail-open); default isExternalTenant to true when "
+                                "tenant_id is absent or not in INTERNAL_TENANT_IDS."
+                            ),
+                        }
+                    )
+
+        # Rules for HTTP callback nodes: no 'internal' fallback + require X-Tenant-Id
+        if node_type in HTTP_NODE_TYPES:
+            url = str(params.get("url") or "")
+            json_body = str(params.get("jsonBody") or "")
+            if TENANT_INTERNAL_FALLBACK_RE.search(json_body):
+                findings.append(
+                    {
+                        "rule": "tenant-id-internal-fallback",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": node_name,
+                        "mode": "",
+                        "message": (
+                            f"HTTP node '{node_name}' falls back to 'internal' for tenant_id in "
+                            "jsonBody; require the validated tenant_id."
+                        ),
+                    }
+                )
+
+            send_headers = params.get("sendHeaders") is True
+            header_params = params.get("headerParameters")
+            headers_list = (
+                header_params.get("parameters")
+                if isinstance(header_params, dict)
+                else []
+            )
+            if not isinstance(headers_list, list):
+                headers_list = []
+
+            has_x_tenant_id = False
+            for hdr in headers_list:
+                if not isinstance(hdr, dict):
+                    continue
+                hname = str(hdr.get("name") or "").strip().lower()
+                hval = str(hdr.get("value") or "").strip()
+                if hname == "x-tenant-id":
+                    if hval:
+                        has_x_tenant_id = True
+                    if ANY_INTERNAL_FALLBACK_RE.search(hval):
+                        findings.append(
+                            {
+                                "rule": "tenant-id-internal-fallback",
+                                "source": source,
+                                "workflow": workflow_name,
+                                "node": node_name,
+                                "mode": "",
+                                "message": (
+                                    f"HTTP node '{node_name}' falls back to 'internal' in "
+                                    "X-Tenant-Id header; require the validated tenant_id."
+                                ),
+                            }
+                        )
+
+            requires_tenant_header = (
+                (":8726/api/" in url and "/api/health" not in url)
+                or ":8787/print-batch" in url
+                or node_name == "Call Tier 3 Worker"
+            )
+            if requires_tenant_header and not (send_headers and has_x_tenant_id):
+                findings.append(
+                    {
+                        "rule": "flightdeck-missing-x-tenant-id",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": node_name,
+                        "mode": "",
+                        "message": (
+                            f"FlightDeck callback HTTP node '{node_name}' ({url}) must set "
+                            "sendHeaders: true and send an explicit 'X-Tenant-Id' header."
+                        ),
+                    }
+                )
+
+        # Rule: Non-atomic Redis GET -> IF -> DEL lock release
+        if node_type == "n8n-nodes-base.redis" and params.get("operation") == "get":
+            for mid_name in _outgoing_targets(node_name):
+                mid_node = nodes_by_name.get(mid_name)
+                if not mid_node or mid_node.get("type") != "n8n-nodes-base.if":
+                    continue
+                for end_name in _outgoing_targets(mid_name):
+                    end_node = nodes_by_name.get(end_name)
+                    if (
+                        end_node
+                        and end_node.get("type") == "n8n-nodes-base.redis"
+                        and (end_node.get("parameters") or {}).get("operation") == "delete"
+                    ):
+                        findings.append(
+                            {
+                                "rule": "redis-non-atomic-lock-release",
+                                "source": source,
+                                "workflow": workflow_name,
+                                "node": node_name,
+                                "mode": "",
+                                "message": (
+                                    f"Redis lock release chains '{node_name}' (GET) -> "
+                                    f"'{mid_name}' (IF) -> '{end_name}' (DEL); replace with an "
+                                    "atomic Redis Lua compare-and-delete (eval) operation."
+                                ),
+                            }
+                        )
+
+    # Rule: Error alert workflow must gate Telegram alerts behind an IF node
+    if is_error_workflow:
+        telegram_nodes = {
+            str(n.get("name") or "")
+            for n in nodes
+            if isinstance(n, dict) and n.get("type") == "n8n-nodes-base.telegram" and n.get("name")
+        }
+        for tg_name in sorted(telegram_nodes):
+            incoming_if_gates = [
+                nodes_by_name[src_name]
+                for src_name in nodes_by_name
+                if tg_name in _outgoing_targets(src_name)
+                and nodes_by_name[src_name].get("type") == "n8n-nodes-base.if"
+            ]
+            has_fail_closed_gate = any(
+                "allow_internal_telegram" in json.dumps(g.get("parameters") or {})
+                and "is_external_tenant" in json.dumps(g.get("parameters") or {})
+                for g in incoming_if_gates
+            )
+            if not has_fail_closed_gate:
+                findings.append(
+                    {
+                        "rule": "error-alert-fail-open",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": tg_name,
+                        "mode": "",
+                        "message": (
+                            f"Error workflow Telegram node '{tg_name}' must be gated behind an IF "
+                            "node checking 'allow_internal_telegram' and 'is_external_tenant'."
+                        ),
+                    }
+                )
 
     return findings
 
