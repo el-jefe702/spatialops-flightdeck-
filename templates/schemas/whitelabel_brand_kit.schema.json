@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/whitelabel_brand_kit.schema.json",
+  "title": "White-Label Tenant Brand Kit & Styleguide Dossier",
+  "description": "Schema for whitelabel_brand_kit.typ covering WCAG palette swatches, bundled font specimens, logo lockups, and zero-parent-mark verification.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "default": "WL-BRAND-KIT-01",
+      "maxLength": 64
+    },
+    "matter_id": {
+      "type": "string",
+      "title": "Matter ID",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "enum": ["CLIENT-ISOLATED", "WHITE-LABEL TENANT", "CONFIDENTIAL", "INTERNAL"],
+      "default": "CLIENT-ISOLATED"
+    },
+    "timestamp": {
+      "type": "string",
+      "title": "Build Timestamp",
+      "maxLength": 40
+    },
+    "tenant_name": {
+      "type": "string",
+      "title": "Tenant Display Name",
+      "maxLength": 120
+    },
+    "tenant_tagline": {
+      "type": "string",
+      "title": "Tenant Tagline",
+      "maxLength": 160
+    },
+    "tenant_issuer": {
+      "type": "string",
+      "title": "Tenant Issuer Line",
+      "maxLength": 160
+    },
+    "schema_ref": {
+      "type": "string",
+      "title": "Brand Schema Reference",
+      "default": "backend/brands/brand.schema.json",
+      "maxLength": 120
+    },
+    "white_label": {
+      "type": "boolean",
+      "title": "White-Label Isolation",
+      "default": true
+    },
+    "zero_parent_mark_verified": {
+      "type": "boolean",
+      "title": "Zero Parent-Mark Verified",
+      "default": true
+    },
+    "parent_marks_found": {
+      "type": "integer",
+      "title": "Parent Marks Found",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 0
+    },
+    "isolation_scope": {
+      "type": "string",
+      "title": "Isolation Scope Tag",
+      "default": "[CLIENT-ISOLATED]",
+      "maxLength": 64
+    },
+    "wcag_standard": {
+      "type": "string",
+      "title": "WCAG Compliance Standard",
+      "enum": ["WCAG 2.1 AA", "WCAG 2.1 AAA", "WCAG 2.2 AA"],
+      "default": "WCAG 2.1 AA"
+    },
+    "notes": {
+      "type": "string",
+      "title": "Styleguide Notes",
+      "maxLength": 1000
+    },
+    "palette": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "token": { "type": "string" },
+          "name": { "type": "string" },
+          "hex": { "type": "string" },
+          "role": { "type": "string" },
+          "paired_with": { "type": "string" },
+          "contrast_ratio": { "type": "string" },
+          "wcag_level": { "type": "string" }
+        }
+      }
+    },
+    "typography": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "role": { "type": "string" },
+          "token": { "type": "string" },
+          "family": { "type": "string" },
+          "weight": { "type": "string" },
+          "size_pt": { "type": "string" },
+          "sample": { "type": "string" }
+        }
+      }
+    },
+    "logo_lockups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "surface": { "type": "string" },
+          "asset_path": { "type": "string" },
+          "format": { "type": "string" },
+          "usage": { "type": "string" }
+        }
+      }
+    }
+  }
+}
