@@ -66,9 +66,21 @@
             },
             {
               "type": "string",
+              "value": "={{ $json.tenant_id }}",
+              "id": "norm-tenant-id",
+              "name": "tenant_id"
+            },
+            {
+              "type": "string",
               "value": "={{ (Boolean(String($json.client_name || $json.client || '').trim()) || $json.isolated === true || $json.isolation !== 'INTERNAL') ? 'CLIENT-ISOLATED' : 'INTERNAL' }}",
               "id": "norm-isolation",
               "name": "isolation"
+            },
+            {
+              "type": "string",
+              "value": "={{ (Boolean(String($json.client_name || $json.client || '').trim()) || $json.isolated === true || $json.isolation !== 'INTERNAL') ? 'CLIENT-ISOLATED' : 'INTERNAL' }}",
+              "id": "norm-classification",
+              "name": "classification"
             },
             {
               "name": "isolated",
@@ -114,7 +126,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "parameters": {
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ entity: $json.entity, nickname: $json.title, intake_summary: $json.scope, isolated: $json.isolated, isolation: $json.isolation, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, selectedStage: '00' }) }}",
+        "jsonBody": "={{ JSON.stringify({ entity: $json.entity, tenant_id: $json.tenant_id, nickname: $json.title, intake_summary: $json.scope, isolated: $json.isolated, isolation: $json.isolation, classification: $json.classification || $json.isolation, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, selectedStage: '00' }) }}",
         "method": "POST",
         "url": "http://host.docker.internal:8726/api/matters",
         "sendBody": true,
@@ -129,6 +141,10 @@
             {
               "name": "Accept",
               "value": "application/json"
+            },
+            {
+              "name": "X-Tenant-Id",
+              "value": "={{ $json.tenant_id }}"
             }
           ]
         }

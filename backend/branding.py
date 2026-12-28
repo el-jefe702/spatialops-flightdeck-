@@ -14,7 +14,6 @@ import logging
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from typing import Any
@@ -23,12 +22,10 @@ from collections.abc import Iterator
 try:
     import db as _db
     import doc_helpers as _doc_helpers
-    import runner_utils as _runner_utils
     import template_catalog as _template_catalog
 except ImportError:
     from backend import db as _db  # type: ignore[no-redef]
     from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
-    from backend import runner_utils as _runner_utils  # type: ignore[no-redef]
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 
 _LOGGER = logging.getLogger(__name__)
@@ -148,13 +145,29 @@ def scrub_parent_brands(text: Any) -> str:
     return cleaned
 
 
-def _tenant_logos_dir() -> str:
-    """Return the tenant-scoped uploaded logo storage directory."""
+def _legacy_tenant_logos_dir() -> str:
+    """Return the legacy flat tenant_logos directory (read-only fallback for existing files)."""
     override = os.environ.get("FLIGHTDECK_TENANT_LOGOS_DIR", "").strip()
     if override:
         return os.path.abspath(override)
     db_mod = _get_db_module()
     return os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenant_logos"))
+
+
+def _tenant_logos_dir(tenant_id: str | None = None) -> str:
+    """Return the tenant-partitioned uploaded logo directory under data/tenants/<tenant_id>/logos/."""
+    db_mod = _get_db_module()
+    tenants_root = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants"))
+    if tenant_id is not None and str(tenant_id).strip():
+        tid = db_mod.validate_tenant_id(str(tenant_id).strip())
+        logos_dir = os.path.abspath(os.path.join(tenants_root, tid, "logos"))
+        if not _is_within_dir(logos_dir, tenants_root):
+            raise ValueError(f"Tenant logos directory escapes tenant root for {tid!r}")
+        return logos_dir
+    override = os.environ.get("FLIGHTDECK_TENANT_LOGOS_DIR", "").strip()
+    if override:
+        return os.path.abspath(override)
+    return tenants_root
 
 
 def assert_no_parent_brand_marks(data: dict[str, Any], source: str = "<tenant>") -> None:
@@ -374,12 +387,9 @@ def _typst_root_dir(typ_path: str = "", root_override: str | None = None) -> str
     return candidate
 
 
-def _resolve_confined_tenant_logo(logo: str, store_root: str, tenant_key: str) -> str:
-    """Resolve a logo strictly inside <store_root>/<tenant_key>, rejecting foreign prefixes, traversal, and symlinks."""
-    if not logo or "\x00" in logo or any(ord(ch) < 32 for ch in logo):
-        return ""
-    tenant_dir = os.path.abspath(os.path.join(store_root, tenant_key))
-    if not _is_within_dir(tenant_dir, store_root):
+def _resolve_confined_logo_in_dir(logo: str, target_dir: str, tenant_key: str) -> str:
+    """Resolve a logo strictly inside target_dir, rejecting foreign prefixes, traversal, and symlinks."""
+    if not logo or not target_dir or "\x00" in logo or any(ord(ch) < 32 for ch in logo):
         return ""
 
     candidates: list[str] = []
@@ -392,9 +402,9 @@ def _resolve_confined_tenant_logo(logo: str, store_root: str, tenant_key: str) -
         if any(p in ("", ".", "..") for p in parts):
             return ""
         if len(parts) == 1:
-            candidates.append(os.path.join(tenant_dir, parts[0]))
+            candidates.append(os.path.join(target_dir, parts[0]))
         elif len(parts) == 2 and parts[0] == tenant_key:
-            candidates.append(os.path.join(tenant_dir, parts[1]))
+            candidates.append(os.path.join(target_dir, parts[1]))
         else:
             # Foreign directory prefix or nested path — never fall back to basename.
             return ""
@@ -402,20 +412,45 @@ def _resolve_confined_tenant_logo(logo: str, store_root: str, tenant_key: str) -
     for cand in candidates:
         if os.path.islink(cand):
             continue
-        if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
+        if os.path.isfile(cand) and _is_within_dir(cand, target_dir):
             return os.path.realpath(cand)
     return ""
 
 
+def _resolve_confined_tenant_logo(logo: str, store_root: str, tenant_key: str) -> str:
+    """Resolve a logo strictly inside <store_root>/<tenant_key>, rejecting foreign prefixes, traversal, and symlinks."""
+    if not logo or "\x00" in logo or any(ord(ch) < 32 for ch in logo):
+        return ""
+    tenant_dir = os.path.abspath(os.path.join(store_root, tenant_key))
+    if not _is_within_dir(tenant_dir, store_root):
+        return ""
+    return _resolve_confined_logo_in_dir(logo, tenant_dir, tenant_key)
+
+
 def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None) -> str:
-    """Resolve a tenant-uploaded logo strictly inside the tenant's isolated asset directory."""
+    """Resolve a tenant-uploaded logo strictly inside the tenant's isolated asset/logo directory."""
     logo = str(configured_logo or "").strip()
     if not logo:
         return ""
     db_mod = _get_db_module()
     tid = db_mod.resolve_brand_tenant_id(tenant_id)
+    # 1. Primary tenant-partitioned logo store: data/tenants/<tenant_id>/logos/
+    try:
+        partitioned_dir = _tenant_logos_dir(tid)
+    except ValueError:
+        partitioned_dir = ""
+    if partitioned_dir:
+        resolved = _resolve_confined_logo_in_dir(logo, partitioned_dir, tid)
+        if resolved:
+            return resolved
+    # 2. External tenant assets directory (e.g. FLIGHTDECK_TENANT_ASSETS_DIR/<tenant_id>/)
     assets_root = get_tenant_assets_dir()
-    return _resolve_confined_tenant_logo(logo, assets_root, tid)
+    resolved = _resolve_confined_tenant_logo(logo, assets_root, tid)
+    if resolved:
+        return resolved
+    # 3. Legacy read fallback: data/tenant_logos/<tenant_id>/
+    legacy_store = _legacy_tenant_logos_dir()
+    return _resolve_confined_tenant_logo(logo, legacy_store, tid)
 
 
 def _resolve_logo_path(
@@ -423,31 +458,41 @@ def _resolve_logo_path(
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
 ) -> str:
-    """Resolve logo path inside tenant upload/asset store or _PROJECT_ROOT."""
+    """Resolve logo path inside tenant-partitioned logo store, legacy fallback, asset store, or _PROJECT_ROOT."""
     logo = str(configured_logo or "").strip()
     if not logo:
         return ""
     if tenant_slug:
         db_mod = _get_db_module()
         slug = db_mod.validate_tenant_slug(tenant_slug)
-        tenant_store = _tenant_logos_dir()
-        resolved = _resolve_confined_tenant_logo(logo, tenant_store, slug)
+        partition_key = str(tenant_id or slug).strip() or slug
+        # 1. Primary tenant-partitioned path: data/tenants/<tenant_id>/logos/
+        try:
+            partitioned_dir = _tenant_logos_dir(partition_key)
+        except ValueError:
+            partitioned_dir = ""
+        if partitioned_dir:
+            resolved = _resolve_confined_logo_in_dir(logo, partitioned_dir, slug)
+            if not resolved and partition_key != slug:
+                resolved = _resolve_confined_logo_in_dir(logo, partitioned_dir, partition_key)
+            if resolved:
+                return resolved
+        # 2. Legacy read fallback: data/tenant_logos/<slug>/
+        legacy_store = _legacy_tenant_logos_dir()
+        resolved = _resolve_confined_tenant_logo(logo, legacy_store, slug)
         if resolved:
             return resolved
-        tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=slug)
+        # 3. External tenant assets fallback
+        tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=partition_key)
         if tenant_resolved:
             return tenant_resolved
-        try:
-            validated_logo = validate_tenant_logo_path(slug, logo, source=f"tenant:{slug}")
-        except ValueError:
-            return ""
-        if not validated_logo:
-            return ""
-        filename = validated_logo.rsplit("/", 1)[-1]
-        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", slug, "assets"))
-        wl_cand = os.path.join(wl_assets_dir, filename)
-        if not os.path.islink(wl_cand) and os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
-            return os.path.realpath(wl_cand)
+        # 4. White-label assets directory: data/tenants/<slug>/assets/
+        tenants_root = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants"))
+        wl_assets_dir = os.path.abspath(os.path.join(tenants_root, slug, "assets"))
+        if _is_within_dir(wl_assets_dir, tenants_root):
+            wl_resolved = _resolve_confined_logo_in_dir(logo, wl_assets_dir, slug)
+            if wl_resolved:
+                return wl_resolved
         return ""
     if tenant_id is not None:
         tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=tenant_id)
@@ -678,6 +723,9 @@ def typst_brand_args(
         tenant_slug=tenant_slug,
     )
     effective_logo = brand["logo_path"] if logo_path_override is None else logo_path_override
+    if (white_label or brand["entity"] == "it_whitelabel") and effective_logo:
+        if any(tok in effective_logo.lower() for tok in _PARENT_ASSET_TOKENS):
+            effective_logo = ""
     logo_input = typst_asset_path(effective_logo, root=root) if effective_logo else ""
     return [
         "--input", f"brand_entity={brand['entity']}",
@@ -765,9 +813,14 @@ def typst_compile_cmd(
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
     extra_inputs: dict[str, str] | None = None,
+    font_paths: list[str] | None = None,
 ) -> list[str]:
     """Build the full `typst compile` command with --root, --creation-timestamp, and brand --input flags."""
     scoped_root = _typst_root_dir(typ_path, root_override=root)
+    font_args: list[str] = []
+    for fp in (font_paths or []):
+        if fp and os.path.isdir(fp):
+            font_args.extend(["--font-path", fp])
     extra_args: list[str] = []
     if extra_inputs:
         for key in sorted(extra_inputs.keys()):
@@ -781,6 +834,7 @@ def typst_compile_cmd(
         scoped_root,
         "--creation-timestamp",
         str(int(creation_timestamp)),
+        *font_args,
         *typst_brand_args(
             entity,
             white_label=white_label,
@@ -795,6 +849,33 @@ def typst_compile_cmd(
     ]
 
 
+def _asset_matches_project_path(rel_typst_path: str, src_abs: str, root: str) -> bool:
+    """Return True if src_abs is inside root at the exact root-relative POSIX path rel_typst_path."""
+    if not _is_within_dir(src_abs, root):
+        return False
+    expected = "/" + rel_typst_path.lstrip("/").replace("\\", "/")
+    try:
+        return _to_typst_root_path(src_abs, root=root) == expected
+    except ValueError:
+        return False
+
+
+def _resolve_extra_template_src(tpl_ref: str, project_root: str) -> str:
+    """Resolve an extra template reference against project_root/templates or an explicit file path."""
+    raw = str(tpl_ref or "").strip()
+    if not raw:
+        return ""
+    if os.path.isabs(raw):
+        return os.path.abspath(raw) if os.path.isfile(raw) else ""
+    cand_in_templates = os.path.join(project_root, "templates", raw)
+    if os.path.isfile(cand_in_templates):
+        return os.path.abspath(cand_in_templates)
+    cand_in_root = os.path.join(project_root, raw)
+    if os.path.isfile(cand_in_root):
+        return os.path.abspath(cand_in_root)
+    return ""
+
+
 @contextlib.contextmanager
 def prepare_typst_compile(
     typ_path: str,
@@ -806,6 +887,8 @@ def prepare_typst_compile(
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
     extra_inputs: dict[str, str] | None = None,
+    font_paths: list[str] | None = None,
+    extra_templates: list[str] | None = None,
 ) -> Iterator[list[str]]:
     """Yield a scoped `typst compile` argv, staging into a temp root if inputs or tenant logos lie outside _PROJECT_ROOT."""
     project_root = _typst_root_dir()
@@ -815,19 +898,32 @@ def prepare_typst_compile(
         tenant_id=tenant_id,
         tenant_slug=tenant_slug,
     )
+    effective_wl = bool(white_label) or brand["entity"] == "it_whitelabel"
     logo_src = brand.get("logo_path", "")
     logo_abs = logo_src if logo_src and os.path.isfile(logo_src) else ""
+    if effective_wl and logo_abs and any(tok in logo_abs.lower() for tok in _PARENT_ASSET_TOKENS):
+        logo_abs = ""
     logo_inside_project = (not logo_abs) or _is_within_dir(logo_abs, project_root)
     asset_items = [
         (rel, src)
         for rel, src in (assets or {}).items()
         if rel and src and os.path.isfile(src)
     ]
+    resolved_extra_templates = [
+        src
+        for src in (
+            _resolve_extra_template_src(tpl, project_root)
+            for tpl in (extra_templates or [])
+        )
+        if src
+    ]
+    templates_dir = os.path.join(project_root, "templates")
     all_inside_project = (
         _is_within_dir(typ_path, project_root)
         and logo_inside_project
         and not tenant_slug
-        and all(_is_within_dir(src, project_root) for _, src in asset_items)
+        and all(_asset_matches_project_path(rel, src, project_root) for rel, src in asset_items)
+        and all(_is_within_dir(tpl_src, templates_dir) for tpl_src in resolved_extra_templates)
     )
     if all_inside_project:
         yield typst_compile_cmd(
@@ -837,23 +933,31 @@ def prepare_typst_compile(
             white_label=white_label,
             creation_timestamp=creation_timestamp,
             root=project_root,
+            logo_path_override=logo_abs,
             tenant_id=tenant_id,
             tenant_slug=tenant_slug,
             extra_inputs=extra_inputs,
+            font_paths=font_paths,
         )
         return
 
     with tempfile.TemporaryDirectory(prefix="flightdeck_typst_") as stage_dir:
+        stage_templates = os.path.join(stage_dir, "templates")
+        os.makedirs(stage_templates, exist_ok=True)
         theme_src = os.path.join(project_root, "templates", "brand_theme.typ")
-        theme_dst = os.path.join(stage_dir, "templates", "brand_theme.typ")
-        os.makedirs(os.path.dirname(theme_dst), exist_ok=True)
+        theme_dst = os.path.join(stage_templates, "brand_theme.typ")
         shutil.copy2(theme_src, theme_dst)
+
+        for tpl_src in resolved_extra_templates:
+            tpl_dst = os.path.abspath(os.path.join(stage_templates, os.path.basename(tpl_src)))
+            if not _is_within_dir(tpl_dst, stage_templates):
+                raise ValueError(f"Staged Typst template path {tpl_src!r} escapes templates root")
+            shutil.copy2(tpl_src, tpl_dst)
 
         staged_logo = ""
         if logo_abs:
             logo_dst = os.path.join(
-                stage_dir,
-                "templates",
+                stage_templates,
                 "assets",
                 "brand",
                 os.path.basename(logo_abs),
@@ -872,9 +976,8 @@ def prepare_typst_compile(
             os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
             shutil.copy2(src_abs_path, dst_abs)
 
-        templates_dir = os.path.join(project_root, "templates")
         if _is_within_dir(typ_path, templates_dir):
-            staged_typ = os.path.join(stage_dir, "templates", os.path.basename(typ_path))
+            staged_typ = os.path.join(stage_templates, os.path.basename(typ_path))
         else:
             staged_typ = os.path.join(stage_dir, os.path.basename(typ_path))
         os.makedirs(os.path.dirname(staged_typ), exist_ok=True)
@@ -891,6 +994,7 @@ def prepare_typst_compile(
             tenant_id=tenant_id,
             tenant_slug=tenant_slug,
             extra_inputs=extra_inputs,
+            font_paths=font_paths,
         )
 
 
@@ -1093,8 +1197,16 @@ def compile_dynamic_template(
     font_paths: list[str] | None = None,
     meta_path: str | None = None,
     use_payload_file_input: bool = False,
+    build_log_path: str | None = None,
+    strict_warnings: bool | None = None,
+    binary: str = "typst",
 ) -> dict[str, Any]:
     """Compile one of the dynamic Typst 0.15.1 templates with scoped root, determinism & sidecar."""
+    try:
+        import typst_runner as _typst_runner
+    except ImportError:  # pragma: no cover - package-style import fallback
+        from backend import typst_runner as _typst_runner  # type: ignore[no-redef]
+
     if template_name not in DYNAMIC_TEMPLATES:
         raise ValueError(
             f"Unknown template {template_name!r}; expected one of {sorted(DYNAMIC_TEMPLATES)}"
@@ -1112,7 +1224,7 @@ def compile_dynamic_template(
         tenant_id=tenant_id,
         tenant_slug=tenant_slug,
     )
-    resolved_tenant_slug = tenant_slug or brand.get("tenant_slug")
+    effective_slug = brand.get("tenant_slug") or tenant_slug
     build_ts_iso, build_ts_epoch = resolve_build_timestamp(
         created_at,
         override=creation_timestamp,
@@ -1144,121 +1256,55 @@ def compile_dynamic_template(
 
     out_pdf_abs = os.path.abspath(pdf_path)
     os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
-    out_meta_abs = os.path.abspath(meta_path or f"{out_pdf_abs}.meta.json")
-
-    def _asset_requires_staging(rel_path: str, src_abs: str) -> bool:
-        if not src_abs or not os.path.isfile(src_abs):
-            return False
-        if not _is_within_dir(src_abs, project_root):
-            return True
-        expected_abs = os.path.realpath(
-            os.path.join(project_root, rel_path.lstrip("/").replace("\\", "/"))
-        )
-        return expected_abs != os.path.realpath(src_abs)
-
-    logo_src = brand.get("logo_path", "")
-    logo_outside_project = bool(logo_src and os.path.isfile(logo_src) and not _is_within_dir(logo_src, project_root))
-    needs_staging = (
-        any(
-            _asset_requires_staging(rel_path, src_abs)
-            for rel_path, src_abs in extra_assets.items()
-        )
-        or bool(resolved_tenant_slug)
-        or logo_outside_project
-        or (loaded_payload is not None and (use_payload_file_input or bool(payload_file)))
+    out_meta_abs = os.path.abspath(
+        meta_path or _typst_runner.sidecar_meta_path(out_pdf_abs)
     )
+    default_build_log = (
+        out_pdf_abs[:-4] + "_build_log.json"
+        if out_pdf_abs.lower().endswith(".pdf")
+        else out_pdf_abs + "_build_log.json"
+    )
+    out_build_log_abs = os.path.abspath(build_log_path or default_build_log)
 
-    def _run_compile(
-        scoped_root: str,
-        typ_src: str,
-        logo_override: str | None,
-        extra_inputs: list[str],
-    ) -> subprocess.CompletedProcess[str]:
-        cmd = [
-            "typst",
-            "compile",
-            "--root",
-            scoped_root,
-            "--creation-timestamp",
-            str(int(build_ts_epoch)),
-        ]
-        for fp in (font_paths or []):
-            if fp and os.path.isdir(fp):
-                cmd.extend(["--font-path", fp])
-        cmd.extend(
-            typst_brand_args(
-                brand["entity"],
-                white_label=effective_white_label,
-                root=scoped_root,
-                logo_path_override=logo_override,
-                tenant_id=tenant_id,
-                tenant_slug=resolved_tenant_slug,
-            )
-        )
-        cmd.extend(extra_inputs)
-        cmd.extend([typ_src, out_pdf_abs])
-        return subprocess.run(cmd, capture_output=True, text=True, check=False)
-
-    if not needs_staging:
-        extra_inputs: list[str] = []
+    extra_inputs: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="flightdeck_tpl_payload_") as payload_tmp_dir:
         if loaded_payload is not None:
-            extra_inputs.extend(
-                ["--input", f"payload={json.dumps(loaded_payload, ensure_ascii=False, sort_keys=True)}"]
-            )
-        proc = _run_compile(project_root, template_abs, None, extra_inputs)
-    else:
-        with tempfile.TemporaryDirectory(prefix="flightdeck_tpl_") as stage_dir:
-            stage_templates = os.path.join(stage_dir, "templates")
-            os.makedirs(stage_templates, exist_ok=True)
-            for partial_name in _template_catalog.get_template_partials(template_name):
-                partial_src = os.path.join(project_root, "templates", partial_name)
-                if os.path.isfile(partial_src):
-                    shutil.copy2(partial_src, os.path.join(stage_templates, partial_name))
-            staged_typ = os.path.join(stage_templates, spec["filename"])
-            shutil.copy2(template_abs, staged_typ)
-
-            staged_logo = ""
-            if not effective_white_label and brand["logo_path"] and os.path.isfile(brand["logo_path"]):
-                logo_dst = os.path.join(
-                    stage_templates,
-                    "assets",
-                    "brand",
-                    os.path.basename(brand["logo_path"]),
+            if use_payload_file_input or payload_file:
+                staged_payload_abs = os.path.join(payload_tmp_dir, "payload.json")
+                with open(staged_payload_abs, "w", encoding="utf-8") as pfh:
+                    json.dump(loaded_payload, pfh, indent=2, ensure_ascii=False, sort_keys=True)
+                extra_assets["/payload.json"] = staged_payload_abs
+                extra_inputs["payload_file"] = "/payload.json"
+            else:
+                extra_inputs["payload"] = json.dumps(
+                    loaded_payload, ensure_ascii=False, sort_keys=True
                 )
-                os.makedirs(os.path.dirname(logo_dst), exist_ok=True)
-                shutil.copy2(brand["logo_path"], logo_dst)
-                staged_logo = logo_dst
 
-            for rel_path, src_abs in extra_assets.items():
-                if not src_abs or not os.path.isfile(src_abs):
-                    continue
-                rel_clean = rel_path.lstrip("/").replace("\\", "/")
-                dst_abs = os.path.abspath(os.path.join(stage_dir, rel_clean))
-                if not _is_within_dir(dst_abs, stage_dir):
-                    raise ValueError(f"Staged asset path {rel_path!r} escapes staging root")
-                os.makedirs(os.path.dirname(dst_abs), exist_ok=True)
-                shutil.copy2(src_abs, dst_abs)
+        extra_partials = [
+            p
+            for p in _template_catalog.get_template_partials(template_name)
+            if p != "brand_theme.typ"
+        ]
+        compile_res = _typst_runner.compile_typst(
+            template_abs,
+            out_pdf_abs,
+            brand["entity"],
+            white_label=effective_white_label,
+            build_log_path=out_build_log_abs,
+            strict_warnings=strict_warnings,
+            creation_timestamp=build_ts_epoch,
+            binary=binary,
+            assets=extra_assets or None,
+            tenant_id=tenant_id,
+            tenant_slug=effective_slug,
+            extra_inputs=extra_inputs or None,
+            font_paths=font_paths,
+            extra_templates=extra_partials or None,
+        )
 
-            extra_inputs = []
-            if loaded_payload is not None:
-                if use_payload_file_input or payload_file:
-                    staged_payload_abs = os.path.join(stage_dir, "payload.json")
-                    with open(staged_payload_abs, "w", encoding="utf-8") as pfh:
-                        json.dump(loaded_payload, pfh, indent=2, ensure_ascii=False, sort_keys=True)
-                    extra_inputs.extend(["--input", "payload_file=/payload.json"])
-                else:
-                    extra_inputs.extend(
-                        ["--input", f"payload={json.dumps(loaded_payload, ensure_ascii=False, sort_keys=True)}"]
-                    )
-            proc = _run_compile(stage_dir, staged_typ, staged_logo, extra_inputs)
-
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"typst compile failed (exit {proc.returncode}): {detail}")
-
-    warnings = _collect_typst_warnings(proc.stderr)
-    pdf_bytes = os.path.getsize(out_pdf_abs)
-    pdf_sha256 = _runner_utils.sha256_file(out_pdf_abs)
+    warnings = list(compile_res.warnings)
+    pdf_bytes = compile_res.pdf_bytes
+    pdf_sha256 = compile_res.pdf_sha256
     compiled_at = _db.utc_now()
     pdf_name = os.path.basename(out_pdf_abs)
 
@@ -1272,6 +1318,7 @@ def compile_dynamic_template(
         "white_label": effective_white_label,
         "build_timestamp": build_ts_iso,
         "creation_timestamp": build_ts_epoch,
+        "typst_version": compile_res.typst_version,
         "warnings": warnings,
     }
     if matter_id:
@@ -1286,6 +1333,7 @@ def compile_dynamic_template(
         "exit_code": 0,
         "template": spec["filename"],
         "template_name": template_name,
+        "typst_version": compile_res.typst_version,
         "brand": brand["entity"],
         "white_label": effective_white_label,
         "pdf": pdf_name,
@@ -1293,11 +1341,13 @@ def compile_dynamic_template(
         "pdf_path": out_pdf_abs,
         "meta_file": os.path.basename(out_meta_abs),
         "meta_path": out_meta_abs,
+        "build_log": os.path.basename(out_build_log_abs),
+        "build_log_path": out_build_log_abs,
         "pdf_bytes": pdf_bytes,
         "pdf_sha256": pdf_sha256,
         "compiled_at": compiled_at,
         "build_timestamp": build_ts_iso,
         "creation_timestamp": build_ts_epoch,
         "warnings": warnings,
-        "stderr": (proc.stderr or "").strip(),
+        "stderr": (compile_res.stderr or "").strip(),
     }
