@@ -788,6 +788,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             payload = dict(ctx.data.get("stage02c_payload") or {})
+            build_ts_epoch = ctx.data.get("build_ts_epoch")
+            extra_static: dict[str, bytes] | None = None
+            svg_name = str(payload.get("svg_name") or "").strip()
+            svg_bytes_val = payload.get("svg_bytes")
+            if svg_name and isinstance(svg_bytes_val, (bytes, bytearray)) and len(svg_bytes_val) > 0:
+                extra_static = {os.path.basename(svg_name): bytes(svg_bytes_val)}
+
+            def _run_zola_cancellable(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
+                return ctx.run_subprocess_cancellable(cmd, env=env)
+
             site_isolated = bool(state.get("isolated", True))
             site_classification = "CLIENT-ISOLATED" if site_isolated else "INTERNAL"
             persisted_log_name = ""
@@ -842,9 +852,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         }
                     )
 
-                def _run_cancellable_with_env(cmd: list[str], env: dict[str, str]) -> tuple[int, str, str]:
-                    return ctx.run_subprocess_cancellable(cmd, env=env)
-
                 with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
                     tmp_out_dir = os.path.join(tmp_dir, "public")
                     tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
@@ -857,13 +864,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             site_title=site_title,
                             site_description=site_description,
                             index_body=index_body,
+                            base_url="https://deliverable.invalid",
                             extra_pages=extra_pages or None,
+                            extra_static_files=extra_static,
                             build_log_path=tmp_log_path,
                             expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
-                            source_date_epoch=ctx.data.get("build_ts_epoch"),
+                            source_date_epoch=build_ts_epoch,
                             tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
                             tenant_slug=brand.get("tenant_slug"),
-                            run_cmd=_run_cancellable_with_env if is_async else None,
+                            run_cmd=_run_zola_cancellable if is_async else None,
                         )
                         zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
                         with open(tmp_zip_path, "rb") as zf:
