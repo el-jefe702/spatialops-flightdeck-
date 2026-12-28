@@ -339,9 +339,9 @@ def test_ci_workflow_and_branding_ui_controls_present() -> None:
 
     html_text = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "branding.html").read_text(encoding="utf-8")
     for elem_id in (
-        'id="tab-website"',
-        'id="panel-website"',
-        'id="toggle-site-enabled"',
+        'id="tab-schemas"',
+        'id="panel-schemas"',
+        'id="toggle-zola-website"',
         'id="site-page-services-body"',
         'id="site-page-contact-body"',
         'id="site-page-terms-body"',

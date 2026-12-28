@@ -426,12 +426,12 @@ def test_branding_ui_exposes_opt_in_website_toggle_and_fields() -> None:
     js = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").read_text(encoding="utf-8")
 
     for required_id in (
-        'id="tab-website"',
-        'id="panel-website"',
-        'id="toggle-site-enabled"',
-        'id="input-site-title"',
-        'id="input-site-description"',
-        'id="input-base-url"',
+        'id="tab-schemas"',
+        'id="panel-schemas"',
+        'id="toggle-zola-website"',
+        'id="input-zola-site-title"',
+        'id="input-zola-site-description"',
+        'id="input-site-base-url"',
         'id="input-site-index-body"',
         'id="btn-build-site"',
         'id="site-build-result"',
