@@ -47,7 +47,7 @@ jobs:
 
       - name: Cache Typst CLI and brand fonts
         id: cache-typst
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/typst
           key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}
@@ -166,6 +166,47 @@ jobs:
 
       - name: Verify n8n workflow inventory, schema, secret hygiene, HTTP resilience, and tenant guards
         run: python scripts/check_n8n_drift.py n8n --repo-root .
+
+  zola-site-parity:
+    name: Zola 0.23.6 Site Build & Scrub Parity Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ZOLA_VERSION: "0.23.6"
+      ZOLA_SOURCE_SHA256: "193db594222cd9c1097387ce17272cbbe672c3a894c263f6f4c436a7fedb379f"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Cache compiled Zola 0.23.6 binary
+        id: cache-zola
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/zola-bin
+          key: zola-${{ runner.os }}-${{ env.ZOLA_VERSION }}-${{ env.ZOLA_SOURCE_SHA256 }}
+
+      - name: Build pinned Zola 0.23.6 from checksum-verified source
+        if: steps.cache-zola.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/zola-bin /tmp/zola-src
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/getzola/zola/archive/refs/tags/v${ZOLA_VERSION}.tar.gz" -o /tmp/zola-src.tar.gz
+          echo "${ZOLA_SOURCE_SHA256}  /tmp/zola-src.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/zola-src.tar.gz -C /tmp/zola-src --strip-components=1
+          cd /tmp/zola-src
+          cargo build --release --locked
+          cp /tmp/zola-src/target/release/zola /tmp/zola-bin/zola
+          chmod +x /tmp/zola-bin/zola
+          /tmp/zola-bin/zola --version
+
+      - name: Run Zola white-label build, scrub, and manifest determinism parity gate
+        run: |
+          ZOLA_BIN=/tmp/zola-bin/zola python scripts/verify_zola_site_parity.py
 
   docker-build:
     name: Docker Build

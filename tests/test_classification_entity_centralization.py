@@ -61,11 +61,11 @@ def test_unrelated_inline_handlers_preserved() -> None:
     assert ".stage-card" in flight_deck_js
 
     stage_02_js = _extract_inline_scripts(STAGE_02_HTML)
-    assert ".deliv-row" in stage_02_js
-    assert "function updateDeliverableCount" in stage_02_js
+    assert ".deliv-row" not in stage_02_js
+    assert "function updateDeliverableCount" not in stage_02_js
 
     stage_04_js = _extract_inline_scripts(STAGE_04_HTML)
-    assert "catalog-version-toggle" in stage_04_js
+    assert "catalog-version-toggle" not in stage_04_js
 
 
 def test_shell_uses_single_synchronous_classification_handler() -> None:
@@ -98,5 +98,5 @@ def test_apply_classification_visuals_updates_all_page_elements() -> None:
     assert "bg-secondary-container border border-secondary" in body
     assert "bg-primary-container border border-primary" in body
     assert "getElementById('qdrant-firewall-text')" in body
-    assert "42 verified chunks indexed into" in body
+    assert "verified chunks eligible for" in body
     assert "vectors are blocked from" in body

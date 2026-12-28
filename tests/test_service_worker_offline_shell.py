@@ -75,7 +75,7 @@ FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
 
 MAX_PRECACHE_URLS = 12
 MAX_PRECACHE_RAW_BYTES = 780_000
-MAX_PRECACHE_GZ1_BYTES = 235_000
+MAX_PRECACHE_GZ1_BYTES = 230_000
 
 
 def _extract_precache_urls(sw_source: str) -> list[str]:
@@ -254,6 +254,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)

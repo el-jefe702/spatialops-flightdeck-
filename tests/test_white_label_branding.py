@@ -429,6 +429,7 @@ def test_rendered_whitelabel_onboarding_and_launchpad_have_zero_parent_brand_lea
 
     _init_temp_data(monkeypatch, tmp_path)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
 
     class _StaticAndApiHandler(flightdeck_app.FlightDeckAPIHandler):
