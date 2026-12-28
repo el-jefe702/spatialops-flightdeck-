@@ -93,6 +93,16 @@ DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS = 30.0
 DEFAULT_HTTP_WORKERS = 64
 
 
+def _resolve_billing_routing_mode() -> tuple[bool, str]:
+    """Return (use_n8n_billing, default_admin_tenant_id) for billing routes."""
+    use_n8n_billing = bool(
+        os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
+        and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
+    )
+    default_tenant_id = DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default"
+    return use_n8n_billing, default_tenant_id
+
+
 def _get_http_idle_timeout(default: float = DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS) -> float:
     raw = os.environ.get("FLIGHTDECK_HTTP_IDLE_TIMEOUT", "").strip()
     if not raw:
@@ -2088,9 +2098,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             if parsed.path == "/api/billing/status":
                 principal = db.get_handler_principal(self)
+                _, default_billing_tenant_id = _resolve_billing_routing_mode()
                 try:
                     if principal.is_admin():
-                        tenant_id = self._resolve_request_tenant_id(qs=qs)
+                        tenant_id = self._resolve_request_tenant_id(qs=qs, default=default_billing_tenant_id)
                     else:
                         default_tid = principal.tenant_id or DEFAULT_BILLING_TENANT_ID
                         req_tid = (qs.get("tenant_id", [""])[0] or "").strip() or db.get_header_ci(self.headers, "X-Tenant-Id")
@@ -2419,13 +2430,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if path == "/api/billing/checkout":
                 if not db.require_write(self):
                     return
-                use_n8n_billing = bool(
-                    os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
-                    and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
-                )
+                use_n8n_billing, default_billing_tenant_id = _resolve_billing_routing_mode()
                 tenant_id, principal = self._resolve_billing_tenant_id(
                     body,
-                    default_tenant_id=DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default",
+                    default_tenant_id=default_billing_tenant_id,
                 )
                 if tenant_id is None:
                     return
@@ -2456,13 +2464,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if path == "/api/billing/portal":
                 if not db.require_write(self):
                     return
-                use_n8n_billing = bool(
-                    os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
-                    and not os.environ.get("STRIPE_SECRET_KEY", "").strip()
-                )
+                use_n8n_billing, default_billing_tenant_id = _resolve_billing_routing_mode()
                 tenant_id, principal = self._resolve_billing_tenant_id(
                     body,
-                    default_tenant_id=DEFAULT_BILLING_TENANT_ID if use_n8n_billing else "default",
+                    default_tenant_id=default_billing_tenant_id,
                 )
                 if tenant_id is None:
                     return

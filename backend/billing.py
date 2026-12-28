@@ -145,12 +145,29 @@ def _unix_from_iso(iso_str: Optional[str]) -> Optional[float]:
         return None
 
 
+_PLACEHOLDER_STRIPE_PRICE_RE = re.compile(r"^price_fieldit_[a-z0-9_]+_monthly$", re.IGNORECASE)
+
+
+def _plan_stripe_price_env_var(plan_id: str) -> str:
+    return f"STRIPE_PRICE_{str(plan_id or '').strip().upper()}"
+
+
+def _is_placeholder_stripe_price(price_id: str) -> bool:
+    val = str(price_id or "").strip()
+    return bool(val and _PLACEHOLDER_STRIPE_PRICE_RE.match(val))
+
+
 def _resolve_plan_stripe_price(plan: Dict[str, Any]) -> str:
-    env_key = f"STRIPE_PRICE_{str(plan.get('plan_id') or '').upper()}"
+    env_key = _plan_stripe_price_env_var(str(plan.get("plan_id") or ""))
     override = os.environ.get(env_key, "").strip()
     if override:
+        if _is_placeholder_stripe_price(override):
+            return ""
         return override
-    return str(plan.get("stripe_price_id") or "").strip()
+    candidate = str(plan.get("stripe_price_id") or "").strip()
+    if _is_placeholder_stripe_price(candidate):
+        return ""
+    return candidate
 
 
 def _validate_redirect_url(url: Any, field_name: str) -> str:
@@ -360,9 +377,22 @@ def create_checkout_session(
             },
         )
 
+    required_env = _plan_stripe_price_env_var(str(plan.get("plan_id") or ""))
     price_id = _resolve_plan_stripe_price(plan)
-    if not price_id:
-        return 500, {"ok": False, "error": "plan_missing_stripe_price", "plan_id": plan["plan_id"]}
+    if not price_id or _is_placeholder_stripe_price(price_id):
+        return (
+            503,
+            {
+                "ok": False,
+                "error": "plan_stripe_price_not_configured",
+                "message": (
+                    f"Stripe price ID for plan '{plan['plan_id']}' is not configured. "
+                    f"Set {required_env} to a real Stripe price ID before creating a checkout session."
+                ),
+                "plan_id": plan["plan_id"],
+                "required_env": required_env,
+            },
+        )
 
     existing_sub = db.get_subscription(tid)
     existing_sub_id = str(existing_sub.get("stripe_subscription_id") or "").strip() if existing_sub else ""
@@ -508,7 +538,8 @@ def _extract_plan_id_from_sub_obj(obj: Dict[str, Any]) -> Optional[str]:
                 if matched:
                     return matched["plan_id"]
                 for plan in db.list_plans(active_only=False):
-                    if _resolve_plan_stripe_price(plan) == str(price_id):
+                    resolved_price = _resolve_plan_stripe_price(plan)
+                    if resolved_price and resolved_price == str(price_id):
                         return plan["plan_id"]
     return None
 
@@ -778,10 +809,11 @@ def handle_webhook(
 
     if not tx_res.get("accepted"):
         return (
-            409,
+            200,
             {
-                "ok": False,
-                "error": "replayed_stripe_event",
+                "ok": True,
+                "duplicate": True,
+                "handled": False,
                 "event_id": event_id,
                 "first_seen_at": tx_res.get("first_seen_at"),
             },
