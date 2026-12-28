@@ -682,8 +682,9 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
             return _post_n8n_webhook({"action": "drive_catalog", "manifest": manifest, "manifest_filename": os.path.basename(manifest_path)})
         return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive"}
 
+    manifest_path_str = str(manifest_path or "").strip()
     meta: dict[str, Any] = {
-        "name": os.path.basename(manifest_path),
+        "name": os.path.basename(manifest_path_str) or "manifest.json",
         "mimeType": "application/json",
     }
     parent_id = os.environ.get("GDRIVE_ROOT_FOLDER_ID", "").strip()
@@ -691,8 +692,11 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
         meta["parents"] = [parent_id]
 
     boundary = "SpatialOpsFlightDeckBoundary726"
-    with open(manifest_path, "rb") as f:
-        file_bytes = f.read()
+    if manifest_path_str and not manifest_path_str.startswith("s3://") and os.path.isfile(manifest_path_str):
+        with open(manifest_path_str, "rb") as f:
+            file_bytes = f.read()
+    else:
+        file_bytes = json.dumps(m, indent=2).encode("utf-8")
 
     body = (
         f"--{boundary}\r\n"

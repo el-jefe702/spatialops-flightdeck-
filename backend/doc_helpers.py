@@ -1,6 +1,6 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import copy, csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, tempfile, threading
+import copy, csv, datetime as dt, hashlib, io, json, logging, mimetypes, os, re, shutil, stat, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -384,6 +384,119 @@ def put_matter_text(
         content_type=content_type or _guess_content_type(filename),
         scope=scope,
     )
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def persist_typst_artifacts(
+    matter_id: str,
+    pdf_path: str,
+    meta_path: str | None = None,
+    build_log_path: str | None = None,
+    *,
+    tenant_id: str | None = None,
+    cleanup_in_s3: bool = True,
+) -> dict[str, Any]:
+    """Persist a compiled Typst PDF, its `.meta.json` sidecar, and optional build log.
+
+    In S3 mode, writes each artifact via ``put_matter_bytes`` / ``put_matter_text`` and
+    removes temporary local compilation files when ``cleanup_in_s3`` is True.
+    In local mode, writes both ``root`` and ``workspace`` copies to match Stage 02c.
+    """
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    pdf_name = _validate_object_filename(os.path.basename(pdf_path))
+    with open(pdf_path, "rb") as pf:
+        pdf_raw = pf.read()
+
+    meta_name: str | None = None
+    meta_text: str | None = None
+    if meta_path and os.path.isfile(meta_path):
+        meta_name = _validate_object_filename(os.path.basename(meta_path))
+        with open(meta_path, "r", encoding="utf-8") as mf:
+            meta_text = mf.read()
+
+    build_log_name: str | None = None
+    build_log_text: str | None = None
+    if build_log_path and os.path.isfile(build_log_path):
+        build_log_name = _validate_object_filename(os.path.basename(build_log_path))
+        with open(build_log_path, "r", encoding="utf-8") as blf:
+            build_log_text = blf.read()
+
+    s3_mode = is_s3_enabled()
+    pdf_res = put_matter_bytes(
+        mid,
+        pdf_name,
+        pdf_raw,
+        tenant_id=tid,
+        content_type="application/pdf",
+        scope="workspace" if s3_mode else "root",
+    )
+    if not s3_mode:
+        put_matter_bytes(
+            mid,
+            pdf_name,
+            pdf_raw,
+            tenant_id=tid,
+            content_type="application/pdf",
+            scope="workspace",
+        )
+
+    meta_res: dict[str, Any] | None = None
+    if meta_name is not None and meta_text is not None:
+        meta_res = put_matter_text(
+            mid,
+            meta_name,
+            meta_text,
+            tenant_id=tid,
+            content_type="application/json; charset=utf-8",
+            scope="workspace" if s3_mode else "root",
+        )
+        if not s3_mode:
+            put_matter_text(
+                mid,
+                meta_name,
+                meta_text,
+                tenant_id=tid,
+                content_type="application/json; charset=utf-8",
+                scope="workspace",
+            )
+
+    build_log_res: dict[str, Any] | None = None
+    if build_log_name is not None and build_log_text is not None:
+        build_log_res = put_matter_text(
+            mid,
+            build_log_name,
+            build_log_text,
+            tenant_id=tid,
+            content_type="application/json; charset=utf-8",
+            scope="workspace" if s3_mode else "root",
+        )
+        if not s3_mode:
+            put_matter_text(
+                mid,
+                build_log_name,
+                build_log_text,
+                tenant_id=tid,
+                content_type="application/json; charset=utf-8",
+                scope="workspace",
+            )
+
+    if s3_mode and cleanup_in_s3:
+        for tmp_path in (pdf_path, meta_path, build_log_path):
+            if tmp_path and os.path.isfile(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError as exc:
+                    _LOGGER.warning("Failed to remove temporary Typst artifact %s: %s", tmp_path, exc)
+
+    return {
+        "storage": "s3" if s3_mode else "local",
+        "pdf": pdf_res,
+        "meta": meta_res,
+        "build_log": build_log_res,
+    }
 
 
 def get_matter_bytes(
@@ -2331,6 +2444,7 @@ def compile_lifecycle_template(
     matter_id: str = "",
     rev: str = "v1.1",
     copy_to_dir: str | None = None,
+    persist_to_storage: bool = False,
     input_mode: str = "payload",
     stamp_image: str | None = None,
     build_log_path: str | None = None,
@@ -2475,7 +2589,18 @@ def compile_lifecycle_template(
     )
     _typst_runner.write_sidecar_metadata(out_meta_path, meta_payload)
 
-    if copy_to_dir:
+    if persist_to_storage or (copy_to_dir and resolved_matter_id and is_s3_enabled()):
+        if not resolved_matter_id:
+            raise ValueError("matter_id is required to persist lifecycle template artifacts")
+        persist_typst_artifacts(
+            resolved_matter_id,
+            out_pdf_abs,
+            out_meta_path,
+            out_build_log_abs,
+            tenant_id=tenant_id,
+            cleanup_in_s3=True,
+        )
+    elif copy_to_dir:
         os.makedirs(copy_to_dir, exist_ok=True)
         shutil.copy2(output_pdf, os.path.join(copy_to_dir, pdf_name))
         shutil.copy2(out_meta_path, os.path.join(copy_to_dir, os.path.basename(out_meta_path)))
