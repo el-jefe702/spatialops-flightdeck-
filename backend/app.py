@@ -2731,31 +2731,29 @@ def handle_reinject(
     body_mid = str(sanitized_payload.get("matter_id") or mid).strip()
     if body_mid != mid:
         return 409, {"error": "matter_id_mismatch", "path": mid, "body": body_mid}
+    rev_override: str | None = None
     raw_rev = sanitized_payload.get("revision")
     if raw_rev is not None and str(raw_rev).strip() != "":
         try:
-            rev = validate_revision(raw_rev)
+            rev_override = validate_revision(raw_rev)
         except ValueError:
             return 400, {"error": "invalid_revision", "revision": str(raw_rev)}
-    else:
-        rev = "v1.1"
+    next_override: str | None = None
     raw_next_val = sanitized_payload.get("next_stage")
-    if raw_next_val is None or (isinstance(raw_next_val, str) and not raw_next_val.strip()):
-        next_code = "02"
-    else:
-        next_code = str(raw_next_val).strip().lower()
-        if next_code not in db.ALLOWED_STAGES:
+    if raw_next_val is not None and str(raw_next_val).strip() != "":
+        next_override = str(raw_next_val).strip().lower()
+        if next_override not in db.ALLOWED_STAGES:
             return 400, {
                 "error": "INVALID_STAGE",
                 "message": (
-                    f"Unknown next_stage '{next_code}'; allowed stages are: "
+                    f"Unknown next_stage '{next_override}'; allowed stages are: "
                     f"{', '.join(sorted(db.ALLOWED_STAGES))}."
                 ),
                 "matter_id": mid,
-                "target_stage": next_code,
+                "target_stage": next_override,
                 "allowed_stages": sorted(db.ALLOWED_STAGES),
                 "blocking_gate": {
-                    "stage": next_code,
+                    "stage": next_override,
                     "verdict": "INVALID_STAGE",
                     "allowed_stages": sorted(db.ALLOWED_STAGES),
                 },
@@ -2769,29 +2767,42 @@ def handle_reinject(
             resolved_entity_key = branding.resolve_entity_key(entity_val)
         except ValueError:
             return 400, {"error": "invalid_entity", "entity": entity_val}
-    specs = sanitized_payload.get("locked_specs") or []
-    summary = str(sanitized_payload.get("inference_summary") or "")
-    if specs:
-        summary = summary + "\n\nLocked specs:\n" + "\n".join(f"- {s}" for s in specs)
-    update: dict[str, Any] = {
-        "matter_id": mid,
-        "nickname": str(sanitized_payload.get("nickname") or ""),
-        "intake_summary": summary.strip(),
-        "revision": rev,
-        "selectedStage": next_code,
-        "discovery_json": sanitized_payload,
-        "gates": {"01": "LOCKED", next_code: "ACTIVE"},
-        "event": f"Re-injected Stage {sanitized_payload.get('source_stage', '01')} inference -> {sanitized_payload.get('next_stage', next_code)}.",
-    }
-    if entity_val:
-        update["entity"] = entity_val
-        if resolved_entity_key == "it_whitelabel":
-            update["isolated"] = True
-    if payload.get("tenant_id"):
-        update["tenant_id"] = str(payload["tenant_id"]).strip()
+    raw_specs = sanitized_payload.get("locked_specs") or []
+    if isinstance(raw_specs, list):
+        specs = [str(s).strip() for s in raw_specs if str(s).strip()]
+    elif isinstance(raw_specs, str) and raw_specs.strip():
+        specs = [raw_specs.strip()]
+    else:
+        specs = []
+    raw_summary = sanitized_payload.get("inference_summary")
+    if raw_summary is None or not str(raw_summary).strip():
+        raw_summary = sanitized_payload.get("intake_summary")
+    incoming_summary_text = str(raw_summary or "").strip()
+    raw_nickname = sanitized_payload.get("nickname")
+    incoming_nickname = str(raw_nickname).strip() if raw_nickname is not None else ""
     try:
         with STATE_LOCK:
             current_state = db.get_state(tid, mid)
+            current_entity = str(current_state.get("entity") or "").strip()
+            if entity_val and current_entity:
+                try:
+                    current_entity_key = branding.resolve_entity_key(current_entity)
+                except ValueError:
+                    current_entity_key = current_entity.lower()
+                if resolved_entity_key != current_entity_key:
+                    return 409, {
+                        "error": "ENTITY_MISMATCH",
+                        "message": (
+                            f"Matter {mid} belongs to entity '{current_entity}' and cannot be "
+                            f"reassigned to '{entity_val}' via reinject."
+                        ),
+                        "matter_id": mid,
+                        "current_entity": current_entity,
+                        "requested_entity": entity_val,
+                    }
+
+            current_stage = str(current_state.get("selectedStage") or "").strip().lower()
+            next_code = next_override or (current_stage if current_stage in db.ALLOWED_STAGES else "02")
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 "POST /api/matters/<id>/reinject",
                 current_state,
@@ -2800,6 +2811,61 @@ def handle_reinject(
             )
             if not ok_guard:
                 return guard_code, guard_err
+
+            effective_rev = rev_override or str(current_state.get("revision") or "").strip() or "v1.1"
+            effective_nickname = incoming_nickname if incoming_nickname else str(current_state.get("nickname") or "")
+            existing_summary = str(current_state.get("intake_summary") or "").strip()
+            if specs:
+                spec_block = "Locked specs:\n" + "\n".join(f"- {s}" for s in specs)
+                base_summary = incoming_summary_text or existing_summary
+                effective_summary = f"{base_summary}\n\n{spec_block}" if base_summary else spec_block
+            else:
+                effective_summary = incoming_summary_text if incoming_summary_text else str(current_state.get("intake_summary") or "")
+
+            existing_discovery_raw = current_state.get("discovery_json")
+            merged_discovery: dict[str, Any]
+            if isinstance(existing_discovery_raw, dict):
+                merged_discovery = dict(existing_discovery_raw)
+            elif isinstance(existing_discovery_raw, str) and existing_discovery_raw.strip():
+                try:
+                    parsed_discovery = json.loads(existing_discovery_raw)
+                except (TypeError, ValueError):
+                    merged_discovery = {"prior_discovery_raw": existing_discovery_raw}
+                else:
+                    if isinstance(parsed_discovery, dict):
+                        merged_discovery = dict(parsed_discovery)
+                    else:
+                        merged_discovery = {"prior_discovery_raw": parsed_discovery}
+            else:
+                merged_discovery = {}
+            merged_discovery["last_reinject"] = dict(sanitized_payload)
+
+            existing_gates = current_state.get("gates") if isinstance(current_state.get("gates"), dict) else {}
+            existing_m1 = str(existing_gates.get("03-m1") or "").strip().upper()
+            reinject_gates: dict[str, str] = {"01": "LOCKED"}
+            if not (next_code == "03-m1" and existing_m1 in stage_guards.APPROVED_QUOTE_VERDICTS):
+                reinject_gates[next_code] = "ACTIVE"
+
+            update: dict[str, Any] = {
+                "matter_id": mid,
+                "nickname": effective_nickname,
+                "intake_summary": effective_summary.strip(),
+                "revision": effective_rev,
+                "selectedStage": next_code,
+                "discovery_json": merged_discovery,
+                "gates": reinject_gates,
+                "event": (
+                    f"Re-injected Stage {sanitized_payload.get('source_stage', '01')} "
+                    f"inference -> {sanitized_payload.get('next_stage') or next_code}."
+                ),
+            }
+            if entity_val and not current_entity:
+                update["entity"] = entity_val
+            if resolved_entity_key == "it_whitelabel":
+                update["isolated"] = True
+            if payload.get("tenant_id"):
+                update["tenant_id"] = str(payload["tenant_id"]).strip()
+
             state = db.update_state(tid, update, allow_protected_gates=True)
     except LookupError:
         return 404, {"error": "matter_not_found", "tenant_id": tid, "matter_id": mid}

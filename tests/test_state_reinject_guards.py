@@ -454,3 +454,180 @@ def test_check_route_preconditions_direct_normalization_and_validation() -> None
     assert code_02c == 409
     assert err_02c["error"] == "STAGE_PRECONDITION_FAILED"
     assert err_02c["blocking_gate"]["stage"] == "02"
+
+
+# ---------------------------------------------------------------------------
+# 6. Patch-merge reinject state & target-stage quote guard
+# ---------------------------------------------------------------------------
+
+
+def test_reinject_route_precondition_uses_target_stage_quote_guard() -> None:
+    spec = stage_guards.STAGE_ROUTE_PRECONDITIONS["POST /api/matters/<id>/reinject"]
+    assert spec.require_quote is False
+    assert spec.require_quote_when_post_quote is True
+    assert spec.block_frozen is True
+    assert spec.check_target_stage_predecessors is True
+
+
+def test_handle_reinject_partial_tma_payload_preserves_metadata_and_merges_discovery_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-060"
+    db.create_matter(
+        "internal",
+        mid,
+        entity="FieldIT",
+        isolated=True,
+        nickname="Field Rack Audit",
+        intake_summary="24-port PoE switch swap in MDF closet",
+    )
+    prior_discovery = {
+        "cad_archetype": "rack_mount_bracket",
+        "site_contact": "Jane Doe",
+        "constraints": ["Zero downtime cutover"],
+    }
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "revision": "v2.3",
+            "selectedStage": "04",
+            "discovery_json": prior_discovery,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    code, body = flightdeck_app.handle_reinject(
+        mid,
+        {"matter_id": mid, "source": "telegram-mini-app"},
+        tenant_id="internal",
+    )
+    assert code == 200
+    assert body["ok"] is True
+    assert body["selectedStage"] == "04"
+
+    persisted = db.get_state("internal", mid)
+    assert persisted["entity"] == "FieldIT"
+    assert persisted["nickname"] == "Field Rack Audit"
+    assert persisted["intake_summary"] == "24-port PoE switch swap in MDF closet"
+    assert persisted["revision"] == "v2.3"
+    assert persisted["selectedStage"] == "04"
+
+    merged_disc = json.loads(persisted["discovery_json"])
+    assert merged_disc["cad_archetype"] == "rack_mount_bracket"
+    assert merged_disc["site_contact"] == "Jane Doe"
+    assert merged_disc["constraints"] == ["Zero downtime cutover"]
+    assert merged_disc["last_reinject"]["matter_id"] == mid
+    assert merged_disc["last_reinject"]["source"] == "telegram-mini-app"
+
+
+def test_handle_reinject_pre_quote_03m1_allowed_and_post_quote_02_blocked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-061"
+    db.create_matter(
+        "internal",
+        mid,
+        entity="FieldIT",
+        isolated=True,
+        nickname="Pre-Quote Gate Test",
+        intake_summary="Initial discovery notes",
+    )
+
+    # Post-quote target 02 on an unapproved matter -> 409 QUOTE_BRAKE_ENGAGED
+    code_02, body_02 = flightdeck_app.handle_reinject(
+        mid,
+        {"matter_id": mid, "next_stage": "02", "inference_summary": "Should block"},
+        tenant_id="internal",
+    )
+    assert code_02 == 409
+    _assert_structured_error(body_02, "QUOTE_BRAKE_ENGAGED", mid)
+    assert db.get_state("internal", mid)["selectedStage"] == "00"
+
+    # Pre-quote target 03-m1 on an unapproved matter -> 200 OK and updates selectedStage
+    code_m1, body_m1 = flightdeck_app.handle_reinject(
+        mid,
+        {
+            "matter_id": mid,
+            "next_stage": "03-m1",
+            "inference_summary": "Ready for commercial quote review",
+            "locked_specs": ["NEMA 4X enclosure"],
+        },
+        tenant_id="internal",
+    )
+    assert code_m1 == 200
+    assert body_m1["ok"] is True
+    assert body_m1["selectedStage"] == "03-m1"
+    persisted = db.get_state("internal", mid)
+    assert persisted["selectedStage"] == "03-m1"
+    assert persisted["nickname"] == "Pre-Quote Gate Test"
+    assert persisted["entity"] == "FieldIT"
+    assert "Ready for commercial quote review" in persisted["intake_summary"]
+    assert "NEMA 4X enclosure" in persisted["intake_summary"]
+    assert persisted["gates"]["03-m1"] == "ACTIVE"
+
+
+@pytest.mark.parametrize("approved_verdict", ["APPROVED", "PILOT_ZERO"])
+def test_handle_reinject_does_not_downgrade_approved_03m1_verdict(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, approved_verdict: str
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-062"
+    db.create_matter("internal", mid, entity="FieldIT", nickname="Approved Quote Keep")
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": approved_verdict}},
+        allow_quote_approval=True,
+    )
+
+    code, body = flightdeck_app.handle_reinject(
+        mid,
+        {"matter_id": mid, "next_stage": "03-m1", "inference_summary": "Updated notes"},
+        tenant_id="internal",
+    )
+    assert code == 200
+    assert body["selectedStage"] == "03-m1"
+    persisted = db.get_state("internal", mid)
+    assert persisted["gates"]["03-m1"] == approved_verdict
+
+
+def test_handle_reinject_rejects_cross_entity_reassignment_with_409(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-063"
+    db.create_matter(
+        "internal",
+        mid,
+        entity="FieldIT",
+        isolated=True,
+        nickname="FieldIT Isolation Matter",
+        intake_summary="Preserve FieldIT pricing",
+    )
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+    )
+    before = db.get_state("internal", mid)
+
+    code, body = flightdeck_app.handle_reinject(
+        mid,
+        {"matter_id": mid, "entity": "SpatialOps", "next_stage": "02", "nickname": "Hijacked"},
+        tenant_id="internal",
+    )
+    assert code == 409
+    assert body["error"] == "ENTITY_MISMATCH"
+    assert body["current_entity"] == "FieldIT"
+    assert body["requested_entity"] == "SpatialOps"
+
+    after = db.get_state("internal", mid)
+    assert after["entity"] == "FieldIT"
+    assert after["nickname"] == "FieldIT Isolation Matter"
+    assert after["quote_usd"] == pytest.approx(before["quote_usd"])
+    assert after["full_value_usd"] == pytest.approx(before["full_value_usd"])
+    assert after["overhead_floor_usd"] == pytest.approx(before["overhead_floor_usd"])
