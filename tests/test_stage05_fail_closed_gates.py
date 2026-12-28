@@ -234,6 +234,7 @@ def test_stage05_bundle_blocks_failed_hard_even_when_gate_04_committed(
     db.update_state(
         "internal",
         {"matter_id": mid, "gates": {"02": "FAILED_HARD", "04": "COMMITTED_V1_1"}},
+        allow_protected_gates=True,
     )
 
     h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")
