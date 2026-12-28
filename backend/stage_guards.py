@@ -160,7 +160,7 @@ class RoutePrecondition:
     require_pdf_sidecars: bool = False
 
 
-# Declarative precondition table covering all 24 backend stage, mutation, and document routes.
+# Declarative precondition table covering all 29 backend stage, mutation, and document routes.
 STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
     "POST /api/matters": RoutePrecondition(
         route_key="POST /api/matters",
@@ -178,6 +178,12 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
     ),
     "POST /api/matter/remove": RoutePrecondition(
         route_key="POST /api/matter/remove",
+        stage_label="matter",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/matter/fail_hard": RoutePrecondition(
+        route_key="POST /api/matter/fail_hard",
         stage_label="matter",
         block_frozen=True,
         require_quote=False,
@@ -289,6 +295,13 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         require_quote=True,
         required_predecessors=("02c",),
     ),
+    "POST /api/stage03m2/payment-status": RoutePrecondition(
+        route_key="POST /api/stage03m2/payment-status",
+        stage_label="03-m2",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02c",),
+    ),
     "POST /api/stage04/commit": RoutePrecondition(
         route_key="POST /api/stage04/commit",
         stage_label="04",
@@ -321,6 +334,18 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
     "POST /api/templates/compile": RoutePrecondition(
         route_key="POST /api/templates/compile",
         stage_label="templates",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/print-pack/compile": RoutePrecondition(
+        route_key="POST /api/print-pack/compile",
+        stage_label="print_pack",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/print-pack/batch": RoutePrecondition(
+        route_key="POST /api/print-pack/batch",
+        stage_label="print_pack",
         block_frozen=True,
         require_quote=False,
     ),

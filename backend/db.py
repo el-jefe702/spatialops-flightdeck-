@@ -1056,6 +1056,10 @@ def utc_now() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class MatterFrozenError(PermissionError):
+    """Raised when a mutation attempts to overwrite a matter with frozen_release already set."""
+
+
 class StateConflictError(Exception):
     """Raised when POST /api/state supplies a stale base_updated_at timestamp."""
 
@@ -3197,6 +3201,18 @@ def record_hard_failure(tenant_id: str, matter_id: str, reason: str) -> dict[str
             ).fetchone()
             if not exists:
                 raise LookupError("matter_not_found")
+            frozen_row = conn.execute(
+                "SELECT frozen_release FROM matters WHERE tenant_id = %s AND matter_id = %s",
+                (tid, mid),
+            ).fetchone()
+            if frozen_row is not None:
+                is_frozen = bool(
+                    frozen_row["frozen_release"] if isinstance(frozen_row, dict) else frozen_row[0]
+                )
+                if is_frozen:
+                    raise MatterFrozenError(
+                        f"Matter {mid} has frozen_release set and cannot be overwritten by record_hard_failure"
+                    )
             conn.execute(
                 "UPDATE matters SET selected_stage = '05', frozen_release = 1, updated_at = %s WHERE tenant_id = %s AND matter_id = %s",
                 (now, tid, mid),
@@ -3223,11 +3239,15 @@ def record_hard_failure(tenant_id: str, matter_id: str, reason: str) -> dict[str
 
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        exists = conn.execute(
-            "SELECT 1 FROM matters WHERE tenant_id = ? AND matter_id = ?", (tid, mid)
+        row = conn.execute(
+            "SELECT frozen_release FROM matters WHERE tenant_id = ? AND matter_id = ?", (tid, mid)
         ).fetchone()
-        if not exists:
+        if not row:
             raise LookupError("matter_not_found")
+        if bool(row["frozen_release"]):
+            raise MatterFrozenError(
+                f"Matter {mid} has frozen_release set and cannot be overwritten by record_hard_failure"
+            )
         conn.execute(
             "UPDATE matters SET selected_stage = '05', frozen_release = 1, updated_at = ? WHERE tenant_id = ? AND matter_id = ?",
             (now, tid, mid),

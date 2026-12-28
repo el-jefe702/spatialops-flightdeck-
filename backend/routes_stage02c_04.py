@@ -1930,6 +1930,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             with STATE_LOCK:
                 current = db.get_state(tenant_id, scoped_mid)
                 mid = validate_matter_id(current["matter_id"])
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage03m2/payment-status", current, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
                 now = db.utc_now()
                 deposit_paid_at = str(current.get("deposit_paid_at") or "").strip()
                 paid_at = str(current.get("paid_at") or "").strip()

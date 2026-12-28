@@ -85,6 +85,7 @@ def test_precondition_table_covers_all_twenty_four_guarded_routes() -> None:
         "POST /api/matters",
         "POST /api/matter/nickname",
         "POST /api/matter/remove",
+        "POST /api/matter/fail_hard",
         "POST /api/state",
         "POST /api/matters/<id>/reinject",
         "POST /api/stage01/voice",
@@ -102,13 +103,16 @@ def test_precondition_table_covers_all_twenty_four_guarded_routes() -> None:
         "POST /api/stage02c/compile",
         "POST /api/stage02c/compile-site",
         "POST /api/stage03m2/invoice",
+        "POST /api/stage03m2/payment-status",
         "POST /api/stage04/commit",
         "POST /api/stage04/handoff_signoff",
         "GET /api/stage05/bundle",
         "POST /api/templates/letterhead/compile",
         "POST /api/templates/compile",
+        "POST /api/print-pack/compile",
+        "POST /api/print-pack/batch",
     }
-    assert len(expected_routes) == 25
+    assert len(expected_routes) == 29
     assert set(stage_guards.STAGE_ROUTE_PRECONDITIONS.keys()) == expected_routes
 
 
