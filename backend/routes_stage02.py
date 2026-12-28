@@ -20,6 +20,7 @@ import db
 import doc_helpers
 import job_runner
 import ollama_helpers
+from request_helpers import request_tenant_slug, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from svg_sanitizer import sanitize_svg
 from doc_helpers import (
@@ -36,15 +37,6 @@ ALLOWED_SAVE_EXTS = {
     ".png", ".jpg", ".jpeg", ".webp", ".zip",
 }
 MAX_STAGE02_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
-
-
-def _request_tenant_slug(self: Any) -> str | None:
-    headers = getattr(self, "headers", None)
-    if headers is None:
-        return None
-    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
-    slug = str(raw).strip().lower()
-    return slug or None
 
 
 def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
@@ -317,26 +309,6 @@ def _build_jewelry_tree_svg(
 </svg>"""
 
 
-def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
-    raw = body.get("matter_id")
-    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
-        return True, None
-    try:
-        return True, validate_matter_id(raw)
-    except ValueError:
-        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
-        return False, None
-
-
-def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
-    try:
-        return db.resolve_request_tenant_id(self, body=body)
-    except ValueError as exc:
-        err_code = str(exc).split(":", 1)[0]
-        self._send_json(400, {"error": err_code, "message": str(exc)})
-        return None
-
-
 def _sync_bom_csv_text_for_revision(
     src_text: str,
     overage_count: int,
@@ -415,10 +387,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -448,7 +420,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        tenant_slug = request_tenant_slug(self)
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
@@ -754,10 +726,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -782,7 +754,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        tenant_slug = request_tenant_slug(self)
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
@@ -1103,10 +1075,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
