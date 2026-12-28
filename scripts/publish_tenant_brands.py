@@ -40,6 +40,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Source dashboard directory containing index.html.",
     )
     parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Republish all tenant bundles even when already up to date.",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if any tenant fails reconciliation.",
+    )
+    parser.add_argument(
         "--reload-nginx",
         action="store_true",
         help="Run 'nginx -t && nginx -s reload' after publishing.",
@@ -58,9 +68,15 @@ def main(argv: list[str] | None = None) -> int:
         published = brand_publisher.publish_all_tenant_brands(
             output_dir=args.output_dir,
             dashboard_dir=args.dashboard_dir,
+            skip_unchanged=not args.force,
         )
 
-    result: dict[str, object] = {"ok": True, "published": published}
+    errors = [item for item in published if item.get("status") == "error"]
+    result: dict[str, object] = {
+        "ok": len(errors) == 0,
+        "published": published,
+        "errors": errors,
+    }
     if args.reload_nginx:
         reloaded, msg = brand_publisher.reload_nginx()
         result["nginx_reloaded"] = reloaded
@@ -70,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
     print(json.dumps(result, indent=2))
+    if args.strict and errors:
+        return 1
     return 0
 
 

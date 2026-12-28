@@ -1440,23 +1440,106 @@ def get_tenant_publish_status(
     }
 
 
+def _load_whitelabel_engine() -> Any:
+    """Lazily import whitelabel.engine to avoid circular imports with brand_publisher."""
+    try:
+        from whitelabel import engine as whitelabel_engine
+    except ImportError:
+        from backend.whitelabel import engine as whitelabel_engine
+    return whitelabel_engine
+
+
 def publish_all_tenant_brands(
     *,
     output_dir: str | None = None,
     dashboard_dir: str | None = None,
+    skip_unchanged: bool = True,
+    recover_sites: bool = True,
+    isolate_errors: bool = True,
 ) -> list[dict[str, Any]]:
-    """Publish static bundles for all rows currently stored in tenant_brands."""
+    """Reconcile static bundles (and missing Zola /site/ trees) for all tenant_brands rows."""
+    tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
     with db.STATE_LOCK:
         rows = db.list_tenant_brands()
     results: list[dict[str, Any]] = []
     for row in rows:
-        results.append(
-            publish_tenant_brand(
-                row["subdomain_slug"],
-                output_dir=output_dir,
-                dashboard_dir=dashboard_dir,
+        raw_slug = str(row.get("subdomain_slug") or "").strip()
+        try:
+            slug = db.validate_tenant_slug(raw_slug)
+            status_info = get_tenant_publish_status(slug, output_dir=output_dir)
+            site_enabled = bool(row.get("site_enabled"))
+            site_dir = os.path.join(tenants_root, slug, "site")
+            site_index_path = os.path.join(site_dir, "index.html")
+            has_site_index = (
+                os.path.isdir(site_dir)
+                and not os.path.islink(site_dir)
+                and os.path.isfile(site_index_path)
             )
-        )
+            site_missing = site_enabled and not has_site_index
+
+            if skip_unchanged and status_info.get("status") == "published" and not site_missing:
+                skipped_entry = dict(status_info)
+                skipped_entry["status"] = "skipped"
+                skipped_entry["published"] = True
+                skipped_entry["skipped"] = True
+                skipped_entry["site_published"] = has_site_index
+                results.append(skipped_entry)
+                continue
+
+            if recover_sites and site_missing:
+                whitelabel_engine = _load_whitelabel_engine()
+                raw_site_cfg = row.get("site_config")
+                site_overrides: dict[str, Any] = {"enabled": True}
+                if isinstance(raw_site_cfg, dict):
+                    for key in ("title", "description", "index_body", "extra_pages"):
+                        if key in raw_site_cfg:
+                            site_overrides[key] = raw_site_cfg[key]
+                site_result = whitelabel_engine.build_and_publish_tenant_site(
+                    slug,
+                    site_overrides,
+                    output_dir=output_dir,
+                    dashboard_dir=dashboard_dir,
+                )
+                published_bundle = site_result.get("published")
+                if isinstance(published_bundle, dict):
+                    entry = dict(published_bundle)
+                    entry["site_recovered"] = True
+                    results.append(entry)
+                else:
+                    results.append(
+                        {
+                            "status": "published",
+                            "published": True,
+                            "subdomain_slug": slug,
+                            "site_published": True,
+                            "site_recovered": True,
+                        }
+                    )
+                continue
+
+            results.append(
+                publish_tenant_brand(
+                    slug,
+                    output_dir=output_dir,
+                    dashboard_dir=dashboard_dir,
+                )
+            )
+        except Exception as exc:
+            if not isolate_errors:
+                raise
+            print(
+                f"[brand-publisher] ERROR: failed to reconcile tenant {raw_slug!r}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            results.append(
+                {
+                    "status": "error",
+                    "published": False,
+                    "subdomain_slug": raw_slug,
+                    "error": str(exc),
+                }
+            )
     return results
 
 

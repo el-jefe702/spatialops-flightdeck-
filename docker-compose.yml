@@ -125,6 +125,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
+      - tenants_data:/usr/share/nginx/tenants
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/api/health | grep -q '\"status\": \"ok\"'"]
@@ -152,3 +153,4 @@ networks:
 volumes:
   postgres_data:
   s3_data:
+  tenants_data:
