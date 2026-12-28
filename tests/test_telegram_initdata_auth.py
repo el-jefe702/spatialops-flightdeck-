@@ -703,4 +703,3 @@ function jsonResp(status, obj) {{
     assert out["desktopCalls"] == []
     assert len(out["desktopRedirects"]) == 1
     assert out["desktopRedirects"][0].startswith("https://auth.spatialops.test/auth")
-

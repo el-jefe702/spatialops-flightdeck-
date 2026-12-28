@@ -670,4 +670,3 @@ console.log('OK: all root-to-/tma fallback redirect assertions passed');
         check=False,
     )
     assert proc.returncode == 0, f"Node TMA redirect test failed:\n{proc.stdout}\n{proc.stderr}"
-
