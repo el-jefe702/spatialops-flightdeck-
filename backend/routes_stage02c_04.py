@@ -801,7 +801,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     has_valid_cad = False
                     found_arches: list[str] = []
                     for sf_name in scads:
-                        scad_text = doc_helpers.get_matter_text(mid, sf_name)
+                        scad_text = doc_helpers.get_matter_text(mid, sf_name, tenant_id=tenant_id)
                         if scad_text is None:
                             continue
                         parsed_arch = cad_router.parse_scad_archetype(scad_text[:16384])
@@ -911,7 +911,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 raise RuntimeError("; ".join(qa_issues))
 
             doc_helpers.put_matter_text(
-                mid, typ_name, typ_source, content_type="text/plain; charset=utf-8", scope="root"
+                mid, typ_name, typ_source, tenant_id=tenant_id, content_type="text/plain; charset=utf-8", scope="root"
             )
             return "Pre-compile QA scan passed (0 issues)"
 
@@ -964,12 +964,21 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         build_log_raw = blf.read()
             pdf_bytes = result.pdf_bytes
             pdf_sha256 = result.pdf_sha256
-            doc_helpers.put_matter_bytes(mid, pdf_name, pdf_raw, content_type="application/pdf", scope="root")
+            doc_helpers.put_matter_bytes(
+                mid, pdf_name, pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="root"
+            )
             if not doc_helpers.is_s3_enabled():
-                doc_helpers.put_matter_bytes(mid, pdf_name, pdf_raw, content_type="application/pdf", scope="workspace")
+                doc_helpers.put_matter_bytes(
+                    mid, pdf_name, pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="workspace"
+                )
             if build_log_raw:
                 doc_helpers.put_matter_text(
-                    mid, build_log_name, build_log_raw, content_type="application/json; charset=utf-8", scope="workspace"
+                    mid,
+                    build_log_name,
+                    build_log_raw,
+                    tenant_id=tenant_id,
+                    content_type="application/json; charset=utf-8",
+                    scope="workspace",
                 )
             compiled_at = db.utc_now()
             meta_payload = {
@@ -1589,7 +1598,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             '#callout_box("DISPATCH & REMITTANCE POLICY", "Delivered as a PLAIN_TEXT Gmail draft only (automated send disabled). Reference invoice number on remittance.")\n'
         )
         doc_helpers.put_matter_text(
-            mid, inv_typ_name, inv_typ, content_type="text/plain; charset=utf-8", scope="root"
+            mid, inv_typ_name, inv_typ, tenant_id=tenant_id, content_type="text/plain; charset=utf-8", scope="root"
         )
 
         inv_build_log_name = f"{inv_name}_build_log.json"
@@ -1630,15 +1639,20 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             pdf_bytes = result.pdf_bytes
             pdf_sha256 = result.pdf_sha256
             inv_put = doc_helpers.put_matter_bytes(
-                mid, inv_pdf_name, inv_pdf_raw, content_type="application/pdf", scope="root"
+                mid, inv_pdf_name, inv_pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="root"
             )
             if not doc_helpers.is_s3_enabled():
                 doc_helpers.put_matter_bytes(
-                    mid, inv_pdf_name, inv_pdf_raw, content_type="application/pdf", scope="workspace"
+                    mid, inv_pdf_name, inv_pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="workspace"
                 )
             if inv_build_log_raw:
                 doc_helpers.put_matter_text(
-                    mid, inv_build_log_name, inv_build_log_raw, content_type="application/json; charset=utf-8", scope="workspace"
+                    mid,
+                    inv_build_log_name,
+                    inv_build_log_raw,
+                    tenant_id=tenant_id,
+                    content_type="application/json; charset=utf-8",
+                    scope="workspace",
                 )
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
@@ -1663,7 +1677,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "creation_timestamp": build_ts_epoch,
         }
         doc_helpers.put_matter_text(
-            mid, inv_meta_name, json.dumps(meta_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
+            mid,
+            inv_meta_name,
+            json.dumps(meta_payload, indent=2),
+            tenant_id=tenant_id,
+            content_type="application/json; charset=utf-8",
+            scope="root",
         )
 
         include_payment_link = bool(body.get("include_payment_link", False))
@@ -1760,7 +1779,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "staged_at": staged_at_now,
         }
         doc_helpers.put_matter_text(
-            mid, inv_draft_name, json.dumps(draft_payload, indent=2), content_type="application/json; charset=utf-8", scope="root"
+            mid,
+            inv_draft_name,
+            json.dumps(draft_payload, indent=2),
+            tenant_id=tenant_id,
+            content_type="application/json; charset=utf-8",
+            scope="root",
         )
 
         state_patch: dict[str, Any] = {
@@ -2048,7 +2072,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
 
             manifest_put = doc_helpers.put_matter_text(
-                mid, manifest_name, json.dumps(manifest, indent=2), content_type="application/json; charset=utf-8", scope="root"
+                mid,
+                manifest_name,
+                json.dumps(manifest, indent=2),
+                tenant_id=tenant_id,
+                content_type="application/json; charset=utf-8",
+                scope="root",
             )
             ctx.data["manifest"] = manifest
             ctx.data["manifest_path"] = manifest_put["uri"]
@@ -2118,7 +2147,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             if (not qdrant_blocked) or allow_fieldit_tenant_vault:
                 if cur_state.get("intake_summary"):
                     two_tier_docs.append({"id": f"{slug}_intake", "text": str(cur_state["intake_summary"])})
-                spec_name_found, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=rev)
+                spec_name_found, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(
+                    mid, slug, "Spec", ".md", rev=rev, tenant_id=tenant_id
+                )
                 spec_txt = (spec_raw_opt or "").strip() if spec_name_found else ""
                 if spec_txt:
                     two_tier_docs.append({"id": f"{slug}_spec_{rev}", "text": spec_txt})

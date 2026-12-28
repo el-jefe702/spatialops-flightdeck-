@@ -695,3 +695,12 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert h_ret.status_code == 200
     assert h_ret.payload["selectedStage"] == "02"
     assert h_ret.payload["gates"]["02c"] == "HOLD"
+
+    # 4. Client POST /api/state still cannot forge advancing verdicts on protected downstream gates
+    h_forge = _FakeHandler()
+    routes_stage01.handle_post_stage01(
+        h_forge, "/api/state", {"matter_id": mid, "gates": {"02c": "PASS"}}
+    )
+    assert h_forge.status_code == 409
+    assert h_forge.payload["error"] == "STAGE_PRECONDITION_FAILED"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
