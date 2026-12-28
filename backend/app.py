@@ -2659,12 +2659,11 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     payload = dict(body) if isinstance(body, dict) else {}
                     req_entity = payload.get("entity")
                     if not principal.is_admin():
-                        if req_entity is None or not str(req_entity).strip():
-                            if not principal.allowed_avenues:
-                                self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
+                        if req_entity is not None and str(req_entity).strip():
+                            if not db.require_avenue_access(self, str(req_entity)):
                                 return
-                            payload["entity"] = principal.allowed_avenues[0]
-                        elif not db.require_avenue_access(self, str(req_entity)):
+                        elif not principal.allowed_avenues:
+                            self._send_json(403, {"error": "FORBIDDEN_AVENUE", "message": "No allowed avenues configured."})
                             return
                         payload["tenant_id"] = principal.tenant_id
                     try:
@@ -2716,7 +2715,6 @@ def handle_reinject(
     tenant_id: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Upsert a Stage 01 inference payload into a matter and advance it to the next stage."""
-    import re
     from doc_helpers import validate_matter_id, validate_revision
 
     sanitized_payload = stage_guards.strip_untrusted_bypass_keys(payload)
@@ -2741,19 +2739,42 @@ def handle_reinject(
             return 400, {"error": "invalid_revision", "revision": str(raw_rev)}
     else:
         rev = "v1.1"
-    raw_next = str(sanitized_payload.get("next_stage") or "02").strip()
-    if raw_next in ("03-m1", "03-m2"):
-        next_code = raw_next
+    raw_next_val = sanitized_payload.get("next_stage")
+    if raw_next_val is None or (isinstance(raw_next_val, str) and not raw_next_val.strip()):
+        next_code = "02"
     else:
-        m = re.match(r"(\d{2}[a-z]?)", raw_next)
-        next_code = m.group(1) if m else "02"
+        next_code = str(raw_next_val).strip().lower()
+        if next_code not in db.ALLOWED_STAGES:
+            return 400, {
+                "error": "INVALID_STAGE",
+                "message": (
+                    f"Unknown next_stage '{next_code}'; allowed stages are: "
+                    f"{', '.join(sorted(db.ALLOWED_STAGES))}."
+                ),
+                "matter_id": mid,
+                "target_stage": next_code,
+                "allowed_stages": sorted(db.ALLOWED_STAGES),
+                "blocking_gate": {
+                    "stage": next_code,
+                    "verdict": "INVALID_STAGE",
+                    "allowed_stages": sorted(db.ALLOWED_STAGES),
+                },
+                "gates": {},
+            }
+    raw_entity = sanitized_payload.get("entity")
+    entity_val = str(raw_entity).strip() if raw_entity is not None else ""
+    resolved_entity_key: str | None = None
+    if entity_val:
+        try:
+            resolved_entity_key = branding.resolve_entity_key(entity_val)
+        except ValueError:
+            return 400, {"error": "invalid_entity", "entity": entity_val}
     specs = sanitized_payload.get("locked_specs") or []
     summary = str(sanitized_payload.get("inference_summary") or "")
     if specs:
         summary = summary + "\n\nLocked specs:\n" + "\n".join(f"- {s}" for s in specs)
     update: dict[str, Any] = {
         "matter_id": mid,
-        "entity": str(sanitized_payload.get("entity") or "SpatialOps"),
         "nickname": str(sanitized_payload.get("nickname") or ""),
         "intake_summary": summary.strip(),
         "revision": rev,
@@ -2762,6 +2783,10 @@ def handle_reinject(
         "gates": {"01": "LOCKED", next_code: "ACTIVE"},
         "event": f"Re-injected Stage {sanitized_payload.get('source_stage', '01')} inference -> {sanitized_payload.get('next_stage', next_code)}.",
     }
+    if entity_val:
+        update["entity"] = entity_val
+        if resolved_entity_key == "it_whitelabel":
+            update["isolated"] = True
     if payload.get("tenant_id"):
         update["tenant_id"] = str(payload["tenant_id"]).strip()
     try:
