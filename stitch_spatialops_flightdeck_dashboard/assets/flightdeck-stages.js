@@ -294,6 +294,9 @@ function mountStage03QuoteCalculator() {
   }
 
   function resolveInitialItems(state) {
+    if (!state || !state.matter_id || !String(state.matter_id).trim()) {
+      return [];
+    }
     if (Array.isArray(state.quote_line_items) && state.quote_line_items.length > 0) {
       return state.quote_line_items.map(function (it, idx) {
         return {
@@ -497,7 +500,9 @@ function mountStage03QuoteCalculator() {
       const emptyTd = document.createElement('td');
       emptyTd.colSpan = 8;
       emptyTd.className = 'py-md px-md text-center font-mono text-mono-sm text-on-surface-variant';
-      emptyTd.textContent = 'No line items yet. Click "+ Add Line Item", "Reset Defaults", or "Estimate from Scope".';
+      emptyTd.textContent = activeMatterId()
+        ? 'No line items yet. Click "+ Add Line Item", "Reset Defaults", or "Estimate from Scope".'
+        : 'No active matter selected. Create a matter or open your portfolio to build a quote.';
       emptyTr.appendChild(emptyTd);
       tbody.appendChild(emptyTr);
       return;
@@ -1680,18 +1685,73 @@ function hydrateStage01Telemetry(state) {
   const gate01 = String(gates['01'] || 'PENDING').toUpperCase();
   const gate01b = String(gates['01b'] || '').toUpperCase();
 
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
   let lockedCount = 0;
   let openCount = 0;
-  if (s && s.discovery_json) {
+  let discoveryQuestions = [];
+  if (mid && s && s.discovery_json) {
     try {
       const parsed = typeof s.discovery_json === 'string' ? JSON.parse(s.discovery_json) : s.discovery_json;
       const qs = Array.isArray(parsed && parsed.questions) ? parsed.questions : [];
+      discoveryQuestions = qs;
       qs.forEach(function (q) {
         if (q && String(q.answer || '').trim()) lockedCount += 1;
         else openCount += 1;
       });
     } catch (err) {
       console.warn('[flightdeck] unable to parse discovery_json for Stage 01 telemetry:', err);
+    }
+  }
+
+  const ledgerList = document.getElementById('s01-fact-ledger-list') || document.querySelector('section[aria-label="Locked and Open Fact Ledger"] > div.flex.flex-col');
+  if (ledgerList) {
+    ledgerList.textContent = '';
+    if (!mid || discoveryQuestions.length === 0) {
+      const emptyEl = document.createElement('div');
+      emptyEl.id = 's01-fact-ledger-empty';
+      emptyEl.className = 'p-lg rounded bg-surface border border-outline-variant flex flex-col items-center justify-center text-center gap-xs';
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'font-label text-label-lg text-on-surface';
+      titleSpan.textContent = 'No scope facts locked yet';
+      const subSpan = document.createElement('span');
+      subSpan.className = 'font-mono text-mono-sm text-on-surface-variant';
+      subSpan.textContent = mid
+        ? 'Run discovery or add specs to populate the Scope & Fact Ledger.'
+        : 'Create or select an active matter and run discovery to populate the Scope & Fact Ledger.';
+      emptyEl.appendChild(titleSpan);
+      emptyEl.appendChild(subSpan);
+      ledgerList.appendChild(emptyEl);
+    } else {
+      const activeFilterBtn = document.querySelector('.fact-filter[aria-pressed="true"]');
+      const activeFilter = (activeFilterBtn && activeFilterBtn.dataset.filter) || 'ALL';
+      discoveryQuestions.forEach(function (q, idx) {
+        const answer = q && String(q.answer || '').trim();
+        const isLockedFact = Boolean(answer);
+        const status = isLockedFact ? 'LOCKED' : 'OPEN';
+        const row = document.createElement('div');
+        row.dataset.status = status;
+        row.className = 'fact-row p-md rounded bg-surface border ' + (isLockedFact ? 'border-outline-variant' : 'border-warning') + ' flex items-center justify-between gap-md';
+        row.hidden = activeFilter !== 'ALL' && activeFilter !== status;
+        const left = document.createElement('div');
+        left.className = 'flex flex-col gap-xs';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'font-label text-label-lg text-on-surface';
+        titleEl.textContent = String((q && (q.question || q.title || q.text)) || ('Scope Item ' + (idx + 1)));
+        const metaEl = document.createElement('span');
+        metaEl.className = 'font-mono text-mono-sm ' + (isLockedFact ? 'text-tertiary' : 'text-on-surface-variant');
+        const factId = String((q && q.id) || ('FACT-' + String(idx + 1).padStart(3, '0')));
+        metaEl.textContent = isLockedFact ? (factId + ' · ' + answer) : (factId + ' · Awaiting specification');
+        left.appendChild(titleEl);
+        left.appendChild(metaEl);
+        const badge = document.createElement('span');
+        badge.className = isLockedFact
+          ? 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0'
+          : 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0';
+        badge.textContent = status;
+        row.appendChild(left);
+        row.appendChild(badge);
+        ledgerList.appendChild(row);
+      });
     }
   }
 
@@ -1996,6 +2056,47 @@ function hydrateStage04Telemetry(state) {
     const mode = isMaster ? 'MASTER' : 'DRAFT';
     toggle.dataset.mode = mode;
     toggleLabel.textContent = 'CATALOG: ' + mode + ' ' + rev;
+  }
+}
+
+function hydrateStage05Telemetry(state) {
+  if (!window.location.pathname.includes('stage_05_self_improvement_architect')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const cachedByMatter = window.__fdLastRemoteTriageByMatter || {};
+  const triage = (mid && Array.isArray(cachedByMatter[mid])) ? cachedByMatter[mid] : null;
+  if (mid && triage && triage.length > 0 && typeof renderTriageStatusFromRemote === 'function') {
+    renderTriageStatusFromRemote({
+      matter_id: mid,
+      triage: triage,
+      revision: s.revision || 'v1.1',
+      isolated: Boolean(s.isolated)
+    });
+    return;
+  }
+  const p1El = document.getElementById('stage05-p1-count');
+  const p2El = document.getElementById('stage05-p2-count');
+  const p3El = document.getElementById('stage05-p3-count');
+  if (p1El) p1El.textContent = '0 OPEN';
+  if (p2El) p2El.textContent = '0 QUEUED';
+  if (p3El) p3El.textContent = '0 LOGGED';
+  const queue = document.getElementById('stage05-triage-queue-list') || document.querySelector('section[aria-label="Triage Queue"] > div.flex.flex-col');
+  if (queue) {
+    queue.textContent = '';
+    const emptyEl = document.createElement('div');
+    emptyEl.id = 'stage05-triage-empty';
+    emptyEl.className = 'p-lg rounded bg-surface border border-outline-variant flex flex-col items-center justify-center text-center gap-xs';
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'font-label text-label-lg text-on-surface';
+    titleSpan.textContent = 'No triage items queued';
+    const subSpan = document.createElement('span');
+    subSpan.className = 'font-mono text-mono-sm text-on-surface-variant';
+    subSpan.textContent = mid
+      ? 'No P1–P3 triage items logged for ' + mid + ' yet.'
+      : 'Select or create an active matter to inspect live P1–P3 triage items.';
+    emptyEl.appendChild(titleSpan);
+    emptyEl.appendChild(subSpan);
+    queue.appendChild(emptyEl);
   }
 }
 

@@ -3,13 +3,8 @@ from __future__ import annotations
 from html.parser import HTMLParser
 from pathlib import Path
 import re
-import sys
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from backend.db import DEFAULT_TRIAGE  # noqa: E402
 
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 STAGE05_HTML = DASHBOARD_DIR / "stage_05_self_improvement_architect" / "code.html"
@@ -23,13 +18,17 @@ class _Stage05MarkupParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.triage_items: list[dict[str, str]] = []
+        self.div_ids: list[str] = []
         self.manifest_pre_ids: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         classes = set(attr_map.get("class", "").split())
-        if tag.lower() == "div" and "triage-item" in classes:
-            self.triage_items.append(attr_map)
+        if tag.lower() == "div":
+            if attr_map.get("id"):
+                self.div_ids.append(attr_map["id"])
+            if "triage-item" in classes:
+                self.triage_items.append(attr_map)
         elif tag.lower() == "pre" and attr_map.get("id"):
             self.manifest_pre_ids.append(attr_map["id"])
 
@@ -64,21 +63,16 @@ def _extract_js_function(source: str, func_name: str) -> str:
     raise AssertionError(f"Unbalanced braces in function {func_name}")
 
 
-def test_stage05_static_triage_rows_align_with_default_triage_and_manifest_id() -> None:
+def test_stage05_static_triage_empty_placeholder_and_manifest_id() -> None:
     parser = _Stage05MarkupParser()
     parser.feed(STAGE05_HTML.read_text(encoding="utf-8"))
 
-    expected_ids = [row[0] for row in DEFAULT_TRIAGE]
-    expected_priorities = [row[1] for row in DEFAULT_TRIAGE]
-
-    actual_ids = [item.get("data-triage-id", "") for item in parser.triage_items]
-    actual_priorities = [item.get("data-priority", "") for item in parser.triage_items]
-
-    assert actual_ids == expected_ids, (
-        f"Static Stage 05 .triage-item data-triage-id values {actual_ids!r} "
-        f"must match backend.db.DEFAULT_TRIAGE {expected_ids!r}"
+    assert parser.triage_items == [], (
+        "Static Stage 05 markup must not hardcode demo .triage-item rows; "
+        f"found {parser.triage_items!r}"
     )
-    assert actual_priorities == expected_priorities
+    assert "stage05-triage-queue-list" in parser.div_ids
+    assert "stage05-triage-empty" in parser.div_ids
     assert "stage05-release-manifest" in parser.manifest_pre_ids
 
 

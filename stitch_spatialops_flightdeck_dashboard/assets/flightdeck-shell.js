@@ -211,8 +211,20 @@ function refreshStepperVisuals(state) {
 function stepTitle(key, verdict) {
  return 'Stage ' + key.toUpperCase() + ' · Gate: ' + verdict;
 }
+const CLEARED_GATE_VERDICTS = new Set([
+ 'APPROVED',
+ 'LOCKED',
+ 'PREWORK_LOCKED',
+ 'SPECS_LOCKED',
+ 'PASS',
+ 'VERIFIED',
+ 'COMMITTED',
+ 'FROZEN',
+ 'SHIPPED'
+]);
 function refreshRailGateBadges(state) {
  if (!isPipelineRailPath() || !state) return;
+ const hasMatter = Boolean(state.matter_id && String(state.matter_id).trim());
  const gates = state.gates || {};
  document.querySelectorAll('.stage-card[data-stage]').forEach(function (card) {
   const stg = card.dataset.stage;
@@ -221,7 +233,7 @@ function refreshRailGateBadges(state) {
   card.classList.remove('fd-stage-active', 'fd-stage-brake');
   if (isActive) {
    card.classList.add('fd-stage-active');
-  } else if (stg === '03-m1' && verdict !== 'APPROVED') {
+  } else if (hasMatter && stg === '03-m1' && verdict !== 'APPROVED') {
    card.classList.add('fd-stage-brake');
   }
   const trigger = card.querySelector('.stage-select-trigger');
@@ -231,9 +243,9 @@ function refreshRailGateBadges(state) {
  });
  const preworkPill = document.getElementById('prework-lock-pill');
  if (preworkPill) {
-  const g01 = String(gates['01'] || '').toUpperCase();
-  const isLocked = g01 === 'LOCKED' || g01 === 'PREWORK_LOCKED' || g01 === 'APPROVED';
-  const isHeld = g01.includes('HOLD') || g01.includes('HELD');
+  const g01 = hasMatter ? String(gates['01'] || '').toUpperCase() : '';
+  const isLocked = hasMatter && (g01 === 'LOCKED' || g01 === 'PREWORK_LOCKED' || g01 === 'SPECS_LOCKED' || g01 === 'APPROVED');
+  const isHeld = hasMatter && (g01.includes('HOLD') || g01.includes('HELD'));
   if (isLocked) {
    preworkPill.textContent = 'LOCKED · STAGE 01';
    preworkPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
@@ -247,19 +259,27 @@ function refreshRailGateBadges(state) {
  }
  const pilotPill = document.getElementById('pilot-zero-pill');
  if (pilotPill) {
-  const p = resolveMatterPricing(state);
-  if (p.tier === 'PILOT_ZERO') {
-   pilotPill.textContent = 'ACTIVE · $0 PILOT';
-   pilotPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
-  } else {
-   const tierShort = String(p.tierLabel || 'Partner (-25%)').toUpperCase();
-   pilotPill.textContent = 'STANDARD · ' + tierShort;
+  if (!hasMatter) {
+   pilotPill.textContent = 'NO QUOTE ACTIVE';
    pilotPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide';
+  } else {
+   const p = resolveMatterPricing(state);
+   if (p.tier === 'PILOT_ZERO') {
+    pilotPill.textContent = 'ACTIVE · $0 PILOT';
+    pilotPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
+   } else {
+    const tierShort = String(p.tierLabel || 'Partner (-25%)').toUpperCase();
+    pilotPill.textContent = 'STANDARD · ' + tierShort;
+    pilotPill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide';
+   }
   }
  }
  const freezePill = document.getElementById('freeze-ship-pill');
  if (freezePill) {
-  if (state.frozenRelease) {
+  if (!hasMatter) {
+   freezePill.textContent = 'NO MATTER';
+   freezePill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm tracking-wide';
+  } else if (state.frozenRelease) {
    freezePill.textContent = 'FROZEN · SHIPPED';
    freezePill.className = 'inline-flex items-center px-sm py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm tracking-wide';
   } else {
@@ -271,15 +291,14 @@ function refreshRailGateBadges(state) {
  const progressBar = document.getElementById('fd-rail-progress-bar');
  const progressPct = document.getElementById('fd-rail-progress-pct');
  if (progressFill && Array.isArray(PIPELINE_STEPS) && PIPELINE_STEPS.length) {
-  const clearedCount = PIPELINE_STEPS.filter(function (step) {
-   const v = (gates[step.key] || '').toUpperCase();
-   return v && !v.includes('HOLD') && !v.includes('HELD') && !v.includes('QUARANTINE') && v !== 'UNAPPROVED';
-  }).length;
-  const activeIdx = PIPELINE_STEPS.findIndex(function (step) { return step.key === state.selectedStage; });
-  const computedPct = clearedCount > 0
-   ? Math.round((clearedCount / PIPELINE_STEPS.length) * 100)
-   : Math.max(12, Math.round(((activeIdx >= 0 ? activeIdx + 1 : 1) / PIPELINE_STEPS.length) * 100));
-  const pct = Math.min(100, Math.max(0, computedPct));
+  let pct = 0;
+  if (hasMatter) {
+   const clearedCount = PIPELINE_STEPS.filter(function (step) {
+    const v = String(gates[step.key] || '').trim().toUpperCase();
+    return CLEARED_GATE_VERDICTS.has(v);
+   }).length;
+   pct = Math.min(100, Math.max(0, Math.round((clearedCount / PIPELINE_STEPS.length) * 100)));
+  }
   progressFill.style.width = pct + '%';
   if (progressBar) progressBar.setAttribute('aria-valuenow', String(pct));
   if (progressPct) progressPct.textContent = pct + '%';
@@ -1460,8 +1479,12 @@ function renderTriageStatusFromRemote(remote) {
  if (dlBtn && remote.matter_id) {
   dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(remote.matter_id);
  }
- const queue = document.querySelector('section[aria-label="Triage Queue"] > div.flex.flex-col');
+ const queue = document.getElementById('stage05-triage-queue-list') || document.querySelector('section[aria-label="Triage Queue"] > div.flex.flex-col');
  if (!queue) return;
+ const existingEmpty = document.getElementById('stage05-triage-empty');
+ if (existingEmpty && remote.triage.length > 0) {
+  existingEmpty.remove();
+ }
  const existingItems = Array.from(queue.querySelectorAll('.triage-item'));
  const matchedEls = new Set();
  remote.triage.forEach(function (t) {
@@ -1497,6 +1520,20 @@ function renderTriageStatusFromRemote(remote) {
    item.remove();
   }
  });
+ if (remote.triage.length === 0 && !document.getElementById('stage05-triage-empty')) {
+  const emptyEl = document.createElement('div');
+  emptyEl.id = 'stage05-triage-empty';
+  emptyEl.className = 'p-lg rounded bg-surface border border-outline-variant flex flex-col items-center justify-center text-center gap-xs';
+  const titleSpan = document.createElement('span');
+  titleSpan.className = 'font-label text-label-lg text-on-surface';
+  titleSpan.textContent = 'No triage items queued';
+  const subSpan = document.createElement('span');
+  subSpan.className = 'font-mono text-mono-sm text-on-surface-variant';
+  subSpan.textContent = 'No P1–P3 triage items logged for this matter yet.';
+  emptyEl.appendChild(titleSpan);
+  emptyEl.appendChild(subSpan);
+  queue.appendChild(emptyEl);
+ }
  const activeFilterBtn = document.querySelector('.triage-filter[aria-pressed="true"]');
  const activeFilter = (activeFilterBtn && activeFilterBtn.dataset.filter) || 'ALL';
  queue.querySelectorAll('.triage-item').forEach(function (item) {
@@ -1517,6 +1554,14 @@ const RAIL_STAGE_META = {
  '05': { code: '05', title: 'Self-Improvement Architect', defaultStatus: 'TRIAGE_OPEN' }
 };
 function buildInspectorChecklistRows(stageKey, state, fileCount) {
+ const hasMatter = Boolean(state && state.matter_id && String(state.matter_id).trim());
+ if (!hasMatter) {
+  return [
+   { label: 'Active matter required for Stage ' + String(stageKey || '').toUpperCase(), badge: 'NO MATTER', tone: 'muted' },
+   { label: 'Live gate verification & pricing math', badge: '—', tone: 'muted' },
+   { label: 'Downstream handoff readiness', badge: 'NO MATTER', tone: 'muted' }
+  ];
+ }
  const gates = (state && state.gates) || {};
  const p = resolveMatterPricing(state);
  const isolated = Boolean(state && state.isolated);
@@ -1558,7 +1603,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
    ];
   case '03-m1':
    return [
-    { label: 'Pre-Work Lock from Stage 01', badge: (g01 === 'LOCKED' || g01 === 'PREWORK_LOCKED' || g01 === 'APPROVED') ? 'PASS' : g01, tone: gateTone(g01) },
+    { label: 'Pre-Work Lock from Stage 01', badge: (g01 === 'LOCKED' || g01 === 'PREWORK_LOCKED' || g01 === 'SPECS_LOCKED' || g01 === 'APPROVED') ? 'PASS' : g01, tone: gateTone(g01) },
     { label: p.tierLabel + ' tier math (' + fmtUsd(p.due, 2) + ')', badge: 'VERIFIED', tone: 'info' },
     { label: 'Commercial sign-off before Stage 02', badge: g03m1 === 'APPROVED' ? 'APPROVED' : 'PENDING', tone: g03m1 === 'APPROVED' ? 'ok' : 'warn' }
    ];
@@ -1606,31 +1651,34 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
 }
 function buildInspectorStageJson(stageKey, state, fileCount) {
  const s = state || loadState();
+ const hasMatter = Boolean(s && s.matter_id && String(s.matter_id).trim());
  const gates = s.gates || {};
  const p = resolveMatterPricing(s);
  const payload = {
   stage: stageKey.toUpperCase(),
-  matter_id: s.matter_id || null,
+  matter_id: hasMatter ? s.matter_id : null,
   entity: s.entity || 'SpatialOps',
   isolated: Boolean(s.isolated),
-  gate_verdict: String(gates[stageKey] || (RAIL_STAGE_META[stageKey] && RAIL_STAGE_META[stageKey].defaultStatus) || 'PENDING')
+  gate_verdict: hasMatter
+   ? String(gates[stageKey] || (RAIL_STAGE_META[stageKey] && RAIL_STAGE_META[stageKey].defaultStatus) || 'PENDING')
+   : 'NO_MATTER'
  };
- if (s.nickname) payload.nickname = s.nickname;
+ if (hasMatter && s.nickname) payload.nickname = s.nickname;
  if (stageKey === '01') {
-  payload.pre_work_lock = ['LOCKED', 'PREWORK_LOCKED', 'APPROVED'].includes(payload.gate_verdict.toUpperCase());
-  payload.has_intake_summary = Boolean(s.intake_summary);
+  payload.pre_work_lock = hasMatter && ['LOCKED', 'PREWORK_LOCKED', 'SPECS_LOCKED', 'APPROVED'].includes(payload.gate_verdict.toUpperCase());
+  payload.has_intake_summary = hasMatter && Boolean(s.intake_summary);
  } else if (stageKey === '03-m1' || stageKey === '03-m2') {
-  payload.pricing_tier = p.tier;
-  payload.full_value_usd = p.full;
-  payload.quote_usd = p.due;
-  payload.pilot_zero = p.tier === 'PILOT_ZERO';
+  payload.pricing_tier = hasMatter ? p.tier : null;
+  payload.full_value_usd = hasMatter ? p.full : 0;
+  payload.quote_usd = hasMatter ? p.due : 0;
+  payload.pilot_zero = hasMatter && p.tier === 'PILOT_ZERO';
  } else if (stageKey === '02' || stageKey === '02c' || stageKey === '04') {
-  payload.file_count = typeof fileCount === 'number' ? fileCount : 0;
+  payload.file_count = hasMatter && typeof fileCount === 'number' ? fileCount : 0;
   payload.qdrant_768d = s.isolated ? 'BLOCKED' : 'INDEXED';
  } else if (stageKey === '02b') {
   payload.shared_rag = s.isolated ? 'BLOCKED' : 'INDEXED_768D';
  } else if (stageKey === '05') {
-  payload.frozen_release = Boolean(s.frozenRelease);
+  payload.frozen_release = hasMatter && Boolean(s.frozenRelease);
  }
  return payload;
 }
@@ -1792,37 +1840,46 @@ function wireMainFlightDeck() {
   if (codeEl) codeEl.textContent = meta.code;
   if (titleEl) titleEl.textContent = meta.title;
   if (statusPill) {
-   const displayStatus = (key === '03-m1' && rawVerdict === 'UNAPPROVED') ? 'GATE UNAPPROVED' : rawVerdict.replace(/_/g, ' ');
-   statusPill.textContent = displayStatus;
-   const isWarn = rawVerdict === 'UNAPPROVED' || rawVerdict.includes('HOLD') || rawVerdict.includes('HELD') || rawVerdict.includes('QUARANTINE');
-   const isOk = rawVerdict === 'APPROVED' || rawVerdict === 'CLEARED' || rawVerdict === 'LOCKED' || rawVerdict === 'PREWORK_LOCKED' || rawVerdict === 'PASS' || rawVerdict === 'COMMITTED_V1_1' || rawVerdict === 'SHIPPED_V1_1';
-   if (isWarn) {
-    statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
-   } else if (isOk) {
-    statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
-   } else {
+   if (!mid) {
+    statusPill.textContent = 'NO MATTER';
     statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant';
+   } else {
+    const displayStatus = (key === '03-m1' && rawVerdict === 'UNAPPROVED') ? 'GATE UNAPPROVED' : rawVerdict.replace(/_/g, ' ');
+    statusPill.textContent = displayStatus;
+    const isWarn = rawVerdict === 'UNAPPROVED' || rawVerdict.includes('HOLD') || rawVerdict.includes('HELD') || rawVerdict.includes('QUARANTINE');
+    const isOk = CLEARED_GATE_VERDICTS.has(rawVerdict) || rawVerdict === 'CLEARED' || rawVerdict === 'COMMITTED_V1_1' || rawVerdict === 'SHIPPED_V1_1';
+    if (isWarn) {
+     statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary';
+    } else if (isOk) {
+     statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+    } else {
+     statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant';
+    }
    }
   }
   const banner = document.getElementById('drawer-warning-banner');
   const bannerText = document.getElementById('drawer-warning-text');
   if (banner && bannerText) {
-   const quoteBlocked = key === '03-m1' && rawVerdict !== 'APPROVED';
-   const stageHeld = rawVerdict.includes('HOLD') || rawVerdict.includes('HELD') || rawVerdict.includes('QUARANTINE');
-   if (quoteBlocked && s.isolated) {
-    banner.hidden = false;
-    bannerText.textContent = 'Commercial quote gate is unapproved and [CLIENT-ISOLATED] blocks shared 768-D Qdrant indexing.';
-   } else if (quoteBlocked) {
-    banner.hidden = false;
-    bannerText.textContent = 'Commercial quote gate is unapproved. Stage 02 execution remains blocked until 03-M1 clears.';
-   } else if (stageHeld) {
-    banner.hidden = false;
-    bannerText.textContent = 'Stage ' + meta.code + ' is currently ' + rawVerdict + '. Resolve in Stage View before advancing.';
-   } else if (s.isolated) {
-    banner.hidden = false;
-    bannerText.textContent = '[CLIENT-ISOLATED] active: shared 768-D Qdrant indexing is blocked for ' + mid + '.';
-   } else {
+   if (!mid) {
     banner.hidden = true;
+   } else {
+    const quoteBlocked = key === '03-m1' && rawVerdict !== 'APPROVED';
+    const stageHeld = rawVerdict.includes('HOLD') || rawVerdict.includes('HELD') || rawVerdict.includes('QUARANTINE');
+    if (quoteBlocked && s.isolated) {
+     banner.hidden = false;
+     bannerText.textContent = 'Commercial quote gate is unapproved and [CLIENT-ISOLATED] blocks shared 768-D Qdrant indexing.';
+    } else if (quoteBlocked) {
+     banner.hidden = false;
+     bannerText.textContent = 'Commercial quote gate is unapproved. Stage 02 execution remains blocked until 03-M1 clears.';
+    } else if (stageHeld) {
+     banner.hidden = false;
+     bannerText.textContent = 'Stage ' + meta.code + ' is currently ' + rawVerdict + '. Resolve in Stage View before advancing.';
+    } else if (s.isolated) {
+     banner.hidden = false;
+     bannerText.textContent = '[CLIENT-ISOLATED] active: shared 768-D Qdrant indexing is blocked for ' + mid + '.';
+    } else {
+     banner.hidden = true;
+    }
    }
   }
   if (openStageLink && STAGE_ROUTES[key]) {
@@ -1834,6 +1891,12 @@ function wireMainFlightDeck() {
    labelEl.textContent = nextStg === 'rail'
     ? 'Approve Gate'
     : ('Approve Gate & Advance to ' + nextStg.toUpperCase());
+   approveBtn.disabled = !mid;
+   approveBtn.setAttribute('aria-disabled', String(!mid));
+  }
+  if (holdBtn) {
+   holdBtn.disabled = !mid;
+   holdBtn.setAttribute('aria-disabled', String(!mid));
   }
   renderInspectorChecklist(key, s, null);
   const jsonPre = document.getElementById('drawer-json-content');

@@ -167,37 +167,10 @@
             </div>
           </header>
 
-          <div class="flex flex-col gap-sm">
-            <div data-status="OPEN" class="fact-row p-md rounded bg-surface border border-warning flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Confirm CAD/STL tolerance spec (±0.15mm vs ±0.25mm)</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">FACT-015 · Optional Voice Interview target</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">OPEN</span>
-            </div>
-
-            <div data-status="OPEN" class="fact-row p-md rounded bg-surface border border-warning flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Verify Partner (-25%) vs PILOT-ZERO commercial path</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">FACT-016 · Handed off to 03-M1 Quote Gate</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">OPEN</span>
-            </div>
-
-            <div data-status="LOCKED" class="fact-row p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Entity &amp; Firewall: SpatialOps, LLC · [CLIENT-ISOLATED]</span>
-                <span class="font-mono text-mono-sm text-tertiary">FACT-001 · Inherited from Stage 00</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0">LOCKED</span>
-            </div>
-
-            <div data-status="LOCKED" class="fact-row p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Deliverables: Docs, Sheets, Typst 0.15.1 PDF, Code</span>
-                <span class="font-mono text-mono-sm text-tertiary">FACT-008 · Parity check required in 02c</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0">LOCKED</span>
+          <div id="s01-fact-ledger-list" class="flex flex-col gap-sm">
+            <div id="s01-fact-ledger-empty" class="p-lg rounded bg-surface border border-outline-variant flex flex-col items-center justify-center text-center gap-xs">
+              <span class="font-label text-label-lg text-on-surface">No scope facts locked yet</span>
+              <span class="font-mono text-mono-sm text-on-surface-variant">Create or select an active matter and run discovery to populate the Scope &amp; Fact Ledger.</span>
             </div>
           </div>
         </section>
