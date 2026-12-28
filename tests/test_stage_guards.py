@@ -1557,4 +1557,3 @@ function runScenario(serverResponse) {
 """
     res = subprocess.run([node_bin, "-e", script, str(actions_path)], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Stage 05 freeze confirmation JS test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-
