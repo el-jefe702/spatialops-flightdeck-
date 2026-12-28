@@ -225,7 +225,11 @@ def test_dynamic_intake_compiler_rejects_traversal_job_id(bad_job_id: str) -> No
 
 def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     wf = _load_json(INTAKE_COMPILER_PATH)
+    norm_js = _get_node(wf, "Normalize Tier 1 Isolation")["parameters"]["jsCode"]
     merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
+    assert "INTERNAL_TENANT_IDS" not in merge_js
+    assert "Normalize Tier 1 Isolation" in merge_js
+
     tier1 = {
         "Tenant ID": "spatialops",
         "Job ID": "MAT-20261226-001",
@@ -233,16 +237,39 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
         "Isolation Classification": "CLIENT-ISOLATED",
         "Project Title": "Safe Job",
     }
+    proc_norm = _run_code_node(norm_js, [tier1])
+    assert proc_norm.returncode == 0, proc_norm.stderr
+    norm_items = json.loads(proc_norm.stdout)
+
     proc = _run_code_node(
         merge_js,
         [{"tier2_field": "ok"}],
-        node_refs={"Page 1 - Tier 1 Baseline": [tier1]},
+        node_refs={
+            "Page 1 - Tier 1 Baseline": [tier1],
+            "Normalize Tier 1 Isolation": norm_items,
+        },
     )
     assert proc.returncode == 0, proc.stderr
     [out] = json.loads(proc.stdout)
     assert out["tenant_id"] == "spatialops"
+    assert out["is_external_tenant"] is False
     assert out["job_id"] == "MAT-20261226-001"
     assert out["compiled_pdf"] == "/data/compiled/spatialops/MAT-20261226-001.pdf"
+
+    # Without Normalize Tier 1 Isolation output, Merge Intake JSON fails closed
+    proc_bypass = _run_code_node(
+        merge_js,
+        [{"tier2_field": "ok"}],
+        node_refs={
+            "Page 1 - Tier 1 Baseline": [
+                {**tier1, "Isolation Classification": "INTERNAL"}
+            ]
+        },
+    )
+    assert proc_bypass.returncode == 0, proc_bypass.stderr
+    [bypass_out] = json.loads(proc_bypass.stdout)
+    assert bypass_out["is_external_tenant"] is True
+    assert bypass_out["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_webhook_smoke_test_covers_all_five_stage_webhooks() -> None:
@@ -304,6 +331,10 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                 self._send(401, {"ok": False, "error": "invalid_billing_signature"})
                 return
 
+            if not body.get("tenant_id"):
+                self._send(400, {"ok": False, "rejected": True, "error": "missing_tenant_id"})
+                return
+
             if self.path == "/webhook/wf-00-intake":
                 if body.get("matter_id") == "INVALID-MAT-123":
                     self._send(400, {"ok": False})
@@ -311,7 +342,7 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                     self._send(
                         200,
                         {
-                            "isolation": "CLIENT_ISOLATED",
+                            "isolation": "CLIENT-ISOLATED",
                             "allow_qdrant_768d": False,
                             "matter_id": body.get("matter_id"),
                         },
@@ -322,14 +353,14 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                 if body.get("dispatch_date") == "2026-12-26":
                     self._send(400, {"status": "REJECTED_WEEKEND_DISPATCH", "avenue": "FieldIT"})
                 else:
-                    self._send(200, {"avenue": "FieldIT"})
+                    self._send(200, {"avenue": "FieldIT", "isolation": "CLIENT-ISOLATED"})
                 return
 
             if self.path == "/webhook/spatialops-flightdeck-intake":
                 if body.get("matter_id") == "BAD-MATTER-ID":
                     self._send(400, {"ok": False})
                 else:
-                    self._send(200, {"entity": "FieldIT", "isolation": "CLIENT_ISOLATED", "dry_run": True})
+                    self._send(200, {"entity": "FieldIT", "isolation": "CLIENT-ISOLATED", "dry_run": True})
                 return
 
             if self.path == "/webhook/flightdeck-doc-autodraft":
@@ -351,7 +382,7 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                         200,
                         {
                             "dry_run": True,
-                            "isolation": "CLIENT_ISOLATED",
+                            "isolation": "CLIENT-ISOLATED",
                             "qdrant_allowed": False,
                             "doc_engine": {"mcp_server": "http://host.docker.internal:8726"},
                         },
@@ -359,7 +390,10 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                 return
 
             if self.path == "/webhook/wf-01-lock-gate":
-                self._send(200, {"ok": True, "qdrant_allowed": False})
+                if body.get("matter_id") == "BAD-ID":
+                    self._send(400, {"ok": False, "error": "invalid_matter_id"})
+                else:
+                    self._send(200, {"ok": True, "isolation": "CLIENT-ISOLATED", "qdrant_allowed": False})
                 return
 
             if self.path in ("/webhook/wf-03-quote", "/webhook/wf-04-catalog"):
@@ -367,7 +401,10 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                 return
 
             if self.path == "/webhook/wf-05-audit":
-                self._send(200, {"ok": True})
+                if body.get("matter_id") == "BAD-ID":
+                    self._send(400, {"ok": False, "error": "invalid_matter_id"})
+                else:
+                    self._send(200, {"ok": True, "isolation": "CLIENT-ISOLATED"})
                 return
 
             self._send(404, {"ok": False})

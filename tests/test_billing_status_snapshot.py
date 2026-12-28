@@ -26,6 +26,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
@@ -70,10 +71,10 @@ def _trace_billing_status_request(
     select_queries: List[str] = []
 
     @contextlib.contextmanager
-    def _traced_get_conn():
+    def _traced_get_conn(db_path: str | None = None, *, readonly: bool = False):
         nonlocal tx_count
         tx_count += 1
-        with orig_get_conn() as conn:
+        with orig_get_conn(db_path, readonly=readonly) as conn:
             def _trace(sql: str) -> None:
                 normalized = " ".join(sql.strip().split())
                 if normalized.upper().startswith("SELECT"):
@@ -272,8 +273,8 @@ def test_explain_query_plan_uses_idx_usage_events_tenant_period(
         captured: List[str] = []
 
         @contextlib.contextmanager
-        def _traced():
-            with orig_get_conn() as conn:
+        def _traced(db_path: str | None = None, *, readonly: bool = False):
+            with orig_get_conn(db_path, readonly=readonly) as conn:
                 def _trace(sql: str) -> None:
                     norm = " ".join(sql.strip().split())
                     if "FROM usage_events" in norm:

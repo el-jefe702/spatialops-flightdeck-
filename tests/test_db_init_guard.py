@@ -82,8 +82,8 @@ def test_steady_state_reads_run_zero_ddl_or_writes(
     orig_get_conn = db.get_conn
 
     @contextmanager
-    def traced_get_conn() -> Iterator[sqlite3.Connection]:
-        with orig_get_conn() as conn:
+    def traced_get_conn(readonly: bool = False) -> Iterator[sqlite3.Connection]:
+        with orig_get_conn(readonly=readonly) as conn:
             conn.set_trace_callback(traced_sql.append)
             yield conn
 

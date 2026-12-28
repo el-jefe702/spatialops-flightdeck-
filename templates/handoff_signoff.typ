@@ -96,25 +96,25 @@
 
 #let data = load_payload(default-data)
 
-#let matter_id = str(data.at("matter_id", default: default-data.matter_id))
-#let handoff_id = str(data.at("handoff_id", default: "HND-" + matter_id))
-#let doc_title = str(data.at("title", default: default-data.title))
-#let doc_subtitle = str(data.at("subtitle", default: default-data.subtitle))
-#let doc_rev = str(data.at("rev", default: default-data.rev))
-#let classification = str(data.at("classification", default: default-data.classification))
-#let build_ts = str(data.at("timestamp", default: default-data.timestamp))
-#let client_name = str(data.at("client_name", default: default-data.client_name))
-#let client_contact = str(data.at("client_contact", default: default-data.client_contact))
-#let provider_rep = str(data.at("provider_rep", default: default-data.provider_rep))
-#let handoff_summary = str(data.at("handoff_summary", default: default-data.handoff_summary))
-#let warranty_window = str(data.at("warranty_window", default: default-data.warranty_window))
-#let support_window = str(data.at("support_window", default: default-data.support_window))
-#let signoff_statement = str(data.at("signoff_statement", default: default-data.signoff_statement))
+#let matter_id = get_str(data, "matter_id", fallback: default-data.matter_id)
+#let handoff_id = get_str(data, "handoff_id", fallback: "HND-" + matter_id)
+#let doc_title = get_str(data, "title", fallback: default-data.title)
+#let doc_subtitle = get_str(data, "subtitle", fallback: default-data.subtitle)
+#let doc_rev = get_str(data, "rev", fallback: default-data.rev)
+#let classification = get_str(data, "classification", fallback: default-data.classification)
+#let build_ts = get_str(data, "timestamp", fallback: default-data.timestamp)
+#let client_name = get_str(data, "client_name", fallback: default-data.client_name)
+#let client_contact = get_str(data, "client_contact", fallback: default-data.client_contact)
+#let provider_rep = get_str(data, "provider_rep", fallback: default-data.provider_rep)
+#let handoff_summary = get_str(data, "handoff_summary", fallback: default-data.handoff_summary)
+#let warranty_window = get_str(data, "warranty_window", fallback: default-data.warranty_window)
+#let support_window = get_str(data, "support_window", fallback: default-data.support_window)
+#let signoff_statement = get_str(data, "signoff_statement", fallback: default-data.signoff_statement)
 
-#let kpis = data.at("kpis", default: default-data.kpis)
-#let artifacts = data.at("artifacts", default: default-data.artifacts)
-#let acceptance_tests = data.at("acceptance_tests", default: default-data.acceptance_tests)
-#let warranty_terms = data.at("warranty_terms", default: default-data.warranty_terms)
+#let kpis = get_list(data, "kpis", fallback: default-data.kpis)
+#let artifacts = get_list(data, "artifacts", fallback: default-data.artifacts)
+#let acceptance_tests = get_list(data, "acceptance_tests", fallback: default-data.acceptance_tests)
+#let warranty_terms = get_list(data, "warranty_terms", fallback: default-data.warranty_terms)
 
 #show: brand_page_setup.with(
   doc_code: handoff_id,
@@ -148,16 +148,16 @@
     aligns: (left, center, right, left),
     headers: ("ARTIFACT FILENAME", "SCOPE", "SIZE", "SHA-256 CHECKSUM"),
     rows: artifacts.map(a => {
-      let digest = str(a.at("sha256", default: ""))
+      let digest = get_str(a, "sha256")
       let formatted_digest = if digest.len() == 64 {
         digest.slice(0, 32) + "\n" + digest.slice(32)
       } else {
         digest
       }
       (
-        str(a.at("name", default: "")),
-        str(a.at("scope", default: "WORKSPACE")),
-        str(a.at("size", default: "-")),
+        get_str(a, "name"),
+        get_str(a, "scope", fallback: "WORKSPACE"),
+        get_str(a, "size", fallback: "-"),
         text(font: mono_stack, size: 6.4pt, fill: brand_text)[#formatted_digest],
       )
     }),
@@ -174,11 +174,11 @@
     aligns: (left, left, left, left, center),
     headers: ("ID", "VERIFICATION GATE", "ACCEPTANCE CRITERIA", "OBSERVED RESULT", "STATUS"),
     rows: acceptance_tests.map(t => (
-      str(t.at("id", default: "AT")),
-      str(t.at("gate", default: "")),
-      str(t.at("criteria", default: "")),
-      str(t.at("result", default: "")),
-      text(font: mono_stack, size: 7.4pt, weight: "bold", fill: brand_panel)[#str(t.at("status", default: "PASS"))],
+      get_str(t, "id", fallback: "AT"),
+      get_str(t, "gate"),
+      get_str(t, "criteria"),
+      get_str(t, "result"),
+      text(font: mono_stack, size: 7.4pt, weight: "bold", fill: brand_panel)[#get_str(t, "status", fallback: "PASS")],
     )),
   )
 } else {
@@ -202,8 +202,8 @@
     aligns: (left, left),
     headers: ("WARRANTY / SUPPORT CLAUSE", "TERMS & OPERATIONAL BOUNDARIES"),
     rows: warranty_terms.map(w => (
-      str(w.at("clause", default: "")),
-      str(w.at("detail", default: "")),
+      get_str(w, "clause"),
+      get_str(w, "detail"),
     )),
   )
 }

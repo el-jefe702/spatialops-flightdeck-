@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -369,3 +370,117 @@ def test_stage00_stage01_stage02_and_index_static_invariants() -> None:
     # Launchpad index.html: dropzone mounted inside #import-matters-modal
     assert 'id="import-dropzone-host"' in idx
     assert "fd-import-matters-dropzone" in idx
+
+
+def test_dropzone_uses_single_native_button_with_phrasing_children_and_wcag_styles() -> None:
+    res = _run_node(f"""
+const fs = require('fs');
+const vm = require('vm');
+
+function makeEl(tag) {{
+  const listeners = {{}};
+  let clickCount = 0;
+  const el = {{
+    tagName: tag.toUpperCase(),
+    type: '',
+    id: '',
+    className: '',
+    dataset: {{}},
+    attrs: {{}},
+    children: [],
+    hidden: false,
+    textContent: '',
+    innerHTML: '',
+    value: '',
+    parentNode: null,
+    listeners,
+    click() {{ clickCount += 1; }},
+    getClickCount() {{ return clickCount; }},
+    classList: {{
+      _set: new Set(),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); }},
+      contains(c) {{ return this._set.has(c); }}
+    }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    appendChild(child) {{ child.parentNode = this; this.children.push(child); return child; }},
+    removeChild(child) {{ this.children = this.children.filter(c => c !== child); }},
+    querySelector() {{ return null; }},
+    addEventListener(evt, fn) {{ (listeners[evt] = listeners[evt] || []).push(fn); }},
+    dispatch(evt, evObj) {{ (listeners[evt] || []).forEach(fn => fn.call(el, evObj || {{}})); }}
+  }};
+  return el;
+}}
+
+const ctx = {{
+  console,
+  document: {{ createElement: makeEl }},
+  window: null
+}};
+ctx.window = ctx;
+ctx.globalThis = ctx;
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(CORE_JS))}, 'utf8'), ctx);
+vm.runInContext(fs.readFileSync({json.dumps(str(UPLOAD_JS))}, 'utf8'), ctx);
+
+const fullDz = ctx.createFlightDeckDropzone({{
+  id: 'fd-s02-dropzone',
+  title: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB)',
+  ariaLabel: 'Conflicting legacy aria-label that must be ignored'
+}});
+
+const compactDz = ctx.createFlightDeckDropzone({{
+  id: 'fd-stage00-json-dropzone',
+  compact: true,
+  titleHtml: 'Drop an intake <span class="fd-dropzone-accent">.json</span> payload here or <span class="fd-dropzone-browse-link">browse</span>',
+  ariaLabel: 'Conflicting compact aria-label that must be ignored'
+}});
+
+fullDz.zone.dispatch('click');
+compactDz.zone.dispatch('click');
+
+console.log(JSON.stringify({{
+  full: {{
+    tagName: fullDz.zone.tagName,
+    type: fullDz.zone.type,
+    attrs: fullDz.zone.attrs,
+    innerHTML: fullDz.zone.innerHTML,
+    listenerEvents: Object.keys(fullDz.zone.listeners).sort(),
+    inputClicks: fullDz.fileInput.getClickCount()
+  }},
+  compact: {{
+    tagName: compactDz.zone.tagName,
+    type: compactDz.zone.type,
+    attrs: compactDz.zone.attrs,
+    innerHTML: compactDz.zone.innerHTML,
+    listenerEvents: Object.keys(compactDz.zone.listeners).sort(),
+    inputClicks: compactDz.fileInput.getClickCount()
+  }}
+}}));
+""")
+    for mode in ("full", "compact"):
+        item = res[mode]
+        assert item["tagName"] == "BUTTON", f"{mode} dropzone must be a native <button>"
+        assert item["type"] == "button", f"{mode} dropzone must have type='button'"
+        assert "role" not in item["attrs"], f"{mode} dropzone must not set role='button'"
+        assert "tabindex" not in item["attrs"], f"{mode} dropzone must not set tabindex"
+        assert "aria-label" not in item["attrs"], f"{mode} dropzone must not set aria-label"
+        assert "keydown" not in item["listenerEvents"], f"{mode} dropzone must not bind custom keydown listener"
+        for evt in ("click", "dragenter", "dragover", "dragleave", "drop"):
+            assert evt in item["listenerEvents"], f"{mode} dropzone missing {evt} listener"
+        assert item["inputClicks"] == 1
+        html_lower = item["innerHTML"].lower()
+        assert not re.search(r"<(button|div|p)\b", html_lower), (
+            f"{mode} dropzone must not nest <button>, <div>, or <p> inside <button>"
+        )
+
+    assert '<span class="fd-dropzone-browse-link">Browse files</span>' in res["full"]["innerHTML"]
+
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert ".fd-dropzone:focus-visible" in polish_css
+    assert "min-height: 44px;" in polish_css
+    assert "min-width: 44px;" in polish_css
+    assert "width: 100%;" in polish_css
+    assert ".fd-dropzone-browse-btn" not in polish_css
+

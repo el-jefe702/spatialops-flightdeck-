@@ -67,7 +67,7 @@ _ENTITY_ALIASES: dict[str, str] = {
 _ENTITY_SEP_RE = re.compile(r"[-_\s]+")
 
 _PARENT_BRAND_RE = re.compile(
-    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT",
     re.IGNORECASE,
 )
 
@@ -231,7 +231,17 @@ def validate_tenant_brand_config(
     candidate = {
         k: v
         for k, v in data.items()
-        if k not in ("subdomain_slug", "tenant_id", "logo_mime", "studio_kit_json", "created_at", "updated_at")
+        if k not in (
+            "subdomain_slug",
+            "tenant_id",
+            "logo_mime",
+            "studio_kit_json",
+            "site_enabled",
+            "site_config",
+            "site_config_json",
+            "created_at",
+            "updated_at",
+        )
     }
     unknown = sorted(set(candidate.keys()) - schema_keys)
     if unknown:
@@ -984,9 +994,9 @@ def _prepare_payload_assets(
             stamp_abs = resolve_verified_stamp_path(explicit_stamp, project_root=project_root)
             if stamp_abs and os.path.isfile(stamp_abs):
                 if _is_within_dir(stamp_abs, project_root):
-                    updated["verified_stamp_path"] = typst_asset_path(
-                        stamp_abs, root=project_root
-                    )
+                    rel = typst_asset_path(stamp_abs, root=project_root)
+                    staged_assets[rel] = stamp_abs
+                    updated["verified_stamp_path"] = rel
                 else:
                     rel = f"/assets/{os.path.basename(stamp_abs)}"
                     staged_assets[rel] = stamp_abs
@@ -1010,7 +1020,9 @@ def _prepare_payload_assets(
                     continue
                 resolved = _resolve_project_asset(raw_asset, project_root)
                 if resolved:
-                    item["asset_path"] = typst_asset_path(resolved, root=project_root)
+                    rel = typst_asset_path(resolved, root=project_root)
+                    staged_assets[rel] = resolved
+                    item["asset_path"] = rel
                 elif os.path.isfile(raw_asset):
                     rel = f"/assets/lockup_{idx}_{os.path.basename(raw_asset)}"
                     staged_assets[rel] = os.path.realpath(raw_asset)
@@ -1087,7 +1099,20 @@ def compile_dynamic_template(
     os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
     out_meta_abs = os.path.abspath(meta_path or f"{out_pdf_abs}.meta.json")
 
-    needs_staging = bool(extra_assets) or (
+    def _asset_requires_staging(rel_path: str, src_abs: str) -> bool:
+        if not src_abs or not os.path.isfile(src_abs):
+            return False
+        if not _is_within_dir(src_abs, project_root):
+            return True
+        expected_abs = os.path.realpath(
+            os.path.join(project_root, rel_path.lstrip("/").replace("\\", "/"))
+        )
+        return expected_abs != os.path.realpath(src_abs)
+
+    needs_staging = any(
+        _asset_requires_staging(rel_path, src_abs)
+        for rel_path, src_abs in extra_assets.items()
+    ) or (
         loaded_payload is not None and (use_payload_file_input or bool(payload_file))
     )
 
