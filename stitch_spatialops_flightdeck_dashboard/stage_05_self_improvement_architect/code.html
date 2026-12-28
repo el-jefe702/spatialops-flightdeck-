@@ -152,37 +152,10 @@
             </div>
           </header>
 
-          <div class="flex flex-col gap-sm">
-            <div data-triage-id="TRIAGE-P1-001" data-priority="P1" class="triage-item p-md rounded bg-surface border border-secondary flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Lock 03-M1 webhook retry idempotency on server726</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">Prevents duplicate quote-brake triggers on n8n replay</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0">P1</span>
-            </div>
-
-            <div data-triage-id="TRIAGE-P2-001" data-priority="P2" class="triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Cache Typst 0.15.1 font-subsetting in Colab worker</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">Cuts 02c compile latency from 1.42s to ~0.65s</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">P2</span>
-            </div>
-
-            <div data-triage-id="TRIAGE-P2-002" data-priority="P2" class="triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Auto-tag 02b Client Dossier checksums in 04 Catalog</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">Eliminates manual SHA-256 verification step</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning shrink-0">P2</span>
-            </div>
-
-            <div data-triage-id="TRIAGE-P3-001" data-priority="P3" class="triage-item p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
-              <div class="flex flex-col gap-xs">
-                <span class="font-label text-label-lg text-on-surface">Compress 04 Drive Catalog manifest snapshots</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">Archive older v1.0 drafts after 30 days</span>
-              </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-tertiary border border-outline-variant shrink-0">P3</span>
+          <div id="stage05-triage-queue-list" class="flex flex-col gap-sm">
+            <div id="stage05-triage-empty" class="p-lg rounded bg-surface border border-outline-variant flex flex-col items-center justify-center text-center gap-xs">
+              <span class="font-label text-label-lg text-on-surface">No triage items queued</span>
+              <span class="font-mono text-mono-sm text-on-surface-variant">Select or create an active matter to inspect live P1–P3 triage items.</span>
             </div>
           </div>
         </section>

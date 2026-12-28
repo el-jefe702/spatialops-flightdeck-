@@ -5098,6 +5098,7 @@ function hydrateDynamicMatterDOM(state) {
  if (typeof hydrateStage02Telemetry === 'function') hydrateStage02Telemetry(state);
  if (typeof hydrateStage02cTelemetry === 'function') hydrateStage02cTelemetry(state);
  if (typeof hydrateStage04Telemetry === 'function') hydrateStage04Telemetry(state);
+ if (typeof hydrateStage05Telemetry === 'function') hydrateStage05Telemetry(state);
  renderStage00Payloads(state);
  refreshStepperVisuals(state);
  refreshRailGateBadges(state);
@@ -5370,30 +5371,49 @@ function refreshRailDrawerJson(state) {
  } catch (_) { console.warn("[flightdeck]", _); }
 }
 function refreshRailQuotePills(state) {
- const p = resolveMatterPricing(state);
  const cardM1 = document.querySelector('.stage-card[data-stage="03-m1"]');
- if (cardM1) {
-  const spans = cardM1.querySelectorAll('div.grid.grid-cols-2 span');
-  if (spans.length >= 4) {
-   spans[0].textContent = 'Full: ' + fmtUsd(p.full, 0);
-   spans[1].textContent = 'Partner -25%: ' + fmtUsd(p.partner, 0);
-   spans[2].textContent = 'F&F -50%: ' + fmtUsd(p.ff, 0);
-   spans[3].textContent = 'Floor: ' + fmtUsd(p.floor, 0);
-  }
+ if (!cardM1) return;
+ const spans = cardM1.querySelectorAll('div.grid.grid-cols-2 span');
+ if (spans.length < 4) return;
+ const hasMatter = Boolean(state && state.matter_id && String(state.matter_id).trim());
+ if (!hasMatter) {
+  spans[0].textContent = 'Full: —';
+  spans[1].textContent = 'Partner -25%: —';
+  spans[2].textContent = 'F&F -50%: —';
+  spans[3].textContent = 'Floor: —';
+  spans[1].className = 'px-xs py-1 rounded bg-surface border border-outline-variant text-on-surface-variant text-center';
+  return;
  }
+ const p = resolveMatterPricing(state);
+ spans[0].textContent = 'Full: ' + fmtUsd(p.full, 0);
+ spans[1].textContent = 'Partner -25%: ' + fmtUsd(p.partner, 0);
+ spans[1].className = 'px-xs py-1 rounded bg-primary-container border border-primary text-on-primary-container text-center';
+ spans[2].textContent = 'F&F -50%: ' + fmtUsd(p.ff, 0);
+ spans[3].textContent = 'Floor: ' + fmtUsd(p.floor, 0);
 }
 function refreshStage03PricingUI(state) {
  if (!window.location.pathname.includes('stage_03_rev_invoicer_mode_1_mode_2')) return;
  const s = state || loadState();
+ const hasMatter = Boolean(s && s.matter_id && String(s.matter_id).trim());
+ const setTxt = function (id, val) {
+  const el = document.getElementById(id);
+  if (el) el.textContent = val;
+ };
+ ['fd-s03-hold-btn', 'fd-s03-approve-btn', 'fd-s03-sticky-hold-btn', 'fd-s03-sticky-approve-btn'].forEach(function (id) {
+  const btn = document.getElementById(id);
+  if (btn) { btn.disabled = !hasMatter; btn.setAttribute('aria-disabled', String(!hasMatter)); }
+ });
  const p = resolveMatterPricing(s);
- const t = p.totals;
+ const t = hasMatter ? p.totals : {
+  subtotal: 0, tier_credit: 0, effective_tax_rate_pct: 0, tax_amount: 0,
+  net_total: 0, deposit_due: 0, balance_due: 0, payment_terms: '—', due_date: '—'
+ };
  const mid = s.matter_id || 'NO-ACTIVE-MATTER';
  const rev = s.revision || 'v1.1';
  const nick = s.nickname || '';
  const ent = s.entity || 'SpatialOps';
  const entDisplay = ENTITY_DISPLAY[ent] || ent;
- const badge = document.getElementById('fd-calc-entity-badge');
- if (badge) badge.textContent = p.prof.badge;
+ setTxt('fd-calc-entity-badge', hasMatter ? p.prof.badge : 'NO ACTIVE MATTER');
  const tierMap = {
   'FULL': { val: p.full, code: 'FULL', label: 'Full Value' },
   'PARTNER': { val: p.partner, code: 'PARTNER_25', label: 'Partner (-25%)' },
@@ -5404,12 +5424,12 @@ function refreshStage03PricingUI(state) {
   const tk = btn.dataset.tier;
   const cfg = tierMap[tk];
   if (!cfg) return;
-  const formatted = fmtUsd(cfg.val, 2);
+  const formatted = hasMatter ? fmtUsd(cfg.val, 2) : '—';
   btn.dataset.amount = formatted;
   const valSpan = btn.querySelector('span:last-child');
   if (valSpan) valSpan.textContent = formatted;
   const lblSpan = btn.querySelector('span:first-child');
-  const isActive = (p.tier !== 'PILOT_ZERO') && (
+  const isActive = hasMatter && (p.tier !== 'PILOT_ZERO') && (
    (tk === 'FULL' && (p.tier === 'FULL' || p.tier === 'FULL_VALUE')) ||
    (tk === 'PARTNER' && (p.tier === 'PARTNER_25' || p.tier === 'PARTNER')) ||
    (tk === 'FF' && (p.tier === 'FF_50' || p.tier === 'FF')) ||
@@ -5427,7 +5447,7 @@ function refreshStage03PricingUI(state) {
  });
  const pilotSwitch = document.getElementById('m1-pilot-zero');
  if (pilotSwitch) {
-  const isPilot = p.tier === 'PILOT_ZERO';
+  const isPilot = hasMatter && p.tier === 'PILOT_ZERO';
   pilotSwitch.setAttribute('aria-checked', String(isPilot));
   const thumb = pilotSwitch.querySelector('.switch-thumb');
   if (isPilot) {
@@ -5446,10 +5466,6 @@ function refreshStage03PricingUI(state) {
    }
   }
  }
- const setTxt = function (id, val) {
-  const el = document.getElementById(id);
-  if (el) el.textContent = val;
- };
  setTxt('fd-sum-subtotal', fmtUsd(t.subtotal, 2));
  setTxt('fd-sum-credit-label', p.tier === 'PILOT_ZERO' ? 'Pilot Credit' : (p.tierLabel.split(' ')[0] + ' Credit'));
  setTxt('fd-sum-credit', t.tier_credit > 0 ? ('-' + fmtUsd(t.tier_credit, 2)) : '$0.00');
