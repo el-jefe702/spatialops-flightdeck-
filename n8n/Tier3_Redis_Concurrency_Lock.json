@@ -34,7 +34,53 @@
       "type": "n8n-nodes-base.code",
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const TENANT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;\n\nreturn $input.all().map((item, index) => {\n  const input = item?.json ?? {};\n  const rawTenant =\n    input.tenant_id ??\n    input.tenantId ??\n    input.payload?.tenant_id ??\n    input.payload?.tenantId ??\n    '';\n  const tenantId = String(rawTenant).trim();\n  if (!TENANT_ID_RE.test(tenantId)) {\n    throw new Error(`Invalid or missing tenant_id for Tier3 Redis lock: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const now = Date.now();\n  const requestedWait = Number(input.max_wait_sec);\n  const maxWaitSec = Number.isFinite(requestedWait) && requestedWait > 0 ? Math.min(requestedWait, 230) : 200;\n  const lockKey = `tier3:lock:${tenantId}`;\n  const token = `${tenantId}:${input.job_id || $execution.id}:${now}`;\n  return {\n    json: {\n      ...input,\n      tenant_id: tenantId,\n      lock_key: lockKey,\n      lock_token: token,\n      lock_ttl: 240,\n      max_wait_sec: maxWaitSec,\n      attempt: 0,\n      deadline_ms: now + (maxWaitSec * 1000)\n    },\n    pairedItem: { item: index }\n  };\n});"
+        "jsCode": "const TENANT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;\nconst ALLOWED_TARGET_HOSTS = new Set([\n  'host.docker.internal:8726',\n  'host.docker.internal:8787',\n  'localhost:8726',\n  'localhost:8787',\n  '127.0.0.1:8726',\n  '127.0.0.1:8787',\n]);\n\nfunction validateTargetUrl(rawUrl) {\n  const str = String(rawUrl ?? '').trim();\n  if (!str) {\n    throw new Error('Disallowed or empty target_url for Tier3 worker.');\n  }\n  let parsed;\n  try {\n    parsed = new URL(str);\n  } catch (_) {\n    throw new Error(`Invalid target_url for Tier3 worker: ${JSON.stringify(str)}`);\n  }\n  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {\n    throw new Error(`Disallowed target_url protocol for Tier3 worker: ${parsed.protocol}`);\n  }\n  if (parsed.username || parsed.password) {\n    throw new Error('Credentials in target_url are forbidden for Tier3 worker.');\n  }\n  if (!ALLOWED_TARGET_HOSTS.has(parsed.host.toLowerCase())) {\n    throw new Error(`Disallowed target_url host for Tier3 worker: ${parsed.host}`);\n  }\n  return parsed.toString();\n}\n\nreturn $input.all().map((item, index) => {\n  const input = item?.json ?? {};\n  const rawTenant =\n    input.tenant_id ??\n    input.tenantId ??\n    input.payload?.tenant_id ??\n    input.payload?.tenantId ??\n    '';\n  const tenantId = String(rawTenant).trim();\n  if (!TENANT_ID_RE.test(tenantId)) {\n    throw new Error(`Invalid or missing tenant_id for Tier3 Redis lock: must match ^[A-Za-z0-9_-]{1,64}$ (got ${JSON.stringify(tenantId)})`);\n  }\n  const hasTargetUrl = input.target_url !== undefined && input.target_url !== null;\n  const validatedTargetUrl = hasTargetUrl ? validateTargetUrl(input.target_url) : null;\n  const now = Date.now();\n  const requestedWait = Number(input.max_wait_sec);\n  const maxWaitSec = Number.isFinite(requestedWait) && requestedWait > 0 ? Math.min(requestedWait, 230) : 200;\n  const lockKey = `tier3:lock:${tenantId}`;\n  const token = `${tenantId}:${input.job_id || $execution.id}:${now}`;\n  return {\n    json: {\n      ...input,\n      tenant_id: tenantId,\n      target_url: validatedTargetUrl,\n      target_url_valid: Boolean(validatedTargetUrl),\n      lock_key: lockKey,\n      lock_token: token,\n      lock_ttl: 420,\n      max_wait_sec: maxWaitSec,\n      attempt: 0,\n      deadline_ms: now + (maxWaitSec * 1000)\n    },\n    pairedItem: { item: index }\n  };\n});"
+      }
+    },
+    {
+      "id": "if-valid-target-url",
+      "name": "Valid Target URL?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        470,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-target-url-valid",
+              "leftValue": "={{ $json.target_url_valid === true }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "rightValue": true
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "stop-invalid-target-url",
+      "name": "Fail - Invalid Target URL",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        470,
+        520
+      ],
+      "parameters": {
+        "errorMessage": "Missing or non-allowlisted target_url for Tier3 Redis Concurrency Lock."
       }
     },
     {
@@ -46,7 +92,7 @@
       "type": "n8n-nodes-base.redis",
       "id": "redis-acquire",
       "parameters": {
-        "ttl": 240,
+        "ttl": 420,
         "expire": true,
         "value": "={{ $('Init Lock State').item.json.lock_token }}",
         "operation": "set",
@@ -152,7 +198,7 @@
         "jsonBody": "={{ JSON.stringify($('Execute Workflow Trigger').item.json.payload || {}) }}",
         "specifyBody": "json",
         "method": "={{ $('Execute Workflow Trigger').item.json.method || 'POST' }}",
-        "url": "={{ $('Execute Workflow Trigger').item.json.target_url }}",
+        "url": "={{ $('Init Lock State').item.json.target_url }}",
         "sendBody": true,
         "options": {
           "timeout": 180000
@@ -163,6 +209,10 @@
             {
               "name": "Accept",
               "value": "application/json"
+            },
+            {
+              "name": "X-Tenant-Id",
+              "value": "={{ $('Init Lock State').item.json.tenant_id }}"
             }
           ]
         }
@@ -180,20 +230,6 @@
       "onError": "continueRegularOutput"
     },
     {
-      "typeVersion": 1,
-      "type": "n8n-nodes-base.redis",
-      "position": [
-        1500,
-        260
-      ],
-      "parameters": {
-        "operation": "delete",
-        "key": "={{ $('Init Lock State').item.json.lock_key }}"
-      },
-      "name": "Redis Release Lock (Guaranteed)",
-      "id": "redis-release"
-    },
-    {
       "typeVersion": 2,
       "parameters": {
         "jsCode": "return $input.all().map((entry, index) => {\n  const item = entry?.json ?? {};\n  const errObj = item.error || null;\n  const hasError = Boolean(errObj) || (typeof item.statusCode === 'number' && item.statusCode >= 400);\n  const errMsg = typeof errObj === 'string'\n    ? errObj\n    : (errObj?.message || errObj?.description || item.message || (hasError ? `Tier 3 worker failed (HTTP ${item.statusCode || 500})` : null));\n  const errStatus = errObj?.httpCode || errObj?.statusCode || item.statusCode || (hasError ? 500 : 200);\n  return {\n    json: {\n      worker_ok: !hasError,\n      worker_error: errMsg,\n      worker_status: errStatus,\n      worker_response: item\n    },\n    pairedItem: { item: index }\n  };\n});",
@@ -208,42 +244,21 @@
       ]
     },
     {
-      "position": [
-        1700,
-        260
-      ],
-      "id": "242ba68f-83af-41c2-9dc3-86747460d382",
-      "type": "n8n-nodes-base.redis",
-      "parameters": {
-        "key": "={{ $('Init Lock State').item.json.lock_key }}",
-        "keyType": "string",
-        "options": {},
-        "operation": "get",
-        "propertyName": "lock_holder_before_release"
-      },
-      "name": "Verify Lock Ownership Before Release",
-      "typeVersion": 1
-    },
-    {
-      "id": "9d19f154-71f0-4495-8d96-19d26398c457",
-      "position": [
-        1920,
-        260
-      ],
-      "name": "Still Owns Lock?",
       "typeVersion": 1,
-      "type": "n8n-nodes-base.if",
+      "type": "n8n-nodes-base.redis",
+      "position": [
+        1760,
+        260
+      ],
       "parameters": {
-        "conditions": {
-          "string": [
-            {
-              "value2": "={{ $('Init Lock State').item.json.lock_token }}",
-              "operation": "equal",
-              "value1": "={{ $json.lock_holder_before_release }}"
-            }
-          ]
-        }
-      }
+        "operation": "eval",
+        "script": "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        "keys": "={{ [$('Init Lock State').item.json.lock_key] }}",
+        "args": "={{ [$('Init Lock State').item.json.lock_token] }}",
+        "propertyName": "lock_released"
+      },
+      "name": "Redis Release Lock (Atomic Lua CAS)",
+      "id": "redis-release-atomic-lua"
     },
     {
       "parameters": {
@@ -279,24 +294,31 @@
         ]
       ]
     },
-    "Verify Lock Ownership Before Release": {
-      "main": [
-        [
-          {
-            "node": "Still Owns Lock?",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Init Lock State": {
       "main": [
         [
           {
             "index": 0,
-            "type": "main",
-            "node": "Redis Acquire Lock (SET NX EX)"
+            "node": "Valid Target URL?",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Valid Target URL?": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Redis Acquire Lock (SET NX EX)",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Fail - Invalid Target URL",
+            "type": "main"
           }
         ]
       ]
@@ -363,31 +385,13 @@
         ]
       ]
     },
-    "Redis Release Lock (Guaranteed)": {
+    "Redis Release Lock (Atomic Lua CAS)": {
       "main": [
         [
           {
             "index": 0,
             "node": "Propagate Worker Result",
             "type": "main"
-          }
-        ]
-      ]
-    },
-    "Still Owns Lock?": {
-      "main": [
-        [
-          {
-            "type": "main",
-            "node": "Redis Release Lock (Guaranteed)",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "type": "main",
-            "index": 0,
-            "node": "Propagate Worker Result"
           }
         ]
       ]
@@ -407,7 +411,7 @@
       "main": [
         [
           {
-            "node": "Verify Lock Ownership Before Release",
+            "node": "Redis Release Lock (Atomic Lua CAS)",
             "index": 0,
             "type": "main"
           }
