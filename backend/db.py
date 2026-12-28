@@ -736,11 +736,15 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS index_body TEXT NOT NULL DEFAULT ''",
     """
     CREATE TABLE IF NOT EXISTS tenant_template_defaults (
-        tenant_id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        template_name TEXT NOT NULL DEFAULT '__shared__',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        defaults_json TEXT NOT NULL DEFAULT '{}',
         enabled_templates_json TEXT NOT NULL DEFAULT '[]',
         shared_defaults_json TEXT NOT NULL DEFAULT '{}',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, template_name)
     )
     """,
     """
@@ -776,6 +780,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans (plan_id)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_updated_at ON tenant_template_defaults (updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults (tenant_id, template_name)",
 ]
 
 _RLS_TABLES = (
@@ -1903,11 +1908,15 @@ def _init_sqlite_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS tenant_template_defaults (
-                tenant_id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                template_name TEXT NOT NULL DEFAULT '__shared__',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                defaults_json TEXT NOT NULL DEFAULT '{}',
                 enabled_templates_json TEXT NOT NULL DEFAULT '[]',
                 shared_defaults_json TEXT NOT NULL DEFAULT '{}',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                created_at TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, template_name)
             );
 
             CREATE TABLE IF NOT EXISTS tenant_api_keys (
@@ -1924,6 +1933,7 @@ def _init_sqlite_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults(tenant_id, template_name);
             CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_events_tenant_matter_id ON events(tenant_id, matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events(tenant_id, id DESC);
@@ -6172,6 +6182,9 @@ def delete_tenant_brand(subdomain_slug: str | None = None) -> bool:
         return cur.rowcount > 0
 
 
+_SHARED_TEMPLATE_DEFAULTS_KEY = "__shared__"
+
+
 def _row_to_tenant_template_defaults(row: Any) -> dict[str, Any]:
     raw_enabled = row["enabled_templates_json"] if row["enabled_templates_json"] else "[]"
     raw_defaults = row["shared_defaults_json"] if row["shared_defaults_json"] else "{}"
@@ -6205,7 +6218,7 @@ def upsert_tenant_template_defaults(
     enabled_templates: list[str],
     shared_defaults: dict[str, Any],
 ) -> dict[str, Any]:
-    """Insert or update a tenant-scoped Typst template defaults row."""
+    """Insert or update a tenant-scoped Typst shared template defaults row."""
     tid = validate_tenant_id(tenant_id)
     if not isinstance(enabled_templates, list):
         raise ValueError("enabled_templates must be a list")
@@ -6219,22 +6232,23 @@ def upsert_tenant_template_defaults(
     def _run(conn: Any, ph: str) -> dict[str, Any]:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
-        placeholders = ", ".join([ph] * 5)
+        placeholders = ", ".join([ph] * 8)
         conn.execute(
             f"""
             INSERT INTO tenant_template_defaults (
-                tenant_id, enabled_templates_json, shared_defaults_json, created_at, updated_at
+                tenant_id, template_name, enabled, defaults_json,
+                enabled_templates_json, shared_defaults_json, created_at, updated_at
             ) VALUES ({placeholders})
-            ON CONFLICT(tenant_id) DO UPDATE SET
+            ON CONFLICT(tenant_id, template_name) DO UPDATE SET
                 enabled_templates_json = excluded.enabled_templates_json,
                 shared_defaults_json = excluded.shared_defaults_json,
                 updated_at = excluded.updated_at
             """,
-            (tid, enabled_json, defaults_json, now, now),
+            (tid, _SHARED_TEMPLATE_DEFAULTS_KEY, 1, "{}", enabled_json, defaults_json, now, now),
         )
         row = conn.execute(
-            f"SELECT * FROM tenant_template_defaults WHERE tenant_id = {ph}",
-            (tid,),
+            f"SELECT * FROM tenant_template_defaults WHERE tenant_id = {ph} AND template_name = {ph}",
+            (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
         ).fetchone()
         return _row_to_tenant_template_defaults(row)
 
@@ -6246,7 +6260,7 @@ def upsert_tenant_template_defaults(
 
 
 def get_tenant_template_defaults(tenant_id: str | None = None) -> dict[str, Any] | None:
-    """Look up a tenant_template_defaults row without creating DB_PATH if absent."""
+    """Look up a tenant_template_defaults shared row without creating DB_PATH if absent."""
     try:
         tid = validate_tenant_id(tenant_id)
     except ValueError:
@@ -6255,8 +6269,8 @@ def get_tenant_template_defaults(tenant_id: str | None = None) -> dict[str, Any]
         _ensure_initialized()
         with pg_transaction(tid) as conn:
             row = conn.execute(
-                "SELECT * FROM tenant_template_defaults WHERE tenant_id = %s",
-                (tid,),
+                "SELECT * FROM tenant_template_defaults WHERE tenant_id = %s AND template_name = %s",
+                (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
             ).fetchone()
             return _row_to_tenant_template_defaults(row) if row else None
     if not os.path.isfile(DB_PATH):
@@ -6270,12 +6284,161 @@ def get_tenant_template_defaults(tenant_id: str | None = None) -> dict[str, Any]
         if not has_tbl:
             return None
         row = conn.execute(
-            "SELECT * FROM tenant_template_defaults WHERE tenant_id = ?",
-            (tid,),
+            "SELECT * FROM tenant_template_defaults WHERE tenant_id = ? AND template_name = ?",
+            (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
         ).fetchone()
         return _row_to_tenant_template_defaults(row) if row else None
     finally:
         conn.close()
+
+
+def _row_to_template_default(row: Any) -> dict[str, Any]:
+    raw_json = str(row["defaults_json"] or "{}")
+    try:
+        parsed = json.loads(raw_json)
+        defaults = parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError as exc:
+        print(
+            f"[flightdeck-db] invalid defaults_json for {row['tenant_id']}/{row['template_name']}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        defaults = {}
+    return {
+        "tenant_id": str(row["tenant_id"]),
+        "template_name": str(row["template_name"]),
+        "enabled": bool(int(row["enabled"])),
+        "defaults": defaults,
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def list_tenant_template_defaults(tenant_id: str) -> list[dict[str, Any]]:
+    """List all saved per-template default overrides for a tenant."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            rows = conn.execute(
+                "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+                "FROM tenant_template_defaults WHERE tenant_id = %s AND template_name != %s ORDER BY template_name ASC",
+                (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
+            ).fetchall()
+            return [_row_to_template_default(r) for r in rows]
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+            "FROM tenant_template_defaults WHERE tenant_id = ? AND template_name != ? ORDER BY template_name ASC",
+            (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
+        ).fetchall()
+        return [_row_to_template_default(r) for r in rows]
+
+
+def get_tenant_template_default(tenant_id: str, template_name: str) -> dict[str, Any] | None:
+    """Fetch a single tenant's saved defaults for template_name, or None if not set."""
+    tid = validate_tenant_id(tenant_id)
+    tname = str(template_name or "").strip().lower()
+    if not tname:
+        raise ValueError("template_name is required")
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            row = conn.execute(
+                "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+                "FROM tenant_template_defaults WHERE tenant_id = %s AND template_name = %s",
+                (tid, tname),
+            ).fetchone()
+            return _row_to_template_default(row) if row else None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+            "FROM tenant_template_defaults WHERE tenant_id = ? AND template_name = ?",
+            (tid, tname),
+        ).fetchone()
+        return _row_to_template_default(row) if row else None
+
+
+def upsert_tenant_template_default(
+    tenant_id: str,
+    template_name: str,
+    defaults: dict[str, Any],
+    *,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Insert or update a tenant's per-template defaults and enablement flag."""
+    tid = validate_tenant_id(tenant_id)
+    tname = str(template_name or "").strip().lower()
+    if not tname:
+        raise ValueError("template_name is required")
+    if not isinstance(defaults, dict):
+        raise ValueError("defaults must be a JSON object")
+    defaults_str = json.dumps(defaults, ensure_ascii=False, sort_keys=True)
+    enabled_int = 1 if enabled else 0
+    now = utc_now()
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            conn.execute(
+                """
+                INSERT INTO tenant_template_defaults (tenant_id, template_name, enabled, defaults_json, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (tenant_id, template_name) DO UPDATE SET
+                    enabled = EXCLUDED.enabled,
+                    defaults_json = EXCLUDED.defaults_json,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (tid, tname, enabled_int, defaults_str, now, now),
+            )
+        return {
+            "tenant_id": tid,
+            "template_name": tname,
+            "enabled": bool(enabled_int),
+            "defaults": defaults,
+            "updated_at": now,
+        }
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO tenant_template_defaults (tenant_id, template_name, enabled, defaults_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id, template_name) DO UPDATE SET
+                enabled = excluded.enabled,
+                defaults_json = excluded.defaults_json,
+                updated_at = excluded.updated_at
+            """,
+            (tid, tname, enabled_int, defaults_str, now, now),
+        )
+    return {
+        "tenant_id": tid,
+        "template_name": tname,
+        "enabled": bool(enabled_int),
+        "defaults": defaults,
+        "updated_at": now,
+    }
+
+
+def delete_tenant_template_default(tenant_id: str, template_name: str) -> bool:
+    """Delete a tenant's saved defaults for template_name."""
+    tid = validate_tenant_id(tenant_id)
+    tname = str(template_name or "").strip().lower()
+    if not tname:
+        raise ValueError("template_name is required")
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            cur = conn.execute(
+                "DELETE FROM tenant_template_defaults WHERE tenant_id = %s AND template_name = %s",
+                (tid, tname),
+            )
+            return cur.rowcount > 0
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "DELETE FROM tenant_template_defaults WHERE tenant_id = ? AND template_name = ?",
+            (tid, tname),
+        )
+        return cur.rowcount > 0
 
 
 

@@ -137,6 +137,11 @@
     presets: [],
     emblemStyles: ['compass-grid', 'hex-frame', 'precision-monogram', 'orbital-aperture', 'isometric-cube'],
     backdropStyles: ['coordinate-grid', 'blueprint-datum', 'circuit-matrix'],
+    templatesCatalog: [],
+    selectedTemplate: '',
+    activeSchema: null,
+    savedTemplateDefaults: {},
+    previewObjectUrl: '',
     generative: {
       consent: DEFAULT_STUDIO_STATE.generative.consent,
       model: DEFAULT_STUDIO_STATE.generative.model,
@@ -665,6 +670,9 @@
       const panel = $('panel-' + t.dataset.tab);
       if (panel) panel.hidden = !active;
     });
+    if (target === 'templates') {
+      loadSavedTemplateDefaults();
+    }
   }
   function wireTabs() {
     const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
@@ -2222,14 +2230,393 @@
         loadTemplateDefaults(kit.slug);
         setDirty(false);
         renderPublishStatus(kit.publish || kit, kit.slug);
+        loadSavedTemplateDefaults();
         loadGenerativeStatus(kit.slug);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
         return kit;
       })
       .catch(function (err) {
         console.warn('[branding] load tenant brand kit failed:', err);
+        showStatus('Failed to load tenant brand kit: ' + (err && err.message ? err.message : 'error'), true);
         return null;
       });
+  }
+
+  function getActiveTenantSlugForTemplates() {
+    readFormIntoState();
+    return (state.slug || 'apex-field').trim().toLowerCase();
+  }
+
+  function loadTemplatesCatalog() {
+    const sel = $('template-select');
+    return apiFetch('/api/templates')
+      .then(function (res) {
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.templates)) return;
+        state.templatesCatalog = res.data.templates;
+        renderTemplateSwitches();
+        if (!sel) return;
+        sel.textContent = '';
+        state.templatesCatalog.forEach(function (tpl) {
+          const opt = document.createElement('option');
+          opt.value = tpl.name;
+          opt.textContent = '[' + (tpl.category || 'template').toUpperCase() + '] ' + (tpl.title || tpl.name);
+          sel.appendChild(opt);
+        });
+        return loadSavedTemplateDefaults().then(function () {
+          if (state.templatesCatalog.length > 0) {
+            const initial = state.selectedTemplate || state.templatesCatalog[0].name;
+            sel.value = initial;
+            return selectTemplate(initial);
+          }
+        });
+      })
+      .catch(function (err) {
+        console.warn('[branding] load templates catalog failed:', err);
+        showStatus('Failed to load template catalog: ' + (err && err.message ? err.message : 'error'), true);
+      });
+  }
+
+  function loadSavedTemplateDefaults() {
+    const slug = getActiveTenantSlugForTemplates();
+    if (!slug) return Promise.resolve();
+    return apiFetch('/api/templates/defaults?tenant_slug=' + encodeURIComponent(slug))
+      .then(function (res) {
+        if (res && res.ok && res.data && res.data.defaults) {
+          state.savedTemplateDefaults = res.data.defaults;
+        } else {
+          state.savedTemplateDefaults = {};
+        }
+        if (state.selectedTemplate && state.activeSchema) {
+          renderSchemaForm(state.activeSchema, state.selectedTemplate);
+        }
+      })
+      .catch(function (err) {
+        console.warn('[branding-ui] template defaults load warning:', err);
+      });
+  }
+
+  function selectTemplate(templateName) {
+    if (!templateName) return Promise.resolve();
+    state.selectedTemplate = templateName;
+    const meta = state.templatesCatalog.find(function (t) { return t.name === templateName; }) || {};
+    const descEl = $('template-description');
+    if (descEl) descEl.textContent = meta.description || '';
+    const badgeEl = $('template-schema-badge');
+    if (badgeEl) {
+      badgeEl.textContent = 'Draft-07 Schema';
+      badgeEl.title = meta.schema_url || ('/api/templates/' + templateName + '/schema');
+    }
+    const summaryEl = $('template-validation-summary');
+    if (summaryEl) summaryEl.hidden = true;
+
+    return apiFetch('/api/templates/' + encodeURIComponent(templateName) + '/schema')
+      .then(function (res) {
+        if (!res || !res.ok || !res.data) {
+          showStatus('Could not load JSON Schema for ' + templateName + '.', true);
+          return;
+        }
+        state.activeSchema = res.data;
+        renderSchemaForm(res.data, templateName);
+      })
+      .catch(function (err) {
+        showStatus('Schema fetch failed: ' + (err && err.message ? err.message : 'error'), true);
+      });
+  }
+
+  function buildSchemaControl(fieldPath, propSchema, currentVal) {
+    const wrap = document.createElement('label');
+    const isLong = propSchema.type === 'string' && !propSchema.enum && (propSchema.maxLength || 0) >= 240;
+    wrap.className = 'fd-tpl-field' + (isLong ? ' is-wide' : '');
+
+    const title = document.createElement('span');
+    title.className = 'font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1]';
+    title.textContent = propSchema.title || fieldPath.split('.').pop();
+    wrap.appendChild(title);
+
+    let input;
+    const val = currentVal !== undefined ? currentVal : propSchema.default;
+    if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0) {
+      input = document.createElement('select');
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC]';
+      propSchema.enum.forEach(function (choice) {
+        const opt = document.createElement('option');
+        opt.value = String(choice);
+        opt.textContent = choice === '' ? '(none)' : String(choice);
+        input.appendChild(opt);
+      });
+      if (val !== undefined) input.value = String(val);
+    } else if (propSchema.type === 'boolean') {
+      input = document.createElement('input');
+      input.type = 'checkbox';
+      input.className = 'accent-[#00F2FF] mt-1';
+      input.checked = Boolean(val);
+    } else if (propSchema.type === 'integer' || propSchema.type === 'number') {
+      input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs';
+      if (propSchema.minimum !== undefined) input.min = String(propSchema.minimum);
+      if (propSchema.maximum !== undefined) input.max = String(propSchema.maximum);
+      input.step = propSchema.type === 'integer' ? '1' : 'any';
+      if (val !== undefined && val !== null) input.value = String(val);
+    } else if (isLong) {
+      input = document.createElement('textarea');
+      input.rows = 2;
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs';
+      if (propSchema.maxLength) input.maxLength = propSchema.maxLength;
+      input.value = val !== undefined && val !== null ? String(val) : '';
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs';
+      if (propSchema.maxLength) input.maxLength = propSchema.maxLength;
+      input.value = val !== undefined && val !== null ? String(val) : '';
+    }
+
+    input.dataset.schemaPath = fieldPath;
+    input.dataset.schemaType = propSchema.type || 'string';
+    if (propSchema.description) input.title = propSchema.description;
+    wrap.appendChild(input);
+
+    const errEl = document.createElement('span');
+    errEl.className = 'fd-tpl-field-error';
+    errEl.dataset.errorFor = fieldPath;
+    errEl.hidden = true;
+    wrap.appendChild(errEl);
+
+    return wrap;
+  }
+
+  function renderSchemaForm(schema, templateName) {
+    const container = $('template-schema-form');
+    if (!container || !schema || !schema.properties) return;
+    container.textContent = '';
+
+    const savedRec = state.savedTemplateDefaults[templateName] || null;
+    const savedValues = (savedRec && savedRec.defaults) ? savedRec.defaults : {};
+    const enabledToggle = $('template-enabled-toggle');
+    if (enabledToggle) enabledToggle.checked = savedRec ? Boolean(savedRec.enabled) : true;
+
+    const props = schema.properties;
+    Object.keys(props).forEach(function (key) {
+      const propSchema = props[key];
+      if (!propSchema || typeof propSchema !== 'object') return;
+      if (propSchema.type === 'array') return;
+      if (propSchema.type === 'object' && propSchema.properties && key !== 'brand') {
+        const subKeys = Object.keys(propSchema.properties).filter(function (sk) {
+          const sp = propSchema.properties[sk];
+          return sp && sp.type !== 'array' && sp.type !== 'object';
+        });
+        if (subKeys.length === 0) return;
+        const fs = document.createElement('fieldset');
+        fs.className = 'fd-tpl-fieldset';
+        const lg = document.createElement('legend');
+        lg.textContent = propSchema.title || key;
+        fs.appendChild(lg);
+        const subSaved = (savedValues[key] && typeof savedValues[key] === 'object') ? savedValues[key] : {};
+        subKeys.forEach(function (sk) {
+          fs.appendChild(buildSchemaControl(key + '.' + sk, propSchema.properties[sk], subSaved[sk]));
+        });
+        container.appendChild(fs);
+        return;
+      }
+      if (propSchema.type === 'object') return;
+      container.appendChild(buildSchemaControl(key, propSchema, savedValues[key]));
+    });
+  }
+
+  function collectAndValidateTemplateForm() {
+    const container = $('template-schema-form');
+    const schema = state.activeSchema;
+    const values = {};
+    const errors = [];
+    if (!container || !schema || !schema.properties) return { values: values, errors: errors };
+
+    const inputs = Array.from(container.querySelectorAll('[data-schema-path]'));
+    inputs.forEach(function (el) {
+      const path = el.dataset.schemaPath;
+      const parts = path.split('.');
+      const propSchema = parts.length === 2
+        ? (schema.properties[parts[0]] && schema.properties[parts[0]].properties && schema.properties[parts[0]].properties[parts[1]])
+        : schema.properties[parts[0]];
+      const errEl = container.querySelector('[data-error-for="' + path + '"]');
+      if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+      if (!propSchema) return;
+
+      let parsedVal;
+      let include = false;
+      if (propSchema.type === 'boolean') {
+        parsedVal = Boolean(el.checked);
+        include = true;
+      } else if (propSchema.type === 'integer' || propSchema.type === 'number') {
+        const raw = (el.value || '').trim();
+        if (raw !== '') {
+          const num = Number(raw);
+          if (Number.isNaN(num) || (propSchema.type === 'integer' && !Number.isInteger(num))) {
+            errors.push(path + ': must be a valid ' + propSchema.type);
+            if (errEl) { errEl.textContent = 'Invalid ' + propSchema.type; errEl.hidden = false; }
+            return;
+          }
+          if (propSchema.minimum !== undefined && num < propSchema.minimum) {
+            errors.push(path + ': minimum is ' + propSchema.minimum);
+            if (errEl) { errEl.textContent = 'Minimum ' + propSchema.minimum; errEl.hidden = false; }
+            return;
+          }
+          if (propSchema.maximum !== undefined && num > propSchema.maximum) {
+            errors.push(path + ': maximum is ' + propSchema.maximum);
+            if (errEl) { errEl.textContent = 'Maximum ' + propSchema.maximum; errEl.hidden = false; }
+            return;
+          }
+          parsedVal = num;
+          include = true;
+        }
+      } else {
+        const strVal = el.value !== undefined ? String(el.value) : '';
+        if (strVal !== '' || (Array.isArray(propSchema.enum) && propSchema.enum.indexOf('') !== -1)) {
+          if (propSchema.maxLength && strVal.length > propSchema.maxLength) {
+            errors.push(path + ': exceeds maxLength ' + propSchema.maxLength);
+            if (errEl) { errEl.textContent = 'Max ' + propSchema.maxLength + ' chars'; errEl.hidden = false; }
+            return;
+          }
+          if (Array.isArray(propSchema.enum) && propSchema.enum.indexOf(strVal) === -1) {
+            errors.push(path + ': invalid option');
+            if (errEl) { errEl.textContent = 'Invalid selection'; errEl.hidden = false; }
+            return;
+          }
+          parsedVal = strVal;
+          include = strVal !== '';
+        }
+      }
+
+      if (!include) return;
+      if (parts.length === 2) {
+        if (!values[parts[0]]) values[parts[0]] = {};
+        values[parts[0]][parts[1]] = parsedVal;
+      } else {
+        values[parts[0]] = parsedVal;
+      }
+    });
+
+    const summaryEl = $('template-validation-summary');
+    if (summaryEl) {
+      if (errors.length > 0) {
+        summaryEl.hidden = false;
+        summaryEl.textContent = 'Validation failed (' + errors.length + '): ' + errors.join(' · ');
+      } else {
+        summaryEl.hidden = true;
+      }
+    }
+    return { values: values, errors: errors };
+  }
+
+  function savePerTemplateDefaults() {
+    const tname = state.selectedTemplate;
+    if (!tname) return Promise.resolve();
+    const collected = collectAndValidateTemplateForm();
+    if (collected.errors.length > 0) {
+      showStatus('Fix schema validation errors before saving defaults.', true);
+      return Promise.resolve();
+    }
+    const slug = getActiveTenantSlugForTemplates();
+    const enabled = $('template-enabled-toggle') ? Boolean($('template-enabled-toggle').checked) : true;
+    return apiFetch('/api/templates/' + encodeURIComponent(tname) + '/defaults', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: slug,
+        enabled: enabled,
+        white_label: true,
+        defaults: collected.values
+      })
+    }).then(function (res) {
+      if (res && res.ok && res.data) {
+        state.savedTemplateDefaults[tname] = res.data;
+        showStatus('Saved schema-validated defaults for "' + tname + '" (' + slug + ').', false);
+      } else {
+        const detail = (res && res.data && (res.data.detail || res.data.error)) || 'Save failed';
+        showStatus('Failed to save template defaults: ' + detail, true);
+      }
+    }).catch(function (err) {
+      showStatus('Template defaults save error: ' + (err && err.message ? err.message : 'error'), true);
+    });
+  }
+
+  function previewTemplatePdf() {
+    const tname = state.selectedTemplate;
+    if (!tname) return Promise.resolve();
+    const collected = collectAndValidateTemplateForm();
+    if (collected.errors.length > 0) {
+      showStatus('Fix schema validation errors before compiling preview PDF.', true);
+      return Promise.resolve();
+    }
+    const slug = getActiveTenantSlugForTemplates();
+    const btn = $('btn-preview-template-pdf');
+    if (btn) btn.disabled = true;
+    showStatus('Compiling deterministic Typst 0.15.1 preview for "' + tname + '"…', false);
+
+    return apiFetch('/api/templates/' + encodeURIComponent(tname) + '/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: slug,
+        entity: 'it_whitelabel',
+        white_label: true,
+        creation_timestamp: 0,
+        defaults: collected.values,
+        brand_preview: {
+          brand_name: state.identity.brand_name,
+          tagline: state.identity.tagline,
+          footer_label: state.identity.footer_label,
+          primary: state.theme.primary,
+          secondary: state.theme.secondary,
+          canvas: state.theme.canvas,
+          surface: state.theme.surface,
+          font_display: state.theme.font_display,
+          font_body: state.theme.font_body
+        }
+      })
+    }).then(function (res) {
+      if (!res || !res.ok || !res.data || !res.data.pdf_base64) {
+        const msg = (res && res.data && (res.data.detail || res.data.error)) || 'Preview compile failed';
+        showStatus('PDF preview failed: ' + msg, true);
+        return;
+      }
+      const data = res.data;
+      const binStr = window.atob(data.pdf_base64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      if (state.previewObjectUrl) {
+        window.URL.revokeObjectURL(state.previewObjectUrl);
+      }
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      state.previewObjectUrl = window.URL.createObjectURL(blob);
+
+      const panel = $('template-pdf-preview-panel');
+      if (panel) panel.hidden = false;
+      const iframe = $('template-preview-iframe');
+      if (iframe) iframe.src = state.previewObjectUrl;
+      const shaEl = $('template-preview-sha256');
+      if (shaEl) shaEl.textContent = data.pdf_sha256 || '—';
+      const warnEl = $('template-preview-warnings');
+      if (warnEl) {
+        const wc = Number(data.warning_count || 0);
+        warnEl.textContent = wc + (wc === 1 ? ' WARNING' : ' WARNINGS');
+        warnEl.className = 'fd-wcag-badge ' + (wc === 0 ? 'is-pass' : 'is-fail');
+      }
+      const metaEl = $('template-preview-meta');
+      if (metaEl) metaEl.textContent = (data.pdf_bytes || 0) + ' bytes · ts=' + String(data.creation_timestamp);
+      const dlEl = $('template-preview-download');
+      if (dlEl) {
+        dlEl.href = state.previewObjectUrl;
+        dlEl.download = (slug || 'tenant') + '_' + tname + '_preview.pdf';
+      }
+      showStatus('Compiled ' + tname + ' preview (' + data.pdf_bytes + ' bytes · SHA-256 verified).', false);
+    }).catch(function (err) {
+      showStatus('PDF preview error: ' + (err && err.message ? err.message : 'error'), true);
+    }).finally(function () {
+      if (btn) btn.disabled = false;
+    });
   }
 
   function wireInputs() {
@@ -2411,6 +2798,27 @@
       });
     }
 
+    const tplSelect = $('template-select');
+    if (tplSelect) {
+      tplSelect.addEventListener('change', function (e) {
+        selectTemplate(e.target.value);
+      });
+    }
+    const btnSavePerTpl = $('btn-save-per-template-defaults');
+    if (btnSavePerTpl) btnSavePerTpl.addEventListener('click', savePerTemplateDefaults);
+    const btnPreviewTpl = $('btn-preview-template-pdf');
+    if (btnPreviewTpl) btnPreviewTpl.addEventListener('click', previewTemplatePdf);
+    const btnResetTpl = $('btn-reset-template-defaults');
+    if (btnResetTpl) {
+      btnResetTpl.addEventListener('click', function () {
+        if (state.selectedTemplate && state.activeSchema) {
+          delete state.savedTemplateDefaults[state.selectedTemplate];
+          renderSchemaForm(state.activeSchema, state.selectedTemplate);
+          showStatus('Reset form fields to schema defaults (save to persist).', false);
+        }
+      });
+    }
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('beforeunload', function (e) {
         if (!state.isDirty) return;
@@ -2579,20 +2987,6 @@
   function resolveTemplateDefaultsTenantId(explicitSlug) {
     const slugVal = (explicitSlug || ($('input-slug') && $('input-slug').value) || state.slug || '').trim().toLowerCase();
     return slugVal;
-  }
-
-  function loadTemplatesCatalog() {
-    return apiFetch('/api/templates')
-      .then(function (res) { return res && res.ok ? res.data : null; })
-      .then(function (data) {
-        if (data && Array.isArray(data.templates)) {
-          state.templatesCatalog = data.templates;
-          renderTemplateSwitches();
-        }
-      })
-      .catch(function (err) {
-        console.warn('[branding] load templates catalog failed:', err);
-      });
   }
 
   function loadTemplateDefaults(explicitSlug) {

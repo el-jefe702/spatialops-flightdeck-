@@ -665,7 +665,7 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert err_compile["blocking_gate"]["stage"] == "02"
     assert err_compile["blocking_gate"]["verdict"] == "PARITY_HOLD"
 
-    # 2. Clear parity hold via POST /api/state
+    # 2. Clear parity hold via POST /api/state (explicitly permitted when 02 is PARITY_HOLD and 03-m1 is APPROVED)
     h_clear = _FakeHandler()
     routes_stage01.handle_post_stage01(
         h_clear, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}

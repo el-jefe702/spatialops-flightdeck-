@@ -1563,45 +1563,27 @@ def build_unified_template_catalog() -> dict[str, dict[str, Any]]:
 
 def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
     """Discover available renderable Typst templates under templates/ (excluding shared partials)."""
-    if templates_dir is None:
-        project_root = os.environ.get(
-            "FLIGHTDECK_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        )
-        templates_dir = os.path.join(project_root, "templates")
+    import template_schemas
 
-    discovered: list[dict[str, Any]] = []
-    if not os.path.isdir(templates_dir):
-        return discovered
-
+    canonical_list = template_schemas.list_canonical_templates(templates_dir=templates_dir)
     unified_catalog = build_unified_template_catalog()
-
-    for fname in sorted(os.listdir(templates_dir)):
-        if not fname.endswith(".typ") or fname in _TEMPLATE_PARTIALS:
-            continue
-        full_path = os.path.join(templates_dir, fname)
-        if not os.path.isfile(full_path):
-            continue
-        stem = os.path.splitext(fname)[0]
-        meta = dict(
-            unified_catalog.get(
-                stem,
-                {
-                    "name": stem,
-                    "title": stem.replace("_", " ").title(),
-                    "filename": fname,
-                    "category": "custom",
-                    "stage": "general",
-                    "description": f"Dynamic Typst template ({fname}).",
-                    "example_payload": "",
-                    "supports_payload_file": True,
-                    "supports_inline_payload": True,
-                    "supported_modes": ["digital"],
-                    "compile_endpoint": "/api/templates/compile",
-                },
-            )
-        )
-        meta["path"] = f"templates/{fname}"
-        discovered.append(meta)
+    discovered: list[dict[str, Any]] = []
+    for item in canonical_list:
+        stem = str(item.get("name") or "")
+        merged = dict(unified_catalog.get(stem, {}))
+        merged.update(item)
+        # Preserve print_pack metadata and stage/modes when present in unified catalog
+        if stem in unified_catalog:
+            for key in (
+                "stage",
+                "supported_modes",
+                "supported_page_sizes",
+                "supported_card_modes",
+                "compile_endpoint",
+            ):
+                if key in unified_catalog[stem] and key not in item:
+                    merged[key] = unified_catalog[stem][key]
+        discovered.append(merged)
     return discovered
 
 
@@ -2282,6 +2264,8 @@ def compile_lifecycle_template(
     entity: str = "SpatialOps",
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     payload: dict[str, Any] | None = None,
     payload_file: str | None = None,
     created_at: Any | None = None,
@@ -2291,8 +2275,6 @@ def compile_lifecycle_template(
     copy_to_dir: str | None = None,
     input_mode: str = "payload",
     stamp_image: str | None = None,
-    tenant_id: str | None = None,
-    tenant_slug: str | None = None,
 ) -> dict[str, Any]:
     """Compile one of the three client-lifecycle Typst 0.15.1 templates and emit a `.meta.json` sidecar."""
     if template_name not in LIFECYCLE_TEMPLATES:

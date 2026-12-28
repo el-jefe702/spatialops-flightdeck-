@@ -1,0 +1,166 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/field_runsheet.schema.json",
+  "title": "Field Dispatch & Cutover Runsheet",
+  "description": "Schema for field_runsheet.typ payloads covering site/rack access, maintenance window, VLAN/IP plan, PoE+ switch port map, cutover checklist, and rollback steps.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "description": "Runsheet document reference code.",
+      "default": "FIELD-RUNSHEET-01",
+      "maxLength": 64
+    },
+    "matter_id": {
+      "type": "string",
+      "title": "Matter ID",
+      "description": "FlightDeck matter identifier.",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "enum": ["CLIENT-ISOLATED", "CONFIDENTIAL", "INTERNAL", "WHITE-LABEL TENANT"],
+      "default": "CLIENT-ISOLATED"
+    },
+    "timestamp": {
+      "type": "string",
+      "title": "Build Timestamp",
+      "maxLength": 40
+    },
+    "dispatch_title": {
+      "type": "string",
+      "title": "Dispatch Title",
+      "description": "Default title for field dispatch runsheets.",
+      "default": "On-Site Infrastructure Cutover Runsheet",
+      "maxLength": 160
+    },
+    "site_name": {
+      "type": "string",
+      "title": "Default Site Name",
+      "maxLength": 160
+    },
+    "site_code": {
+      "type": "string",
+      "title": "Site Code",
+      "maxLength": 48
+    },
+    "site_address": {
+      "type": "string",
+      "title": "Site Address",
+      "maxLength": 240
+    },
+    "closet_location": {
+      "type": "string",
+      "title": "Telecom Closet Location",
+      "maxLength": 160
+    },
+    "rack_position": {
+      "type": "string",
+      "title": "Rack Position",
+      "maxLength": 160
+    },
+    "access_instructions": {
+      "type": "string",
+      "title": "Site Access Instructions",
+      "maxLength": 1000
+    },
+    "maintenance_window": {
+      "type": "string",
+      "title": "Default Maintenance Window",
+      "description": "Standard off-hours cutover window.",
+      "default": "Sunday 01:00 - 05:00 Local (4h approved window)",
+      "maxLength": 160
+    },
+    "power_ups_notes": {
+      "type": "string",
+      "title": "Power & UPS Notes",
+      "maxLength": 500
+    },
+    "rollback_trigger": {
+      "type": "string",
+      "title": "Rollback Trigger Criteria",
+      "default": "Trigger rollback immediately if primary uplink fails verification or critical services remain degraded beyond T+45m.",
+      "maxLength": 1000
+    },
+    "contacts": {
+      "type": "array",
+      "title": "Escalation Contacts",
+      "items": {
+        "type": "object",
+        "properties": {
+          "role": { "type": "string" },
+          "name": { "type": "string" },
+          "phone": { "type": "string" },
+          "channel": { "type": "string" },
+          "tier": { "type": "string" }
+        }
+      }
+    },
+    "vlans": {
+      "type": "array",
+      "title": "VLAN / IP Plan",
+      "items": {
+        "type": "object",
+        "properties": {
+          "vlan_id": { "type": "string" },
+          "name": { "type": "string" },
+          "subnet": { "type": "string" },
+          "gateway": { "type": "string" },
+          "allocation": { "type": "string" },
+          "purpose": { "type": "string" }
+        }
+      }
+    },
+    "poe_ports": {
+      "type": "array",
+      "title": "PoE+ Switch Port Map",
+      "items": {
+        "type": "object",
+        "properties": {
+          "port": { "type": "string" },
+          "drop": { "type": "string" },
+          "device": { "type": "string" },
+          "vlans": { "type": "string" },
+          "poe_w": { "type": "string" },
+          "speed": { "type": "string" }
+        }
+      }
+    },
+    "cutover_steps": {
+      "type": "array",
+      "title": "Cutover Steps",
+      "items": {
+        "type": "object",
+        "properties": {
+          "done": { "type": "boolean" },
+          "step": { "type": "string" },
+          "target_time": { "type": "string" },
+          "action": { "type": "string" },
+          "owner": { "type": "string" },
+          "verify": { "type": "string" }
+        }
+      }
+    },
+    "rollback_steps": {
+      "type": "array",
+      "title": "Rollback Steps",
+      "items": {
+        "type": "object",
+        "properties": {
+          "done": { "type": "boolean" },
+          "step": { "type": "string" },
+          "action": { "type": "string" }
+        }
+      }
+    }
+  }
+}
