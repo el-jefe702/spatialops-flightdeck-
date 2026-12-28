@@ -1489,6 +1489,9 @@ def get_conn(db_path: str | None = None, *, readonly: bool = False) -> Iterator[
         yield conn
 
 
+_DEFAULT_GET_CONN = get_conn
+
+
 @contextmanager
 def _get_existing_readonly_conn() -> Iterator[tuple[sqlite3.Connection | None, tuple[str, int, int] | None]]:
     """Yield (conn, file_key) for an existing SQLite DB without creating files or directories."""
@@ -1496,6 +1499,14 @@ def _get_existing_readonly_conn() -> Iterator[tuple[sqlite3.Connection | None, t
     key = _sqlite_file_key(abs_path)
     if key is None:
         yield None, None
+        return
+    if get_conn is not _DEFAULT_GET_CONN:
+        try:
+            ctx = get_conn(readonly=True)
+        except TypeError:
+            ctx = get_conn()
+        with ctx as conn:
+            yield conn, key
         return
     with _checkout_sqlite_context(abs_path, readonly=True, file_key=key) as conn:
         yield conn, key
@@ -2172,16 +2183,53 @@ def _init_sqlite_db() -> None:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'internal'")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_matters_tenant_updated_at ON matters(tenant_id, updated_at DESC)")
         fk_rows = conn.execute("PRAGMA foreign_key_list(webhook_idempotency)").fetchall()
-        has_cascade_fk = any(
-            r["table"] == "matters"
-            and r["from"] == "matter_id"
-            and r["to"] == "matter_id"
-            and str(r["on_delete"]).upper() == "CASCADE"
-            for r in fk_rows
-        )
-        if not has_cascade_fk:
+        fk_groups: dict[int, list[sqlite3.Row]] = {}
+        for r in fk_rows:
+            fk_groups.setdefault(int(r["id"]), []).append(r)
+        has_composite_matters_fk = False
+        has_tenants_fk = False
+        has_invalid_matters_fk = False
+        for group in fk_groups.values():
+            ordered = sorted(group, key=lambda r: int(r["seq"]))
+            ref_table = str(ordered[0]["table"]).lower()
+            pairs = [(str(r["from"]), str(r["to"])) for r in ordered]
+            on_delete = str(ordered[0]["on_delete"]).upper()
+            if ref_table == "matters":
+                if pairs == [("tenant_id", "tenant_id"), ("matter_id", "matter_id")] and on_delete == "CASCADE":
+                    has_composite_matters_fk = True
+                else:
+                    has_invalid_matters_fk = True
+            elif ref_table == "tenants":
+                if pairs == [("tenant_id", "tenant_id")] and on_delete == "CASCADE":
+                    has_tenants_fk = True
+        if not has_composite_matters_fk or not has_tenants_fk or has_invalid_matters_fk:
             if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
+            matters_pk = [
+                str(r["name"])
+                for r in sorted(
+                    (r for r in conn.execute("PRAGMA table_info(matters)").fetchall() if int(r["pk"]) > 0),
+                    key=lambda r: int(r["pk"]),
+                )
+            ]
+            if matters_pk != ["tenant_id", "matter_id"]:
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_matters_tenant_matter_unique ON matters(tenant_id, matter_id)"
+                )
+            now_mig = utc_now()
+            conn.execute(
+                "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (DEFAULT_TENANT_ID, "Internal Avenues", "internal", now_mig, now_mig),
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at)
+                SELECT DISTINCT COALESCE(tenant_id, 'internal'), COALESCE(tenant_id, 'internal'), 'saas', ?, ?
+                FROM matters
+                WHERE COALESCE(tenant_id, 'internal') <> ''
+                """,
+                (now_mig, now_mig),
+            )
             conn.execute("DROP TABLE IF EXISTS webhook_idempotency_new")
             conn.execute(
                 """
@@ -2193,7 +2241,8 @@ def _init_sqlite_db() -> None:
                     source TEXT NOT NULL DEFAULT 'n8n',
                     received_at TEXT NOT NULL,
                     PRIMARY KEY (tenant_id, idempotency_key),
-                    FOREIGN KEY (matter_id) REFERENCES matters(matter_id) ON DELETE CASCADE
+                    FOREIGN KEY (tenant_id) REFERENCES tenants(tenant_id) ON DELETE CASCADE,
+                    FOREIGN KEY (tenant_id, matter_id) REFERENCES matters(tenant_id, matter_id) ON DELETE CASCADE
                 )
                 """
             )
@@ -2205,13 +2254,18 @@ def _init_sqlite_db() -> None:
                 SELECT COALESCE(w.tenant_id, 'internal'), w.idempotency_key, w.matter_id,
                        w.payload_sha256, w.source, w.received_at
                 FROM webhook_idempotency AS w
-                INNER JOIN matters AS m ON m.matter_id = w.matter_id
+                INNER JOIN matters AS m
+                    ON m.tenant_id = COALESCE(w.tenant_id, 'internal')
+                   AND m.matter_id = w.matter_id
                 """
             )
             conn.execute("DROP TABLE webhook_idempotency")
             conn.execute("ALTER TABLE webhook_idempotency_new RENAME TO webhook_idempotency")
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_matter_id ON webhook_idempotency(matter_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_webhook_idempotency_tenant_matter_id ON webhook_idempotency(tenant_id, matter_id)"
             )
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(matters)").fetchall()}
         if "nickname" not in cols:
@@ -6779,11 +6833,9 @@ def get_tenant_template_defaults(tenant_id: str | None = None) -> dict[str, Any]
                 (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
             ).fetchone()
             return _row_to_tenant_template_defaults(row) if row else None
-    if not os.path.isfile(DB_PATH):
-        return None
-    conn = sqlite3.connect(DB_PATH, timeout=10.0)
-    try:
-        conn.row_factory = sqlite3.Row
+    with _get_existing_readonly_conn() as (conn, _file_key):
+        if conn is None:
+            return None
         has_tbl = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tenant_template_defaults'"
         ).fetchone()
@@ -6794,8 +6846,6 @@ def get_tenant_template_defaults(tenant_id: str | None = None) -> dict[str, Any]
             (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
         ).fetchone()
         return _row_to_tenant_template_defaults(row) if row else None
-    finally:
-        conn.close()
 
 
 def _row_to_template_default(row: Any) -> dict[str, Any]:

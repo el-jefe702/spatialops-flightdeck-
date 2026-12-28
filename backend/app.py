@@ -665,7 +665,7 @@ def get_billing_status(
             "max_compiles_per_month": int(resolved_plan["max_compiles_per_month"]) if resolved_plan else 0,
         },
         "sync": {
-            "source": "sqlite-wal",
+            "source": db.storage_backend_name(),
             "last_synced_at": last_synced_at,
             "age_hours": sync_age_hours,
             "stale_grace_hours": stale_hours,
@@ -2992,18 +2992,43 @@ def _validate_optional_matter_id(raw_value: Any) -> str | None:
     return db.validate_matter_id(raw_value)
 
 
-def _checkpoint_wal_truncate() -> None:
-    """Checkpoint and truncate the SQLite WAL file under STATE_LOCK during shutdown."""
+def _checkpoint_wal_truncate() -> bool:
+    """Checkpoint and truncate the SQLite WAL file under STATE_LOCK during shutdown.
+
+    Returns True only when a SQLite WAL checkpoint completed with busy == 0.
+    """
     if db.is_postgres_enabled():
-        return
+        return False
     try:
         with STATE_LOCK:
             db.close_sqlite_pools()
-            with db.get_conn() as conn:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-            db.close_sqlite_pools()
+            if not os.path.isfile(db.DB_PATH):
+                return False
+            try:
+                with db.get_conn() as conn:
+                    row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE);").fetchone()
+            finally:
+                db.close_sqlite_pools()
+        if row is None:
+            print(
+                "[flightdeck-api] WARNING: WAL checkpoint on shutdown returned no result.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        busy, log_frames, checkpointed = int(row[0]), int(row[1]), int(row[2])
+        if busy != 0:
+            print(
+                f"[flightdeck-api] WARNING: WAL checkpoint on shutdown incomplete "
+                f"(busy={busy}, log={log_frames}, checkpointed={checkpointed}).",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+        return True
     except Exception as exc:
-        print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", flush=True)
+        print(f"[flightdeck-api] WAL checkpoint on shutdown failed: {exc}", file=sys.stderr, flush=True)
+        return False
 
 
 class BoundedThreadingHTTPServer(_StdlibThreadingHTTPServer):
@@ -3111,8 +3136,14 @@ def main() -> None:
             db.close_pg_pools()
         except Exception as exc:
             print(f"[flightdeck-api] PostgreSQL pool close warning: {exc}", flush=True)
-        _checkpoint_wal_truncate()
-        print("[flightdeck-api] Shutdown complete (jobs drained, pools closed, WAL checkpointed).", flush=True)
+        wal_checkpointed = _checkpoint_wal_truncate()
+        if wal_checkpointed:
+            print("[flightdeck-api] Shutdown complete (jobs drained, pools closed, WAL checkpointed).", flush=True)
+        else:
+            print(
+                "[flightdeck-api] Shutdown complete (jobs drained, pools closed, WAL checkpoint skipped or incomplete).",
+                flush=True,
+            )
 
 
 if __name__ == "__main__":

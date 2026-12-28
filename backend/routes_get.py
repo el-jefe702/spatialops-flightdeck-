@@ -129,24 +129,30 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 else:
                     db_detail = "empty postgres health check result"
             elif integrity_flag:
-                with db.get_conn() as conn:
-                    rows = conn.execute("PRAGMA quick_check;").fetchall()
-                results = [str(r[0]).strip().lower() for r in rows] if rows else []
-                if results == ["ok"]:
-                    db_ok = True
-                else:
-                    db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
-            else:
-                with db.get_conn() as conn:
-                    row = conn.execute("SELECT 1 AS ok").fetchone()
-                if row is not None:
-                    ok_val = row["ok"] if isinstance(row, dict) else row[0]
-                    if int(ok_val) == 1:
-                        db_ok = True
+                with db._get_existing_readonly_conn() as (conn, _file_key):
+                    if conn is None:
+                        db_detail = "sqlite database file missing"
                     else:
-                        db_detail = f"unexpected sqlite health check result: {ok_val}"
-                else:
-                    db_detail = "empty sqlite health check result"
+                        rows = conn.execute("PRAGMA quick_check;").fetchall()
+                        results = [str(r[0]).strip().lower() for r in rows] if rows else []
+                        if results == ["ok"]:
+                            db_ok = True
+                        else:
+                            db_detail = "; ".join(str(r[0]) for r in rows) if rows else "empty quick_check result"
+            else:
+                with db._get_existing_readonly_conn() as (conn, _file_key):
+                    if conn is None:
+                        db_detail = "sqlite database file missing"
+                    else:
+                        row = conn.execute("SELECT 1 AS ok").fetchone()
+                        if row is not None:
+                            ok_val = row["ok"] if isinstance(row, dict) else row[0]
+                            if int(ok_val) == 1:
+                                db_ok = True
+                            else:
+                                db_detail = f"unexpected sqlite health check result: {ok_val}"
+                        else:
+                            db_detail = "empty sqlite health check result"
         except Exception as exc:
             db_detail = str(exc)
             print(f"[flightdeck-api] Health check DB probe failed: {type(exc).__name__}: {db_detail}", file=sys.stderr, flush=True)
