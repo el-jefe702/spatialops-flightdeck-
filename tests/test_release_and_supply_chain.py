@@ -123,7 +123,7 @@ def _extract_workflow_jobs(text: str) -> dict[str, str]:
 
 
 def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
-    # 1. All 8 jobs across all 3 workflows must define explicit timeout-minutes
+    # 1. All 9 jobs across all 3 workflows must define explicit timeout-minutes
     expected_timeouts = {
         CI_WORKFLOW_PATH: {
             "test": 15,
@@ -131,6 +131,7 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
             "n8n-drift-check": 5,
             "zola-site-parity": 20,
             "docker-build": 15,
+            "postgres-s3-integration": 15,
         },
         ENCODING_WORKFLOW_PATH: {
             "encoding-check": 5,
@@ -185,10 +186,10 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
 
 
 def test_ci_and_encoding_workflows_pin_actions_to_full_sha():
-    ci_uses = _assert_workflow_actions_pinned(CI_WORKFLOW_PATH, min_actions=13)
+    ci_uses = _assert_workflow_actions_pinned(CI_WORKFLOW_PATH, min_actions=15)
     encoding_uses = _assert_workflow_actions_pinned(ENCODING_WORKFLOW_PATH, min_actions=2)
 
-    assert len(ci_uses) == 13
+    assert len(ci_uses) == 15
     assert len(encoding_uses) == 2
 
     # Ensure CI workflows keep read-only top-level permissions

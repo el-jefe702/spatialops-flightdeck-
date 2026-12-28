@@ -395,6 +395,10 @@ def test_two_stateless_instances_share_postgres_and_s3_with_tenant_isolation(
     try:
         tenant_alpha = "fieldit-alpha"
         tenant_beta = "fieldit-beta"
+        db.ensure_tenant(tenant_alpha, "FieldIT Alpha")
+        db.ensure_tenant(tenant_beta, "FieldIT Beta")
+        db.upsert_subscription(tenant_alpha, "fieldit_pro", status="active", provisioned=True)
+        db.upsert_subscription(tenant_beta, "fieldit_pro", status="active", provisioned=True)
 
         # 1. Create matter on Instance 1 for tenant-alpha
         status, body = _http_json(
@@ -412,6 +416,12 @@ def test_two_stateless_instances_share_postgres_and_s3_with_tenant_isolation(
         assert status == 201 or status == 200, body
         mid = body.get("matter_id") or (body.get("matter") or {}).get("matter_id") or (body.get("state") or {}).get("matter_id")
         assert mid and mid.startswith("MAT-"), body
+        db.update_state(
+            tenant_alpha,
+            {"matter_id": mid, "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"}},
+            allow_quote_approval=True,
+            allow_protected_gates=True,
+        )
 
         # 2. Save artifact on Instance 1
         spec_name = f"{mid}_Spec_v1.1.md"
@@ -591,6 +601,11 @@ def test_migration_script_moves_internal_avenues_with_verified_sha256(tmp_path: 
     conn.commit()
     conn.close()
 
+    db.init_db()
+    db.ensure_tenant("internal", "Internal")
+    with db.pg_transaction("internal") as pg_conn, pg_conn.cursor() as cur:
+        cur.execute("DELETE FROM matter_sequences WHERE date_ymd = %s", ("20261220",))
+
     report = mig.run_migration(data_dir=legacy_dir, tenant_id="internal")
     assert report["ok"] is True
     assert report["tenant_id"] == "internal"
@@ -603,7 +618,7 @@ def test_migration_script_moves_internal_avenues_with_verified_sha256(tmp_path: 
 
     # Verify PostgreSQL rows under tenant_id='internal'
     with db.tenant_scope("internal"):
-        matters = {m["matter_id"]: m for m in db.list_matters()}
+        matters = {m["matter_id"]: m for m in db.list_matters("internal")}
         for mid, entity, _, nickname in avenue_matters:
             assert mid in matters
             assert matters[mid]["entity"] == entity

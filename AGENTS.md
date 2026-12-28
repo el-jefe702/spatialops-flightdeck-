@@ -69,7 +69,7 @@ pre-commit run --all-files
 
 ## CI Parity Commands
 
-Run these commands from the repository root to match the three parallel GitHub Actions jobs in `.github/workflows/ci.yml` (`test`, `lint`, and `docker-build`) as well as `.github/workflows/encoding-check.yml`:
+Run these commands from the repository root to match the parallel GitHub Actions jobs in `.github/workflows/ci.yml` (`test`, `lint`, `n8n-drift-check`, `zola-site-parity`, `docker-build`, and `postgres-s3-integration`) as well as `.github/workflows/encoding-check.yml`:
 
 ### 1. Unit Tests (`test` job)
 
@@ -105,7 +105,53 @@ docker build .
 - Validates that `Dockerfile` builds cleanly without pushing an image or booting live containers.
 - Do not remove or weaken checksum verification steps in `Dockerfile` (such as `TAILWIND_SHA256` and `TYPST_SHA256`).
 
-### 4. Encoding & Pre-commit Checks (`encoding-check` job)
+### 4. PostgreSQL RLS & S3 Integration (`postgres-s3-integration` job)
+
+Start the digest-pinned PostgreSQL 16 (`postgres:16-alpine`) and RustFS (`rustfs/rustfs`) services (matching `docker-compose.yml`), install both `requirements.txt` and `requirements-dev.txt`, bootstrap the non-superuser `flightdeck_app` role and RLS tables via `deploy/postgres/01-init-rls.sh`, and run the live integration suite:
+
+```bash
+# 1. Install runtime (psycopg, boto3) and dev (pytest) dependencies
+python -m pip install -r requirements.txt -r requirements-dev.txt
+
+# 2. Start PostgreSQL 16 and RustFS (ephemeral local CI parity containers)
+docker run -d --rm --name flightdeck-ci-pg -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_DB=flightdeck \
+  -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD=ci-postgres-super-password \
+  postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+
+docker run -d --rm --name flightdeck-ci-s3 -p 127.0.0.1:9000:9000 \
+  -e RUSTFS_ACCESS_KEY=ci-rustfs-access-key \
+  -e RUSTFS_SECRET_KEY=ci-rustfs-secret-key \
+  -e RUSTFS_VOLUMES=/data \
+  rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
+
+# 3. Bootstrap the non-superuser flightdeck_app role and FORCE ROW LEVEL SECURITY tables
+PGHOST=127.0.0.1 \
+PGPORT=5432 \
+POSTGRES_USER=postgres \
+POSTGRES_DB=flightdeck \
+PGPASSWORD=ci-postgres-super-password \
+FLIGHTDECK_APP_DB_PASSWORD=ci-flightdeck-app-password \
+FLIGHTDECK_INIT_RLS_SQL=deploy/postgres/init-rls.sql \
+  sh deploy/postgres/01-init-rls.sh
+
+# 4. Run all 6 live PostgreSQL RLS & S3 integration tests (zero skips)
+DATABASE_URL=postgresql://flightdeck_app:ci-flightdeck-app-password@127.0.0.1:5432/flightdeck \
+S3_ENDPOINT_URL=http://127.0.0.1:9000 \
+S3_BUCKET=flightdeck-ci-artifacts \
+S3_REGION=us-east-1 \
+S3_ACCESS_KEY_ID=ci-rustfs-access-key \
+S3_SECRET_ACCESS_KEY=ci-rustfs-secret-key \
+S3_FORCE_PATH_STYLE=true \
+  pytest -v --junitxml=/tmp/pg-s3-junit.xml tests/test_postgres_rls_and_s3_integration.py
+```
+
+- Requires `psql` (`postgresql-client`) on `PATH` for the `deploy/postgres/01-init-rls.sh` bootstrap step.
+- `ensure_s3_bucket` in `backend/doc_helpers.py` automatically creates `S3_BUCKET` on RustFS when missing; no pre-seeding or external cloud secrets are required.
+- All 6 tests in `tests/test_postgres_rls_and_s3_integration.py` must execute with `0` skipped, `0` failures, and `0` errors (enforced in CI by parsing `/tmp/pg-s3-junit.xml`).
+
+### 5. Encoding & Pre-commit Checks (`encoding-check` job)
 
 Install and run the configured pre-commit hooks (`fix-byte-order-marker`, `check-json`, `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-merge-conflict`, `ruff-check`):
 
@@ -160,6 +206,6 @@ print('OK: all tracked JSON files pass json.loads()')
 
 ## CI Guardrails
 
-- Keep job IDs (`test`, `lint`, `docker-build`) stable so they can be used as required status checks.
+- Keep job IDs (`test`, `lint`, `n8n-drift-check`, `zola-site-parity`, `docker-build`, `postgres-s3-integration`) stable so they can be used as required status checks.
 - Keep workflow permissions read-only (`contents: read`) and do not add secrets or image publishing to `.github/workflows/ci.yml`.
 - Preserve pull-request concurrency cancellation (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`) so superseded PR runs cancel while `main` pushes run to completion.
