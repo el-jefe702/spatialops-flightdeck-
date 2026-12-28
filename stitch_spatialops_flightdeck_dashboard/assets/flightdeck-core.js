@@ -4888,20 +4888,29 @@ function applyClassificationVisuals(btn, isIsolated) {
  const spans = btn.querySelectorAll('span');
  const icon = document.getElementById('classification-icon') || spans[0];
  const label = document.getElementById('classification-label') || spans[spans.length - 1];
+ if (label && !label.id) label.id = 'classification-label';
+ const pTxt = isIsolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
+ const dTxt = isIsolated ? ' · RAG BLOCKED' : ' · 768-D RAG';
+ const full = pTxt + dTxt;
+ if (typeof btn.setAttribute === 'function') {
+  btn.setAttribute('aria-pressed', String(Boolean(isIsolated)));
+  btn.setAttribute('aria-label', full);
+ }
+ btn.title = full + (isIsolated ? ' — vectors blocked from 768-D RAG' : ' — eligible for 768-D RAG');
  if (isIsolated) {
   btn.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-secondary-container text-on-secondary-container border-2 border-secondary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-  if (icon) {
-   icon.textContent = 'shield_lock';
-   icon.className = 'material-symbols-outlined text-body-md text-secondary';
-  }
-  if (label) label.textContent = '[CLIENT-ISOLATED] · RAG BLOCKED';
+  if (icon) { icon.textContent = 'shield_lock'; icon.className = 'material-symbols-outlined text-body-md text-secondary'; }
  } else {
   btn.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm transition-colors duration-state-change ease-state-change cursor-pointer';
-  if (icon) {
-   icon.textContent = 'hub';
-   icon.className = 'material-symbols-outlined text-body-md text-primary';
-  }
-  if (label) label.textContent = 'INTERNAL · 768-D RAG';
+  if (icon) { icon.textContent = 'hub'; icon.className = 'material-symbols-outlined text-body-md text-primary'; }
+ }
+ if (label) {
+  if (typeof document.createElement === 'function' && typeof label.appendChild === 'function') {
+   label.textContent = '';
+   const p = document.createElement('span'); p.textContent = pTxt;
+   const d = document.createElement('span'); d.className = 'fd-classification-detail'; d.textContent = dTxt;
+   label.appendChild(p); label.appendChild(d);
+  } else { label.textContent = full; }
  }
  const badge02b = document.getElementById('badge-02b');
  if (badge02b) badge02b.hidden = !isIsolated;
@@ -4962,6 +4971,7 @@ function hydrateDynamicMatterDOM(state) {
   nickPill.title = nick
    ? ('Callsign: ' + nick + ' (click to edit or re-roll via Ollama)')
    : 'Click to set or auto-generate callsign via local Ollama';
+  if (typeof nickPill.setAttribute === 'function') nickPill.setAttribute('aria-label', nick ? ('Callsign: ' + nick) : 'Set matter callsign');
  }
  const header = document.querySelector('header');
  if (header) {

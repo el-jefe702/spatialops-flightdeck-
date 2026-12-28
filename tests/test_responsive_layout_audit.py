@@ -415,3 +415,173 @@ def test_playwright_pipeline_stepper_active_pill_visible_and_reachable(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_desktop_1280px_header_shrink_truncation_and_compact_tokens() -> None:
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert "@media (min-width: 1280px) and (max-width: 1535px)" in polish_css
+    assert "@media (min-width: 1280px) and (max-width: 1439px)" in polish_css
+    assert ".fd-mobile-matter-pill #active-matter-nickname:not([hidden])" in polish_css
+    assert "text-overflow:ellipsis" in polish_css
+    assert '#fd-sync-status-badge[data-sync-state="online"][data-pending-count="0"]' in polish_css
+    assert "#classification-toggle .fd-classification-detail" in polish_css
+
+    core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
+    assert "fd-classification-detail" in core_js
+    assert "btn.setAttribute('aria-pressed'" in core_js
+    assert "btn.setAttribute('aria-label'" in core_js
+    assert "nickPill.setAttribute('aria-label'" in core_js
+
+    actions_js = (ASSETS_DIR / "flightdeck-actions.js").read_text(encoding="utf-8")
+    assert "nickBtn.title =" in actions_js
+    assert "nickBtn.setAttribute('aria-label'" in actions_js
+
+
+def test_playwright_desktop_header_no_clipping_1280px_and_breakpoints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify 1280x800 header never clips #classification-toggle across Stage 00-05 and preserves 1536px+ and <768px layouts."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    import db
+
+    server, base_url = _start_stepper_test_server(monkeypatch, tmp_path)
+
+    stage_routes = [
+        ("00", "/stage_00_intake_router_canonical_json/code.html"),
+        ("01", "/stage_01_build_solution_planner_01b/code.html"),
+        ("02", "/stage_02_build_doc_executor_02b/code.html"),
+        ("02c", "/stage_02c_pre_compile_qa_colab_status/code.html"),
+        ("03-m1", "/stage_03_rev_invoicer_mode_1_mode_2/code.html?mode=1"),
+        ("04", "/stage_04_drive_catalog_architect/code.html"),
+        ("05", "/stage_05_self_improvement_architect/code.html"),
+    ]
+
+    measure_js = """() => {
+        const hdr = document.querySelector('header.fd-responsive-header');
+        const cls = document.getElementById('classification-toggle');
+        const nick = document.getElementById('active-matter-nickname');
+        const sync = document.getElementById('fd-sync-status-badge');
+        const health = document.getElementById('fd-health-pill-btn');
+        const entities = Array.from(document.querySelectorAll('nav[aria-label="Entity switcher"] button'));
+        const hr = hdr ? hdr.getBoundingClientRect() : null;
+        const cr = cls ? cls.getBoundingClientRect() : null;
+        const sr = sync ? sync.getBoundingClientRect() : null;
+        return {
+            innerWidth: window.innerWidth,
+            scrollWidth: document.documentElement.scrollWidth,
+            headerHeight: hr ? Math.round(hr.height) : 0,
+            clsRight: cr ? cr.right : 9999,
+            clsText: cls ? cls.innerText.trim() : '',
+            clsAria: cls ? cls.getAttribute('aria-label') : '',
+            clsTitle: cls ? cls.title : '',
+            clsPressed: cls ? cls.getAttribute('aria-pressed') : '',
+            nickHidden: nick ? nick.hidden : true,
+            nickText: nick ? nick.textContent.trim() : '',
+            nickClientW: nick ? nick.clientWidth : 0,
+            nickScrollW: nick ? nick.scrollWidth : 0,
+            nickTitle: nick ? nick.title : '',
+            nickAria: nick ? nick.getAttribute('aria-label') : '',
+            syncWidth: sr ? sr.width : 0,
+            syncText: sync ? sync.textContent.trim() : '',
+            syncTitle: sync ? sync.title : '',
+            syncAriaLive: sync ? sync.getAttribute('aria-live') : '',
+            healthDisplay: health ? window.getComputedStyle(health).display : '',
+            entityCount: entities.length,
+            entitiesSingleRow: Boolean(cr && entities.length === 4 && entities.every((b) => Math.abs(b.getBoundingClientRect().top - cr.top) < 12)),
+        };
+    }"""
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                # 1. 1280x800 with NO active matter across Stage 00-05
+                context = browser.new_context(viewport={"width": 1280, "height": 800})
+                page = context.new_page()
+                try:
+                    for stage_key, route in stage_routes:
+                        page.goto(f"{base_url}{route}", wait_until="load")
+                        page.wait_for_selector("#classification-toggle")
+                        page.wait_for_timeout(150)
+                        m = page.evaluate(measure_js)
+                        assert m["scrollWidth"] == m["innerWidth"] == 1280, f"Empty stage {stage_key} overflow: {m}"
+                        assert m["clsRight"] <= 1280.0, f"Empty stage {stage_key} clipped classification toggle: {m}"
+                        assert m["entitiesSingleRow"], f"Empty stage {stage_key} wrapped header row: {m}"
+                        assert m["nickHidden"] is True, f"Empty stage {stage_key} should hide nickname pill: {m}"
+                        assert "[CLIENT-ISOLATED]" in m["clsText"] and "RAG BLOCKED" not in m["clsText"]
+                        assert "RAG BLOCKED" in m["clsAria"] and "RAG BLOCKED" in m["clsTitle"]
+                        assert m["syncWidth"] <= 34, f"Online sync badge should compact to dot at 1280px: {m}"
+                        assert m["syncText"] == "ONLINE" and m["syncAriaLive"] == "polite" and m["syncTitle"]
+
+                    # 2. Seed active matter MAT-20261216-001 ("726 Telemetry Rig") and check Stage 00-05 at 1280x800
+                    db.create_matter(
+                        matter_id="MAT-20261216-001",
+                        entity="SpatialOps",
+                        nickname="726 Telemetry Rig",
+                        isolated=True,
+                        tenant_id=db.DEFAULT_TENANT_ID,
+                    )
+                    for stage_key, route in stage_routes:
+                        sep = "&" if "?" in route else "?"
+                        page.goto(f"{base_url}{route}{sep}matter=MAT-20261216-001", wait_until="load")
+                        page.wait_for_function(
+                            "() => (document.getElementById('active-matter-nickname')?.textContent || '').includes('726 Telemetry Rig')",
+                            timeout=5000,
+                        )
+                        page.wait_for_timeout(150)
+                        m = page.evaluate(measure_js)
+                        assert m["scrollWidth"] == m["innerWidth"] == 1280, f"Active stage {stage_key} overflow: {m}"
+                        assert m["clsRight"] <= 1280.0, f"Active stage {stage_key} clipped classification toggle: {m}"
+                        assert m["entitiesSingleRow"], f"Active stage {stage_key} wrapped header row: {m}"
+                        assert m["nickHidden"] is False
+                        assert "726 Telemetry Rig" in m["nickTitle"]
+                        assert "726 Telemetry Rig" in m["nickAria"]
+                        assert m["nickClientW"] <= 150 and m["nickScrollW"] >= m["nickClientW"]
+                        assert m["syncWidth"] <= 34, f"Online sync badge should compact to dot at 1280px: {m}"
+
+                    # Toggle to INTERNAL at 1280x800 and confirm concise label + full aria-label/title + aria-pressed
+                    page.click("#classification-toggle")
+                    page.wait_for_timeout(100)
+                    m_internal = page.evaluate(measure_js)
+                    assert "INTERNAL" in m_internal["clsText"] and "768-D RAG" not in m_internal["clsText"]
+                    assert "INTERNAL" in m_internal["clsAria"] and "768-D RAG" in m_internal["clsAria"]
+                    assert "INTERNAL" in m_internal["clsTitle"] and m_internal["clsPressed"] == "false"
+                    assert m_internal["clsRight"] <= 1280.0
+
+                    # Toggle back to CLIENT-ISOLATED for 1536px check
+                    page.click("#classification-toggle")
+                    page.wait_for_timeout(100)
+
+                    # 3. 1536x900 preserves full matter nickname, full sync badge text, health pill, and full classification label
+                    page.set_viewport_size({"width": 1536, "height": 900})
+                    page.wait_for_timeout(150)
+                    m_wide = page.evaluate(measure_js)
+                    assert "RAG BLOCKED" in m_wide["clsText"]
+                    assert m_wide["syncWidth"] > 50 and m_wide["syncText"] == "ONLINE"
+                    assert m_wide["healthDisplay"] != "none"
+                    assert m_wide["nickClientW"] >= m_wide["nickScrollW"] - 2
+
+                    # 4. Below 768px keeps #fd-header-actions-btn and #fd-header-actions-popover unchanged
+                    page.set_viewport_size({"width": 375, "height": 812})
+                    page.wait_for_timeout(150)
+                    mobile = page.evaluate(
+                        """() => {
+                            const btn = document.getElementById('fd-header-actions-btn');
+                            const pop = document.getElementById('fd-header-actions-popover');
+                            return {
+                                btnVisible: Boolean(btn && window.getComputedStyle(btn).display !== 'none'),
+                                popExists: Boolean(pop),
+                                popHidden: Boolean(pop && pop.hidden),
+                            };
+                        }"""
+                    )
+                    assert mobile == {"btnVisible": True, "popExists": True, "popHidden": True}
+                finally:
+                    page.close()
+                    context.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+

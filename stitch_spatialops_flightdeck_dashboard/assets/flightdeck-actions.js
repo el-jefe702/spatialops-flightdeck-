@@ -1724,6 +1724,8 @@ function wireMatterSwitcher() {
   nickBtn.id = 'active-matter-nickname';
   nickBtn.className = 'inline-flex items-center px-sm py-xs rounded bg-primary-container/70 text-primary border border-primary/60 font-mono text-mono-sm hover:border-primary cursor-pointer transition-colors';
   nickBtn.textContent = saved.nickname ? ('“' + saved.nickname + '”') : '+ Nickname';
+  nickBtn.title = saved.nickname ? ('Callsign: ' + saved.nickname + ' (click to edit)') : 'Set matter callsign';
+  nickBtn.setAttribute('aria-label', saved.nickname ? ('Callsign: ' + saved.nickname) : 'Set matter callsign');
   nickBtn.addEventListener('click', function () {
     const current = loadState();
     let activeMode = 'manual';
