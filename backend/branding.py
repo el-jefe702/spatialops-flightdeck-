@@ -759,7 +759,13 @@ def typst_brand_args(
     )
     effective_logo = brand.get("logo_path", "") if logo_path_override is None else logo_path_override
     if (white_label or brand.get("entity") == "it_whitelabel") and effective_logo:
-        if any(tok in effective_logo.lower() for tok in _PARENT_ASSET_TOKENS):
+        if _is_parent_logo_path(
+            effective_logo,
+            project_root=_typst_root_dir(),
+            root=root,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+        ):
             effective_logo = ""
     logo_input = typst_asset_path(effective_logo, root=root) if effective_logo else ""
     return [
@@ -943,7 +949,12 @@ def prepare_typst_compile(
     effective_wl = bool(white_label) or brand.get("entity") == "it_whitelabel"
     logo_src = brand.get("logo_path", "")
     logo_abs = logo_src if logo_src and os.path.isfile(logo_src) else ""
-    if effective_wl and logo_abs and any(tok in logo_abs.lower() for tok in _PARENT_ASSET_TOKENS):
+    if effective_wl and logo_abs and _is_parent_logo_path(
+        logo_abs,
+        project_root=project_root,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
+    ):
         logo_abs = ""
     logo_inside_project = (not logo_abs) or _is_within_dir(logo_abs, project_root)
     asset_items = [
@@ -1124,6 +1135,27 @@ def _contains_parent_asset_token(path: str, *, base_dir: str | None = None) -> b
             check_str = path
     lowered = check_str.lower()
     return any(tok in lowered for tok in _PARENT_ASSET_TOKENS)
+
+
+def _is_parent_logo_path(
+    logo_path: str,
+    *,
+    project_root: str | None = None,
+    root: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+) -> bool:
+    """Return True if a resolved logo path references a parent-brand asset token within its store or root."""
+    if not logo_path:
+        return False
+    for tdir, _keys in _iter_tenant_asset_dirs(tenant_id=tenant_id, tenant_slug=tenant_slug):
+        if _is_within_dir(logo_path, tdir):
+            return _contains_parent_asset_token(logo_path, base_dir=tdir)
+    if root and _is_within_dir(logo_path, root):
+        return _contains_parent_asset_token(logo_path, base_dir=root)
+    if project_root and _is_within_dir(logo_path, project_root):
+        return _contains_parent_asset_token(logo_path, base_dir=project_root)
+    return _contains_parent_asset_token(os.path.basename(logo_path))
 
 
 def _iter_tenant_asset_dirs(

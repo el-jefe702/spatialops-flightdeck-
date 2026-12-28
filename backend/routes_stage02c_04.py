@@ -2613,7 +2613,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 strict_warnings=body.get("strict_warnings"),
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
-                tenant_id=tenant_id,
+                tenant_id=brand_tid or tenant_id,
                 tenant_slug=resolved_slug,
                 extra_inputs={
                     "payload_file": payload_typst_path,

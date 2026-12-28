@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.parse
 from typing import Any
 
@@ -14,6 +15,7 @@ from whitelabel import engine as tb
 from whitelabel import onboarding_assist
 from doc_helpers import sanitize_content_disposition_filename
 
+_LOGGER = logging.getLogger(__name__)
 STATE_LOCK = db.STATE_LOCK
 
 
@@ -570,7 +572,17 @@ def handle_post_branding(
                     },
                 )
                 return True
-            pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
+            try:
+                pub_info = brand_publisher.publish_tenant_brand(kit["slug"])
+            except (LookupError, ValueError, OSError) as exc:
+                _LOGGER.warning("Failed to publish tenant brand bundle for %r: %s", kit["slug"], exc)
+                pub_info = {
+                    "status": "publish_failed",
+                    "published": False,
+                    "subdomain_slug": kit["slug"],
+                    "subdomain_url": brand_publisher.build_subdomain_url(kit["slug"]),
+                    "error": str(exc),
+                }
         except ValueError as exc:
             handler._send_json(422, {"error": "invalid_brand_kit", "message": str(exc)})
             return True
@@ -623,7 +635,25 @@ def handle_post_branding(
             except ValueError as exc:
                 handler._send_json(422, {"error": "invalid_asset_remove", "message": str(exc)})
                 return True
-            handler._send_json(200, {"ok": True, "asset": res_meta})
+            try:
+                pub_info = brand_publisher.publish_tenant_brand(slug)
+            except (LookupError, ValueError, OSError) as exc:
+                _LOGGER.warning("Failed to publish tenant brand bundle after asset remove for %r: %s", slug, exc)
+                pub_info = {
+                    "status": "publish_failed",
+                    "published": False,
+                    "subdomain_slug": slug,
+                    "error": str(exc),
+                }
+            handler._send_json(
+                200,
+                {
+                    "ok": True,
+                    "asset": res_meta,
+                    "publish_status": pub_info["status"],
+                    "publish": pub_info,
+                },
+            )
             return True
 
         filename = str(body.get("filename") or f"{slot}.svg").strip()
@@ -644,7 +674,25 @@ def handle_post_branding(
         except ValueError as exc:
             handler._send_json(422, {"error": "invalid_asset_upload", "message": str(exc)})
             return True
-        handler._send_json(200, {"ok": True, "asset": meta})
+        try:
+            pub_info = brand_publisher.publish_tenant_brand(slug)
+        except (LookupError, ValueError, OSError) as exc:
+            _LOGGER.warning("Failed to publish tenant brand bundle after asset upload for %r: %s", slug, exc)
+            pub_info = {
+                "status": "publish_failed",
+                "published": False,
+                "subdomain_slug": slug,
+                "error": str(exc),
+            }
+        handler._send_json(
+            200,
+            {
+                "ok": True,
+                "asset": meta,
+                "publish_status": pub_info["status"],
+                "publish": pub_info,
+            },
+        )
         return True
 
     if resource == "generative" and len(parts) == 5:
