@@ -2779,7 +2779,7 @@ function apiFetch(url, options) {
  delete opts.matterId;
  const method = (opts.method ? String(opts.method) : 'GET').toUpperCase();
  const isWrite = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
- const oidcCfg = _isProtectedApiUrl(url) ? getOidcConfig() : null;
+ const oidcCfg = !getTelegramInitData() && _isProtectedApiUrl(url) ? getOidcConfig() : null;
  const dedupInfo = method === 'GET' ? _parseDedupReadUrl(url) : null;
  const activeTid = getActiveTenantId();
  const dedupKey = dedupInfo

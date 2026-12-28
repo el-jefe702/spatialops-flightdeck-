@@ -845,7 +845,7 @@
                 {
                   "text": "Open SpatialOps FlightDeck",
                   "web_app": {
-                    "url": "https://flightdeck.spatialops.llc"
+                    "url": "https://flightdeck.spatialops.llc/tma"
                   }
                 }
               ]
@@ -865,7 +865,7 @@
                     "text": "Open SpatialOps FlightDeck",
                     "additionalFields": {
                       "web_app": {
-                        "url": "https://flightdeck.spatialops.llc"
+                        "url": "https://flightdeck.spatialops.llc/tma"
                       }
                     }
                   }
@@ -902,7 +902,7 @@
                     "text": "Open SpatialOps FlightDeck",
                     "additionalFields": {
                       "web_app": {
-                        "url": "https://flightdeck.spatialops.llc"
+                        "url": "https://flightdeck.spatialops.llc/tma"
                       }
                     }
                   }
@@ -919,7 +919,7 @@
                 {
                   "text": "Open SpatialOps FlightDeck",
                   "web_app": {
-                    "url": "https://flightdeck.spatialops.llc"
+                    "url": "https://flightdeck.spatialops.llc/tma"
                   }
                 }
               ]
@@ -947,7 +947,7 @@
                 {
                   "text": "Open SpatialOps FlightDeck",
                   "web_app": {
-                    "url": "https://flightdeck.spatialops.llc"
+                    "url": "https://flightdeck.spatialops.llc/tma"
                   }
                 }
               ]
@@ -965,7 +965,7 @@
                     "text": "Open SpatialOps FlightDeck",
                     "additionalFields": {
                       "web_app": {
-                        "url": "https://flightdeck.spatialops.llc"
+                        "url": "https://flightdeck.spatialops.llc/tma"
                       }
                     }
                   }

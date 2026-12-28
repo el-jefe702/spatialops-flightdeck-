@@ -5,6 +5,7 @@
   var DEFAULT_BG_COLOR = '#0B0A10';
   var DEFAULT_PRIMARY_COLOR = '#00F2FF';
   var HUB_ROUTE = '/';
+  var TMA_ROUTE = '/tma';
   var TMA_SDK_URL = '/assets/vendor/telegram-web-app.js';
   var STAGE_PARENT_ROUTES = [
     { prefix: '/stage_05_self_improvement_architect', parent: '/stage_04_drive_catalog_architect/code.html' },
@@ -81,13 +82,10 @@
     return false;
   }
 
-  function hasTelegramHostSignal(win, loc) {
+  function hasNonWebAppTelegramHostSignal(win, loc) {
     var targetWin = win || globalScope;
     var targetLoc = loc || (targetWin && targetWin.location) || null;
 
-    if (targetWin && targetWin.Telegram && targetWin.Telegram.WebApp) {
-      return true;
-    }
     if (targetWin && targetWin.TelegramWebviewProxy) {
       return true;
     }
@@ -116,6 +114,77 @@
     return false;
   }
 
+  function hasTelegramHostSignal(win, loc) {
+    var targetWin = win || globalScope;
+    if (targetWin && targetWin.Telegram && targetWin.Telegram.WebApp) {
+      return true;
+    }
+    return hasNonWebAppTelegramHostSignal(targetWin, loc);
+  }
+
+  function isDesktopOptOut(search) {
+    if (typeof search !== 'string' || !search) return false;
+    try {
+      var params = new URLSearchParams(search);
+      var flag = String(params.get('desktop') || '').trim().toLowerCase();
+      return flag === '1' || flag === 'true';
+    } catch (err) {
+      logTmaWarn('parse desktop opt-out param failed', err);
+      return false;
+    }
+  }
+
+  function resolveRootToTmaRedirect(win, loc, tg) {
+    var targetWin = win || globalScope;
+    var targetLoc = loc || (targetWin && targetWin.location) || null;
+    if (!targetLoc) return null;
+
+    var pathname = typeof targetLoc.pathname === 'string' ? targetLoc.pathname : '';
+    if (pathname !== '/' && pathname !== '/index.html') {
+      return null;
+    }
+
+    var search = typeof targetLoc.search === 'string' ? targetLoc.search : '';
+    if (isDesktopOptOut(search)) {
+      return null;
+    }
+
+    var targetTg =
+      tg ||
+      (targetWin && targetWin.Telegram && targetWin.Telegram.WebApp
+        ? targetWin.Telegram.WebApp
+        : null);
+    var inTelegram = targetTg
+      ? (isActiveTelegramContext(targetTg) || hasNonWebAppTelegramHostSignal(targetWin, targetLoc))
+      : hasTelegramHostSignal(targetWin, targetLoc);
+    if (!inTelegram) {
+      return null;
+    }
+
+    var hash = typeof targetLoc.hash === 'string' ? targetLoc.hash : '';
+    return TMA_ROUTE + search + hash;
+  }
+
+  function maybeRedirectRootToTma(options) {
+    var opts = options || {};
+    var win = opts.window || globalScope;
+    var loc = opts.location || (win && win.location) || null;
+    var tg =
+      opts.webApp ||
+      (win && win.Telegram && win.Telegram.WebApp ? win.Telegram.WebApp : null);
+    var target = resolveRootToTmaRedirect(win, loc, tg);
+    if (!target || !loc || typeof loc.replace !== 'function') {
+      return { redirected: false, target: null };
+    }
+    try {
+      loc.replace(target);
+      return { redirected: true, target: target };
+    } catch (err) {
+      logTmaWarn('root-to-/tma redirect failed', err);
+      return { redirected: false, target: null };
+    }
+  }
+
   function ensureTelegramSdkAndInit(options) {
     var opts = options || {};
     var win = opts.window || globalScope;
@@ -124,6 +193,11 @@
     var tg =
       opts.webApp ||
       (win && win.Telegram && win.Telegram.WebApp ? win.Telegram.WebApp : null);
+
+    var redirectResult = maybeRedirectRootToTma(opts);
+    if (redirectResult.redirected) {
+      return { active: false, sdkInjected: false, redirected: true, target: redirectResult.target };
+    }
 
     if (tg) {
       return initFlightDeckTMA(opts);
@@ -424,6 +498,11 @@
       opts.webApp ||
       (win && win.Telegram && win.Telegram.WebApp ? win.Telegram.WebApp : null);
 
+    var redirectResult = maybeRedirectRootToTma(opts);
+    if (redirectResult.redirected) {
+      return { active: false, redirected: true, target: redirectResult.target };
+    }
+
     if (!isActiveTelegramContext(tg)) {
       return { active: false };
     }
@@ -482,9 +561,12 @@
   var api = {
     BG_COLOR: DEFAULT_BG_COLOR,
     PRIMARY_COLOR: DEFAULT_PRIMARY_COLOR,
+    TMA_ROUTE: TMA_ROUTE,
     TMA_SDK_URL: TMA_SDK_URL,
     isActiveTelegramContext: isActiveTelegramContext,
     hasTelegramHostSignal: hasTelegramHostSignal,
+    resolveRootToTmaRedirect: resolveRootToTmaRedirect,
+    maybeRedirectRootToTma: maybeRedirectRootToTma,
     ensureTelegramSdkAndInit: ensureTelegramSdkAndInit,
     readBrandToken: readBrandToken,
     resolveParentRoute: resolveParentRoute,

@@ -285,7 +285,9 @@ def test_n8n_telegram_router_has_flightdeck_route_and_webapp_buttons() -> None:
     assert router_conns[-2][0]["node"] == "Reply /flightdeck"
     assert router_conns[-1][0]["node"] == "Reply Fallback"
 
-    # Reply /flightdeck, Reply /help, and Reply Fallback must all attach a web_app inline keyboard button
+    # Reply /flightdeck, Reply /help, and Reply Fallback must all attach a web_app inline keyboard button pointing to /tma
+    expected_tma_url = "https://flightdeck.spatialops.llc/tma"
+    checked_urls = 0
     for node_name in ("Reply /flightdeck", "Reply /help", "Reply Fallback"):
         assert node_name in nodes_by_name, f"Missing node {node_name}"
         params = nodes_by_name[node_name]["parameters"]
@@ -295,7 +297,18 @@ def test_n8n_telegram_router_has_flightdeck_route_and_webapp_buttons() -> None:
         btn = keyboard[0][0]
         assert isinstance(btn.get("web_app"), dict), f"{node_name} button must define web_app"
         url = str(btn["web_app"].get("url") or "")
-        assert url.startswith("https://"), f"{node_name} web_app.url must be an HTTPS URL"
+        assert url == expected_tma_url, f"{node_name} reply_markup web_app.url expected {expected_tma_url}, got {url}"
+        checked_urls += 1
+
+        rows = params.get("inlineKeyboard", {}).get("rows", [])
+        assert rows and rows[0].get("row", {}).get("buttons"), f"{node_name} must define inlineKeyboard.rows"
+        ik_btn = rows[0]["row"]["buttons"][0]
+        ik_url = str(ik_btn.get("additionalFields", {}).get("web_app", {}).get("url") or "")
+        assert ik_url == expected_tma_url, (
+            f"{node_name} inlineKeyboard web_app.url expected {expected_tma_url}, got {ik_url}"
+        )
+        checked_urls += 1
+    assert checked_urls == 6
 
 
 # ---------------------------------------------------------------------------
@@ -514,3 +527,179 @@ function makeSandbox(initData, fetchResponder) {{
     assert out["expiredRes"]["status"] == 401
     assert "Reopen FlightDeck from Telegram" in out["toastText"]
     assert out["toastTone"] == "error"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_api_fetch_prefers_telegram_init_data_over_oidc() -> None:
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const crypto = require('crypto');
+const CORE_JS = fs.readFileSync({json.dumps(str(ASSETS_DIR / 'flightdeck-core.js'))}, 'utf8');
+
+function makeEnv(initData, fetchResponder) {{
+  const calls = [];
+  const redirects = [];
+  const storage = {{}};
+  const session = {{}};
+  const body = {{ children: [], appendChild(el) {{ this.children.push(el); return el; }} }};
+  const doc = {{
+    readyState: 'complete',
+    body,
+    createElement(tag) {{
+      return {{
+        tagName: String(tag).toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        dataset: {{}},
+        style: {{}},
+        attributes: {{}},
+        children: [],
+        setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+        getAttribute(k) {{ return this.attributes[k] !== undefined ? this.attributes[k] : null; }},
+        appendChild(c) {{ this.children.push(c); return c; }},
+        addEventListener() {{}},
+        classList: {{ add() {{}}, remove() {{}}, contains() {{ return false; }} }}
+      }};
+    }},
+    getElementById() {{ return null; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    addEventListener() {{}}
+  }};
+  const sandbox = {{
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }},
+    setTimeout,
+    clearTimeout,
+    URL,
+    URLSearchParams,
+    TextEncoder,
+    Uint8Array,
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    crypto: {{
+      getRandomValues: (arr) => crypto.randomFillSync(arr),
+      subtle: crypto.webcrypto.subtle,
+    }},
+    document: doc,
+    localStorage: {{
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null),
+      setItem: (k, v) => {{ storage[k] = String(v); }},
+      removeItem: (k) => {{ delete storage[k]; }}
+    }},
+    sessionStorage: {{
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(session, k) ? session[k] : null),
+      setItem: (k, v) => {{ session[k] = String(v); }},
+      removeItem: (k) => {{ delete session[k]; }}
+    }},
+    location: {{
+      origin: 'https://flightdeck.spatialops.llc',
+      pathname: '/tma',
+      search: '',
+      hash: '',
+      href: 'https://flightdeck.spatialops.llc/tma',
+      assign: (url) => {{ redirects.push(String(url)); }},
+      replace: (url) => {{ redirects.push(String(url)); }}
+    }},
+    history: {{ replaceState() {{}} }},
+    fetch: async (url, opts) => {{
+      calls.push({{ url, headers: (opts && opts.headers) || {{}} }});
+      return fetchResponder(url, opts || {{}});
+    }}
+  }};
+  sandbox.window = sandbox;
+  sandbox.window.__FLIGHTDECK_OIDC_CONFIG__ = {{
+    enabled: true,
+    client_id: 'flightdeck-web',
+    authorize_url: 'https://auth.spatialops.test/auth',
+    token_url: 'https://auth.spatialops.test/token',
+    scopes: 'openid profile email',
+    max_token_lifetime_seconds: 900
+  }};
+  if (initData) {{
+    sandbox.window.Telegram = {{ WebApp: {{ initData }} }};
+  }}
+  vm.createContext(sandbox);
+  vm.runInContext(CORE_JS, sandbox, {{ filename: 'flightdeck-core.js' }});
+  return {{ sandbox, calls, redirects }};
+}}
+
+function jsonResp(status, obj) {{
+  const raw = JSON.stringify(obj);
+  return {{
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => raw,
+    json: async () => obj
+  }};
+}}
+
+(async () => {{
+  const INIT = 'query_id=AAHdF6IQ&user=%7B%22id%22%3A424242%7D&auth_date=1700000000&hash=' + 'b'.repeat(64);
+
+  // 1. OIDC configured + Telegram initData present -> sends X-Telegram-Init-Data, no OIDC login redirect
+  const tgOkEnv = makeEnv(INIT, async () => jsonResp(200, {{ authenticated: true, auth_mode: 'telegram_init_data' }}));
+  const tgOkRes = await tgOkEnv.sandbox.apiFetch('/api/auth/whoami');
+
+  // 2. OIDC configured + expired Telegram initData (401) -> surfaces Telegram auth error without OIDC redirect
+  const tg401Env = makeEnv(INIT, async () => jsonResp(401, {{
+    error: 'TELEGRAM_INIT_DATA_EXPIRED',
+    message: 'Telegram Mini App session expired. Reopen FlightDeck from Telegram.'
+  }}));
+  const tg401Res = await tg401Env.sandbox.apiFetch('/api/auth/whoami');
+
+  // 3. OIDC configured + unauthorized Telegram user (403) -> surfaces Telegram auth error without OIDC redirect
+  const tg403Env = makeEnv(INIT, async () => jsonResp(403, {{
+    error: 'TELEGRAM_USER_NOT_ALLOWED',
+    message: 'Telegram user is not allowlisted.'
+  }}));
+  const tg403Res = await tg403Env.sandbox.apiFetch('/api/auth/whoami');
+
+  // 4. OIDC configured + NO Telegram initData -> triggers OIDC login redirect
+  const desktopEnv = makeEnv('', async () => jsonResp(200, {{ authenticated: true }}));
+  const desktopRes = await desktopEnv.sandbox.apiFetch('/api/auth/whoami');
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  process.stdout.write(JSON.stringify({{
+    tgOkRes,
+    tgOkCalls: tgOkEnv.calls,
+    tgOkRedirects: tgOkEnv.redirects,
+    tg401Res,
+    tg401Redirects: tg401Env.redirects,
+    tg403Res,
+    tg403Redirects: tg403Env.redirects,
+    desktopRes,
+    desktopCalls: desktopEnv.calls,
+    desktopRedirects: desktopEnv.redirects
+  }}) + '\\n');
+}})();
+"""
+    proc = subprocess.run([NODE_BIN, "-e", script], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Node OIDC+TMA test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["tgOkRes"]["ok"] is True
+    assert out["tgOkRes"]["status"] == 200
+    assert out["tgOkRedirects"] == []
+    assert len(out["tgOkCalls"]) == 1
+    assert out["tgOkCalls"][0]["headers"].get("X-Telegram-Init-Data") == (
+        "query_id=AAHdF6IQ&user=%7B%22id%22%3A424242%7D&auth_date=1700000000&hash=" + "b" * 64
+    )
+
+    assert out["tg401Res"]["ok"] is False
+    assert out["tg401Res"]["status"] == 401
+    assert "Reopen FlightDeck from Telegram" in out["tg401Res"]["errorMessage"]
+    assert out["tg401Redirects"] == []
+
+    assert out["tg403Res"]["ok"] is False
+    assert out["tg403Res"]["status"] == 403
+    assert "not allowlisted" in out["tg403Res"]["errorMessage"]
+    assert out["tg403Redirects"] == []
+
+    assert out["desktopRes"]["ok"] is False
+    assert out["desktopRes"]["status"] == 401
+    assert out["desktopRes"]["data"]["error"] == "OIDC_LOGIN_REQUIRED"
+    assert out["desktopCalls"] == []
+    assert len(out["desktopRedirects"]) == 1
+    assert out["desktopRedirects"][0].startswith("https://auth.spatialops.test/auth")
