@@ -225,7 +225,7 @@ async function run() {{
 
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-core.js', 'utf8'), sandbox);
-  sandbox.saveLocalOnly({{ selectedStage: '02', gates: {{ '03-m1': 'APPROVED', '02': 'FILES_PRODUCED' }} }});
+  sandbox.saveLocalOnly({{ matter_id: 'MAT-20261216-001', selectedStage: '02', gates: {{ '03-m1': 'APPROVED', '02': 'FILES_PRODUCED' }} }});
   vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-actions.js', 'utf8'), sandbox);
 
   const initial = {{
@@ -585,6 +585,7 @@ async function run() {{
   vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-core.js', 'utf8'), sandbox);
   sandbox.saveLocalOnly({{
+    matter_id: 'MAT-20261216-001',
     selectedStage: '02c',
     gates: {{ '03-m1': 'APPROVED', '02': 'FILES_PRODUCED', '02c': 'APPROVED' }}
   }});

@@ -208,7 +208,7 @@ process.stdout.write(JSON.stringify({{
 }}) + '\\n');
 """
     out = _run_node(script)
-    assert out["emptyDefault"]["matter_id"] == "MAT-20261216-001"
+    assert out["emptyDefault"]["matter_id"] == ""
     assert out["emptyRaw"] == {}
     assert out["emptyOpts"] == {}
     assert out["offlineNick"] == "Pipeline Rail"
