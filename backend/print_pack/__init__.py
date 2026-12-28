@@ -9,19 +9,17 @@ import copy
 import datetime as dt
 import json
 import os
-import shutil
-import subprocess
 import tempfile
 from typing import Any
 
 import branding
 import db
 try:
-    import runner_utils
     import template_catalog as _template_catalog
+    import typst_runner
 except ImportError:  # pragma: no cover - package-style import fallback
-    from backend import runner_utils  # type: ignore[no-redef]
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
+    from backend import typst_runner  # type: ignore[no-redef]
 from doc_helpers import (
     ensure_within_data_dir,
     matter_dir,
@@ -108,15 +106,6 @@ def escape_typst_payload(payload: dict[str, Any] | None, *, white_label: bool = 
     return sanitize_print_pack_payload(payload, white_label=white_label, escape_typst=True)
 
 
-def _extract_warnings(stderr_text: str) -> list[str]:
-    warnings: list[str] = []
-    for line in str(stderr_text or "").splitlines():
-        s = line.strip()
-        if s.lower().startswith("warning:") or "unknown font family" in s.lower():
-            warnings.append(s)
-    return warnings
-
-
 def compile_print_pack(
     template_key: str,
     payload: dict[str, Any] | None,
@@ -133,6 +122,9 @@ def compile_print_pack(
     created_at: Any | None = None,
     typst_bin: str = "typst",
     project_root: str | None = None,
+    build_log_path: str | None = None,
+    strict_warnings: bool | None = None,
+    meta_path: str | None = None,
 ) -> dict[str, Any]:
     """Deterministically compile a Commercial Print Pack template to PDF + .meta.json sidecar."""
     entry = resolve_template_entry(template_key)
@@ -150,7 +142,7 @@ def compile_print_pack(
         tenant_id=tenant_id,
         tenant_slug=tenant_slug,
     )
-    resolved_tenant_slug = tenant_slug or brand.get("tenant_slug")
+    effective_slug = brand.get("tenant_slug") or tenant_slug
 
     sanitized = sanitize_print_pack_payload(raw_payload, white_label=effective_wl, escape_typst=False)
 
@@ -177,63 +169,43 @@ def compile_print_pack(
 
     out_pdf_abs = os.path.abspath(output_pdf)
     os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
-    meta_path = f"{out_pdf_abs}.meta.json"
+    out_meta_abs = (
+        os.path.abspath(meta_path)
+        if meta_path
+        else typst_runner.sidecar_meta_path(out_pdf_abs)
+    )
+    default_build_log = (
+        out_pdf_abs[:-4] + "_build_log.json"
+        if out_pdf_abs.lower().endswith(".pdf")
+        else out_pdf_abs + "_build_log.json"
+    )
+    out_build_log_abs = os.path.abspath(build_log_path or default_build_log)
+    helper_template = os.path.join(root_dir, "templates", "print_pack_helpers.typ")
 
-    with tempfile.TemporaryDirectory(prefix="flightdeck_printpack_") as stage_dir:
-        stage_templates = os.path.join(stage_dir, "templates")
-        os.makedirs(stage_templates, exist_ok=True)
-
-        for helper_name in ("brand_theme.typ", "print_pack_helpers.typ"):
-            src = os.path.join(root_dir, "templates", helper_name)
-            shutil.copy2(src, os.path.join(stage_templates, helper_name))
-
-        staged_tpl = os.path.join(stage_templates, os.path.basename(template_src))
-        shutil.copy2(template_src, staged_tpl)
-
-        staged_logo = ""
-        has_tenant_brand = bool(resolved_tenant_slug or tenant_id)
-        if (not effective_wl or has_tenant_brand) and brand.get("logo_path") and os.path.isfile(brand["logo_path"]):
-            logo_dst = os.path.join(
-                stage_templates, "assets", "brand", os.path.basename(brand["logo_path"])
-            )
-            os.makedirs(os.path.dirname(logo_dst), exist_ok=True)
-            shutil.copy2(brand["logo_path"], logo_dst)
-            staged_logo = logo_dst
-
-        payload_path = os.path.join(stage_dir, "payload.json")
+    with tempfile.TemporaryDirectory(prefix="flightdeck_printpack_") as payload_tmp_dir:
+        payload_path = os.path.join(payload_tmp_dir, "payload.json")
         with open(payload_path, "w", encoding="utf-8") as pf:
             json.dump(sanitized, pf, ensure_ascii=False, indent=2, sort_keys=True)
 
-        brand_args = branding.typst_brand_args(
+        compile_res = typst_runner.compile_typst(
+            template_src,
+            out_pdf_abs,
             brand["entity"],
             white_label=effective_wl,
-            root=stage_dir,
-            logo_path_override=staged_logo,
+            build_log_path=out_build_log_abs,
+            strict_warnings=strict_warnings,
+            creation_timestamp=build_ts_epoch,
+            binary=typst_bin,
+            assets={"/payload.json": payload_path},
             tenant_id=tenant_id,
-            tenant_slug=resolved_tenant_slug,
+            tenant_slug=effective_slug,
+            extra_inputs={"payload_file": "/payload.json"},
+            extra_templates=[helper_template],
         )
-        cmd = [
-            typst_bin,
-            "compile",
-            "--root",
-            stage_dir,
-            "--creation-timestamp",
-            str(int(build_ts_epoch)),
-            *brand_args,
-            "--input",
-            "payload_file=/payload.json",
-            staged_tpl,
-            out_pdf_abs,
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"typst compile failed (exit {proc.returncode}) for {entry['key']}: {proc.stderr.strip()}"
-            )
 
-    warnings = _extract_warnings(proc.stderr)
-    pdf_bytes = os.path.getsize(out_pdf_abs)
-    pdf_sha256 = runner_utils.sha256_file(out_pdf_abs)
+    warnings = list(compile_res.warnings)
+    pdf_bytes = compile_res.pdf_bytes
+    pdf_sha256 = compile_res.pdf_sha256
     compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     pdf_name = os.path.basename(out_pdf_abs)
 
@@ -247,13 +219,15 @@ def compile_print_pack(
         "compiled_at": compiled_at,
         "build_timestamp": build_ts_iso,
         "creation_timestamp": build_ts_epoch,
+        "typst_version": compile_res.typst_version,
         "output_mode": eff_mode,
         "page_size": eff_size,
         "brand": brand["entity"],
         "white_label": effective_wl,
         "warnings": warnings,
     }
-    with open(meta_path, "w", encoding="utf-8") as mf:
+    os.makedirs(os.path.dirname(out_meta_abs), exist_ok=True)
+    with open(out_meta_abs, "w", encoding="utf-8") as mf:
         json.dump(meta_payload, mf, indent=2)
 
     return {
@@ -261,14 +235,17 @@ def compile_print_pack(
         "exit_code": 0,
         "template_key": entry["key"],
         "template": entry["template_file"],
+        "typst_version": compile_res.typst_version,
         "output_mode": eff_mode,
         "page_size": eff_size,
         "brand": brand["entity"],
         "white_label": effective_wl,
         "pdf_path": out_pdf_abs,
         "pdf_file": pdf_name,
-        "meta_path": meta_path,
-        "meta_file": os.path.basename(meta_path),
+        "meta_path": out_meta_abs,
+        "meta_file": os.path.basename(out_meta_abs),
+        "build_log": os.path.basename(out_build_log_abs),
+        "build_log_path": out_build_log_abs,
         "pdf_bytes": pdf_bytes,
         "pdf_sha256": pdf_sha256,
         "compiled_at": compiled_at,
@@ -290,6 +267,7 @@ def compile_print_pack_batch(
     created_at: Any | None = None,
     typst_bin: str = "typst",
     project_root: str | None = None,
+    strict_warnings: bool | None = None,
 ) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
     if not isinstance(items, list) or not items:
@@ -316,14 +294,15 @@ def compile_print_pack_batch(
             entity=str(item.get("entity") or entity),
             brand_override=item.get("brand_override", brand_override),
             white_label=item_wl,
-            tenant_id=tenant_id,
-            tenant_slug=tenant_slug,
             output_mode=item_mode,
             page_size=item_size,
             creation_timestamp=item.get("creation_timestamp", creation_timestamp),
             created_at=created_at,
             typst_bin=typst_bin,
             project_root=project_root,
+            tenant_id=item.get("tenant_id", tenant_id),
+            tenant_slug=item.get("tenant_slug", tenant_slug),
+            strict_warnings=item.get("strict_warnings", strict_warnings),
         )
         results.append(res)
 
@@ -357,6 +336,7 @@ def _redact_http_item(item: dict[str, Any]) -> dict[str, Any]:
     redacted = dict(item)
     redacted.pop("pdf_path", None)
     redacted.pop("meta_path", None)
+    redacted.pop("build_log_path", None)
     return redacted
 
 
@@ -380,12 +360,14 @@ def _resolve_output_target(
     """
     headers = getattr(handler, "headers", None)
     header_slug = (
-        str(headers.get("X-Tenant-Slug") or "").strip().lower()
+        str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
         if headers is not None and hasattr(headers, "get")
         else ""
     )
     body_slug = str(body.get("tenant_slug") or "").strip().lower() if isinstance(body, dict) else ""
     tenant_slug = header_slug or body_slug or None
+    is_wl = bool(body.get("white_label", False)) or bool(tenant_slug)
+    default_entity = "it_whitelabel" if is_wl else "SpatialOps"
 
     tenant_id = db.resolve_request_tenant_id(handler, body=body)
     raw_mid = body.get("matter_id")
@@ -397,13 +379,13 @@ def _resolve_output_target(
         resolved_mid = scoped_mid or mid
         with db.STATE_LOCK:
             state = db.get_state(tenant_id, resolved_mid)
-        entity = str(body.get("entity") or state.get("entity") or "SpatialOps")
+        entity = str(body.get("entity") or state.get("entity") or default_entity)
         if not db.require_avenue_access(handler, entity):
             return None
         out_dir = matter_dir(tenant_id, resolved_mid)
         return out_dir, entity, state.get("created_at"), tenant_id, tenant_slug
 
-    entity = str(body.get("entity") or "SpatialOps")
+    entity = str(body.get("entity") or default_entity)
     if not db.require_avenue_access(handler, entity):
         return None
     tdir = tenant_dir(tenant_id, create=True)
@@ -437,6 +419,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     brand_override = body.get("brand_override")
     white_label = bool(body.get("white_label", False))
     creation_ts = body.get("creation_timestamp")
+    strict_warnings_opt = body.get("strict_warnings")
 
     if path == "/api/print-pack/compile":
         import template_schemas
@@ -481,9 +464,16 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 page_size=page_size,
                 creation_timestamp=creation_ts,
                 created_at=created_at,
+                strict_warnings=strict_warnings_opt,
             )
+        except LookupError as exc:
+            handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+            return True
         except ValueError as exc:
             handler._send_json(422, {"status": "ERROR", "error": str(exc)})
+            return True
+        except typst_runner.TypstError as exc:
+            handler._send_json(500, exc.to_error_payload())
             return True
         except Exception as exc:
             handler._send_json(500, {"status": "ERROR", "error": str(exc)})
@@ -512,9 +502,16 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             tenant_slug=tenant_slug,
             creation_timestamp=creation_ts,
             created_at=created_at,
+            strict_warnings=strict_warnings_opt,
         )
+    except LookupError as exc:
+        handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+        return True
     except ValueError as exc:
         handler._send_json(422, {"status": "ERROR", "error": str(exc)})
+        return True
+    except typst_runner.TypstError as exc:
+        handler._send_json(500, exc.to_error_payload())
         return True
     except Exception as exc:
         handler._send_json(500, {"status": "ERROR", "error": str(exc)})

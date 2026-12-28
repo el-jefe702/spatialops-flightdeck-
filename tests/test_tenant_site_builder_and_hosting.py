@@ -352,6 +352,34 @@ def test_ci_workflow_and_branding_ui_controls_present() -> None:
     assert not brand_publisher._HARD_PARENT_BRAND_RE.search(html_text)
 
 
+def test_ci_parity_gate_verifies_all_four_canonical_brands_and_docker_zola_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _mock_zola_0236(monkeypatch)
+    summary = verify_zola_site_parity.run_parity_check()
+    assert summary["ok"] is True
+    assert summary["brand_count"] == 4
+    expected_brands = ("spatialops", "slcreations", "defiant_fungi", "it_whitelabel")
+    assert set(summary["brands"].keys()) == set(expected_brands)
+    for brand_key in expected_brands:
+        entry = summary["brands"][brand_key]
+        assert entry["entity"] == brand_key
+        assert entry["deterministic"] is True
+        assert len(entry["manifest_sha256"]) == 64
+        assert entry["file_count"] >= 4
+        assert entry["white_label"] is (brand_key == "it_whitelabel")
+    assert summary["brands"]["it_whitelabel"]["tenant_slug"] == verify_zola_site_parity.SAMPLE_SLUG
+    assert summary["brands"]["it_whitelabel"]["published_files"] >= 4
+
+    ci_text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "Run live Zola tests and 4-brand parity check in container" in ci_text
+    assert "--junitxml=/tmp/zola-junit.xml" in ci_text
+    assert "tests/test_zola_runner.py" in ci_text
+    assert "tests/test_zola_compile_parity.py" in ci_text
+    assert 'zola_version="$(zola --version)"' in ci_text
+    assert "Expected 0 skipped tests in Zola container" in ci_text
+
+
 def test_validate_compiled_site_allows_tenant_subdomain_urls_but_blocks_parent_brands(tmp_path: Path) -> None:
     clean_dir = tmp_path / "clean"
     clean_dir.mkdir()

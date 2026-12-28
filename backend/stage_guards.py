@@ -220,6 +220,13 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         require_quote=True,
         required_predecessors=("02",),
     ),
+    "POST /api/stage02c/compile-site": RoutePrecondition(
+        route_key="POST /api/stage02c/compile-site",
+        stage_label="02c",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02",),
+    ),
     "POST /api/stage03m2/invoice": RoutePrecondition(
         route_key="POST /api/stage03m2/invoice",
         stage_label="03-m2",
