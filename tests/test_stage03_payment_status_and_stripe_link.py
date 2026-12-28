@@ -637,4 +637,3 @@ def test_stage03m2_invoice_creates_checkout_link_before_typst_compile_and_embeds
     assert "ONLINE PAYMENT (DEPOSIT)" in compiled_typ_sources[0]
     assert '#link("https://checkout.stripe.com/c/pay/cs_precompile_1")' in compiled_typ_sources[0]
     assert "https://checkout.stripe.com/c/pay/cs_precompile_1" in h_ok.payload["draft"]["body"]
-

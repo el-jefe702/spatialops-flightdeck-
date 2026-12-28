@@ -2455,4 +2455,3 @@ def test_tenant_scoped_webhook_route_verifies_per_tenant_secret_and_blocks_misma
     assert h_cross.sent[0][1]["error"] == "webhook_tenant_mismatch"
     assert db.get_state("beta-co", "MAT-20261228-702")["payment_status"] == "UNPAID"
     assert db.get_state("acme-it", "MAT-20261228-701")["payment_status"] == "DEPOSIT_PAID"
-
