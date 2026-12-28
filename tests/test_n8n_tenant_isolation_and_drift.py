@@ -1122,3 +1122,51 @@ def test_downstream_callbacks_propagate_tenant_id_classification_and_x_tenant_id
     assert "tenant_id:" in qdrant_node["parameters"]["jsonBody"]
     assert "classification:" in qdrant_node["parameters"]["jsonBody"]
 
+
+def test_n8n_drift_check_catches_billing_tenant_fallback_regex_and_gate_regressions(tmp_path: Path) -> None:
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Baseline copy passes with 0 findings
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    # 1. Reintroduce 'fieldit-default' and bypass Valid Tenant ID? gate in WF_Billing_Stripe_Webhook.json
+    wh_path = n8n_copy / "WF_Billing_Stripe_Webhook.json"
+    wh_data = json.loads(wh_path.read_text(encoding="utf-8"))
+    for node in wh_data["nodes"]:
+        if node.get("name") == "Preserve Dunning Context":
+            for assignment in node["parameters"]["assignments"]["assignments"]:
+                if assignment.get("name") == "tenant_id":
+                    assignment["value"] = (
+                        "={{ $('Verify Stripe-Signature & Sign Sync Payload').first()?.json?.tenant_id ?? 'fieldit-default' }}"
+                    )
+    wh_data["connections"]["Supported Billing Event?"]["main"][0] = [
+        {"node": "Sync Entitlement to FlightDeck", "type": "main", "index": 0}
+    ]
+    wh_data["connections"]["Valid Tenant ID?"]["main"][1] = []
+    wh_path.write_text(json.dumps(wh_data, indent=2), encoding="utf-8")
+
+    # 2. Drop TENANT_ID_RE from WF_Billing_Checkout_Portal.json and WF_Billing_Dunning.json
+    for fname, node_name in (
+        ("WF_Billing_Checkout_Portal.json", "Validate & Build Stripe Session Request"),
+        ("WF_Billing_Dunning.json", "Evaluate Dunning Stage & Build Reminder"),
+    ):
+        p = n8n_copy / fname
+        data = json.loads(p.read_text(encoding="utf-8"))
+        for node in data["nodes"]:
+            if node.get("name") == node_name:
+                node["parameters"]["jsCode"] = node["parameters"]["jsCode"].replace(
+                    "TENANT_ID_RE", "SKIPPED_RE"
+                )
+        p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    rules_by_source = {(f["rule"], f["source"]) for f in findings}
+    assert ("billing-forbidden-default-tenant-fallback", "WF_Billing_Stripe_Webhook.json") in rules_by_source
+    assert ("billing-webhook-missing-tenant-gate", "WF_Billing_Stripe_Webhook.json") in rules_by_source
+    assert ("billing-webhook-missing-400-rejection-path", "WF_Billing_Stripe_Webhook.json") in rules_by_source
+    assert ("billing-missing-tenant-id-regex", "WF_Billing_Checkout_Portal.json") in rules_by_source
+    assert ("billing-missing-tenant-id-regex", "WF_Billing_Dunning.json") in rules_by_source
+
