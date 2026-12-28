@@ -292,12 +292,18 @@ def test_brand_publisher_fail_closed_and_unpublish_on_disable(
 
 def test_nginx_conf_serves_tenant_site_and_fails_closed_404() -> None:
     nginx_text = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" in nginx_text
-    assert "location = /site {" in nginx_text
-    assert "try_files /site/index.html =404;" in nginx_text
-    assert "location ^~ /site/ {" in nginx_text
-    assert "alias /usr/share/nginx/tenants/$tenant_slug/site/;" in nginx_text
-    assert "try_files $uri $uri/ $uri/index.html =404;" in nginx_text
+    wildcard_block = nginx_text[nginx_text.index(r"server_name ~^(?<tenant_slug>") :]
+    before_first_location = wildcard_block[: wildcard_block.index("location = / {")]
+    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" not in before_first_location
+    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css) { return 404; }" in wildcard_block
+    assert "location = /site {" in wildcard_block
+    assert "try_files /site/index.html =404;" in wildcard_block
+    assert "location ^~ /site/ {" in wildcard_block
+    assert "alias /usr/share/nginx/tenants/$tenant_slug/site/;" in wildcard_block
+    assert "try_files $uri $uri/ $uri/index.html =404;" in wildcard_block
+    api_block = wildcard_block[wildcard_block.index("location /api/ {") :]
+    api_block = api_block[: api_block.index("}")]
+    assert "brand.css" not in api_block
 
 
 def test_ci_parity_gate_script_passes_clean_and_fails_on_violations(

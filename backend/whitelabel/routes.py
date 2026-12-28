@@ -14,6 +14,7 @@ from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
 from whitelabel import onboarding_assist
 from doc_helpers import sanitize_content_disposition_filename
+from request_helpers import matches_principal_tenant_slug
 
 _LOGGER = logging.getLogger(__name__)
 STATE_LOCK = db.STATE_LOCK
@@ -54,28 +55,29 @@ def _collect_requested_tenants(
     target_slug: str | None = None,
     qs: dict[str, Any] | None = None,
     body: dict[str, Any] | None = None,
-) -> list[str]:
-    """Collect all caller-supplied tenant identifiers from path, query, headers, and JSON body."""
-    found: list[str] = []
-    if target_slug is not None and str(target_slug).strip():
-        found.append(str(target_slug).strip())
+) -> tuple[list[str], list[str]]:
+    """Collect caller-supplied (tenant_ids, tenant_slugs) from path, query, headers, and JSON body."""
+    tenant_ids: list[str] = []
+    tenant_slugs: list[str] = [str(target_slug).strip()] if target_slug is not None and str(target_slug).strip() else []
     if qs:
-        for key in ("tenant_id", "tenant_slug"):
+        for key, bucket in (("tenant_id", tenant_ids), ("tenant_slug", tenant_slugs)):
             vals = qs.get(key)
             if vals and str(vals[0] or "").strip():
-                found.append(str(vals[0]).strip())
+                bucket.append(str(vals[0]).strip())
     headers = getattr(handler, "headers", None)
     if headers is not None:
-        for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
+        for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id"):
             hval = db.get_header_ci(headers, hname)
             if hval:
-                found.append(hval)
+                tenant_ids.append(hval)
+        if hslug := db.get_header_ci(headers, "X-Tenant-Slug"):
+            tenant_slugs.append(hslug)
     if isinstance(body, dict):
-        for bkey in ("tenant_id", "slug", "tenant_slug"):
+        for bkey, bucket in (("tenant_id", tenant_ids), ("slug", tenant_slugs), ("tenant_slug", tenant_slugs)):
             bval = body.get(bkey)
             if bval is not None and str(bval).strip():
-                found.append(str(bval).strip())
-    return found
+                bucket.append(str(bval).strip())
+    return tenant_ids, tenant_slugs
 
 
 def _enforce_tenant_scope(
@@ -94,25 +96,24 @@ def _enforce_tenant_scope(
     if not bound_tid:
         handler._send_json(
             403,
+            {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Authenticated principal is missing a tenant scope."},
+            send_body=send_body,
+        )
+        return False, principal
+    tenant_ids, tenant_slugs = _collect_requested_tenants(handler, target_slug=target_slug, qs=qs, body=body)
+    if any(c.lower() != bound_tid.lower() for c in tenant_ids) or any(
+        not matches_principal_tenant_slug(c, bound_tid) for c in tenant_slugs
+    ):
+        handler._send_json(
+            403,
             {
                 "error": "FORBIDDEN_TENANT_SCOPE",
-                "message": "Authenticated principal is missing a tenant scope.",
+                "message": "Requested tenant does not match authenticated tenant.",
+                "tenant_id": bound_tid,
             },
             send_body=send_body,
         )
         return False, principal
-    for candidate in _collect_requested_tenants(handler, target_slug=target_slug, qs=qs, body=body):
-        if candidate.lower() != bound_tid.lower():
-            handler._send_json(
-                403,
-                {
-                    "error": "FORBIDDEN_TENANT_SCOPE",
-                    "message": "Requested tenant does not match authenticated tenant.",
-                    "tenant_id": bound_tid,
-                },
-                send_body=send_body,
-            )
-            return False, principal
     return True, principal
 
 

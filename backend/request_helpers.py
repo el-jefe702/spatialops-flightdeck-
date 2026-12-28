@@ -13,6 +13,41 @@ except ImportError:
 
 _NON_WHITELABEL_AVENUES: tuple[str, ...] = ("SpatialOps", "SLCreations", "Defiant Fungi")
 _DEFAULT_TENANT_IDS: frozenset[str] = frozenset({db.DEFAULT_TENANT_ID, "spatialops-internal"})
+FIELDIT_TENANT_ID_PREFIX: str = "tenant-fieldit-"
+
+
+def extract_canonical_tenant_slug(tenant_id: str | None) -> str | None:
+    """Return the validated bare subdomain slug for a FieldIT tenant_id, or None.
+
+    Strips only the exact ``tenant-fieldit-`` prefix (case-insensitively) and
+    validates the remainder with ``db.validate_tenant_slug``. Any missing
+    prefix, empty remainder, or invalid/reserved slug fails closed with None.
+    """
+    raw = str(tenant_id or "").strip().lower()
+    if not raw.startswith(FIELDIT_TENANT_ID_PREFIX):
+        return None
+    bare = raw[len(FIELDIT_TENANT_ID_PREFIX) :]
+    if not bare:
+        return None
+    try:
+        return db.validate_tenant_slug(bare)
+    except ValueError:
+        return None
+
+
+def matches_principal_tenant_slug(
+    candidate_slug: str | None,
+    principal_tenant_id: str | None,
+) -> bool:
+    """Return True when candidate_slug matches principal_tenant_id or its canonical FieldIT slug."""
+    cand = str(candidate_slug or "").strip().lower()
+    bound = str(principal_tenant_id or "").strip().lower()
+    if not cand or not bound:
+        return False
+    if cand == bound:
+        return True
+    canonical = extract_canonical_tenant_slug(bound)
+    return canonical is not None and cand == canonical
 
 
 def _send_json_compat(
@@ -144,8 +179,9 @@ def resolve_brand_tenant_scope(
         return False, None, None
 
     bound_lower = bound_tid.lower()
+    canonical_slug = extract_canonical_tenant_slug(bound_tid)
     for cand_slug in (hdr_slug, body_slug, query_slug):
-        if cand_slug and cand_slug != bound_lower:
+        if cand_slug and not matches_principal_tenant_slug(cand_slug, bound_tid):
             _send_json_compat(
                 handler,
                 403,
@@ -172,7 +208,12 @@ def resolve_brand_tenant_scope(
             )
             return False, None, None
 
-    derived_slug = bound_lower if raw_slug else None
+    if raw_slug:
+        derived_slug: str | None = (
+            canonical_slug if (canonical_slug is not None and raw_slug == canonical_slug) else bound_lower
+        )
+    else:
+        derived_slug = None
     return True, derived_slug, bound_tid
 
 

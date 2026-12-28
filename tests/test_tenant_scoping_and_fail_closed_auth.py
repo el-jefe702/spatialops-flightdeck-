@@ -694,3 +694,85 @@ def test_cf_jwt_unmapped_and_local_dev_admin_fail_closed(
     assert res_nonlocal[0] is False
     assert res_nonlocal[1] == 403
     assert res_nonlocal[2]["error"] == "CF_ACCESS_REQUIRED"
+
+
+# ---------------------------------------------------------------------------
+# 8. FieldIT prefixed principal.tenant_id (tenant-fieldit-<slug>) normalization
+# ---------------------------------------------------------------------------
+
+
+def test_fieldit_prefixed_principal_allows_canonical_slug_and_rejects_spoofing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_isolated_env(monkeypatch, tmp_path)
+    _seed_tenant_brand("acme", "Acme Field Networks", primary="#10B981")
+    _seed_tenant_brand("tenant-fieldit-acme", "Acme Field Networks", primary="#10B981")
+    _seed_tenant_brand("beta", "Beta Field Ops", primary="#EF4444")
+
+    acme_op = _make_principal("tenant-fieldit-acme", db.ROLE_TENANT_OPERATOR)
+    other_prefix_op = _make_principal("tenant-other-acme", db.ROLE_TENANT_OPERATOR)
+    reserved_slug_op = _make_principal("tenant-fieldit-admin", db.ROLE_TENANT_OPERATOR)
+
+    # 1. GET /api/brand accepts X-Tenant-Slug: acme for principal tenant-fieldit-acme
+    h_brand_ok = _FakeHandler(acme_op, path="/api/brand", headers={"X-Tenant-Slug": "acme"})
+    routes_get.handle_get(h_brand_ok)
+    assert h_brand_ok.status_code == 200
+    assert h_brand_ok.json_body["subdomain_slug"] == "acme"
+    assert h_brand_ok.json_body["display_name"] == "Acme Field Networks"
+
+    # GET /api/brand rejects cross-tenant slug, spoofed X-Tenant-Id, arbitrary prefix, and reserved slug
+    for bad_principal, bad_headers in (
+        (acme_op, {"X-Tenant-Slug": "beta"}),
+        (acme_op, {"X-Tenant-Slug": "acme", "X-Tenant-Id": "acme"}),
+        (acme_op, {"X-Tenant-Slug": "acme", "X-Tenant-Id": "tenant-fieldit-beta"}),
+        (other_prefix_op, {"X-Tenant-Slug": "acme"}),
+        (reserved_slug_op, {"X-Tenant-Slug": "admin"}),
+    ):
+        h_bad = _FakeHandler(bad_principal, path="/api/brand", headers=bad_headers)
+        routes_get.handle_get(h_bad)
+        assert h_bad.status_code == 403, f"Expected 403 for {bad_principal.tenant_id} + {bad_headers}"
+        assert h_bad.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 2. _extract_tenant_id / GET /api/tenant/brand accepts X-Tenant-Slug: acme and returns bound tenant_id
+    h_tb_ok = _FakeHandler(acme_op, path="/api/tenant/brand", headers={"X-Tenant-Slug": "acme"})
+    assert routes_get._extract_tenant_id(h_tb_ok, {"tenant_slug": ["acme"]}) == "tenant-fieldit-acme"
+    assert routes_get.handle_get_tenant_brand(h_tb_ok, "/api/tenant/brand", {}) is True
+    assert h_tb_ok.status_code == 200
+    assert h_tb_ok.json_body["tenant_id"] == "tenant-fieldit-acme"
+
+    # _extract_tenant_id rejects cross-tenant slug, spoofed X-Tenant-Id, arbitrary prefix, and reserved slug
+    for bad_principal, bad_headers, bad_qs, bad_body in (
+        (acme_op, {"X-Tenant-Slug": "beta"}, {}, None),
+        (acme_op, {"X-Tenant-Slug": "acme", "X-Tenant-Id": "acme"}, {}, None),
+        (acme_op, {"X-Tenant-Slug": "acme"}, {"tenant_id": ["acme"]}, None),
+        (acme_op, {"X-Tenant-Slug": "acme"}, {}, {"tenant_id": "acme"}),
+        (other_prefix_op, {"X-Tenant-Slug": "acme"}, {}, None),
+        (reserved_slug_op, {"X-Tenant-Slug": "admin"}, {}, None),
+    ):
+        h_bad_tb = _FakeHandler(bad_principal, path="/api/tenant/brand", headers=bad_headers)
+        with pytest.raises(PermissionError):
+            routes_get._extract_tenant_id(h_bad_tb, bad_qs, bad_body)
+
+    # 3. whitelabel/routes.py allows canonical slug on /api/tenants/<slug>/brand and /api/tenants/preview
+    h_wl_get = _FakeHandler(acme_op, path="/api/tenants/acme/brand", headers={"X-Tenant-Slug": "acme"})
+    assert whitelabel_routes.handle_get_branding(h_wl_get, "/api/tenants/acme/brand", {}) is True
+    assert h_wl_get.status_code == 200
+
+    h_wl_prev = _FakeHandler(acme_op, path="/api/tenants/preview", headers={"X-Tenant-Slug": "acme"})
+    assert whitelabel_routes.handle_post_branding(
+        h_wl_prev, "/api/tenants/preview", {"slug": "acme", "brand_name": "Acme Field Networks"}
+    ) is True
+    assert h_wl_prev.status_code == 200
+
+    # whitelabel/routes.py rejects cross-tenant slug, spoofed X-Tenant-Id, arbitrary prefix, and reserved slug
+    for bad_principal, req_path, bad_headers in (
+        (acme_op, "/api/tenants/beta/brand", {"X-Tenant-Slug": "acme"}),
+        (acme_op, "/api/tenants/acme/brand", {"X-Tenant-Slug": "beta"}),
+        (acme_op, "/api/tenants/acme/brand", {"X-Tenant-Slug": "acme", "X-Tenant-Id": "acme"}),
+        (other_prefix_op, "/api/tenants/acme/brand", {"X-Tenant-Slug": "acme"}),
+        (reserved_slug_op, "/api/tenants/admin/brand", {"X-Tenant-Slug": "admin"}),
+    ):
+        h_wl_bad = _FakeHandler(bad_principal, path=req_path, headers=bad_headers)
+        assert whitelabel_routes.handle_get_branding(h_wl_bad, req_path, {}) is True
+        assert h_wl_bad.status_code == 403, f"Expected 403 for {bad_principal.tenant_id} on {req_path}"
+        assert h_wl_bad.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
