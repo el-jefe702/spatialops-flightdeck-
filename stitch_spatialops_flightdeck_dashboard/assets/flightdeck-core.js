@@ -2082,33 +2082,34 @@ function _withBearerHeader(options, token) {
  opts.headers = merged;
  return opts;
 }
-function _parseFetchResponse(r) {
- const readBody = typeof r.text === 'function'
-  ? r.text().catch(function () { return ''; })
-  : (typeof r.json === 'function'
-   ? r.json().then(function (j) { return JSON.stringify(j); }).catch(function () { return ''; })
-   : Promise.resolve(''));
- return readBody.then(function (raw) {
-  let data = null;
-  if (raw && typeof raw === 'string' && raw.trim()) {
-   try {
-    data = JSON.parse(raw);
-   } catch (_) {
-    data = null;
-   }
-  }
+function _parseFetchResponse(r, onParsed) {
+ const finish = function (data) {
   const ok = Boolean(r.ok);
   const status = Number(r.status) || 0;
   const fallbackMsg = isTelegramAuthError(status, data)
    ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
    : 'Request failed';
-  return {
+  const res = {
    ok: ok,
    status: status,
    data: data,
    errorMessage: ok ? '' : extractApiErrorMessage(data, status, fallbackMsg)
   };
- });
+  return typeof onParsed === 'function' ? onParsed(res) : res;
+ };
+ if (typeof r.text === 'function') {
+  return r.text().then(function (raw) {
+   let data = null;
+   if (raw && typeof raw === 'string' && raw.trim()) {
+    try { data = JSON.parse(raw); } catch (_) { data = null; }
+   }
+   return finish(data);
+  }, function () { return finish(null); });
+ }
+ if (typeof r.json === 'function') {
+  return r.json().then(finish, function () { return finish(null); });
+ }
+ return Promise.resolve(finish(null));
 }
 let _lastBillingRecoveryModalAt = 0;
 function isBillingPaywallResponse(status, data) {
@@ -2808,6 +2809,13 @@ function apiFetch(url, options) {
    return null;
   });
  }
+ function finalizeRes(res, includeNonOidc) {
+  const out = _handleBillingEntitlementStatus(includeNonOidc ? _handleNonOidcAuthStatus(res) : res, opts);
+  if (isWrite && out && out.ok) {
+   invalidateMatterReadCache(writeTargetMid, preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
+  }
+  return out;
+ }
  function executeRequest() {
   if (!oidcCfg) {
    if (isWrite && isBrowserOffline()) {
@@ -2815,9 +2823,7 @@ function apiFetch(url, options) {
      if (queuedRes) return queuedRes;
      return Promise.resolve()
       .then(function () { return authFetch(url, fetchOpts); })
-      .then(_parseFetchResponse)
-      .then(_handleNonOidcAuthStatus)
-      .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
+      .then(function (r) { return _parseFetchResponse(r, function (res) { return finalizeRes(res, true); }); })
       .catch(function (err) {
        console.warn('[flightdeck] apiFetch offline direct fetch failed:', url, err);
        const msg = err && err.message ? ('Network error: ' + err.message) : 'Offline · backend unreachable';
@@ -2832,9 +2838,7 @@ function apiFetch(url, options) {
     rawPromise = Promise.reject(syncErr);
    }
    return rawPromise
-    .then(_parseFetchResponse)
-    .then(_handleNonOidcAuthStatus)
-    .then(function (res) { return _handleBillingEntitlementStatus(res, opts); })
+    .then(function (r) { return _parseFetchResponse(r, function (res) { return finalizeRes(res, true); }); })
     .catch(function (err) {
      console.warn('[flightdeck] apiFetch failed:', url, err);
      const msg = err && err.message ? ('Network error: ' + err.message) : 'Network error · backend unreachable';
@@ -2891,7 +2895,7 @@ function apiFetch(url, options) {
         .then(_parseFetchResponse);
       });
      })
-     .then(function (res) { return _handleBillingEntitlementStatus(res, opts); });
+     .then(function (res) { return finalizeRes(res, false); });
    })
    .catch(function (err) {
     if (err && err.oidcUnreachable) {
@@ -2935,14 +2939,6 @@ function apiFetch(url, options) {
    });
  }
  let requestPromise = executeRequest();
- if (isWrite) {
-  requestPromise = requestPromise.then(function (res) {
-   if (res && res.ok) {
-    invalidateMatterReadCache(writeTargetMid, preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
-   }
-   return res;
-  });
- }
  if (dedupKey) {
   const entry = {
    promise: null,
@@ -3001,7 +2997,7 @@ function downloadAuthenticatedBundle(url, options) {
     if (document.body && document.body.appendChild) document.body.appendChild(a);
     try { if (typeof a.click === 'function') a.click(); } finally {
      if (a.parentNode) a.parentNode.removeChild(a);
-     setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (_) {} }, 0);
+     setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (err) { console.warn('[flightdeck] revokeObjectURL failed:', err); } }, 0);
     }
    }
    return { ok: true, status: Number(r.status) || 200, filename: fname };
