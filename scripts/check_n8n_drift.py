@@ -122,7 +122,7 @@ DOWNSTREAM_STAGE_WORKFLOW_IDS: tuple[str, ...] = (
 )
 
 FORBIDDEN_DOWNSTREAM_HELPERS_RE = re.compile(
-    r"\b(INTERNAL_TENANT_IDS|isFieldItToken|unwrapPayload)\b"
+    r"\b(INTERNAL_TENANT_IDS|isFieldItToken|unwrapPayload|CANONICAL_MATTER_ID_RE)\b"
 )
 FORBIDDEN_COMPILER_MERGE_HELPERS_RE = re.compile(
     r"\b(INTERNAL_TENANT_IDS|isFieldItToken|FIELDIT_NORMALIZED_TOKENS)\b"
@@ -662,6 +662,7 @@ def check_n8n_directory(
             "CLIENT_ISOLATED",
             "INTERNAL_TENANT_IDS",
             "FIELDIT_NORMALIZED_TOKENS",
+            "CANONICAL_MATTER_ID_RE",
         ):
             if needle.lower() not in js.lower():
                 findings.append(
@@ -691,7 +692,8 @@ def check_n8n_directory(
             )
 
     # Downstream stage workflows (WF_01..WF_05) must consume WF_Common_Isolation_Guard
-    # and must not redefine inline INTERNAL_TENANT_IDS, isFieldItToken, or unwrapPayload.
+    # and must not redefine inline INTERNAL_TENANT_IDS, isFieldItToken, unwrapPayload,
+    # or CANONICAL_MATTER_ID_RE.
     for stage_wf_id in DOWNSTREAM_STAGE_WORKFLOW_IDS:
         stage_wf = by_id.get(stage_wf_id)
         if not stage_wf:
