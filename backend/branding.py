@@ -437,9 +437,16 @@ def _resolve_logo_path(
         tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=slug)
         if tenant_resolved:
             return tenant_resolved
+        try:
+            validated_logo = validate_tenant_logo_path(slug, logo, source=f"tenant:{slug}")
+        except ValueError:
+            return ""
+        if not validated_logo:
+            return ""
+        filename = validated_logo.rsplit("/", 1)[-1]
         wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", slug, "assets"))
         wl_cand = os.path.join(wl_assets_dir, filename)
-        if os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
+        if not os.path.islink(wl_cand) and os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
             return os.path.realpath(wl_cand)
         return ""
     if tenant_id is not None:
@@ -457,7 +464,7 @@ def _resolve_logo_path(
         filename = validated_logo.rsplit("/", 1)[-1]
         wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", tid, "assets"))
         wl_cand = os.path.join(wl_assets_dir, filename)
-        if os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
+        if not os.path.islink(wl_cand) and os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
             return os.path.realpath(wl_cand)
         return ""
     root = os.path.abspath(_PROJECT_ROOT)
