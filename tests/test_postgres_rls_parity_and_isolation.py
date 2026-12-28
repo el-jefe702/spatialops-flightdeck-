@@ -5,6 +5,7 @@ usage_events idempotency, and tenant-partitioned print-pack/logo paths.
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import re
 import sqlite3
@@ -21,9 +22,12 @@ if str(REPO_ROOT) not in sys.path:
 if str(REPO_ROOT / "backend") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "backend"))
 
+import app as flightdeck_app  # noqa: E402
+import billing  # noqa: E402
 import branding  # noqa: E402
 import db  # noqa: E402
 import print_pack  # noqa: E402
+import routes_stage01  # noqa: E402
 
 
 EXPECTED_RLS_TABLES = (
@@ -174,9 +178,12 @@ def test_postgres_schema_and_rls_parity_in_db_py_and_init_sql(
         "list_tenant_api_keys_admin",
         "revoke_tenant_api_key_scoped",
         "resolve_subscription_by_stripe",
+        "list_tenant_brands_admin",
     ):
         assert f"CREATE OR REPLACE FUNCTION {fn_name}" in joined
         assert "SECURITY DEFINER" in joined
+    assert "REVOKE ALL ON FUNCTION list_tenant_brands_admin() FROM PUBLIC" in joined
+    assert "GRANT EXECUTE ON FUNCTION list_tenant_brands_admin() TO flightdeck_app;" in joined
 
     for tbl in EXPECTED_RLS_TABLES:
         assert f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY" in joined
@@ -201,8 +208,19 @@ def test_postgres_schema_and_rls_parity_in_db_py_and_init_sql(
         "list_tenant_api_keys_admin()",
         "revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT)",
         "resolve_subscription_by_stripe(TEXT, TEXT)",
+        "list_tenant_brands_admin()",
     ):
+        assert f"REVOKE ALL ON FUNCTION {fn_sig} FROM PUBLIC;" in init_sql
         assert f"GRANT EXECUTE ON FUNCTION {fn_sig} TO flightdeck_app;" in init_sql
+    brands_fn_match = re.search(
+        r"CREATE OR REPLACE FUNCTION list_tenant_brands_admin\(\)(.*?)\$\$;",
+        init_sql,
+        re.DOTALL,
+    )
+    assert brands_fn_match is not None
+    brands_fn_body = brands_fn_match.group(1)
+    assert "SECURITY DEFINER" in brands_fn_body
+    assert "SET search_path = public, pg_temp" in brands_fn_body
 
 
 def test_postgres_rls_helpers_bind_tenant_and_use_security_definer_resolvers(
@@ -531,3 +549,315 @@ def test_standalone_print_pack_and_tenant_logo_paths_are_tenant_partitioned(
     os.symlink(secret_logo, escape_link)
     assert branding._resolve_logo_path("escape.png", tenant_slug="northstar") == ""
     assert branding.resolve_tenant_logo_path("escape.png", tenant_id="northstar") == ""
+
+
+# ---------------------------------------------------------------------------
+# 5. Wave 7 PostgreSQL Parity & RLS Bug Fixes
+# ---------------------------------------------------------------------------
+
+
+def test_bulk_matter_import_postgres_branch_avoids_sqlite_and_handles_duplicates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Seed a separate backing SQLite file strictly inside the fake PG shim so we can verify
+    # real SQL execution, per-tenant sequences, and duplicate checks without touching DB_PATH.
+    backing_dir = tmp_path / "pg_backing"
+    backing_dir.mkdir(parents=True, exist_ok=True)
+    backing_db = backing_dir / "backing.sqlite"
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(backing_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(backing_db))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_DATABASE_URL", raising=False)
+    db.init_db()
+
+    # Point DB_PATH at a fresh path that must NEVER be created under PostgreSQL mode.
+    forbidden_sqlite = tmp_path / "must_not_exist" / "flightdeck.db"
+    monkeypatch.setattr(db, "DB_PATH", str(forbidden_sqlite))
+
+    executed_sql: list[str] = []
+    bound_tenants: list[str | None] = []
+
+    class _StrictFakePGConn:
+        def __init__(self, inner: sqlite3.Connection) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, params: Any = ()) -> sqlite3.Cursor:
+            assert "?" not in sql, f"PostgreSQL import query must use %s placeholders, not ?: {sql}"
+            executed_sql.append(sql)
+            translated = (
+                sql.replace("%s", "?")
+                .replace(" FOR UPDATE", "")
+                .replace("GREATEST(", "MAX(")
+            )
+            return self._inner.execute(translated, params)
+
+    @contextlib.contextmanager
+    def _fake_pg_tx(tenant_id: str | None = None, *, dsn: str | None = None) -> Any:
+        bound_tenants.append(tenant_id)
+        conn = sqlite3.connect(backing_db, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield _StrictFakePGConn(conn)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _forbid_sqlite(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("SQLite get_write_conn/get_conn must not be called in PostgreSQL mode")
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_tx)
+    monkeypatch.setattr(db, "get_write_conn", _forbid_sqlite)
+    monkeypatch.setattr(db, "get_conn", _forbid_sqlite)
+
+    handler1 = _DummyHandler("tenant-acme")
+    handled1 = routes_stage01.handle_post_stage01(
+        handler1,
+        "/api/matters/import",
+        {
+            "rows": [
+                {
+                    "matter_id": "MAT-20261228-010",
+                    "entity": "FieldIT",
+                    "nickname": "Explicit ID Matter",
+                },
+                {
+                    "entity": "FieldIT",
+                    "nickname": "Auto Allocated 1",
+                },
+                {
+                    "entity": "FieldIT",
+                    "nickname": "Auto Allocated 2",
+                },
+            ]
+        },
+    )
+    assert handled1 is True
+    assert handler1.status_code == 201
+    assert handler1.json_body is not None
+    assert handler1.json_body["status"] == "imported"
+    assert handler1.json_body["imported_count"] == 3
+    assert handler1.json_body["error_count"] == 0
+    created_ids = [row["matter_id"] for row in handler1.json_body["created"]]
+    assert created_ids[0] == "MAT-20261228-010"
+    assert len(set(created_ids)) == 3
+    assert bound_tenants == ["tenant-acme"]
+    assert not forbidden_sqlite.exists()
+    assert any("SELECT 1 FROM matters WHERE tenant_id = %s AND matter_id = %s" in s for s in executed_sql)
+
+    # Second import with a duplicate matter_id reports duplicate_matter_id and still imports new rows
+    handler2 = _DummyHandler("tenant-acme")
+    handled2 = routes_stage01.handle_post_stage01(
+        handler2,
+        "/api/matters/import",
+        {
+            "rows": [
+                {
+                    "matter_id": "MAT-20261228-010",
+                    "entity": "FieldIT",
+                    "nickname": "Duplicate Row",
+                },
+                {
+                    "entity": "FieldIT",
+                    "nickname": "Fresh Row",
+                },
+            ]
+        },
+    )
+    assert handled2 is True
+    assert handler2.status_code == 201
+    assert handler2.json_body is not None
+    assert handler2.json_body["imported_count"] == 1
+    assert handler2.json_body["error_count"] == 1
+    assert handler2.json_body["errors"][0]["error"] == "duplicate_matter_id"
+    assert handler2.json_body["errors"][0]["matter_id"] == "MAT-20261228-010"
+    assert not forbidden_sqlite.exists()
+
+
+def test_find_subscription_by_stripe_fails_closed_without_aborted_tx_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed_sql: list[str] = []
+
+    class _AbortingPGConn:
+        def __init__(self, error_to_raise: Exception) -> None:
+            self._aborted = False
+            self._error = error_to_raise
+
+        def execute(self, sql: str, params: Any = None) -> Any:
+            if self._aborted:
+                raise AssertionError(f"Executed SQL on an already-aborted PG transaction: {sql}")
+            executed_sql.append(sql)
+            self._aborted = True
+            raise self._error
+
+    current_error: list[Exception] = [
+        RuntimeError("function resolve_subscription_by_stripe(text, text) does not exist")
+    ]
+
+    @contextlib.contextmanager
+    def _fake_pg_tx(tenant_id: str | None = None, *, dsn: str | None = None) -> Any:
+        yield _AbortingPGConn(current_error[0])
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_tx)
+
+    # Missing SECURITY DEFINER resolver must fail closed without any direct subscriptions fallback
+    with pytest.raises(RuntimeError, match="resolve_subscription_by_stripe"):
+        db.find_subscription_by_stripe(stripe_subscription_id="sub_non_internal")
+
+    assert len(executed_sql) == 1
+    assert "resolve_subscription_by_stripe(%s, %s)" in executed_sql[0]
+    assert not any("FROM subscriptions" in s for s in executed_sql)
+
+    # Unrelated DB errors are re-raised directly without touching the aborted transaction
+    executed_sql.clear()
+    current_error[0] = ConnectionError("pg_connection_lost")
+    with pytest.raises(ConnectionError, match="pg_connection_lost"):
+        db.find_subscription_by_stripe(stripe_customer_id="cus_non_internal")
+    assert len(executed_sql) == 1
+
+
+def test_list_tenant_brands_uses_security_definer_admin_helper_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str | None, str, Any]] = []
+
+    def _brand_row(slug: str, name: str) -> dict[str, Any]:
+        return {
+            "subdomain_slug": slug,
+            "tenant_id": slug,
+            "entity": "it_whitelabel",
+            "display_name": name,
+            "tagline": "",
+            "issuer_line": f"ISSUED BY {name.upper()}",
+            "logo_path": "",
+            "logo_mime": "",
+            "primary_color": "#0F172A",
+            "background_color": "#FFFFFF",
+            "accent_color": "#0284C7",
+            "panel_color": "#F8FAFC",
+            "masthead_text_color": "#FFFFFF",
+            "rule_color": "#CBD5E1",
+            "muted_color": "#64748B",
+            "text_color": "#0F172A",
+            "font_heading": "Inter",
+            "font_body": "Inter",
+            "font_mono": "JetBrains Mono",
+            "font_caption": "Inter",
+            "website_enabled": 0,
+            "site_title": "",
+            "site_description": "",
+            "base_url": "",
+            "index_body": "",
+            "studio_kit_json": "",
+            "site_enabled": 0,
+            "site_config_json": "{}",
+            "created_at": "2026-12-28T00:00:00Z",
+            "updated_at": "2026-12-28T00:00:00Z",
+        }
+
+    all_brands = [
+        _brand_row("internal", "Internal Brand"),
+        _brand_row("tenant-acme", "Acme FieldIT"),
+        _brand_row("tenant-beta", "Beta FieldIT"),
+    ]
+
+    class _FakeCursor:
+        def __init__(self, sql: str, params: Any) -> None:
+            self._sql = sql
+            self._params = params
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            if "list_tenant_brands_admin()" in self._sql:
+                return list(all_brands)
+            if "FROM tenant_brands WHERE tenant_id = %s" in self._sql:
+                target = self._params[0]
+                return [b for b in all_brands if b["tenant_id"] == target]
+            raise AssertionError(f"Unexpected SQL in list_tenant_brands: {self._sql}")
+
+    class _FakeConn:
+        def __init__(self, bound_tid: str | None) -> None:
+            self._bound_tid = bound_tid
+
+        def execute(self, sql: str, params: Any = None) -> _FakeCursor:
+            calls.append((self._bound_tid, sql, params))
+            return _FakeCursor(sql, params)
+
+    @contextlib.contextmanager
+    def _fake_pg_tx(tenant_id: str | None = None, *, dsn: str | None = None) -> Any:
+        yield _FakeConn(tenant_id)
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_tx)
+
+    # Admin listing (tenant_id=None) uses SECURITY DEFINER list_tenant_brands_admin()
+    admin_rows = db.list_tenant_brands()
+    assert [r["subdomain_slug"] for r in admin_rows] == ["internal", "tenant-acme", "tenant-beta"]
+    assert "list_tenant_brands_admin()" in calls[-1][1]
+
+    # Scoped listing (tenant_id='tenant-acme') binds tenant-acme and queries tenant_brands directly
+    scoped_rows = db.list_tenant_brands(tenant_id="tenant-acme")
+    assert [r["subdomain_slug"] for r in scoped_rows] == ["tenant-acme"]
+    assert calls[-1][0] == "tenant-acme"
+    assert "FROM tenant_brands WHERE tenant_id = %s" in calls[-1][1]
+
+
+def test_billing_normalize_tenant_id_parity_and_status_returns_400(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_isolated_sqlite(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
+
+    # Valid lowercase tenant IDs and empty default preserve existing behavior
+    assert billing.normalize_tenant_id("") == "default"
+    assert billing.normalize_tenant_id(None, default="") == ""
+    assert billing.normalize_tenant_id("acme-corp") == "acme-corp"
+    assert billing.normalize_tenant_id("tenant_pg_a") == "tenant_pg_a"
+
+    # Uppercase letters and dots raise ValueError("invalid_tenant_id") consistently
+    for bad_tid in ("Acme.Corp", "ACME", "acme.corp", "Bad_Tenant"):
+        with pytest.raises(ValueError, match=r"^invalid_tenant_id$"):
+            billing.normalize_tenant_id(bad_tid)
+
+    class _CapturingBillingHandler(flightdeck_app.FlightDeckAPIHandler):
+        def __init__(self, path: str, headers: dict[str, str]) -> None:
+            self.path = path
+            self.headers = headers  # type: ignore[assignment]
+            self.rfile = io.BytesIO(b"")
+            self.wfile = io.BytesIO()
+            self.sent: list[tuple[int, Any]] = []
+
+        def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
+            self.sent.append((int(code), payload))
+
+    # GET /api/billing/status?tenant_id=Acme.Corp returns HTTP 400 (never HTTP 500)
+    # on both SQLite and PostgreSQL before touching the database.
+    handler_sqlite = _CapturingBillingHandler("/api/billing/status?tenant_id=Acme.Corp", {})
+    handler_sqlite.do_GET()
+    assert handler_sqlite.sent
+    assert handler_sqlite.sent[0][0] == 400
+    assert handler_sqlite.sent[0][1] == {"ok": False, "error": "invalid_tenant_id"}
+
+    def _forbid_snapshot(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("get_billing_status_snapshot must not be called for invalid tenant_id")
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "get_billing_status_snapshot", _forbid_snapshot)
+    handler_pg = _CapturingBillingHandler("/api/billing/status?tenant_id=Acme.Corp", {})
+    handler_pg.do_GET()
+    assert handler_pg.sent
+    assert handler_pg.sent[0][0] == 400
+    assert handler_pg.sent[0][1] == {"ok": False, "error": "invalid_tenant_id"}

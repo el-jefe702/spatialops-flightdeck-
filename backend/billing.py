@@ -28,7 +28,7 @@ import db
 INTERNAL_AVENUE_KEYS = frozenset({"spatialops", "slcreations", "defiant_fungi"})
 ACTIVE_SUBSCRIPTION_STATUSES = frozenset({"active", "trialing"})
 _HTTP_URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
-_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_TENANT_ID_RE = db.TENANT_ID_RE
 
 BILLABLE_STAGE_ROUTES: Dict[str, str] = {
     "/api/matters": "matter_create",
@@ -92,9 +92,10 @@ def normalize_tenant_id(raw: Any, default: str = "default") -> str:
     val = str(raw or "").strip()
     if not val:
         return default
-    if not _TENANT_ID_RE.fullmatch(val):
-        raise ValueError("invalid_tenant_id")
-    return val
+    try:
+        return db.validate_tenant_id(val)
+    except ValueError as exc:
+        raise ValueError("invalid_tenant_id") from exc
 
 
 def is_internal_avenue(entity: Optional[str]) -> bool:
