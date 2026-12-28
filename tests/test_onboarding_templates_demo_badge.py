@@ -62,12 +62,16 @@ def test_shared_starter_template_catalog_covers_all_five_entities() -> None:
 
 
 def _extract_html_csp_from_nginx() -> str:
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    matches = re.findall(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', nginx)
-    for policy in matches:
-        if "base-uri 'self'" in policy:
-            return policy
-    raise AssertionError("HTML Content-Security-Policy directive not found in nginx.conf")
+    for fname in ("nginx-security-headers-html.conf", "nginx.conf"):
+        path = REPO_ROOT / fname
+        if not path.is_file():
+            continue
+        nginx = path.read_text(encoding="utf-8")
+        matches = re.findall(r'add_header\s+Content-Security-Policy\s+"([^"]+)"\s+always;', nginx)
+        for policy in matches:
+            if "base-uri 'self'" in policy:
+                return policy
+    raise AssertionError("HTML Content-Security-Policy directive not found in nginx configs")
 
 
 def test_onboarding_templates_demo_badge_e2e_playwright(
@@ -137,27 +141,46 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
 
             # 1. Fresh browser lands on Launchpad
             page.goto(f"{base_url}/", wait_until="networkidle")
-            page.wait_for_selector("#launchpad-onboarding-card:not([hidden])")
+
+            # Single Setup & Billing trigger in topbar; no duplicate footer trigger; no archived checkbox
+            assert page.locator("#btn-open-onboarding-modal").is_visible()
+            assert "Setup & Billing" in (page.locator("#btn-open-onboarding-modal").text_content() or "")
+            assert page.locator("#onboarding-restore-btn").count() == 0
+            assert page.locator("#launchpad-archived").count() == 0
+
+            # Open modal from topbar -> defaults to Getting Started tab with 4-step unified checklist
+            page.locator("#btn-open-onboarding-modal").click()
+            page.wait_for_selector("#onboarding-billing-modal:not([hidden])")
+            assert page.locator("#tab-getting-started").get_attribute("aria-selected") == "true"
+            assert page.locator("#tab-fieldit-billing").get_attribute("aria-selected") == "false"
+            assert page.locator("#panel-getting-started").is_visible()
+            assert page.locator("#panel-fieldit-billing").is_hidden()
+            assert page.locator("#onboarding-steps-list [data-onboarding-step]").count() == 4
+            assert page.locator('[data-onboarding-step="entitySelected"] span:last-child').count() == 1
+
+            # Keyboard ArrowRight switches to FieldIT Billing tab, ArrowLeft switches back
+            page.locator("#tab-getting-started").focus()
+            page.keyboard.press("ArrowRight")
+            assert page.locator("#tab-fieldit-billing").get_attribute("aria-selected") == "true"
+            assert page.locator("#panel-fieldit-billing").is_visible()
+            assert page.locator("#panel-getting-started").is_hidden()
             page.wait_for_selector("#billing-plans-grid [data-plan-code='starter']")
             assert "UNSUBSCRIBED" in (page.locator("#billing-status-pill").text_content() or "")
             assert page.locator("#billing-plans-grid [data-plan-code]").count() == 3
+
+            page.keyboard.press("ArrowLeft")
+            assert page.locator("#tab-getting-started").get_attribute("aria-selected") == "true"
+            assert page.locator("#panel-getting-started").is_visible()
+
+            # Escape dismisses modal and returns focus to topbar trigger
+            page.keyboard.press("Escape")
+            assert page.locator("#onboarding-billing-modal").is_hidden()
 
             # Verify entity options on Launchpad
             lp_values = page.locator("#new-matter-entity option").evaluate_all(
                 "els => els.map(e => e.value)"
             )
             assert lp_values == EXPECTED_ENTITIES
-
-            # Verify Sample Data badge is visible on MAT-20261216-001 and Remove Sample is disabled
-            assert page.locator("#resume-sample-badge").is_visible()
-            assert "Sample Data" in (page.locator("#resume-sample-badge").text_content() or "")
-            assert page.locator("#recent-matters-list .fd-sample-badge").first.is_visible()
-
-            rm_resume_btn = page.locator("#btn-remove-sample")
-            assert rm_resume_btn.is_disabled()
-            assert "Create at least one real matter" in (rm_resume_btn.get_attribute("title") or "")
-            rm_list_btn = page.locator("#recent-matters-list button[data-remove-sample]").first
-            assert rm_list_btn.is_disabled()
 
             # 2. Switch entity to FieldIT-WhiteLabel and verify starter template chips update
             page.select_option("#new-matter-entity", "FieldIT-WhiteLabel")
@@ -172,14 +195,77 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             assert "Partner-branded on-site network" in brief_val
             assert page.locator("#new-matter-iso-btn").get_attribute("data-isolated") == "true"
 
+            # Unsubscribed FieldIT-WhiteLabel matter creation returns 402 -> opens FieldIT Billing tab directly
+            page.locator("#btn-new-matter").click()
+            page.wait_for_selector("#onboarding-billing-modal:not([hidden])")
+            assert page.locator("#tab-fieldit-billing").get_attribute("aria-selected") == "true"
+            assert page.locator("#panel-fieldit-billing").is_visible()
+            assert page.locator("#panel-getting-started").is_hidden()
+            assert page.locator("#billing-feedback-msg").is_visible()
+            page.locator("#onboarding-dismiss-btn").click()
+            assert page.locator("#onboarding-billing-modal").is_hidden()
+
             # Also verify an internal template toggles isolation to false
             page.select_option("#new-matter-entity", "SpatialOps")
             page.locator("#launchpad-template-chips .fd-template-chip").nth(1).click()
             assert page.locator("#new-matter-iso-btn").get_attribute("data-isolated") == "false"
 
-            # Provision an active subscription before creating a real matter under the billing gate
+            # 3. Verify 3-way lifecycle filter sends archived=0, archived=1, archived=all
+            archived_queries: list[str] = []
+
+            def _capture_matters(route: Any) -> None:
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(route.request.url).query)
+                archived_queries.append((qs.get("archived") or [""])[0])
+                route.continue_()
+
+            page.route("**/api/matters?*", _capture_matters)
+            page.locator('#launchpad-lifecycle-filters button[data-lp-archived="1"]').click()
+            page.wait_for_timeout(150)
+            page.locator('#launchpad-lifecycle-filters button[data-lp-archived="all"]').click()
+            page.wait_for_timeout(150)
+            page.locator('#launchpad-lifecycle-filters button[data-lp-archived="0"]').click()
+            page.wait_for_timeout(150)
+            page.unroute("**/api/matters?*", _capture_matters)
+            assert archived_queries == ["1", "all", "0"]
+
+            # 4. Simulate 500 error on /api/matters/demo/seed -> inline error in #active-resume-card & re-enabled button
+            page.route(
+                "**/api/matters/demo/seed",
+                lambda route: route.fulfill(
+                    status=500,
+                    content_type="application/json",
+                    body='{"error": "Demo seed backend unavailable"}',
+                ),
+            )
+            page.locator("#btn-load-demo").click()
+            page.wait_for_selector("#active-resume-card #demo-action-status:not([hidden])")
+            assert "Demo seed backend unavailable" in (
+                page.locator("#demo-action-status-text").text_content() or ""
+            )
+            assert page.locator("#btn-load-demo").is_enabled()
+            page.unroute("**/api/matters/demo/seed")
+
+            # Retry succeeds and loads the demo matter
+            page.locator("#btn-retry-demo-action").click()
+            page.wait_for_selector("#btn-clear-demo:not([hidden])")
+            assert page.locator("#demo-action-status").is_hidden()
+
+            # Simulate network failure on /api/matters/demo/clear -> inline error & re-enabled Clear Demo button
+            page.route("**/api/matters/demo/clear", lambda route: route.abort("failed"))
+            page.locator("#btn-clear-demo").click()
+            page.wait_for_selector("#active-resume-card #demo-action-status:not([hidden])")
+            assert "Network error" in (page.locator("#demo-action-status-text").text_content() or "")
+            assert page.locator("#btn-clear-demo").is_enabled()
+            page.unroute("**/api/matters/demo/clear")
+
+            # Retry Clear Demo succeeds
+            page.locator("#btn-retry-demo-action").click()
+            page.wait_for_selector("#empty-state-actions:not([hidden])")
+            assert page.locator("#demo-action-status").is_hidden()
+
+            # 5. Provision an active subscription before creating a real matter under the billing gate
             db.upsert_subscription(
-                "default",
+                "internal",
                 "fieldit_pro",
                 stripe_customer_id="cus_e2e_seed",
                 stripe_subscription_id="sub_e2e_seed",
@@ -195,7 +281,7 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             with page.expect_navigation(url=re.compile(r"stage_00_intake_router_canonical_json")):
                 page.locator("#btn-new-matter").click()
 
-            # 3. On Stage 00, open in-app + New modal and verify entity parity + template chips
+            # 6. On Stage 00, open in-app + New modal and verify entity parity + template chips
             page.wait_for_selector("#fd-new-matter-btn")
             page.locator("#fd-new-matter-btn").click()
             page.wait_for_selector("#fd-new-matter-modal:not([hidden])")
@@ -214,31 +300,12 @@ def test_onboarding_templates_demo_badge_e2e_playwright(
             assert not page.locator("#fd-new-matter-isolated").is_checked()
             page.locator("#fd-modal-cancel").click()
 
-            # 4. Return to Launchpad -> Remove Sample is enabled
-            page.goto(f"{base_url}/", wait_until="networkidle")
-            page.wait_for_selector("#recent-matters-list button[data-remove-sample]")
-
-            rm_list_btn = page.locator("#recent-matters-list button[data-remove-sample]").first
-            assert rm_list_btn.is_enabled()
-
-            # Click Remove Sample -> succeeds via POST /api/matter/remove
-            rm_list_btn.click()
-            page.wait_for_function(
-                "() => !document.querySelector('#recent-matters-list button[data-mid=\"MAT-20261216-001\"]')"
-            )
-            assert page.locator("#recent-matters-list .fd-sample-badge").count() == 0
-
-            # 5. Hide billing onboarding panel and verify persistence across reload
-            page.locator("#onboarding-dismiss-btn").click()
-            assert page.locator("#launchpad-onboarding-card").is_hidden()
-            assert (
-                page.evaluate("() => localStorage.getItem('spatialops_flightdeck_billing_panel_hidden_v1')")
-                == "1"
-            )
-
-            page.reload(wait_until="networkidle")
-            assert page.locator("#launchpad-onboarding-card").is_hidden()
-            assert page.locator("#onboarding-restore-btn").is_visible()
+            # 7. Stripe checkout return URL opens modal directly on FieldIT Billing tab
+            page.goto(f"{base_url}/?checkout=canceled", wait_until="networkidle")
+            page.wait_for_selector("#onboarding-billing-modal:not([hidden])")
+            assert page.locator("#tab-fieldit-billing").get_attribute("aria-selected") == "true"
+            assert page.locator("#panel-fieldit-billing").is_visible()
+            assert page.locator("#panel-getting-started").is_hidden()
 
             browser.close()
     finally:

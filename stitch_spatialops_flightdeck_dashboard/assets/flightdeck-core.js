@@ -521,16 +521,221 @@ function switchTenant(nextTenantId) {
   });
 }
 
+function _parseJsonStringSafe(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    console.warn('[flightdeck] JSON parse skipped for offline mutation payload:', err);
+    return null;
+  }
+}
+
+function _extractOfflineMutationMatterId(item, parsedData) {
+  if (parsedData && typeof parsedData === 'object') {
+    if (parsedData.server_state && typeof parsedData.server_state.matter_id === 'string' && parsedData.server_state.matter_id.trim()) {
+      return parsedData.server_state.matter_id.trim();
+    }
+    if (typeof parsedData.matter_id === 'string' && parsedData.matter_id.trim()) {
+      return parsedData.matter_id.trim();
+    }
+  }
+  const bodyObj = item && typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+  if (bodyObj && typeof bodyObj.matter_id === 'string' && bodyObj.matter_id.trim()) {
+    return bodyObj.matter_id.trim();
+  }
+  const urlStr = item && typeof item.url === 'string' ? item.url : '';
+  if (urlStr) {
+    const qMatch = urlStr.match(/[?&](?:matter_id|matter)=([^&#]+)/);
+    if (qMatch && qMatch[1]) {
+      try {
+        return decodeURIComponent(qMatch[1]).trim();
+      } catch (err) {
+        console.warn('[flightdeck] decodeURIComponent failed for offline mutation URL:', err);
+        return qMatch[1].trim();
+      }
+    }
+    const pMatch = urlStr.match(/\/api\/matters\/(MAT-[^/?#]+)/);
+    if (pMatch && pMatch[1]) {
+      return pMatch[1].trim();
+    }
+  }
+  return '';
+}
+
+function _readResponsePayloadSafe(r) {
+  if (!r) return Promise.resolve(null);
+  if (typeof r.text === 'function') {
+    return Promise.resolve()
+      .then(function () { return r.text(); })
+      .then(function (txt) {
+        return _parseJsonStringSafe(txt);
+      })
+      .catch(function (err) {
+        console.warn('[flightdeck] reading 409 response text failed:', err);
+        return null;
+      });
+  }
+  if (typeof r.json === 'function') {
+    return Promise.resolve()
+      .then(function () { return r.json(); })
+      .catch(function (err) {
+        console.warn('[flightdeck] reading 409 response json failed:', err);
+        return null;
+      });
+  }
+  return Promise.resolve(null);
+}
+
+function _clearOfflineMutationsForMatter(matterId, linkedMutationId, tenantId) {
+  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
+  if (!tid || !getIndexedDBRef()) {
+    return Promise.resolve(0);
+  }
+  return readOfflineMutations(tid)
+    .then(function (items) {
+      const toDelete = [];
+      items.forEach(function (it) {
+        if (!it || it.id === undefined || it.id === null) return;
+        const matchesId = linkedMutationId !== undefined && linkedMutationId !== null && it.id === linkedMutationId;
+        const itemMid = _extractOfflineMutationMatterId(it, null);
+        if (matchesId || (matterId && itemMid && itemMid === matterId)) {
+          toDelete.push(it.id);
+        }
+      });
+      if (!toDelete.length && linkedMutationId !== undefined && linkedMutationId !== null) {
+        toDelete.push(linkedMutationId);
+      }
+      let chain = Promise.resolve();
+      toDelete.forEach(function (id) {
+        chain = chain.then(function () {
+          return deleteOfflineMutation(id, tid);
+        });
+      });
+      return chain.then(function () {
+        return getPendingMutationCount(tid).then(function (remaining) {
+          emitQueueUpdatedEvent(tid, remaining);
+          return toDelete.length;
+        });
+      });
+    })
+    .catch(function (err) {
+      console.warn('[flightdeck] _clearOfflineMutationsForMatter failed:', err);
+      return 0;
+    });
+}
+
+function _retryOfflineMutationForce(matterId, conflict) {
+  const mid = matterId || activeMatterId();
+  const c = conflict || getMatterConflict(mid);
+  const tid = (c && c.offlineTenantId) || getActiveTenantId();
+  const linkedId = c && c.offlineMutationId !== undefined ? c.offlineMutationId : null;
+  const fallbackMut = c && c.offlineMutation ? c.offlineMutation : null;
+
+  const lookupPromise = (linkedId !== null && tid && getIndexedDBRef())
+    ? readOfflineMutations(tid).then(function (items) {
+        const found = items.find(function (it) { return it && it.id === linkedId; });
+        return found || fallbackMut;
+      })
+    : Promise.resolve(fallbackMut);
+
+  return lookupPromise.then(function (mut) {
+    if (!mut || !mut.url) {
+      setMatterConflict(mid, null);
+      emitSyncStatusChange();
+      return { status: 'synced', remaining: 0, lastResponse: null };
+    }
+    const headers = normalizeRequestHeaders(mut.headers || {});
+    const headerKeys = Object.keys(headers);
+    for (let i = 0; i < headerKeys.length; i++) {
+      if (headerKeys[i].toLowerCase() === 'idempotency-key') {
+        delete headers[headerKeys[i]];
+      }
+    }
+    headers['Idempotency-Key'] = generateIdempotencyKey();
+
+    let nextBody = mut.body;
+    const bodyObj = typeof mut.body === 'string' ? _parseJsonStringSafe(mut.body) : null;
+    if (bodyObj && !Array.isArray(bodyObj)) {
+      const cloned = Object.assign({}, bodyObj);
+      delete cloned.base_updated_at;
+      nextBody = JSON.stringify(cloned);
+    }
+
+    const reqOpts = {
+      method: mut.method || 'POST',
+      headers: headers
+    };
+    if (nextBody !== undefined) {
+      reqOpts.body = nextBody;
+    }
+
+    return authFetch(mut.url, reqOpts).then(function (r) {
+      const status = Number(r && r.status) || 0;
+      return _readResponsePayloadSafe(r).then(function (data) {
+        if (r && r.ok) {
+          const delPromise = (mut.id !== undefined && mut.id !== null && tid && getIndexedDBRef())
+            ? deleteOfflineMutation(mut.id, tid)
+            : Promise.resolve();
+          return delPromise.then(function () {
+            setMatterConflict(mid, null);
+            const srvTs = data && (data.updated_at || (data.state && data.state.updated_at));
+            if (srvTs) {
+              setMatterUpdatedAt(mid, srvTs);
+              if (mid === activeMatterId()) {
+                saveLocalOnly({ updated_at: srvTs });
+              }
+            }
+            emitSyncStatusChange();
+            return getPendingMutationCount(tid).then(function (remaining) {
+              emitQueueUpdatedEvent(tid, remaining);
+              return { status: 'synced', remaining: remaining, lastResponse: { ok: true, status: status, data: data } };
+            });
+          });
+        }
+        if (status === 409) {
+          const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+          setMatterConflict(mid, {
+            message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.',
+            serverState: serverState,
+            baseUpdatedAt: (data && data.base_updated_at) || (c && c.baseUpdatedAt) || getMatterSyncMeta(mid).updated_at || null,
+            serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+            source: 'indexeddb',
+            offlineMutationId: mut.id !== undefined ? mut.id : linkedId,
+            offlineTenantId: tid,
+            offlineMutation: Object.assign({}, mut, { patch: bodyObj || (fallbackMut && fallbackMut.patch) || null })
+          });
+          emitSyncStatusChange();
+          return {
+            status: 'conflict',
+            lastResponse: { ok: false, status: 409, data: data, errorMessage: (data && (data.message || data.error)) || 'HTTP 409' }
+          };
+        }
+        return {
+          status: 'error',
+          lastResponse: { ok: false, status: status, data: data, errorMessage: (data && (data.message || data.error)) || ('HTTP ' + status) }
+        };
+      });
+    });
+  });
+}
+
 function replayOfflineQueue(tenantId) {
   const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
   if (!tid || !getIndexedDBRef() || _replayingQueue) {
-    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, remaining: 0 });
+    return Promise.resolve({ replayed: 0, droppedAuth: 0, droppedClientError: 0, conflicts: 0, conflictMatterId: '', remaining: 0 });
   }
   _replayingQueue = true;
   let replayed = 0;
   let droppedAuth = 0;
   let droppedClientError = 0;
+  let conflicts = 0;
+  let conflictMatterId = '';
   let authPrompted = false;
+  const haltedMatters = Object.create(null);
 
   return readOfflineMutations(tid)
     .then(function (items) {
@@ -540,6 +745,10 @@ function replayOfflineQueue(tenantId) {
       items.forEach(function (item) {
         chain = chain.then(function () {
           if (stopped) return undefined;
+          const itemMatterKey = _extractOfflineMutationMatterId(item, null);
+          if (itemMatterKey && haltedMatters[itemMatterKey]) {
+            return undefined;
+          }
           const reqOpts = {
             method: item.method || 'POST',
             headers: item.headers || {}
@@ -566,13 +775,49 @@ function replayOfflineQueue(tenantId) {
                   }
                 });
               }
+              if (status === 409) {
+                return _readResponsePayloadSafe(r).then(function (data) {
+                  const itemBodyObj = typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+                  const resolvedMid = _extractOfflineMutationMatterId(item, data) || activeMatterId();
+                  const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+                  conflicts += 1;
+                  if (!conflictMatterId && resolvedMid) {
+                    conflictMatterId = resolvedMid;
+                  }
+                  if (resolvedMid) {
+                    haltedMatters[resolvedMid] = true;
+                  }
+                  if (itemMatterKey) {
+                    haltedMatters[itemMatterKey] = true;
+                  }
+                  setMatterConflict(resolvedMid, {
+                    message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.',
+                    serverState: serverState,
+                    baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
+                    serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+                    source: 'indexeddb',
+                    offlineMutationId: item.id,
+                    offlineTenantId: tid,
+                    offlineMutation: {
+                      id: item.id,
+                      url: item.url,
+                      method: item.method || 'POST',
+                      headers: item.headers || {},
+                      body: item.body,
+                      patch: itemBodyObj
+                    }
+                  });
+                  emitSyncStatusChange();
+                  if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
+                    showToast('Sync conflict · click Review Conflict to compare changes', 'error');
+                  }
+                });
+              }
               if (status >= 400 && status < 500) {
                 droppedClientError += 1;
                 return deleteOfflineMutation(item.id, tid).then(function () {
                   const actionLabel = (item && item.method ? item.method + ' ' : '') + ((item && item.url) || 'offline action');
-                  const reasonText = status === 409
-                    ? 'Conflict (HTTP 409) while syncing ' + actionLabel + ' — please review and re-apply.'
-                    : 'Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — please review and re-apply.';
+                  const reasonText = 'Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — please review and re-apply.';
                   if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
                     showToast(reasonText, 'error', { persist: true });
                   }
@@ -601,13 +846,15 @@ function replayOfflineQueue(tenantId) {
         replayed: replayed,
         droppedAuth: droppedAuth,
         droppedClientError: droppedClientError,
+        conflicts: conflicts,
+        conflictMatterId: conflictMatterId,
         remaining: remaining
       };
     })
     .catch(function (err) {
       _replayingQueue = false;
       console.warn('[flightdeck] replayOfflineQueue failed:', err);
-      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, remaining: 0 };
+      return { replayed: replayed, droppedAuth: droppedAuth, droppedClientError: droppedClientError, conflicts: conflicts, conflictMatterId: conflictMatterId, remaining: 0 };
     });
 }
 
@@ -1159,14 +1406,14 @@ function refreshStage03PaymentUI(state) {
 
 function defaultState() {
   return {
-    matter_id: 'MAT-20261216-001',
+    matter_id: '',
     nickname: '',
     intake_summary: '',
     entity: 'SpatialOps',
     isolated: true,
     selectedStage: '03-m1',
     frozenRelease: false,
-    webhookQueueCount: 4,
+    webhookQueueCount: 0,
     payment_status: 'UNPAID',
     payment_link_url: '',
     deposit_paid_at: '',
@@ -2588,9 +2835,18 @@ function fetchMatterState(matterId, options) {
   const mid = matterId !== undefined && matterId !== null
     ? String(matterId)
     : (typeof activeMatterId === 'function' ? activeMatterId() : '');
-  const url = mid ? ('/api/state?matter_id=' + encodeURIComponent(mid)) : '/api/state';
+  if (!mid) return Promise.resolve(null);
+  const url = '/api/state?matter_id=' + encodeURIComponent(mid);
   return apiFetch(url, options).then(function (res) {
-    return (res && res.ok && res.data) ? res.data : null;
+    if (res && res.ok) {
+      if (typeof setMatterNotFound === 'function') setMatterNotFound(mid, false);
+      return res.data || null;
+    }
+    if (res && res.status === 404) {
+      const missingId = (res.data && res.data.matter_id) || mid;
+      if (typeof setMatterNotFound === 'function') setMatterNotFound(missingId, true);
+    }
+    return null;
   });
 }
 
@@ -3033,11 +3289,47 @@ function clearMatterOutbox(matterId) {
   emitSyncStatusChange();
 }
 
+const _matterNotFoundMap = {};
+
+function setMatterNotFound(matterId, isNotFound) {
+  const mid = String(matterId || '').trim();
+  if (!mid) return;
+  if (isNotFound) {
+    _matterNotFoundMap[mid] = true;
+  } else {
+    delete _matterNotFoundMap[mid];
+  }
+  emitSyncStatusChange();
+}
+
+function isMatterNotFound(matterId) {
+  const mid = String(matterId || '').trim();
+  return Boolean(mid && _matterNotFoundMap[mid]);
+}
+
 function getSyncStatus(matterId) {
-  const mid = matterId || activeMatterId();
+  const mid = matterId !== undefined ? String(matterId || '').trim() : activeMatterId();
+  const offline = isBrowserOffline();
+  if (!mid) {
+    return {
+      matter_id: '',
+      state: 'no_matter',
+      pendingCount: 0,
+      offline: offline,
+      conflict: null
+    };
+  }
+  if (_matterNotFoundMap[mid]) {
+    return {
+      matter_id: mid,
+      state: 'not_found',
+      pendingCount: 0,
+      offline: offline,
+      conflict: null
+    };
+  }
   const pendingCount = getPendingOutboxCount(mid);
   const conflict = getMatterConflict(mid);
-  const offline = isBrowserOffline();
   let state = 'synced';
   if (conflict) {
     state = 'conflict';
@@ -3506,7 +3798,16 @@ function flushOfflineQueue() {
 
 function syncRemoteState(patch, eventMessage, previousSelectedStage, options) {
   const current = loadState();
-  const mid = (patch && patch.matter_id) || current.matter_id;
+  const mid = String((patch && patch.matter_id) || current.matter_id || '').trim();
+  if (!mid) {
+    return Promise.resolve({
+      ok: false,
+      status: 0,
+      queued: false,
+      data: null,
+      errorMessage: 'No active matter selected'
+    });
+  }
   const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
   recordMatterLocalEditAt(mid, new Date().toISOString());
   enqueueOutboxMutation(mid, patch, eventMessage, prevStage, options);
@@ -3522,12 +3823,32 @@ function syncRemoteState(patch, eventMessage, previousSelectedStage, options) {
 }
 
 function saveState(patch, eventMessage, options) {
+  const opts = options && typeof options === 'object' ? options : {};
   const previous = loadState();
   const next = saveLocalOnly(patch);
-  invalidateMatterReadCache(next.matter_id, options);
-  syncRemoteState(patch, eventMessage, previous.selectedStage, options);
+  if (typeof invalidateMatterReadCache === 'function') {
+    invalidateMatterReadCache(next.matter_id, options);
+  }
+  const syncPromise = syncRemoteState(patch, eventMessage, previous.selectedStage, options);
+  if (typeof opts.onSuccess === 'function' || typeof opts.onError === 'function') {
+    syncPromise.then(function (res) {
+      if (res && (res.ok || res.queued)) {
+        if (typeof opts.onSuccess === 'function') opts.onSuccess(res, next);
+      } else if (typeof opts.onError === 'function') {
+        opts.onError(res || { ok: false, status: 0, errorMessage: 'State save failed' }, previous);
+      }
+    }).catch(function (err) {
+      console.warn('[flightdeck] saveState remote sync error:', err);
+      if (typeof opts.onError === 'function') {
+        opts.onError({ ok: false, status: 0, errorMessage: (err && err.message) || 'State save failed' }, previous);
+      }
+    });
+  }
   if (typeof refreshStepperVisuals === 'function') {
     refreshStepperVisuals(next);
+  }
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(next);
   }
   if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') {
     window.__fdRefreshLifecycleBar(next);
@@ -4222,20 +4543,29 @@ function computeConflictFieldDiff(matterId, conflictOverride) {
   const mergedGates = {};
   let hasMergedGates = false;
 
-  queue.forEach(function (entry) {
-    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
-    if (entry.matter_id && entry.matter_id !== mid) return;
-    Object.keys(entry.patch).forEach(function (k) {
+  function _mergePatchObject(patchObj) {
+    if (!patchObj || typeof patchObj !== 'object') return;
+    Object.keys(patchObj).forEach(function (k) {
       if (_CONFLICT_IGNORED_KEYS[k]) return;
-      if (k === 'gates' && entry.patch.gates && typeof entry.patch.gates === 'object') {
-        Object.keys(entry.patch.gates).forEach(function (gk) {
-          mergedGates[gk] = entry.patch.gates[gk];
+      if (k === 'gates' && patchObj.gates && typeof patchObj.gates === 'object') {
+        Object.keys(patchObj.gates).forEach(function (gk) {
+          mergedGates[gk] = patchObj.gates[gk];
           hasMergedGates = true;
         });
       } else {
-        mergedPatch[k] = entry.patch[k];
+        mergedPatch[k] = patchObj[k];
       }
     });
+  }
+
+  if (conflict && conflict.offlineMutation && conflict.offlineMutation.patch && typeof conflict.offlineMutation.patch === 'object') {
+    _mergePatchObject(conflict.offlineMutation.patch);
+  }
+
+  queue.forEach(function (entry) {
+    if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
+    if (entry.matter_id && entry.matter_id !== mid) return;
+    _mergePatchObject(entry.patch);
   });
 
   const topKeys = Object.keys(mergedPatch).sort(function (a, b) {
@@ -4292,12 +4622,13 @@ function computeConflictFieldDiff(matterId, conflictOverride) {
     });
   }
 
+  const hasLinkedOffline = Boolean(conflict && (conflict.offlineMutationId !== undefined && conflict.offlineMutationId !== null));
   return {
     matterId: mid,
     baseUpdatedAt: (conflict && conflict.baseUpdatedAt) || (meta && meta.updated_at) || '',
     serverUpdatedAt: (conflict && (conflict.serverUpdatedAt || (conflict.serverState && conflict.serverState.updated_at))) || '',
     message: (conflict && conflict.message) || 'Matter state was updated by another session since your last sync.',
-    pendingCount: queue.length,
+    pendingCount: queue.length + (hasLinkedOffline && queue.length === 0 ? 1 : 0),
     serverState: serverState,
     diffs: diffs
   };
@@ -4526,7 +4857,29 @@ function openConflictResolutionModal(options) {
         if (busy) return;
         clearModalError();
         setBusy(true);
-        flushOutbox(mid, { force: true, bypassBackoff: true })
+        const currentConflict = getMatterConflict(mid);
+        const hasLinkedIdb = Boolean(
+          currentConflict &&
+          (currentConflict.source === 'indexeddb' ||
+            (currentConflict.offlineMutationId !== undefined && currentConflict.offlineMutationId !== null))
+        );
+        const hasOutbox = getPendingOutboxCount(mid) > 0;
+
+        let retryChain;
+        if (hasOutbox) {
+          retryChain = flushOutbox(mid, { force: true, bypassBackoff: true }).then(function (outboxRes) {
+            if (outboxRes && outboxRes.status === 'synced' && hasLinkedIdb) {
+              return _retryOfflineMutationForce(mid, currentConflict);
+            }
+            return outboxRes;
+          });
+        } else if (hasLinkedIdb) {
+          retryChain = _retryOfflineMutationForce(mid, currentConflict);
+        } else {
+          retryChain = flushOutbox(mid, { force: true, bypassBackoff: true });
+        }
+
+        retryChain
           .then(function (res) {
             if (res && res.status === 'synced') {
               if (typeof opts.onResolved === 'function') {
@@ -4561,6 +4914,10 @@ function openConflictResolutionModal(options) {
         clearModalError();
         setBusy(true);
         const currentConflict = getMatterConflict(mid);
+        const linkedIdbId = (currentConflict && currentConflict.offlineMutationId !== undefined)
+          ? currentConflict.offlineMutationId
+          : null;
+        const linkedIdbTid = (currentConflict && currentConflict.offlineTenantId) || getActiveTenantId();
         const snapshotPromise = (currentConflict && currentConflict.serverState && currentConflict.serverState.matter_id === mid)
           ? Promise.resolve(currentConflict.serverState)
           : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
@@ -4577,14 +4934,18 @@ function openConflictResolutionModal(options) {
               throw new Error('Server snapshot unavailable for ' + mid);
             }
             clearMatterOutbox(mid);
-            const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
-            if (typeof opts.onResolved === 'function') {
-              opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
-            }
-            if (typeof showToast === 'function' && typeof document !== 'undefined') {
-              showToast('Reloaded authoritative server state', 'ok');
-            }
-            ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            return _clearOfflineMutationsForMatter(mid, linkedIdbId, linkedIdbTid).then(function () {
+              setMatterConflict(mid, null);
+              emitSyncStatusChange();
+              const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
+              if (typeof opts.onResolved === 'function') {
+                opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+              }
+              if (typeof showToast === 'function' && typeof document !== 'undefined') {
+                showToast('Reloaded authoritative server state', 'ok');
+              }
+              ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
+            });
           })
           .catch(function (err) {
             console.warn('[flightdeck-core] Accept Server failed:', err);
@@ -4599,7 +4960,7 @@ function openConflictResolutionModal(options) {
 function activeMatterId() {
   const urlMid = getUrlMatterId();
   if (urlMid) return urlMid;
-  return loadState().matter_id || 'MAT-20261216-001';
+  return loadState().matter_id || '';
 }
 
 function applyEntityVisuals(entity) {
@@ -4670,7 +5031,7 @@ function applyClassificationVisuals(btn, isIsolated) {
   if (banner) banner.hidden = !isIsolated;
   const driveRoute = document.getElementById('drive-route-preview');
   if (driveRoute) {
-    driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+    driveRoute.textContent = (isIsolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + (mid ? (mid + '/') : '—');
     driveRoute.className = isIsolated
       ? 'font-mono text-mono-sm text-secondary'
       : 'font-mono text-mono-sm text-tertiary';
@@ -4687,9 +5048,11 @@ function applyClassificationVisuals(btn, isIsolated) {
   const dossierRow = document.getElementById('dossier-row');
   if (dossierRow) dossierRow.hidden = !isIsolated;
   const qdrantState = document.getElementById('metric-qdrant-state');
-  if (qdrantState) qdrantState.textContent = isIsolated ? 'Blocked · Isolated' : 'Indexed · 42 Chunks';
+  if (qdrantState) {
+    qdrantState.textContent = !mid ? 'Pending' : (isIsolated ? 'Blocked · Isolated' : 'Ready · Internal');
+  }
   const qdrantCol = document.getElementById('metric-qdrant-collection');
-  if (qdrantCol) qdrantCol.textContent = isIsolated ? 'drive_knowledge_768d: 0' : 'drive_knowledge_768d: 42';
+  if (qdrantCol) qdrantCol.textContent = 'drive_knowledge_768d: 0';
   const fwBox = document.getElementById('qdrant-firewall-box');
   if (fwBox) {
     fwBox.className = isIsolated
@@ -4700,20 +5063,22 @@ function applyClassificationVisuals(btn, isIsolated) {
   if (fwText) {
     fwText.innerHTML = isIsolated
       ? '<strong>[CLIENT-ISOLATED]</strong> active: vectors are blocked from <span class="font-mono">drive_knowledge_768d</span> to prevent cross-entity RAG retrieval.'
-      : '<strong>INTERNAL</strong> classification: 42 verified chunks indexed into <span class="font-mono">drive_knowledge_768d</span>.';
+      : '<strong>INTERNAL</strong> classification: verified chunks eligible for <span class="font-mono">drive_knowledge_768d</span> on catalog commit.';
   }
 }
 
 function hydrateDynamicMatterDOM(state) {
   if (!state) return;
-  const mid = state.matter_id || 'MAT-20261216-001';
+  const mid = state.matter_id ? String(state.matter_id).trim() : '';
+  const displayMid = mid || 'NO ACTIVE MATTER';
   const nick = state.nickname || '';
 
   const matterEl = document.getElementById('active-matter-id');
-  if (matterEl) matterEl.textContent = mid;
+  if (matterEl) matterEl.textContent = displayMid;
 
   const nickPill = document.getElementById('active-matter-nickname');
   if (nickPill) {
+    nickPill.hidden = !mid;
     nickPill.textContent = nick ? ('“' + nick + '”') : '+ Nickname';
     nickPill.title = nick
       ? ('Callsign: ' + nick + ' (click to edit or re-roll via Ollama)')
@@ -4723,10 +5088,11 @@ function hydrateDynamicMatterDOM(state) {
   // Update live server726 / n8n queue pill + truthful health beacon dot (driven by /api/health)
   const header = document.querySelector('header');
   if (header) {
+    const queueCount = state.webhookQueueCount != null ? Number(state.webhookQueueCount) : 0;
     header.querySelectorAll('span').forEach(function (sp) {
       const txt = (sp.textContent || '').trim();
-      if (/^\d+\s+QUEUED$/.test(txt) && state.webhookQueueCount != null) {
-        sp.textContent = state.webhookQueueCount + ' QUEUED';
+      if (/^\d+\s+QUEUED$/.test(txt)) {
+        sp.textContent = (isNaN(queueCount) ? 0 : queueCount) + ' QUEUED';
       }
       if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
         sp.textContent = state.revision;
@@ -4787,7 +5153,7 @@ function hydrateDynamicMatterDOM(state) {
     }
     if (el.dataset.fdTpl) {
       el.textContent = el.dataset.fdTpl
-        .replace(/MAT-20261216-001/g, mid)
+        .replace(/MAT-20261216-001/g, displayMid)
         .replace(/QUOTE:\s*\$3,600\.00\s*\(-25%\)/g, 'QUOTE: ' + fmtUsd(p.due, 2) + ' (' + p.tierLabel + ')')
         .replace(/Partner \(-25%\)/g, p.tierLabel)
         .replace(/Partner -25%/g, p.tierLabel)
@@ -4797,7 +5163,7 @@ function hydrateDynamicMatterDOM(state) {
   });
   const driveRouteEl = document.getElementById('drive-route-preview');
   if (driveRouteEl) {
-    driveRouteEl.textContent = (state.isolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + mid + '/';
+    driveRouteEl.textContent = (state.isolated ? '/[CLIENT-ISOLATED]/' : '/INTERNAL/') + (mid ? (mid + '/') : '—');
   }
 
   refreshRailDrawerJson(state);
@@ -4806,7 +5172,7 @@ function hydrateDynamicMatterDOM(state) {
   const railJson00 = document.getElementById('json-preview-00');
   if (railJson00) {
     railJson00.textContent = JSON.stringify({
-      matter_id: mid,
+      matter_id: mid || null,
       nickname: nick || undefined,
       entity: state.entity || 'SpatialOps',
       isolated: Boolean(state.isolated)
@@ -4817,11 +5183,11 @@ function hydrateDynamicMatterDOM(state) {
   const stage05Manifest = document.getElementById('stage05-release-manifest');
   if (stage05Manifest) {
     let parsedManifest = {
-      matter_id: mid,
+      matter_id: mid || null,
       release_tag: state.revision || 'v1.1',
       classification: state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL',
       qdrant_768d_leakage: 0,
-      triage_counts: { P1: 1, P2: 2, P3: 4 },
+      triage_counts: { P1: 0, P2: 0, P3: 0 },
       gmail_auto_send: false
     };
     try {
@@ -4832,7 +5198,7 @@ function hydrateDynamicMatterDOM(state) {
     } catch (err) {
       console.warn('[flightdeck] stage05 manifest JSON parse failed, keeping default shape:', err);
     }
-    parsedManifest.matter_id = mid;
+    parsedManifest.matter_id = mid || null;
     parsedManifest.release_tag = state.revision || parsedManifest.release_tag || 'v1.1';
     parsedManifest.classification = state.isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
     stage05Manifest.textContent = JSON.stringify(parsedManifest, null, 2);
@@ -4840,13 +5206,26 @@ function hydrateDynamicMatterDOM(state) {
 
   const stage05BundleBtn = document.getElementById('fd-download-bundle-btn');
   if (stage05BundleBtn) {
-    stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+    if (mid) {
+      stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+      stage05BundleBtn.removeAttribute('aria-disabled');
+    } else {
+      stage05BundleBtn.href = '#';
+      stage05BundleBtn.setAttribute('aria-disabled', 'true');
+    }
   }
 
   // Update Stage 00 Canonical JSON, Pipeline Rail 03-M1 summary, & Stage 03 Calculator
   refreshRailQuotePills(state);
   refreshStage03PricingUI(state);
+  if (typeof refreshStage02ParityGuardUI === 'function') {
+    refreshStage02ParityGuardUI(state);
+  }
   refreshStage02cVerdictBadge(state);
+  if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(state);
+  if (typeof hydrateStage02Telemetry === 'function') hydrateStage02Telemetry(state);
+  if (typeof hydrateStage02cTelemetry === 'function') hydrateStage02cTelemetry(state);
+  if (typeof hydrateStage04Telemetry === 'function') hydrateStage04Telemetry(state);
   renderStage00Payloads(state);
   refreshStepperVisuals(state);
   refreshRailGateBadges(state);
@@ -5120,7 +5499,7 @@ function refreshRailDrawerJson(state) {
   const p = resolveMatterPricing(s);
   try {
     const obj = JSON.parse(pre.textContent || '{}');
-    obj.matter_id = s.matter_id || 'MAT-20261216-001';
+    obj.matter_id = s.matter_id || null;
     if (s.nickname) obj.nickname = s.nickname;
     obj.entity = s.entity || 'SpatialOps';
     if ('quote_usd' in obj || obj.stage === '03-M1') {
@@ -5156,7 +5535,7 @@ function refreshStage03PricingUI(state) {
   const s = state || loadState();
   const p = resolveMatterPricing(s);
   const t = p.totals;
-  const mid = s.matter_id || 'MAT-20261216-001';
+  const mid = s.matter_id || 'NO-ACTIVE-MATTER';
   const rev = s.revision || 'v1.1';
   const nick = s.nickname || '';
   const ent = s.entity || 'SpatialOps';
@@ -5383,6 +5762,14 @@ function applyHealthTelemetryToUI(health) {
       ? ('System Diagnostics (' + headerTone.toUpperCase() + ': ' + reasons.join('; ') + ')')
       : ('System Diagnostics (' + headerTone.toUpperCase() + ')');
     pill.title = summaryText;
+    const pendingTotal = pending && typeof pending.total_pending === 'number' ? pending.total_pending : null;
+    if (pendingTotal != null) {
+      pill.querySelectorAll('span').forEach(function (sp) {
+        if (/^\d+\s+QUEUED$/.test((sp.textContent || '').trim())) {
+          sp.textContent = pendingTotal + ' QUEUED';
+        }
+      });
+    }
     if (typeof pill.removeAttribute === 'function') {
       pill.removeAttribute('aria-label');
     }

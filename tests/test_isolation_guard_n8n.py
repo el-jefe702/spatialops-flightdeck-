@@ -216,6 +216,8 @@ def test_guard_preserves_unwrapped_webhook_body_fields() -> None:
         {"entity": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"},
         {"entity": "FieldIT-WhiteLabel", "classification": "[INTERNAL]", "tenant_id": "tenant-01"},
         {"brand": "it_whitelabel", "isolation": "INTERNAL", "tenant_id": "t_42"},
+        {"brand": "whitelabel", "isolation": "INTERNAL", "tenant_id": "spatialops"},
+        {"entity": "whitelabel", "isolation": "INTERNAL", "tenant_id": "spatialops"},
         {"body": {"avenue": "FieldIT", "isolation": "INTERNAL", "tenant_id": "acme_it"}},
     ],
 )
@@ -421,6 +423,8 @@ def test_dynamic_intake_and_gmail_triage_evaluate_qdrant_opt_out() -> None:
         [
             {
                 "id": "msg-opt-out-1",
+                "tenant_id": "spatialops",
+                "isolation": "INTERNAL",
                 "From": "ops@spatialops.example",
                 "Subject": "Urgent internal status update",
                 "snippet": "Action required on internal checklist",

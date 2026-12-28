@@ -48,7 +48,7 @@
         <div class="flex items-center gap-sm">
           <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">NO ACTIVE MATTER</span>
           </div>
           <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
         </div>
@@ -80,7 +80,7 @@
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
           <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">0 QUEUED</span>
           </span>
         </button>
       </div>
@@ -103,9 +103,9 @@
         </div>
 
         <div class="flex items-center gap-md">
-          <span class="font-mono text-mono-sm px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">PARITY: 100.0%</span>
-          <a href="/stage_02c_pre_compile_qa_colab_status/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-success border border-outline-variant font-mono text-mono-sm hover:border-primary transition-colors duration-state-change ease-state-change">
-            <span>02c COLAB QA: PASS</span>
+          <span id="s02-parity-pill" class="font-mono text-mono-sm px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant" data-design-text-token="mono-sm">PARITY: PENDING</span>
+          <a id="s02-qa-pill" href="/stage_02c_pre_compile_qa_colab_status/code.html" class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary transition-colors duration-state-change ease-state-change">
+            <span id="s02-qa-pill-text">02c COLAB QA: PENDING</span>
             <span class="material-symbols-outlined text-body-md" aria-hidden="true">open_in_new</span>
           </a>
         </div>
@@ -113,22 +113,22 @@
 
       <!-- TELEMETRY STRIP (4 Metric Cards) -->
       <section aria-label="Build Executor Telemetry" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg items-stretch">
-        <article class="panel-elevation border border-primary rounded-md p-lg flex flex-col justify-between gap-sm">
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant">DELIVERABLES</span>
             <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">build_circle</span>
           </div>
-          <span id="deliverable-count" class="font-headline text-headline-md text-on-surface tabular-nums">4 / 5 Complete</span>
+          <span id="deliverable-count" class="font-headline text-headline-md text-on-surface tabular-nums">0 Files on Disk</span>
           <span class="font-mono text-mono-sm text-tertiary">CAD/STL OPTIONAL</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant">MATH &amp; CLAUSE PARITY</span>
-            <span class="material-symbols-outlined text-success text-title-md" aria-hidden="true">fact_check</span>
+            <span class="material-symbols-outlined text-on-surface-variant text-title-md" aria-hidden="true">fact_check</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface tabular-nums">100.0% Match</span>
-          <span class="font-mono text-mono-sm text-tertiary tabular-nums">03-M1 LOCK: $3,600.00</span>
+          <span id="s02-metric-parity" class="font-headline text-headline-md text-on-surface tabular-nums">Pending</span>
+          <span id="s02-metric-parity-sub" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">03-M1 LOCK: PENDING</span>
         </article>
 
         <article id="card-02b-metric" class="panel-elevation border border-secondary rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -136,17 +136,17 @@
             <span class="font-label text-label-sm text-on-surface-variant">02b CLIENT DOSSIER</span>
             <span class="material-symbols-outlined text-on-secondary-container text-title-md" aria-hidden="true">shield_lock</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface">Active · Isolated</span>
+          <span id="s02-metric-dossier" class="font-headline text-headline-md text-on-surface">Pending</span>
           <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary self-start">[CLIENT-ISOLATED] ONLY</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant">02c PRE-COMPILE QA</span>
-            <span class="material-symbols-outlined text-success text-title-md" aria-hidden="true">verified</span>
+            <span class="material-symbols-outlined text-on-surface-variant text-title-md" aria-hidden="true">verified</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface">Typst 0.15.1 Ready</span>
-          <span class="font-mono text-mono-sm text-success">COLAB T4: PASS</span>
+          <span id="s02-metric-qa-status" class="font-headline text-headline-md text-on-surface">Pending</span>
+          <span id="s02-metric-qa-sub" class="font-mono text-mono-sm text-on-surface-variant">COLAB QA: NOT RUN</span>
         </article>
       </section>
 
@@ -157,49 +157,49 @@
         <section aria-label="Deliverable Checklist" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
           <header class="flex items-center justify-between pb-md border-b border-outline-variant">
             <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Active Build Deliverables</h2>
-            <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">CLICK TO TOGGLE STATE</span>
+            <span class="font-mono text-mono-sm text-tertiary" data-design-text-token="mono-sm">LIVE WORKSPACE FILES</span>
           </header>
 
           <div class="flex flex-col gap-sm">
-            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex flex-wrap items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+            <div data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex flex-wrap items-center justify-between gap-md">
               <div class="flex flex-col min-w-0 break-words">
                 <span class="font-label text-label-lg text-on-surface">Docs — Solution Architecture &amp; Scope Spec</span>
-                <span class="font-mono text-mono-sm text-tertiary">MAT-20261216-001_Spec_v1.1.md</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Spec markdown (.md)</span>
               </div>
-              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
-            </button>
+              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">PENDING</span>
+            </div>
 
-            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex flex-wrap items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+            <div data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex flex-wrap items-center justify-between gap-md">
               <div class="flex flex-col min-w-0 break-words">
-                <span class="font-label text-label-lg text-on-surface">Sheets — BOM &amp; Partner (-25%) Pricing Matrix</span>
-                <span class="font-mono text-mono-sm text-tertiary tabular-nums">MAT-20261216-001_Pricing_v1.1.csv · $3,600.00</span>
+                <span class="font-label text-label-lg text-on-surface">Sheets — BOM &amp; Pricing Matrix</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums">Pricing spreadsheet (.csv)</span>
               </div>
-              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
-            </button>
+              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">PENDING</span>
+            </div>
 
-            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex flex-wrap items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+            <div data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex flex-wrap items-center justify-between gap-md">
               <div class="flex flex-col min-w-0 break-words">
                 <span class="font-label text-label-lg text-on-surface">Typst 0.15.1 PDF — Client Deliverable Bundle</span>
-                <span class="font-mono text-mono-sm text-tertiary">MAT-20261216-001_Deliverable_v1.1.pdf</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Compiled deliverable (.pdf)</span>
               </div>
-              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
-            </button>
+              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">PENDING</span>
+            </div>
 
-            <button type="button" data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex flex-wrap items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+            <div data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex flex-wrap items-center justify-between gap-md">
               <div class="flex flex-col min-w-0 break-words">
-                <span class="font-label text-label-lg text-on-surface">CAD / STL — Enclosure Tolerance Export (±0.15mm)</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant">housing_rev1.stl · Pending FACT-015</span>
+                <span class="font-label text-label-lg text-on-surface">CAD / STL — Enclosure / Layout Export</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Optional CAD/SVG artifact (.scad / .stl / .svg)</span>
               </div>
-              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">QUEUED</span>
-            </button>
+              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">PENDING</span>
+            </div>
 
-            <button type="button" data-done="true" class="deliv-row p-md rounded bg-surface border border-primary text-left flex flex-wrap items-center justify-between gap-md transition-colors duration-state-change ease-state-change">
+            <div data-done="false" class="deliv-row p-md rounded bg-surface border border-outline-variant text-left flex flex-wrap items-center justify-between gap-md">
               <div class="flex flex-col min-w-0 break-words">
-                <span class="font-label text-label-lg text-on-surface">Code — n8n Webhook &amp; Pipeline Scripts</span>
-                <span class="font-mono text-mono-sm text-tertiary">server726/workflows/mat_001_v1.1.json</span>
+                <span class="font-label text-label-lg text-on-surface">Code — Workspace Scripts &amp; Pipeline Artifacts</span>
+                <span class="font-mono text-mono-sm text-on-surface-variant">Any generated workspace artifact on disk</span>
               </div>
-              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">COMPLETE</span>
-            </button>
+              <span class="deliv-badge shrink-0 font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning">PENDING</span>
+            </div>
           </div>
         </section>
 
@@ -218,28 +218,37 @@
                 Visible only on <strong>[CLIENT-ISOLATED]</strong> matters. Stores client credentials, NDA boundaries, and isolated context excluded from <span class="font-mono">drive_knowledge_768d</span>.
               </p>
               <div class="p-md rounded bg-surface border border-secondary font-mono text-mono-sm text-tertiary">
-                02b_Client_Dossier_ISOLATED.md · SHA-256: 9f4e...c21a
+                02b_Client_Dossier_ISOLATED.md
               </div>
             </div>
 
-            <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-sm">
-              <div class="flex items-center justify-between">
-                <span class="font-label text-label-lg text-on-surface">Math &amp; Clause Parity Guard</span>
-                <span class="font-mono text-mono-sm text-success">100.0% MATCH</span>
+            <div id="stage02-parity-guard-card" data-parity-status="PENDING" class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-sm transition-colors duration-state-change ease-state-change">
+              <div class="flex flex-wrap items-center justify-between gap-sm">
+                <div class="flex items-center gap-xs">
+                  <svg id="stage02-parity-guard-icon" class="w-4 h-4 text-warning shrink-0" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24" aria-hidden="true" hidden>
+                    <path d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                  <span class="font-label text-label-lg text-on-surface">Math &amp; Clause Parity Guard</span>
+                </div>
+                <span id="stage02-parity-guard-badge" role="status" class="font-mono text-mono-sm text-on-surface-variant">PENDING</span>
               </div>
-              <p class="font-body text-body-sm text-on-surface-variant">
-                Every line item in Sheets, Typst 0.15.1 PDF, and Docs matches the locked 03-M1 Partner (-25%) quote ($3,600.00).
+              <p id="stage02-parity-guard-copy" class="font-body text-body-sm text-on-surface-variant">
+                Awaiting 03-M1 quote lock and Stage 02c compile verification.
               </p>
             </div>
           </div>
 
-          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-center justify-between gap-md">
-            <button type="button" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change">
-              <span data-design-text-token="label-lg">Flag Parity Drift / Hold</span>
+          <footer class="pt-lg border-t border-outline-variant flex flex-wrap items-start justify-between gap-md">
+            <button id="stage02-parity-hold-toggle" type="button" aria-pressed="false" data-parity-hold="false" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-surface-container text-on-secondary-container border border-secondary font-label text-label-lg hover:bg-secondary-container transition-colors duration-state-change ease-state-change fd-s02-parity-toggle">
+              <span id="stage02-parity-hold-label" data-design-text-token="label-lg">Flag Parity Drift / Hold</span>
             </button>
-            <a href="/stage_02c_pre_compile_qa_colab_status/code.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" data-tma-primary-action="Send to 02c Pre-Compile QA" class="flex-1 inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change">
-              <span data-design-text-token="label-lg">Send to 02c Pre-Compile QA</span>
-            </a>
+            <div class="flex-1 flex flex-col items-stretch gap-xs">
+              <button id="stage02-send-02c-btn" type="button" aria-disabled="false" aria-describedby="stage02-send-02c-hint" data-parity-hold="false" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" data-tma-primary-action="Send to 02c Pre-Compile QA" class="w-full inline-flex items-center justify-center gap-sm px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container transition-colors duration-state-change ease-state-change fd-s02-send-02c-btn">
+                <span id="stage02-send-02c-lock-icon" class="material-symbols-outlined text-body-md" aria-hidden="true" hidden>lock</span>
+                <span data-design-text-token="label-lg">Send to 02c Pre-Compile QA</span>
+              </button>
+              <span id="stage02-send-02c-hint" hidden class="font-mono text-mono-sm text-warning text-right">Blocked while parity hold is active</span>
+            </div>
           </footer>
         </section>
 
@@ -247,34 +256,7 @@
     </main>
   </div>
 
-  <script>
-    function updateDeliverableCount() {
-      const rows = document.querySelectorAll('.deliv-row');
-      const done = Array.from(rows).filter(r => r.dataset.done === 'true').length;
-      document.getElementById('deliverable-count').textContent = `${done} / ${rows.length} Complete`;
-    }
-
-    document.querySelectorAll('.deliv-row').forEach(row => {
-      row.addEventListener('click', () => {
-        const isDone = row.dataset.done === 'true';
-        const next = !isDone;
-        row.dataset.done = String(next);
-        const badge = row.querySelector('.deliv-badge');
-        if (next) {
-          row.classList.remove('border-outline-variant');
-          row.classList.add('border-primary');
-          badge.textContent = 'COMPLETE';
-          badge.className = 'deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
-        } else {
-          row.classList.add('border-outline-variant');
-          row.classList.remove('border-primary');
-          badge.textContent = 'QUEUED';
-          badge.className = 'deliv-badge font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-warning border border-warning';
-        }
-        updateDeliverableCount();
-      });
-    });
-  </script>
+  <!-- Deliverable checklist badges are driven solely by syncChecklistFromFiles() in flightdeck-stage02.js -->
 
 
   <div id="fd-shell-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>

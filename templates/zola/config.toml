@@ -1,4 +1,4 @@
-# Canonical zero-JS Zola site configuration for FlightDeck Stage 02c static builds.
+# Canonical zero-JS Zola site configuration for Stage 02c static builds.
 # Brand tokens under [extra.brand] mirror backend/brands/brand.schema.json.
 base_url = "https://example.invalid"
 title = "Operations Deliverable"
