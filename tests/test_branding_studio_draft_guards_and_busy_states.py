@@ -334,13 +334,14 @@ def test_draft_save_and_reload_restores_fields_and_status_banner() -> None:
   env1.byId['btn-save-draft'].click();
   const savedStorage = Object.assign({}, env1.storage);
 
-  // Inject consent: true into saved draft to verify zero-egress guardrail ignores it
-  const draftObj = JSON.parse(savedStorage['flightdeck_brand_draft_v1']);
+  // Inject consent: true into saved tenant-scoped draft to verify zero-egress guardrail ignores it
+  const draftKey = 'flightdeck_brand_draft_v1:aurora-ops';
+  const draftObj = JSON.parse(savedStorage[draftKey]);
   draftObj.generative = { consent: true };
-  savedStorage['flightdeck_brand_draft_v1'] = JSON.stringify(draftObj);
+  savedStorage[draftKey] = JSON.stringify(draftObj);
 
-  // Session 2: reload without ?tenant=
-  const env2 = createStudioEnv({ apiFetch, initialStorage: savedStorage });
+  // Session 2: reload with active tenant slug so tenant-scoped draft restores
+  const env2 = createStudioEnv({ apiFetch, search: '?tenant=aurora-ops', initialStorage: savedStorage });
   await env2.flushMicrotasks();
 
   console.log(JSON.stringify({
@@ -404,8 +405,9 @@ def test_parent_brand_draft_rejected_and_tenant_fallback_matches_slug() -> None:
   // 1. Tainted draft with parent brand name must be rejected
   const tainted = createStudioEnv({
     apiFetch,
+    search: '?tenant=clean-slug',
     initialStorage: {
-      flightdeck_brand_draft_v1: JSON.stringify({
+      'flightdeck_brand_draft_v1:clean-slug': JSON.stringify({
         slug: 'clean-slug',
         identity: { brand_name: 'SpatialOps Partner' }
       })
@@ -418,7 +420,7 @@ def test_parent_brand_draft_rejected_and_tenant_fallback_matches_slug() -> None:
     apiFetch,
     search: '?tenant=northwind-it',
     initialStorage: {
-      flightdeck_brand_draft_v1: JSON.stringify({
+      'flightdeck_brand_draft_v1:northwind-it': JSON.stringify({
         slug: 'northwind-it',
         identity: { brand_name: 'Northwind Offline Draft' }
       })
@@ -431,7 +433,7 @@ def test_parent_brand_draft_rejected_and_tenant_fallback_matches_slug() -> None:
     apiFetch,
     search: '?tenant=other-co',
     initialStorage: {
-      flightdeck_brand_draft_v1: JSON.stringify({
+      'flightdeck_brand_draft_v1:northwind-it': JSON.stringify({
         slug: 'northwind-it',
         identity: { brand_name: 'Northwind Offline Draft' }
       })

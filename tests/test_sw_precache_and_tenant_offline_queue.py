@@ -217,6 +217,14 @@ function makeCacheObj(name) {{
       if (store.has(exactKey)) return store.get(exactKey);
       if (opts && opts.ignoreSearch && store.has(u.pathname)) return store.get(u.pathname);
       return undefined;
+    }},
+    async keys() {{
+      return Array.from(store.keys()).map((k) => ({{ url: 'http://localhost' + k }}));
+    }},
+    async delete(req) {{
+      const key = typeof req === 'string' ? req : req.url;
+      const u = key.startsWith('http') ? new URL(key) : new URL(key, 'http://localhost');
+      return store.delete(u.pathname + u.search) || store.delete(u.pathname);
     }}
   }};
 }}
@@ -269,8 +277,9 @@ vm.runInContext(swCode, swSandbox);
 
   // Update brand on server -> online fetch MUST return fresh v2-brand (not stale cache-first)
   versionTag = 'v2-brand';
+  const brandPaths = ['/brand.css', '/site.webmanifest', '/favicon.svg', '/brand/logo.svg', '/brand/mark.png'];
   const onlineResults = {{}};
-  for (const path of ['/brand.css', '/site.webmanifest', '/favicon.svg']) {{
+  for (const path of brandPaths) {{
     let rp;
     let wp;
     listeners.fetch({{
@@ -283,10 +292,25 @@ vm.runInContext(swCode, swSandbox);
     onlineResults[path] = resp.body;
   }}
 
-  // Go offline -> MUST fall back to updated cached v2-brand
+  // Update brand again -> /brand/* MUST still fetch fresh v3-brand Network-First (never Cache-First)
+  versionTag = 'v3-brand';
+  const refreshedBrandLogo = await (async () => {{
+    let rp;
+    let wp;
+    listeners.fetch({{
+      request: {{ method: 'GET', url: 'http://localhost/brand/logo.svg', mode: 'cors' }},
+      respondWith(x) {{ rp = x; }},
+      waitUntil(x) {{ wp = x; }}
+    }});
+    const resp = await rp;
+    if (wp) await wp;
+    return resp.body;
+  }})();
+
+  // Go offline -> MUST fall back to updated cached brand assets
   networkOnline = false;
   const offlineResults = {{}};
-  for (const path of ['/brand.css', '/site.webmanifest', '/favicon.svg']) {{
+  for (const path of brandPaths) {{
     let rp;
     listeners.fetch({{
       request: {{ method: 'GET', url: 'http://localhost' + path, mode: 'cors' }},
@@ -296,12 +320,29 @@ vm.runInContext(swCode, swSandbox);
     offlineResults[path] = resp.body;
   }}
 
+  // Verify /brand/* is excluded from isStaticAsset() while /assets/* remains Cache-First
+  const brandIsStatic = swSandbox.isStaticAsset(new URL('http://localhost/brand/mark.png'));
+  const assetIsStatic = swSandbox.isStaticAsset(new URL('http://localhost/assets/flightdeck-core.js'));
+
+  // Dispatch CLEAR_TENANT_CACHE message -> must evict all TENANT_BRAND_PATHS and /brand/* while preserving app shell
+  let mp;
+  listeners.message({{
+    data: {{ type: 'CLEAR_TENANT_CACHE', tenantId: 'tenant-a' }},
+    waitUntil(x) {{ mp = x; }}
+  }});
+  await mp;
+  const v3KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v3').keys()).sort();
+
   process.stdout.write(JSON.stringify({{
     oldV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
     oldV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
     hasV3Cache: cacheStorage.has('flightdeck-static-v3'),
     onlineResults,
-    offlineResults
+    refreshedBrandLogo,
+    offlineResults,
+    brandIsStatic,
+    assetIsStatic,
+    v3KeysAfterPurge
   }}) + '\\n');
 }})();
 """
@@ -309,9 +350,18 @@ vm.runInContext(swCode, swSandbox);
     assert out["oldV1Deleted"] is True
     assert out["oldV2Deleted"] is True
     assert out["hasV3Cache"] is True
-    for path in ("/brand.css", "/site.webmanifest", "/favicon.svg"):
+    assert out["brandIsStatic"] is False
+    assert out["assetIsStatic"] is True
+    assert out["refreshedBrandLogo"] == "v3-brand:/brand/logo.svg"
+    for path in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
         assert out["onlineResults"][path] == f"v2-brand:{path}"
+    assert out["offlineResults"]["/brand/logo.svg"] == "v3-brand:/brand/logo.svg"
+    for path in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
         assert out["offlineResults"][path] == f"v2-brand:{path}"
+    for evicted in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
+        assert evicted not in out["v3KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
+    assert "/" in out["v3KeysAfterPurge"]
+    assert "/assets/flightdeck-core.js" in out["v3KeysAfterPurge"]
 
 
 def test_brand_publisher_emits_data_tenant_id_alongside_data_tenant_slug() -> None:
@@ -569,3 +619,223 @@ function makeSandbox(opts) {{
     assert out["tmaQueuedOk"] is True
     assert out["tmaQueuedHeaders"].get("X-Tenant-Slug") == "tma-tenant"
     assert str(out["tmaQueuedHeaders"].get("Idempotency-Key", "")).startswith("fd-")
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_branding_storage_tenant_scoping_and_clear_tenant_state_sw_purge() -> None:
+    script = _MOCK_IDB_JS + f"""
+const fs = require('fs');
+const vm = require('vm');
+const ASSETS = {json.dumps(str(ASSETS_DIR))};
+
+function makeLocalStorage() {{
+  const map = new Map();
+  return {{
+    _map: map,
+    get length() {{ return map.size; }},
+    key(i) {{ return Array.from(map.keys())[i] || null; }},
+    getItem(k) {{ return map.has(k) ? map.get(k) : null; }},
+    setItem(k, v) {{ map.set(String(k), String(v)); }},
+    removeItem(k) {{ map.delete(String(k)); }}
+  }};
+}}
+
+function makeBrandingEnv(opts) {{
+  const ls = (opts && opts.ls) || makeLocalStorage();
+  const docEl = {{
+    dataset: Object.assign({{}}, (opts && opts.dataset) || {{}}),
+    style: {{ setProperty() {{}} }}
+  }};
+  const body = {{
+    dataset: {{ brandingStudio: (opts && opts.brandingStudio) ? 'true' : '' }},
+    style: {{}},
+    appendChild() {{}}
+  }};
+  const win = {{
+    location: {{
+      search: (opts && opts.search) || '',
+      hostname: (opts && opts.hostname) || 'localhost',
+      reload() {{}}
+    }},
+    localStorage: ls
+  }};
+  const doc = {{
+    readyState: 'complete',
+    title: '',
+    documentElement: docEl,
+    head: {{ appendChild() {{}} }},
+    body,
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    getElementById() {{ return null; }},
+    createElement(tag) {{
+      return {{
+        tagName: tag,
+        style: {{}},
+        dataset: {{}},
+        setAttribute() {{}},
+        appendChild() {{}},
+        addEventListener() {{}}
+      }};
+    }},
+    addEventListener() {{}}
+  }};
+  const sandbox = {{
+    window: win,
+    document: doc,
+    localStorage: ls,
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }},
+    fetch: async () => ({{ ok: false, status: 404, json: async () => null }}),
+    Promise, JSON, Object, Array, Number, String, Boolean, Math, RegExp, Error,
+    encodeURIComponent, URLSearchParams
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-branding.js', 'utf8'), sandbox, {{ filename: 'flightdeck-branding.js' }});
+  return {{ sandbox, win, ls, doc }};
+}}
+
+function makeCoreEnv(opts) {{
+  const ls = makeLocalStorage();
+  const ss = makeLocalStorage();
+  const idb = createMockIndexedDB();
+  const swMessages = [];
+  const nav = {{
+    onLine: true
+  }};
+  if (opts && opts.withServiceWorker) {{
+    nav.serviceWorker = {{
+      controller: {{
+        postMessage(msg) {{ swMessages.push(msg); }}
+      }}
+    }};
+  }} else if (opts && opts.withNullController) {{
+    nav.serviceWorker = {{ controller: null }};
+  }}
+  const docEl = {{ dataset: Object.assign({{}}, (opts && opts.dataset) || {{}}) }};
+  const win = {{
+    location: {{ pathname: '/', search: '', hash: '', hostname: 'localhost', href: 'http://localhost/' }},
+    localStorage: ls,
+    sessionStorage: ss,
+    indexedDB: idb,
+    navigator: nav,
+    addEventListener() {{}},
+    dispatchEvent() {{}}
+  }};
+  const doc = {{
+    readyState: 'complete',
+    documentElement: docEl,
+    body: {{ appendChild() {{}}, children: [] }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    getElementById() {{ return null; }},
+    createElement(tag) {{ return {{ tagName: tag, dataset: {{}}, classList: {{ add() {{}}, remove() {{}} }}, setAttribute() {{}}, appendChild() {{}} }}; }},
+    addEventListener() {{}}
+  }};
+  const sandbox = {{
+    window: win,
+    document: doc,
+    navigator: nav,
+    localStorage: ls,
+    sessionStorage: ss,
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }},
+    fetch: async () => ({{ ok: true, status: 200, text: async () => '{{}}' }}),
+    setTimeout, clearTimeout, Promise, JSON, Object, Array, Number, String, Boolean, Math, Date, RegExp, Error, encodeURIComponent,
+    URLSearchParams
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-core.js', 'utf8'), sandbox, {{ filename: 'flightdeck-core.js' }});
+  return {{ sandbox, ls, swMessages }};
+}}
+
+(async () => {{
+  // 1. Tenant-scoped draft storage in flightdeck-branding.js
+  const sharedLs = makeLocalStorage();
+  const bEnv = makeBrandingEnv({{ ls: sharedLs, brandingStudio: true }});
+  const FB = bEnv.win.FlightDeckBranding;
+
+  // No active slug and no draft.slug -> skip writing and return null
+  const savedWithoutSlug = FB.saveLocalDraft({{ white_label: true, identity: {{ brand_name: 'Orphan' }} }});
+  const loadedWithoutSlug = FB.loadLocalDraft();
+  const hasUnscopedAfterOrphan = sharedLs._map.has('flightdeck_brand_draft_v1');
+
+  // Save drafts for tenant-a and tenant-b using draft.slug / explicit slug
+  const savedA = FB.saveLocalDraft({{ slug: 'tenant-a', white_label: true, identity: {{ brand_name: 'Tenant A' }} }});
+  const savedB = FB.saveLocalDraft({{ slug: 'tenant-b', white_label: true, identity: {{ brand_name: 'Tenant B' }} }});
+
+  // Load via explicit slug and via active tenant slug
+  const loadedAExplicit = FB.loadLocalDraft('tenant-a');
+  const loadedBExplicit = FB.loadLocalDraft('tenant-b');
+  FB.setActiveTenantSlug('tenant-a');
+  const loadedAActive = FB.loadLocalDraft();
+
+  // hydrateActiveTenantIfPresent() reads only tenant-scoped draft, never unscoped global key
+  const hydrateLs = makeLocalStorage();
+  hydrateLs.setItem('flightdeck_brand_draft_v1', JSON.stringify({{ slug: 'tenant-c', white_label: true, identity: {{ brand_name: 'Global Leak' }} }}));
+  hydrateLs.setItem('flightdeck_brand_draft_v1:tenant-c', JSON.stringify({{ slug: 'tenant-c', white_label: true, identity: {{ brand_name: 'Scoped C' }} }}));
+  const hEnv = makeBrandingEnv({{ ls: hydrateLs, search: '?tenant=tenant-c', brandingStudio: true }});
+  const hydratedC = await hEnv.win.FlightDeckBranding.hydrateActiveTenantIfPresent();
+
+  const hydrateNoScopedLs = makeLocalStorage();
+  hydrateNoScopedLs.setItem('flightdeck_brand_draft_v1', JSON.stringify({{ slug: 'tenant-d', white_label: true, identity: {{ brand_name: 'Global Leak D' }} }}));
+  const hEnvD = makeBrandingEnv({{ ls: hydrateNoScopedLs, search: '?tenant=tenant-d', brandingStudio: true }});
+  const hydratedD = await hEnvD.win.FlightDeckBranding.hydrateActiveTenantIfPresent();
+
+  // 2. clearTenantState() clears branding + tenant keys and notifies SW controller
+  const coreWithSw = makeCoreEnv({{ dataset: {{ tenantId: 'tenant-a', tenantSlug: 'tenant-a' }}, withServiceWorker: true }});
+  coreWithSw.ls.setItem('flightdeck_active_tenant_v1', 'tenant-a');
+  coreWithSw.ls.setItem('spatialops_flightdeck_tenant_v1', 'tenant-a');
+  coreWithSw.ls.setItem('flightdeck_brand_draft_v1', '{{"legacy":true}}');
+  coreWithSw.ls.setItem('flightdeck_brand_draft_v1:tenant-a', '{{"slug":"tenant-a"}}');
+  coreWithSw.ls.setItem('flightdeck_brand_draft_v1:tenant-b', '{{"slug":"tenant-b"}}');
+  coreWithSw.ls.setItem('unrelated_key', 'keep-me');
+  await coreWithSw.sandbox.clearTenantState('tenant-a');
+  const remainingWithSw = Array.from(coreWithSw.ls._map.keys()).sort();
+
+  // 3. clearTenantState() safely handles missing navigator.serviceWorker and null controller
+  let noSwError = null;
+  try {{
+    const coreNoSw = makeCoreEnv({{ dataset: {{ tenantId: 'tenant-x' }} }});
+    await coreNoSw.sandbox.clearTenantState('tenant-x');
+    const coreNullCtrl = makeCoreEnv({{ dataset: {{ tenantId: 'tenant-y' }}, withNullController: true }});
+    await coreNullCtrl.sandbox.clearTenantState('tenant-y');
+  }} catch (err) {{
+    noSwError = String(err);
+  }}
+
+  process.stdout.write(JSON.stringify({{
+    exportedDraftKey: FB.DRAFT_BRAND_KEY,
+    savedWithoutSlug,
+    loadedWithoutSlug,
+    hasUnscopedAfterOrphan,
+    savedA,
+    savedB,
+    storedKeys: Array.from(sharedLs._map.keys()).sort(),
+    loadedAName: loadedAExplicit && loadedAExplicit.identity && loadedAExplicit.identity.brand_name,
+    loadedBName: loadedBExplicit && loadedBExplicit.identity && loadedBExplicit.identity.brand_name,
+    loadedAActiveName: loadedAActive && loadedAActive.identity && loadedAActive.identity.brand_name,
+    hydratedCName: hydratedC && hydratedC.identity && hydratedC.identity.brand_name,
+    hydratedD,
+    remainingWithSw,
+    swMessages: coreWithSw.swMessages,
+    noSwError
+  }}) + '\\n');
+}})();
+"""
+    out = _run_node(script)
+    assert out["exportedDraftKey"] == "flightdeck_brand_draft_v1"
+    assert out["savedWithoutSlug"] is False
+    assert out["loadedWithoutSlug"] is None
+    assert out["hasUnscopedAfterOrphan"] is False
+    assert out["savedA"] is True
+    assert out["savedB"] is True
+    assert "flightdeck_brand_draft_v1" not in out["storedKeys"]
+    assert "flightdeck_brand_draft_v1:tenant-a" in out["storedKeys"]
+    assert "flightdeck_brand_draft_v1:tenant-b" in out["storedKeys"]
+    assert out["loadedAName"] == "Tenant A"
+    assert out["loadedBName"] == "Tenant B"
+    assert out["loadedAActiveName"] == "Tenant A"
+    assert out["hydratedCName"] == "Scoped C"
+    assert out["hydratedD"] is None
+    assert out["remainingWithSw"] == ["unrelated_key"]
+    assert out["swMessages"] == [{"type": "CLEAR_TENANT_CACHE", "tenantId": "tenant-a"}]
+    assert out["noSwError"] is None

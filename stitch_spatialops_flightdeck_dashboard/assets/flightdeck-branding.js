@@ -499,20 +499,37 @@
     }
   }
 
-  function loadLocalDraft() {
+  function getDraftBrandKey(slugOrDraft) {
+    let rawSlug = '';
+    if (typeof slugOrDraft === 'string') {
+      rawSlug = slugOrDraft;
+    } else if (slugOrDraft && typeof slugOrDraft === 'object' && typeof slugOrDraft.slug === 'string') {
+      rawSlug = slugOrDraft.slug;
+    }
+    const resolved = String(rawSlug || getActiveTenantSlug() || '').trim().toLowerCase();
+    return resolved ? (DRAFT_BRAND_KEY + ':' + resolved) : '';
+  }
+
+  function loadLocalDraft(slug) {
     try {
-      const raw = localStorage.getItem(DRAFT_BRAND_KEY);
+      const key = getDraftBrandKey(slug);
+      if (!key) return null;
+      const raw = localStorage.getItem(key);
       return raw ? JSON.parse(raw) : null;
     } catch (_) {
       return null;
     }
   }
 
-  function saveLocalDraft(draft) {
+  function saveLocalDraft(draft, slug) {
     try {
-      localStorage.setItem(DRAFT_BRAND_KEY, JSON.stringify(draft));
+      const key = getDraftBrandKey(slug || draft);
+      if (!key) return false;
+      localStorage.setItem(key, JSON.stringify(draft));
+      return true;
     } catch (err) {
       console.warn('[flightdeck-branding] unable to save local brand draft:', err);
+      return false;
     }
   }
 
@@ -598,7 +615,7 @@
       })
       .then(function (resolved) {
         if (resolved) return resolved;
-        const draft = loadLocalDraft();
+        const draft = loadLocalDraft(slug);
         if (draft && draft.slug === slug && draft.white_label) {
           hydrateWhiteLabelLaunchpad(draft);
           removeFailClosedCurtain();
@@ -625,6 +642,7 @@
     hydrateWhiteLabelLaunchpad: hydrateWhiteLabelLaunchpad,
     getActiveTenantSlug: getActiveTenantSlug,
     setActiveTenantSlug: setActiveTenantSlug,
+    getDraftBrandKey: getDraftBrandKey,
     loadLocalDraft: loadLocalDraft,
     saveLocalDraft: saveLocalDraft,
     hydrateActiveTenantIfPresent: hydrateActiveTenantIfPresent
