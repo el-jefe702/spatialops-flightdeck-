@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import contextvars
 import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 import urllib.parse
 from typing import Any
@@ -2574,130 +2574,138 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             override=ts_override,
         )
 
-        raw_fname = str(body.get("filename") or "").strip()
-        if matter_scoped:
-            stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"{mid}_Letterhead_{rev}"
-            if not stem.startswith(f"{mid}_"):
-                stem = f"{mid}_{stem}"
-            out_dir = tdir
-        else:
-            out_dir = safe_join(tdir, "letterheads")
-            os.makedirs(out_dir, exist_ok=True)
-            stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"letterhead_{brand['entity']}_{rev}"
-
-        try:
-            payload_path = safe_join(out_dir, f"{stem}.payload.json")
-            pdf_path = safe_join(out_dir, f"{stem}.pdf")
-            meta_path = typst_runner.sidecar_meta_path(pdf_path)
-            build_log_path = safe_join(out_dir, f"{stem}_build_log.json")
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
-
-        with open(payload_path, "w", encoding="utf-8") as pf:
-            json.dump(sanitized_payload, pf, indent=2, sort_keys=True)
-
-        if branding.is_within_typst_root(template_path) and branding.is_within_typst_root(payload_path):
-            payload_typst_path = branding.typst_asset_path(payload_path)
-        else:
-            payload_typst_path = f"/assets/{os.path.basename(payload_path)}"
-        compile_assets[payload_typst_path] = payload_path
-
-        try:
-            compile_res = typst_runner.compile_typst(
-                template_path,
-                pdf_path,
-                brand["entity"],
-                white_label=white_label,
-                build_log_path=build_log_path,
-                strict_warnings=body.get("strict_warnings"),
-                creation_timestamp=build_ts_epoch,
-                assets=compile_assets,
-                tenant_id=brand_tid or tenant_id,
-                tenant_slug=resolved_slug,
-                extra_inputs={
-                    "payload_file": payload_typst_path,
-                    "white_label": "true" if white_label else "false",
-                },
-            )
-            ver = compile_res.typst_version
-            warnings = list(compile_res.warnings)
-            pdf_bytes = compile_res.pdf_bytes
-            pdf_sha256 = compile_res.pdf_sha256
-            compiled_at = db.utc_now()
-            pdf_name = os.path.basename(pdf_path)
-            meta_name = os.path.basename(meta_path)
-            build_log_name = os.path.basename(build_log_path)
-
-            meta_payload = typst_runner.build_sidecar_metadata(
-                pdf_path,
-                pdf_bytes=pdf_bytes,
-                pdf_sha256=pdf_sha256,
-                typst_version=ver,
-                brand=brand["entity"],
-                white_label=white_label,
-                tenant_id=tenant_id,
-                matter_id=mid if matter_scoped else None,
-                compiled_at=compiled_at,
-                build_timestamp=build_ts_iso,
-                creation_timestamp=build_ts_epoch,
-                extra={
-                    "template": "letterhead",
-                    "revision": rev,
-                },
-            )
-            typst_runner.write_sidecar_metadata(meta_path, meta_payload)
-
-            pdf_url = ""
-            if matter_scoped and mdir:
-                shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
-                shutil.copy2(meta_path, safe_join(mdir, meta_name))
-                if os.path.isfile(build_log_path):
-                    shutil.copy2(build_log_path, safe_join(mdir, build_log_name))
-                pdf_url = (
-                    f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
-                    f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
-                )
-                try:
-                    with STATE_LOCK:
-                        state = db.update_state(
-                            tenant_id,
-                            {
-                                "matter_id": mid,
-                                "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
-                            },
-                        )
-                except LookupError:
-                    self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
-                    return True
-
-            resp_body: dict[str, Any] = {
-                "tenant_id": tenant_id,
-                "status": "PASS",
-                "exit_code": 0,
-                "template": "letterhead",
-                "typst_version": ver,
-                "brand": brand["entity"],
-                "white_label": white_label,
-                "pdf_file": pdf_name,
-                "meta_file": meta_name,
-                "build_log": build_log_name,
-                "pdf_bytes": pdf_bytes,
-                "pdf_sha256": pdf_sha256,
-                "compiled_at": compiled_at,
-                "build_timestamp": build_ts_iso,
-                "creation_timestamp": build_ts_epoch,
-                "warnings": warnings,
-            }
+        with contextlib.ExitStack() as stack:
+            raw_fname = str(body.get("filename") or "").strip()
             if matter_scoped:
-                resp_body["matter_id"] = mid
-                resp_body["pdf_url"] = pdf_url
-                resp_body["state"] = state
-            self._send_json(200, resp_body)
-        except typst_runner.TypstError as exc:
-            self._send_json(500, exc.to_error_payload())
-        except Exception as exc:
-            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+                stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"{mid}_Letterhead_{rev}"
+                if not stem.startswith(f"{mid}_"):
+                    stem = f"{mid}_{stem}"
+                out_dir = (
+                    stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_letterhead_"))
+                    if doc_helpers.is_s3_enabled()
+                    else tdir
+                )
+            else:
+                out_dir = safe_join(tdir, "letterheads")
+                os.makedirs(out_dir, exist_ok=True)
+                stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"letterhead_{brand['entity']}_{rev}"
+
+            try:
+                payload_path = safe_join(out_dir, f"{stem}.payload.json")
+                pdf_path = safe_join(out_dir, f"{stem}.pdf")
+                meta_path = typst_runner.sidecar_meta_path(pdf_path)
+                build_log_path = safe_join(out_dir, f"{stem}_build_log.json")
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
+
+            with open(payload_path, "w", encoding="utf-8") as pf:
+                json.dump(sanitized_payload, pf, indent=2, sort_keys=True)
+
+            if branding.is_within_typst_root(template_path) and branding.is_within_typst_root(payload_path):
+                payload_typst_path = branding.typst_asset_path(payload_path)
+            else:
+                payload_typst_path = f"/assets/{os.path.basename(payload_path)}"
+            compile_assets[payload_typst_path] = payload_path
+
+            try:
+                compile_res = typst_runner.compile_typst(
+                    template_path,
+                    pdf_path,
+                    brand["entity"],
+                    white_label=white_label,
+                    build_log_path=build_log_path,
+                    strict_warnings=body.get("strict_warnings"),
+                    creation_timestamp=build_ts_epoch,
+                    assets=compile_assets,
+                    tenant_id=brand_tid or tenant_id,
+                    tenant_slug=resolved_slug,
+                    extra_inputs={
+                        "payload_file": payload_typst_path,
+                        "white_label": "true" if white_label else "false",
+                    },
+                )
+                ver = compile_res.typst_version
+                warnings = list(compile_res.warnings)
+                pdf_bytes = compile_res.pdf_bytes
+                pdf_sha256 = compile_res.pdf_sha256
+                compiled_at = db.utc_now()
+                pdf_name = os.path.basename(pdf_path)
+                meta_name = os.path.basename(meta_path)
+                build_log_name = os.path.basename(build_log_path)
+
+                meta_payload = typst_runner.build_sidecar_metadata(
+                    pdf_path,
+                    pdf_bytes=pdf_bytes,
+                    pdf_sha256=pdf_sha256,
+                    typst_version=ver,
+                    brand=brand["entity"],
+                    white_label=white_label,
+                    tenant_id=tenant_id,
+                    matter_id=mid if matter_scoped else None,
+                    compiled_at=compiled_at,
+                    build_timestamp=build_ts_iso,
+                    creation_timestamp=build_ts_epoch,
+                    extra={
+                        "template": "letterhead",
+                        "revision": rev,
+                    },
+                )
+                typst_runner.write_sidecar_metadata(meta_path, meta_payload)
+
+                pdf_url = ""
+                if matter_scoped:
+                    doc_helpers.persist_typst_artifacts(
+                        mid,
+                        pdf_path,
+                        meta_path,
+                        build_log_path,
+                        tenant_id=tenant_id,
+                    )
+                    pdf_url = (
+                        f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
+                        f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+                    )
+                    try:
+                        with STATE_LOCK:
+                            state = db.update_state(
+                                tenant_id,
+                                {
+                                    "matter_id": mid,
+                                    "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
+                                },
+                            )
+                    except LookupError:
+                        self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+                        return True
+
+                resp_body: dict[str, Any] = {
+                    "tenant_id": tenant_id,
+                    "status": "PASS",
+                    "exit_code": 0,
+                    "template": "letterhead",
+                    "typst_version": ver,
+                    "brand": brand["entity"],
+                    "white_label": white_label,
+                    "pdf_file": pdf_name,
+                    "meta_file": meta_name,
+                    "build_log": build_log_name,
+                    "pdf_bytes": pdf_bytes,
+                    "pdf_sha256": pdf_sha256,
+                    "compiled_at": compiled_at,
+                    "build_timestamp": build_ts_iso,
+                    "creation_timestamp": build_ts_epoch,
+                    "warnings": warnings,
+                }
+                if matter_scoped:
+                    resp_body["matter_id"] = mid
+                    resp_body["pdf_url"] = pdf_url
+                    resp_body["state"] = state
+                self._send_json(200, resp_body)
+            except typst_runner.TypstError as exc:
+                self._send_json(500, exc.to_error_payload())
+            except Exception as exc:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
         return True
 
     if path == "/api/templates/compile":
@@ -2828,49 +2836,58 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         pdf_name = f"{mid}_{stem}_{rev}.pdf"
         meta_name = typst_runner.sidecar_meta_path(pdf_name)
         build_log_name = f"{mid}_{stem}_{rev}_build_log.json"
-        try:
-            pdf_path = safe_join(tdir, pdf_name)
-            meta_path = safe_join(tdir, meta_name)
-            build_log_path = safe_join(tdir, build_log_name)
-        except ValueError:
-            self._send_json(400, {"error": "invalid_path"})
-            return True
-
-        ts_override = body.get("creation_timestamp")
-        if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
-            ts_override = body.get("build_timestamp")
-
-        try:
-            result = branding.compile_dynamic_template(
-                template_name,
-                pdf_path,
-                brand["entity"],
-                payload=raw_payload,
-                payload_file=resolved_payload_file,
-                white_label=white_label,
-                tenant_id=tenant_id,
-                tenant_slug=resolved_slug,
-                created_at=state.get("created_at"),
-                creation_timestamp=ts_override,
-                matter_id=mid,
-                meta_path=meta_path,
-                use_payload_file_input=bool(body.get("use_payload_file_input", False)),
-                build_log_path=build_log_path,
-                strict_warnings=body.get("strict_warnings"),
+        with contextlib.ExitStack() as stack:
+            compile_dir = (
+                stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_dynamic_"))
+                if doc_helpers.is_s3_enabled()
+                else tdir
             )
-            shutil.copy2(pdf_path, safe_join(mdir, pdf_name))
-            shutil.copy2(meta_path, safe_join(mdir, meta_name))
-            if os.path.isfile(build_log_path):
-                shutil.copy2(build_log_path, safe_join(mdir, build_log_name))
-        except ValueError as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
-            return True
-        except typst_runner.TypstError as exc:
-            self._send_json(500, exc.to_error_payload())
-            return True
-        except Exception as exc:
-            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
-            return True
+            try:
+                pdf_path = safe_join(compile_dir, pdf_name)
+                meta_path = safe_join(compile_dir, meta_name)
+                build_log_path = safe_join(compile_dir, build_log_name)
+            except ValueError:
+                self._send_json(400, {"error": "invalid_path"})
+                return True
+
+            ts_override = body.get("creation_timestamp")
+            if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
+                ts_override = body.get("build_timestamp")
+
+            try:
+                result = branding.compile_dynamic_template(
+                    template_name,
+                    pdf_path,
+                    brand["entity"],
+                    payload=raw_payload,
+                    payload_file=resolved_payload_file,
+                    white_label=white_label,
+                    tenant_id=tenant_id,
+                    tenant_slug=resolved_slug,
+                    created_at=state.get("created_at"),
+                    creation_timestamp=ts_override,
+                    matter_id=mid,
+                    meta_path=meta_path,
+                    use_payload_file_input=bool(body.get("use_payload_file_input", False)),
+                    build_log_path=build_log_path,
+                    strict_warnings=body.get("strict_warnings"),
+                )
+                doc_helpers.persist_typst_artifacts(
+                    mid,
+                    pdf_path,
+                    meta_path,
+                    build_log_path,
+                    tenant_id=tenant_id,
+                )
+            except ValueError as exc:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+                return True
+            except typst_runner.TypstError as exc:
+                self._send_json(500, exc.to_error_payload())
+                return True
+            except Exception as exc:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+                return True
 
         pdf_url = (
             f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
@@ -3036,34 +3053,45 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             body.get("input_mode")
             or ("payload_file" if validated_payload_file and "payload" not in body else "payload")
         )
-        try:
-            result = doc_helpers.compile_lifecycle_template(
-                template_name,
-                pdf_path,
-                entity=brand["entity"],
-                white_label=white_label,
-                tenant_id=tenant_id,
-                tenant_slug=resolved_slug,
-                payload=None if (input_mode == "payload_file" and validated_payload_file) else built_payload,
-                payload_file=validated_payload_file,
-                created_at=state.get("created_at"),
-                creation_timestamp_override=ts_override,
-                matter_id=mid,
-                rev=rev,
-                copy_to_dir=mdir,
-                input_mode=input_mode,
-                stamp_image=body.get("stamp_image"),
-                strict_warnings=body.get("strict_warnings"),
-            )
-        except ValueError as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
-            return True
-        except typst_runner.TypstError as exc:
-            self._send_json(500, exc.to_error_payload())
-            return True
-        except Exception as exc:
-            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
-            return True
+        with contextlib.ExitStack() as stack:
+            s3_mode = doc_helpers.is_s3_enabled()
+            compile_pdf_path = pdf_path
+            if s3_mode:
+                compile_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_lifecycle_"))
+                try:
+                    compile_pdf_path = safe_join(compile_dir, pdf_filename)
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_path"})
+                    return True
+            try:
+                result = doc_helpers.compile_lifecycle_template(
+                    template_name,
+                    compile_pdf_path,
+                    entity=brand["entity"],
+                    white_label=white_label,
+                    tenant_id=tenant_id,
+                    tenant_slug=resolved_slug,
+                    payload=None if (input_mode == "payload_file" and validated_payload_file) else built_payload,
+                    payload_file=validated_payload_file,
+                    created_at=state.get("created_at"),
+                    creation_timestamp_override=ts_override,
+                    matter_id=mid,
+                    rev=rev,
+                    copy_to_dir=None if s3_mode else mdir,
+                    persist_to_storage=True,
+                    input_mode=input_mode,
+                    stamp_image=body.get("stamp_image"),
+                    strict_warnings=body.get("strict_warnings"),
+                )
+            except ValueError as exc:
+                self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+                return True
+            except typst_runner.TypstError as exc:
+                self._send_json(500, exc.to_error_payload())
+                return True
+            except Exception as exc:
+                self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
+                return True
 
         try:
             with STATE_LOCK:
