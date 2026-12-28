@@ -11,6 +11,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
 ASSETS_DIR = DASHBOARD_DIR / "assets"
+CORE_JS = ASSETS_DIR / "flightdeck-core.js"
 LIGHTBOX_JS = ASSETS_DIR / "flightdeck-lightbox.js"
 SHELL_JS = ASSETS_DIR / "flightdeck-shell.js"
 STAGE02_JS = ASSETS_DIR / "flightdeck-stage02.js"
@@ -80,6 +81,7 @@ def test_shell_stage02_stage04_stage05_wiring_and_css_contracts() -> None:
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
 def test_lightbox_rendering_keyboard_navigation_and_print_pack_compile_in_vm() -> None:
+    core_src = CORE_JS.read_text(encoding="utf-8")
     lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
     script = f"""
 const vm = require('vm');
@@ -176,6 +178,13 @@ class FakeEl {{
   }}
   click() {{ this.dispatchEvent({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }}); }}
   focus() {{ doc.activeElement = this; this._focused = true; }}
+  contains(target) {{
+    if (target === this) return true;
+    for (const ch of this.children) {{
+      if (ch === target || (ch.contains && ch.contains(target))) return true;
+    }}
+    return false;
+  }}
   closest(sel) {{
     let cur = this;
     while (cur) {{
@@ -229,62 +238,78 @@ const apiCalls = [];
 const authCalls = [];
 let currentState = {{ matter_id: 'MAT-20261216-001', entity: 'SpatialOps', isolated: true, revision: 'v1.1', nickname: 'Test Rig' }};
 
+const storageData = {{}};
 const sandbox = {{
   console,
   document: doc,
   window: {{}},
   Date,
+  URL,
+  URLSearchParams,
+  setTimeout,
+  clearTimeout,
   encodeURIComponent,
-  loadState: () => currentState,
-  activeMatterId: () => currentState.matter_id,
-  withTenantUrl: (u) => u,
-  fmtBytes: (b) => b + ' B',
-  escapeHtml: (s) => String(s),
-  showToast: () => {{}},
-  authFetch: (url) => {{
-    authCalls.push(url);
-    return Promise.resolve({{
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({{ name: '00_Intake.json', content: '{{"matter":"MAT-20261216-001"}}' }})
-    }});
+  location: {{ origin: 'http://localhost', pathname: '/pipeline.html', search: '', hash: '', href: 'http://localhost/pipeline.html' }},
+  navigator: {{}},
+  localStorage: {{
+    getItem: (k) => (Object.prototype.hasOwnProperty.call(storageData, k) ? storageData[k] : null),
+    setItem: (k, v) => {{ storageData[k] = String(v); }},
+    removeItem: (k) => {{ delete storageData[k]; }},
+    key: (i) => Object.keys(storageData)[i] || null,
+    get length() {{ return Object.keys(storageData).length; }}
   }},
-  apiFetch: (url, opts) => {{
-    apiCalls.push({{
-      url,
-      method: (opts && opts.method) || 'GET',
-      body: opts && opts.body ? JSON.parse(opts.body) : null,
-      skipOfflineQueue: Boolean(opts && opts.skipOfflineQueue)
-    }});
-    if (url === '/api/print-pack/templates') {{
-      return Promise.resolve({{
-        ok: true,
-        status: 200,
-        data: {{
-          templates: [
-            {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }},
-            {{ key: 'cards', title: 'Business Cards', description: '10-up cards', supported_card_modes: ['business_card'] }}
-          ]
-        }}
-      }});
-    }}
+  addEventListener: () => {{}}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(core_src)}, sandbox);
+sandbox.loadState = () => currentState;
+sandbox.activeMatterId = () => currentState.matter_id;
+sandbox.withTenantUrl = (u) => u;
+sandbox.fmtBytes = (b) => b + ' B';
+sandbox.escapeHtml = (s) => String(s);
+sandbox.showToast = () => {{}};
+sandbox.authFetch = (url) => {{
+  authCalls.push(url);
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({{ name: '00_Intake.json', content: '{{"matter":"MAT-20261216-001"}}' }})
+  }});
+}};
+sandbox.apiFetch = (url, opts) => {{
+  apiCalls.push({{
+    url,
+    method: (opts && opts.method) || 'GET',
+    body: opts && opts.body ? JSON.parse(opts.body) : null,
+    skipOfflineQueue: Boolean(opts && opts.skipOfflineQueue)
+  }});
+  if (url === '/api/print-pack/templates') {{
     return Promise.resolve({{
       ok: true,
       status: 200,
       data: {{
-        status: 'PASS',
-        pdf_file: 'compiled_test.pdf',
-        pdf_url: '/api/stage02/file?matter_id=MAT-20261216-001&name=compiled_test.pdf',
-        pdf_bytes: 4096,
-        pdf_sha256: 'abcdef1234567890',
-        brand: (opts && opts.body && JSON.parse(opts.body).white_label) ? 'it_whitelabel' : 'SpatialOps',
-        white_label: Boolean(opts && opts.body && JSON.parse(opts.body).white_label)
+        templates: [
+          {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }},
+          {{ key: 'cards', title: 'Business Cards', description: '10-up cards', supported_card_modes: ['business_card'] }}
+        ]
       }}
     }});
   }}
+  return Promise.resolve({{
+    ok: true,
+    status: 200,
+    data: {{
+      status: 'PASS',
+      pdf_file: 'compiled_test.pdf',
+      pdf_url: '/api/stage02/file?matter_id=MAT-20261216-001&name=compiled_test.pdf',
+      pdf_bytes: 4096,
+      pdf_sha256: 'abcdef1234567890',
+      brand: (opts && opts.body && JSON.parse(opts.body).white_label) ? 'it_whitelabel' : 'SpatialOps',
+      white_label: Boolean(opts && opts.body && JSON.parse(opts.body).white_label)
+    }}
+  }});
 }};
-sandbox.window = sandbox;
-vm.createContext(sandbox);
 vm.runInContext({json.dumps(lb_src)}, sandbox);
 
 (async () => {{
@@ -355,6 +380,20 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
   sandbox.clearDeliverableLightboxCache('MAT-20261217-002');
   const switchedBadge = doc.getElementById('fd-lightbox-matter-badge').textContent;
 
+  // 6b. Shared Tab / Shift+Tab focus trap skips hidden panels and wraps cleanly
+  const drawerEl = doc.getElementById('fd-lightbox-drawer');
+  const visibleFocusables = sandbox.window.getFocusableElements(drawerEl);
+  const firstFocusable = visibleFocusables[0];
+  const lastFocusable = visibleFocusables[visibleFocusables.length - 1];
+  lastFocusable.focus();
+  const tabWrapEvt = doc.dispatchKey('Tab', {{ shiftKey: false }});
+  const tabWrappedToFirst = Boolean(tabWrapEvt.defaultPrevented && doc.activeElement === firstFocusable);
+  const shiftTabWrapEvt = doc.dispatchKey('Tab', {{ shiftKey: true }});
+  const shiftTabWrappedToLast = Boolean(shiftTabWrapEvt.defaultPrevented && doc.activeElement === lastFocusable);
+  triggerBtn.focus();
+  const outsideTabEvt = doc.dispatchKey('Tab', {{ shiftKey: false }});
+  const outsideTabPulledInside = Boolean(outsideTabEvt.defaultPrevented && doc.activeElement === firstFocusable);
+
   // 7. Escape closes and restores focus to triggerBtn
   doc.dispatchKey('Escape');
   const closedHidden = doc.getElementById('fd-lightbox-drawer').hidden;
@@ -362,6 +401,10 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
 
   console.log(JSON.stringify({{
     singleMount,
+    coreFocusHelpersExported: typeof sandbox.window.getFocusableElements === 'function' && typeof sandbox.window.trapTabFocus === 'function',
+    tabWrappedToFirst,
+    shiftTabWrappedToLast,
+    outsideTabPulledInside,
     pdfTag,
     pdfSrc,
     matterBadge,
@@ -385,6 +428,10 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
 """
     res = _run_node(script)
     assert res["singleMount"] is True
+    assert res["coreFocusHelpersExported"] is True
+    assert res["tabWrappedToFirst"] is True
+    assert res["shiftTabWrappedToLast"] is True
+    assert res["outsideTabPulledInside"] is True
     assert res["pdfTag"] == "IFRAME"
     assert "/api/stage02/file?matter_id=MAT-20261216-001&name=02_Deliverable_Bundle_v1.1.pdf" in res["pdfSrc"]
     assert res["matterBadge"] == "MAT-20261216-001"

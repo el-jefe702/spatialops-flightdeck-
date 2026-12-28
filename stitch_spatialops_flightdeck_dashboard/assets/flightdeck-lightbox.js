@@ -287,18 +287,6 @@
     }
   }
 
-  function _getFocusable(root) {
-    if (!root || typeof root.querySelectorAll !== 'function') return [];
-    const nodes = root.querySelectorAll(
-      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    );
-    return Array.prototype.filter.call(nodes, function (el) {
-      if (el.hidden) return false;
-      if (el.closest && el.closest('[hidden]')) return false;
-      return true;
-    });
-  }
-
   function _isEditableFocused(target) {
     if (!target || !target.tagName) return false;
     const tag = String(target.tagName).toUpperCase();
@@ -1074,18 +1062,8 @@
       return;
     }
 
-    if (e.key === 'Tab') {
-      const focusables = _getFocusable(els.drawer);
-      if (!focusables.length) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
+    if (e.key === 'Tab' && typeof window !== 'undefined' && typeof window.trapTabFocus === 'function') {
+      window.trapTabFocus(e, els.drawer);
     }
   }
 

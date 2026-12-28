@@ -4076,19 +4076,6 @@ function withPendingButton(button, options, asyncFn) {
    throw err;
   });
 }
-function getModalFocusableElements(container) {
- if (!container || typeof container.querySelectorAll !== 'function') return [];
- const selector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
- let nodes = [];
- try {
-  nodes = Array.prototype.slice.call(container.querySelectorAll(selector));
- } catch (_) {
-  nodes = [];
- }
- return nodes.filter(function (el) {
-  return el && !el.hidden && !el.disabled;
- });
-}
 function openFlightdeckModal(options) {
  const opts = options && typeof options === 'object' ? options : {};
  const previousFocus = opts.triggerEl || (document && document.activeElement) || null;
@@ -4227,20 +4214,7 @@ function openFlightdeckModal(options) {
     return;
    }
    if (e.key === 'Tab') {
-    const focusables = getModalFocusableElements(panel);
-    if (!focusables.length) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey) {
-     if (active === first || !panel.contains || (typeof panel.contains === 'function' && !panel.contains(active))) {
-      e.preventDefault();
-      last.focus();
-     }
-    } else if (active === last) {
-     e.preventDefault();
-     first.focus();
-    }
+    trapTabFocus(e, panel);
    }
   }
   closeBtn.addEventListener('click', handleCancel);
@@ -6105,6 +6079,7 @@ function fdOpenUnsavedModal(options) {
   backdrop.appendChild(dialog);
   document.body.appendChild(backdrop);
  }
+ const dialog = document.getElementById('fd-unsaved-modal') || backdrop;
  const titleEl = document.getElementById('fd-unsaved-modal-title');
  const descEl = document.getElementById('fd-unsaved-modal-desc');
  const cancelBtn = document.getElementById('fd-unsaved-cancel-btn');
@@ -6143,17 +6118,7 @@ function fdOpenUnsavedModal(options) {
    return;
   }
   if (e.key === 'Tab') {
-   const focusables = [cancelBtn, discardBtn, saveBtn].filter(Boolean);
-   if (!focusables.length) return;
-   const first = focusables[0];
-   const last = focusables[focusables.length - 1];
-   if (e.shiftKey && document.activeElement === first) {
-    e.preventDefault();
-    last.focus();
-   } else if (!e.shiftKey && document.activeElement === last) {
-    e.preventDefault();
-    first.focus();
-   }
+   trapTabFocus(e, dialog);
   }
  }
  backdrop.onclick = function (e) {
@@ -6406,16 +6371,19 @@ function fdOpenUnsavedModal(options) {
 const FD_FOCUSABLE_SELECTOR = [
  'a[href]',
  'area[href]',
- 'button:not([disabled])',
- 'input:not([disabled]):not([type="hidden"])',
- 'select:not([disabled])',
- 'textarea:not([disabled])',
- '[tabindex]:not([tabindex="-1"])'
+ 'button',
+ 'input',
+ 'select',
+ 'textarea',
+ '[tabindex]'
 ].join(', ');
 function getFocusableElements(container) {
  if (!container || typeof container.querySelectorAll !== 'function') return [];
  return Array.from(container.querySelectorAll(FD_FOCUSABLE_SELECTOR)).filter(function (el) {
   if (
+   !el ||
+   el.disabled ||
+   (el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'hidden') ||
    el.hidden ||
    (typeof el.closest === 'function' && el.closest('[hidden]')) ||
    (typeof el.getAttribute === 'function' && (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('tabindex') === '-1'))
@@ -6428,6 +6396,34 @@ function getFocusableElements(container) {
   }
   return true;
  });
+}
+function trapTabFocus(e, container, fallbackEl) {
+ if (!e || e.key !== 'Tab' || !container) return false;
+ const focusables = getFocusableElements(container);
+ if (!focusables.length) {
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  const target = fallbackEl || container;
+  if (target && typeof target.focus === 'function') target.focus();
+  return true;
+ }
+ const first = focusables[0];
+ const last = focusables[focusables.length - 1];
+ const active = typeof document !== 'undefined' && document ? document.activeElement : null;
+ const insideContainer = typeof container.contains === 'function'
+  ? container.contains(active)
+  : focusables.indexOf(active) !== -1;
+ if (e.shiftKey) {
+  if (active === first || !insideContainer) {
+   if (typeof e.preventDefault === 'function') e.preventDefault();
+   if (typeof last.focus === 'function') last.focus();
+   return true;
+  }
+ } else if (active === last || !insideContainer) {
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  if (typeof first.focus === 'function') first.focus();
+  return true;
+ }
+ return false;
 }
 function createAccessibleDialog(modal, options) {
  const opts = options || {};
@@ -6486,27 +6482,7 @@ function createAccessibleDialog(modal, options) {
     return;
    }
    if (e.key === 'Tab') {
-    const focusables = getFocusableElements(modal);
-    if (!focusables.length) {
-     e.preventDefault();
-     if (typeof modal.focus === 'function') modal.focus();
-     return;
-    }
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement;
-    const insideModal = typeof modal.contains === 'function' ? modal.contains(active) : false;
-    if (e.shiftKey) {
-     if (active === first || !insideModal) {
-      e.preventDefault();
-      if (typeof last.focus === 'function') last.focus();
-     }
-    } else {
-     if (active === last || !insideModal) {
-      e.preventDefault();
-      if (typeof first.focus === 'function') first.focus();
-     }
-    }
+    trapTabFocus(e, modal, modal);
    }
   });
  }
@@ -6663,6 +6639,8 @@ if (typeof window !== 'undefined' && window) {
  window.clearMatterOutbox = clearMatterOutbox;
  window.applyRemoteHydration = applyRemoteHydration;
  window.openFlightdeckModal = openFlightdeckModal;
+ window.getFocusableElements = getFocusableElements;
+ window.trapTabFocus = trapTabFocus;
  window.createAccessibleDialog = createAccessibleDialog;
  window.computeConflictFieldDiff = computeConflictFieldDiff;
  window.openConflictResolutionModal = openConflictResolutionModal;
