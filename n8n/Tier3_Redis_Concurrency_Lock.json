@@ -123,7 +123,7 @@
       }
     },
     {
-      "typeVersion": 1,
+      "typeVersion": 2.2,
       "id": "if-acquired",
       "position": [
         1020,
@@ -133,27 +133,51 @@
       "type": "n8n-nodes-base.if",
       "parameters": {
         "conditions": {
-          "string": [
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
             {
-              "operation": "equal",
-              "value2": "={{ $('Init Lock State').item.json.lock_token }}",
-              "value1": "={{ $json.lock_holder }}"
+              "id": "cond-lock-acquired",
+              "leftValue": "={{ String($json.lock_holder ?? '') }}",
+              "operator": {
+                "operation": "equals",
+                "type": "string"
+              },
+              "rightValue": "={{ $('Init Lock State').item.json.lock_token }}"
             }
           ]
-        }
+        },
+        "options": {}
       }
     },
     {
       "parameters": {
         "conditions": {
-          "number": [
+          "combinator": "and",
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
             {
-              "operation": "smaller",
-              "value1": "={{ Date.now() }}",
-              "value2": "={{ $('Init Lock State').item.json.deadline_ms }}"
+              "id": "cond-within-retry-budget",
+              "leftValue": "={{ Date.now() }}",
+              "operator": {
+                "operation": "lt",
+                "type": "number"
+              },
+              "rightValue": "={{ $('Init Lock State').item.json.deadline_ms }}"
             }
           ]
-        }
+        },
+        "options": {}
       },
       "id": "if-retry",
       "position": [
@@ -161,7 +185,7 @@
         520
       ],
       "name": "Within 60s Retry Budget?",
-      "typeVersion": 1,
+      "typeVersion": 2.2,
       "type": "n8n-nodes-base.if"
     },
     {
