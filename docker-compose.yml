@@ -113,7 +113,14 @@ services:
     depends_on:
       spatialops-flightdeck:
         condition: service_healthy
+    networks:
+      - default
+      - stack-v2_proxy_net
     restart: unless-stopped
+
+networks:
+  stack-v2_proxy_net:
+    external: true
 
 volumes:
   postgres_data:
