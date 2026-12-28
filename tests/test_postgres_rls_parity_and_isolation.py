@@ -861,3 +861,94 @@ def test_billing_normalize_tenant_id_parity_and_status_returns_400(
     assert handler_pg.sent
     assert handler_pg.sent[0][0] == 400
     assert handler_pg.sent[0][1] == {"ok": False, "error": "invalid_tenant_id"}
+
+
+def test_init_rls_sql_statements_are_idempotent_and_preserve_dml_only_grants() -> None:
+    """Verify every SQL statement in deploy/postgres/init-rls.sql is idempotent across
+    repeated runs and keeps flightdeck_app restricted to DML-only grants with NOBYPASSRLS."""
+    sql_text = (REPO_ROOT / "deploy" / "postgres" / "init-rls.sql").read_text(encoding="utf-8")
+
+    # Strip full-line SQL comments and split into statements while respecting $$...$$ dollar blocks
+    cleaned_lines = [line for line in sql_text.splitlines() if not line.lstrip().startswith("--")]
+    cleaned = "\n".join(cleaned_lines)
+
+    statements: list[str] = []
+    buf: list[str] = []
+    in_dollar = False
+    i = 0
+    while i < len(cleaned):
+        if cleaned[i : i + 2] == "$$":
+            in_dollar = not in_dollar
+            buf.append("$$")
+            i += 2
+            continue
+        ch = cleaned[i]
+        if ch == ";" and not in_dollar:
+            stmt = "".join(buf).strip()
+            if stmt:
+                statements.append(stmt)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    trailing = "".join(buf).strip()
+    if trailing:
+        statements.append(trailing)
+
+    assert len(statements) > 50, "Expected full schema/RLS/grant statement set in init-rls.sql"
+
+    dropped_policies: set[tuple[str, str]] = set()
+    for stmt in statements:
+        upper = " ".join(stmt.upper().split())
+        if upper.startswith("DO $$"):
+            assert "NOBYPASSRLS" in upper
+            assert "NOSUPERUSER" in upper
+            assert "NOCREATEDB" in upper
+            assert "NOCREATEROLE" in upper
+        elif upper.startswith("CREATE TABLE"):
+            assert upper.startswith("CREATE TABLE IF NOT EXISTS "), f"Non-idempotent CREATE TABLE: {stmt[:80]}"
+        elif upper.startswith("CREATE INDEX") or upper.startswith("CREATE UNIQUE INDEX"):
+            assert "IF NOT EXISTS" in upper, f"Non-idempotent CREATE INDEX: {stmt[:80]}"
+        elif upper.startswith("CREATE FUNCTION") or upper.startswith("CREATE OR REPLACE FUNCTION"):
+            assert upper.startswith("CREATE OR REPLACE FUNCTION "), f"Non-idempotent CREATE FUNCTION: {stmt[:80]}"
+        elif upper.startswith("DROP POLICY"):
+            m = re.match(r"DROP POLICY IF EXISTS (\S+) ON (\S+)", upper)
+            assert m is not None, f"DROP POLICY must use IF EXISTS: {stmt[:80]}"
+            dropped_policies.add((m.group(1), m.group(2)))
+        elif upper.startswith("CREATE POLICY"):
+            m = re.match(r"CREATE POLICY (\S+) ON (\S+)", upper)
+            assert m is not None, f"Unexpected CREATE POLICY syntax: {stmt[:80]}"
+            assert (m.group(1), m.group(2)) in dropped_policies, (
+                f"CREATE POLICY {m.group(1)} ON {m.group(2)} must be preceded by DROP POLICY IF EXISTS"
+            )
+        elif upper.startswith("ALTER TABLE"):
+            is_rls_toggle = "ENABLE ROW LEVEL SECURITY" in upper or "FORCE ROW LEVEL SECURITY" in upper
+            is_add_col_if_not_exists = "ADD COLUMN IF NOT EXISTS" in upper
+            assert is_rls_toggle or is_add_col_if_not_exists, (
+                f"Non-idempotent ALTER TABLE in init-rls.sql: {stmt[:100]}"
+            )
+        elif upper.startswith("GRANT "):
+            assert "TO FLIGHTDECK_APP" in upper
+            assert "ALL PRIVILEGES" not in upper
+            assert "CREATE" not in upper
+            assert "TRUNCATE" not in upper
+            assert "TRIGGER" not in upper
+            assert "REFERENCES" not in upper
+            assert (
+                upper.startswith("GRANT USAGE ON SCHEMA PUBLIC TO FLIGHTDECK_APP")
+                or upper.startswith("GRANT SELECT, INSERT, UPDATE, DELETE ON ")
+                or upper.startswith("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA PUBLIC TO FLIGHTDECK_APP")
+                or upper.startswith("GRANT EXECUTE ON FUNCTION ")
+            ), f"Unexpected privilege grant in init-rls.sql: {stmt[:100]}"
+        elif upper.startswith("REVOKE "):
+            assert "FROM PUBLIC" in upper
+        else:
+            raise AssertionError(f"Unclassified statement in init-rls.sql (verify idempotency): {stmt[:100]}")
+
+    # Verify all _POSTGRES_MATTERS_MIGRATION_COLUMNS have idempotent ALTER TABLE ADD COLUMN IF NOT EXISTS
+    for col_name, _ in db._POSTGRES_MATTERS_MIGRATION_COLUMNS:
+        assert f"ALTER TABLE matters ADD COLUMN IF NOT EXISTS {col_name} " in sql_text
+    assert "ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS idempotency_key " in sql_text
+    assert "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS tenant_id " in sql_text
+    assert "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS studio_kit_json " in sql_text
+

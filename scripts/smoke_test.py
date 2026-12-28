@@ -100,6 +100,22 @@ def _api_headers(path: str, extra: dict | None = None) -> dict:
     return headers
 
 
+def _warn_empty_token_auth_failure(path: str, status_code: int) -> None:
+    if (
+        not API_TOKEN
+        and status_code in (401, 403)
+        and urllib.parse.urlsplit(path).path.startswith("/api/")
+    ):
+        print(
+            f"[smoke-test] AUTH DIAGNOSTIC: {path} returned HTTP {status_code} while "
+            "FLIGHTDECK_API_TOKEN is empty. Set FLIGHTDECK_API_TOKEN in the environment "
+            "or .env so smoke_test.py sends X-FlightDeck-Token under Zero Trust "
+            "(REQUIRE_CF_ACCESS_JWT=true).",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def fetch(path: str, follow_redirects: bool = True):
     url = f"{BASE_URL}{path}"
     req = urllib.request.Request(url, headers=_api_headers(path))
@@ -108,6 +124,7 @@ def fetch(path: str, follow_redirects: bool = True):
         with opener.open(req, timeout=5) as resp:
             return resp.status, resp.read(), dict(resp.headers)
     except urllib.error.HTTPError as e:
+        _warn_empty_token_auth_failure(path, e.code)
         return e.code, b"", dict(e.headers)
     except Exception as e:
         print(f"[smoke-test] Fetch failed for {path}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
@@ -122,8 +139,12 @@ def post_json(path: str, payload: dict, timeout: int = 30, extra_headers: dict |
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        _warn_empty_token_auth_failure(path, e.code)
+        raise
 
 
 def main() -> int:

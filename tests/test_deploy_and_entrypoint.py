@@ -28,6 +28,7 @@ REQUIRED_DEPLOY_SECRETS = {
     "FLIGHTDECK_APP_DB_PASSWORD": "super-secret-pg-app-pass-135790",
     "S3_ACCESS_KEY_ID": "super-secret-s3-key-id-112233",
     "S3_SECRET_ACCESS_KEY": "super-secret-s3-secret-445566",
+    "FLIGHTDECK_API_TOKEN": "super-secret-api-token-778899",
 }
 
 
@@ -128,19 +129,24 @@ def test_shell_scripts_pass_syntax_checks_and_repo_url() -> None:
 def test_deploy_script_matches_docker_compose_required_secrets() -> None:
     compose_text = DOCKER_COMPOSE.read_text(encoding="utf-8")
     compose_required = set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?\?", compose_text))
-    assert compose_required == set(REQUIRED_DEPLOY_SECRETS)
+    assert compose_required == set(REQUIRED_DEPLOY_SECRETS) - {"FLIGHTDECK_API_TOKEN"}
     assert "CLOUDFLARE_TUNNEL_TOKEN" not in compose_required
+    assert "REQUIRE_CF_ACCESS_JWT=${REQUIRE_CF_ACCESS_JWT:-true}" in compose_text
+    assert "DATABASE_ADMIN_URL" not in compose_text
 
     deploy_text = DEPLOY_SCRIPT.read_text(encoding="utf-8")
     match = re.search(r"REQUIRED_ENV_KEYS=\(([^)]*)\)", deploy_text, re.DOTALL)
     assert match is not None, "REQUIRED_ENV_KEYS array missing from deploy/server726-migrate.sh"
     deploy_required = {token.strip("\"'") for token in match.group(1).split() if token.strip()}
-    assert deploy_required == compose_required
+    assert deploy_required == compose_required | {"FLIGHTDECK_API_TOKEN"}
 
     pull_idx = deploy_text.index('git -C "${APP_DIR}" pull --ff-only')
     compose_up_idx = deploy_text.index('docker compose up -d --build "${SERVICE_NAME}"', pull_idx)
     between = deploy_text[pull_idx:compose_up_idx]
     assert "ensure_env" in between, "Expected ensure_env re-check after git pull and before docker compose up"
+    assert 'docker compose up -d "${POSTGRES_SERVICE}"' in between
+    assert "wait_for_postgres_healthy" in between
+    assert "apply_postgres_schema" in between
 
 
 def test_fresh_deploy_clones_and_fails_fast_without_qdrant_api_key(tmp_path: Path) -> None:
@@ -194,7 +200,13 @@ def test_fresh_deploy_fails_fast_listing_all_missing_partial_secrets(tmp_path: P
     )
     assert res.returncode != 0
     assert not (app_dir / ".env").exists()
-    for missing_key in ("POSTGRES_PASSWORD", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
+    for missing_key in (
+        "POSTGRES_PASSWORD",
+        "FLIGHTDECK_APP_DB_PASSWORD",
+        "S3_ACCESS_KEY_ID",
+        "S3_SECRET_ACCESS_KEY",
+        "FLIGHTDECK_API_TOKEN",
+    ):
         assert missing_key in res.stderr
     assert provided_secret not in res.stdout
     assert provided_secret not in res.stderr
@@ -270,6 +282,7 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
         "FLIGHTDECK_APP_DB_PASSWORD": "pg-app-dotenv-secret-345",
         "S3_ACCESS_KEY_ID": "s3-access-dotenv-789",
         "S3_SECRET_ACCESS_KEY": "s3-secret-dotenv-012",
+        "FLIGHTDECK_API_TOKEN": "api-token-dotenv-678",
     }
 
     with _HealthServer(fail_first_n=0) as srv:
@@ -282,6 +295,7 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
             f'FLIGHTDECK_APP_DB_PASSWORD="{dotenv_secrets["FLIGHTDECK_APP_DB_PASSWORD"]}"\n'
             f"  S3_ACCESS_KEY_ID=  {dotenv_secrets['S3_ACCESS_KEY_ID']}  \n"
             f'export S3_SECRET_ACCESS_KEY="{dotenv_secrets["S3_SECRET_ACCESS_KEY"]}"\n'
+            f'FLIGHTDECK_API_TOKEN="{dotenv_secrets["FLIGHTDECK_API_TOKEN"]}"\n'
         )
         (app_dir / ".env").write_text(original_env, encoding="utf-8")
         data_dir = app_dir / "data"
@@ -355,7 +369,13 @@ def test_repeat_deploy_fails_fast_before_git_pull_when_secrets_missing(tmp_path:
     )
 
     assert res.returncode != 0
-    for missing_key in ("POSTGRES_PASSWORD", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"):
+    for missing_key in (
+        "POSTGRES_PASSWORD",
+        "FLIGHTDECK_APP_DB_PASSWORD",
+        "S3_ACCESS_KEY_ID",
+        "S3_SECRET_ACCESS_KEY",
+        "FLIGHTDECK_API_TOKEN",
+    ):
         assert missing_key in res.stderr
     assert only_qdrant_secret not in res.stdout
     assert only_qdrant_secret not in res.stderr
@@ -387,6 +407,7 @@ def test_repeat_deploy_accepts_secrets_split_across_dotenv_and_env(tmp_path: Pat
         env["FLIGHTDECK_APP_DB_PASSWORD"] = REQUIRED_DEPLOY_SECRETS["FLIGHTDECK_APP_DB_PASSWORD"]
         env["S3_ACCESS_KEY_ID"] = REQUIRED_DEPLOY_SECRETS["S3_ACCESS_KEY_ID"]
         env["S3_SECRET_ACCESS_KEY"] = REQUIRED_DEPLOY_SECRETS["S3_SECRET_ACCESS_KEY"]
+        env["FLIGHTDECK_API_TOKEN"] = REQUIRED_DEPLOY_SECRETS["FLIGHTDECK_API_TOKEN"]
         env["HEALTH_INTERVAL_SECONDS"] = "1"
         env["HEALTH_TIMEOUT_SECONDS"] = "10"
         env["PATH"] = f"{bin_dir}:{env['PATH']}"
@@ -450,7 +471,8 @@ exit 0
             "POSTGRES_PASSWORD=rollback-pg-pass\n"
             "FLIGHTDECK_APP_DB_PASSWORD=rollback-pg-app-pass\n"
             "S3_ACCESS_KEY_ID=rollback-s3-key\n"
-            "S3_SECRET_ACCESS_KEY=rollback-s3-secret\n",
+            "S3_SECRET_ACCESS_KEY=rollback-s3-secret\n"
+            "FLIGHTDECK_API_TOKEN=rollback-api-token\n",
             encoding="utf-8",
         )
         env = os.environ.copy()
@@ -477,6 +499,238 @@ exit 0
     log_lines = docker_log.read_text(encoding="utf-8")
     assert "tag sha256:previmage123 spatialops-flightdeck:rollback-" in log_lines
     assert "compose up -d --no-build spatialops-flightdeck" in log_lines
+
+
+def test_repeat_deploy_fails_fast_when_flightdeck_api_token_is_blank(tmp_path: Path) -> None:
+    bare, v1_sha, v2_sha = _init_bare_repo_with_commits(
+        tmp_path,
+        smoke_script_v1="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+        smoke_script_v2="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+    )
+    assert v2_sha is not None and v1_sha != v2_sha
+
+    app_dir = tmp_path / "target_app"
+    subprocess.run(["git", "clone", str(bare), str(app_dir)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(app_dir), "reset", "--hard", v1_sha], check=True, capture_output=True)
+
+    (app_dir / ".env").write_text(
+        f'QDRANT_API_KEY="{REQUIRED_DEPLOY_SECRETS["QDRANT_API_KEY"]}"\n'
+        f'POSTGRES_PASSWORD="{REQUIRED_DEPLOY_SECRETS["POSTGRES_PASSWORD"]}"\n'
+        f'FLIGHTDECK_APP_DB_PASSWORD="{REQUIRED_DEPLOY_SECRETS["FLIGHTDECK_APP_DB_PASSWORD"]}"\n'
+        f'S3_ACCESS_KEY_ID="{REQUIRED_DEPLOY_SECRETS["S3_ACCESS_KEY_ID"]}"\n'
+        f'S3_SECRET_ACCESS_KEY="{REQUIRED_DEPLOY_SECRETS["S3_SECRET_ACCESS_KEY"]}"\n'
+        'FLIGHTDECK_API_TOKEN=""\n',
+        encoding="utf-8",
+    )
+
+    bin_dir = tmp_path / "bin"
+    docker_log = tmp_path / "docker.log"
+    _make_executable(bin_dir / "docker", f'#!/usr/bin/env bash\necho "$@" >> "{docker_log}"\n')
+
+    env = os.environ.copy()
+    for key in REQUIRED_DEPLOY_SECRETS:
+        env.pop(key, None)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+    res = subprocess.run(
+        ["bash", str(DEPLOY_SCRIPT), str(app_dir)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert res.returncode != 0
+    assert "FLIGHTDECK_API_TOKEN" in res.stderr
+    for secret_val in REQUIRED_DEPLOY_SECRETS.values():
+        assert secret_val not in res.stdout
+        assert secret_val not in res.stderr
+    head_after = subprocess.check_output(["git", "-C", str(app_dir), "rev-parse", "HEAD"], text=True).strip()
+    assert head_after == v1_sha
+    assert not docker_log.exists()
+
+
+def test_deploy_backs_up_postgres_applies_init_rls_and_skips_missing_sqlite(tmp_path: Path) -> None:
+    bare, v1_sha, v2_sha = _init_bare_repo_with_commits(
+        tmp_path,
+        smoke_script_v1="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+        smoke_script_v2="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+    )
+    assert v2_sha is not None and v1_sha != v2_sha
+
+    app_dir = tmp_path / "target_app"
+    subprocess.run(["git", "clone", str(bare), str(app_dir)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(app_dir), "reset", "--hard", v1_sha], check=True, capture_output=True)
+
+    backup_root = tmp_path / "custom_backups"
+    bin_dir = tmp_path / "bin"
+    event_log = tmp_path / "events.log"
+    health_counter = tmp_path / "pg_health_count.txt"
+    dump_secret_marker = "-- PG_DUMP_SENSITIVE_ROW_999111\nSELECT 1;\n"
+
+    mock_docker = f"""#!/usr/bin/env bash
+echo "docker $*" >> "{event_log}"
+if [[ "$1" == "inspect" && "$*" == *"{{.State.Running}}"* ]]; then
+  echo "true"
+  exit 0
+fi
+if [[ "$1" == "inspect" && "$*" == *"{{.State.Health.Status}}"* ]]; then
+  count=0
+  if [[ -f "{health_counter}" ]]; then
+    count="$(cat "{health_counter}")"
+  fi
+  count=$((count + 1))
+  echo "${{count}}" > "{health_counter}"
+  if (( count == 1 )); then
+    echo "starting"
+  else
+    echo "healthy"
+  fi
+  exit 0
+fi
+if [[ "$1" == "compose" && "$*" == *"pg_dump"* ]]; then
+  printf '%s' "{dump_secret_marker}"
+  exit 0
+fi
+exit 0
+"""
+    _make_executable(bin_dir / "docker", mock_docker)
+
+    with _HealthServer(fail_first_n=0) as srv:
+        (app_dir / ".env").write_text(
+            f"FLIGHTDECK_PORT={srv.port}\n"
+            "POSTGRES_USER=custom_pg_admin\n"
+            "POSTGRES_DB=custom_flightdeck\n"
+            + "".join(f"{k}={v}\n" for k, v in REQUIRED_DEPLOY_SECRETS.items()),
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        for key in REQUIRED_DEPLOY_SECRETS:
+            env.pop(key, None)
+        env.pop("FLIGHTDECK_PORT", None)
+        env.pop("POSTGRES_USER", None)
+        env.pop("POSTGRES_DB", None)
+        env["BACKUP_ROOT"] = str(backup_root)
+        env["HEALTH_INTERVAL_SECONDS"] = "1"
+        env["HEALTH_TIMEOUT_SECONDS"] = "10"
+        env["POSTGRES_HEALTH_TIMEOUT_SECONDS"] = "10"
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+        res = subprocess.run(
+            ["bash", str(DEPLOY_SCRIPT), str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    assert res.returncode == 0, f"stdout={res.stdout}\nstderr={res.stderr}"
+    for secret_val in REQUIRED_DEPLOY_SECRETS.values():
+        assert secret_val not in res.stdout
+        assert secret_val not in res.stderr
+    assert "PG_DUMP_SENSITIVE_ROW_999111" not in res.stdout
+    assert "PG_DUMP_SENSITIVE_ROW_999111" not in res.stderr
+
+    # Verify non-empty mode-600 PostgreSQL dump under BACKUP_ROOT and no SQLite backup created
+    dumps = list(backup_root.glob("pre-deploy-*/postgres-custom_flightdeck.sql"))
+    assert len(dumps) == 1
+    dump_path = dumps[0]
+    assert stat.S_IMODE(dump_path.stat().st_mode) == 0o600
+    assert dump_path.read_text(encoding="utf-8") == dump_secret_marker
+    assert not list(backup_root.glob("pre-deploy-*/flightdeck.db"))
+
+    # Verify ordering: pg_dump -> postgres up -> pg_isready -> 01-init-rls.sh -> app up --build
+    events = event_log.read_text(encoding="utf-8").splitlines()
+    idx_dump = next(i for i, line in enumerate(events) if "pg_dump" in line and "-U custom_pg_admin" in line)
+    idx_pg_up = next(i for i, line in enumerate(events) if "compose up -d postgres" in line)
+    idx_pg_ready = next(i for i, line in enumerate(events) if "pg_isready -U custom_pg_admin -d custom_flightdeck" in line)
+    idx_init_rls = next(i for i, line in enumerate(events) if "/docker-entrypoint-initdb.d/01-init-rls.sh" in line)
+    idx_app_up = next(i for i, line in enumerate(events) if "compose up -d --build spatialops-flightdeck" in line)
+    assert idx_dump < idx_pg_up < idx_pg_ready < idx_init_rls < idx_app_up
+
+
+def test_smoke_test_failure_rolls_back_postgres_while_app_stopped_without_sqlite(tmp_path: Path) -> None:
+    bare, v1_sha, v2_sha = _init_bare_repo_with_commits(
+        tmp_path,
+        smoke_script_v1="#!/usr/bin/env python3\nimport sys; sys.exit(0)\n",
+        smoke_script_v2="#!/usr/bin/env python3\nimport sys; sys.exit(1)\n",
+    )
+    assert v2_sha is not None and v1_sha != v2_sha
+
+    app_dir = tmp_path / "target_app"
+    subprocess.run(["git", "clone", str(bare), str(app_dir)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(app_dir), "reset", "--hard", v1_sha], check=True, capture_output=True)
+
+    backup_root = tmp_path / "pg_rollback_backups"
+    bin_dir = tmp_path / "bin"
+    docker_log = tmp_path / "docker.log"
+    restored_sql = tmp_path / "restored_postgres.sql"
+    dump_payload = "-- pre-deploy-pg-dump-token-554433\nDROP TABLE IF EXISTS demo;\n"
+
+    mock_docker = f"""#!/usr/bin/env bash
+echo "$@" >> "{docker_log}"
+if [[ "$1" == "inspect" && "$*" == *"{{.State.Running}}"* ]]; then
+  echo "true"
+  exit 0
+fi
+if [[ "$1" == "inspect" && "$*" == *"{{.Image}}"* ]]; then
+  echo "sha256:previmage999"
+  exit 0
+fi
+if [[ "$1" == "inspect" && "$*" == *"{{.Config.Image}}"* ]]; then
+  echo "spatialops-flightdeck:latest"
+  exit 0
+fi
+if [[ "$1" == "compose" && "$*" == *"pg_dump"* ]]; then
+  printf '%s' "{dump_payload}"
+  exit 0
+fi
+if [[ "$1" == "compose" && "$*" == *"psql"* ]]; then
+  cat > "{restored_sql}"
+  echo "RESTORE_STDOUT_MUST_BE_SUPPRESSED"
+  exit 0
+fi
+exit 0
+"""
+    _make_executable(bin_dir / "docker", mock_docker)
+
+    with _HealthServer(fail_first_n=0) as srv:
+        (app_dir / ".env").write_text(
+            f"FLIGHTDECK_PORT={srv.port}\n"
+            + "".join(f"{k}={v}\n" for k, v in REQUIRED_DEPLOY_SECRETS.items()),
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        for key in REQUIRED_DEPLOY_SECRETS:
+            env.pop(key, None)
+        env.pop("FLIGHTDECK_PORT", None)
+        env["BACKUP_ROOT"] = str(backup_root)
+        env["HEALTH_INTERVAL_SECONDS"] = "1"
+        env["HEALTH_TIMEOUT_SECONDS"] = "10"
+        env["POSTGRES_HEALTH_TIMEOUT_SECONDS"] = "10"
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+
+        res = subprocess.run(
+            ["bash", str(DEPLOY_SCRIPT), str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    assert res.returncode != 0
+    assert restored_sql.exists(), "Expected rollback() to restore pre-deploy PostgreSQL dump via psql"
+    assert restored_sql.read_text(encoding="utf-8") == dump_payload
+    assert "pre-deploy-pg-dump-token-554433" not in res.stdout
+    assert "pre-deploy-pg-dump-token-554433" not in res.stderr
+    assert "RESTORE_STDOUT_MUST_BE_SUPPRESSED" not in res.stdout
+    assert not (app_dir / "data" / "flightdeck.db").exists()
+
+    head_after = subprocess.check_output(["git", "-C", str(app_dir), "rev-parse", "HEAD"], text=True).strip()
+    assert head_after == v1_sha
+
+    log_lines = docker_log.read_text(encoding="utf-8").splitlines()
+    idx_stop = next(i for i, line in enumerate(log_lines) if line == "compose stop spatialops-flightdeck")
+    idx_psql = next(i for i, line in enumerate(log_lines) if "psql" in line and "ON_ERROR_STOP=1" in line)
+    idx_rollback_up = next(i for i, line in enumerate(log_lines) if line == "compose up -d --no-build spatialops-flightdeck")
+    assert idx_stop < idx_psql < idx_rollback_up
 
 
 def _wait_for_file(path: Path, timeout: float = 5.0) -> str:
@@ -841,6 +1095,84 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
         # Also verify unset token omits X-FlightDeck-Token cleanly (loopback REQUIRE_CF_ACCESS_JWT=false mode)
         monkeypatch.setattr(smoke_test, "API_TOKEN", "")
         assert "X-FlightDeck-Token" not in smoke_test._api_headers("/api/state")
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_smoke_test_prints_auth_diagnostic_on_401_and_403_with_empty_token(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import sys
+    import urllib.error
+
+    if str(REPO_ROOT / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import smoke_test
+
+    class _AuthRejectHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/api/state":
+                self.send_response(403)
+                self.end_headers()
+                self.wfile.write(b'{"error":"CF_ACCESS_REQUIRED"}')
+                return
+            if self.path == "/api/matters":
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":"UNAUTHORIZED"}')
+                return
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b"Forbidden")
+
+        def do_POST(self):
+            self.send_response(403)
+            self.end_headers()
+            self.wfile.write(b'{"error":"CF_ACCESS_REQUIRED"}')
+
+        def log_message(self, format, *args):
+            pass
+
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), _AuthRejectHandler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    try:
+        monkeypatch.setattr(smoke_test, "BASE_URL", f"http://127.0.0.1:{port}")
+        monkeypatch.setattr(smoke_test, "API_TOKEN", "")
+
+        code_403, _, _ = smoke_test.fetch("/api/state")
+        assert code_403 == 403
+        err_403 = capsys.readouterr().err
+        assert "FLIGHTDECK_API_TOKEN" in err_403
+        assert "HTTP 403" in err_403
+        assert "X-FlightDeck-Token" in err_403
+
+        code_401, _, _ = smoke_test.fetch("/api/matters")
+        assert code_401 == 401
+        err_401 = capsys.readouterr().err
+        assert "FLIGHTDECK_API_TOKEN" in err_401
+        assert "HTTP 401" in err_401
+
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            smoke_test.post_json("/api/matters", {"matter_id": "MAT-20991231-001"})
+        assert exc_info.value.code == 403
+        err_post = capsys.readouterr().err
+        assert "FLIGHTDECK_API_TOKEN" in err_post
+        assert "HTTP 403" in err_post
+
+        # Non-/api/ paths should NOT emit the API token diagnostic
+        code_static, _, _ = smoke_test.fetch("/assets/protected.js")
+        assert code_static == 403
+        assert capsys.readouterr().err == ""
+
+        # Non-empty API_TOKEN should NOT emit the empty-token diagnostic
+        monkeypatch.setattr(smoke_test, "API_TOKEN", "configured-token-value")
+        code_with_tok, _, _ = smoke_test.fetch("/api/state")
+        assert code_with_tok == 403
+        assert capsys.readouterr().err == ""
     finally:
         httpd.shutdown()
         httpd.server_close()

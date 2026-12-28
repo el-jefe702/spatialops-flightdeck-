@@ -7,8 +7,11 @@ APP_DIR="${1:-/opt/spatialops-flightdeck}"
 REPO_URL="${FLIGHTDECK_REPO_URL:-https://github.com/el-jefe702/spatialops-flightdeck-.git}"
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-90}"
 HEALTH_INTERVAL_SECONDS="${HEALTH_INTERVAL_SECONDS:-2}"
+POSTGRES_HEALTH_TIMEOUT_SECONDS="${POSTGRES_HEALTH_TIMEOUT_SECONDS:-60}"
 SERVICE_NAME="spatialops-flightdeck"
 CONTAINER_NAME="spatialops-flightdeck"
+POSTGRES_SERVICE="postgres"
+POSTGRES_CONTAINER_NAME="spatialops-flightdeck-postgres"
 
 log() {
   printf '[server726-migrate] %s\n' "$*"
@@ -65,6 +68,7 @@ REQUIRED_ENV_KEYS=(
   FLIGHTDECK_APP_DB_PASSWORD
   S3_ACCESS_KEY_ID
   S3_SECRET_ACCESS_KEY
+  FLIGHTDECK_API_TOKEN
 )
 
 ensure_env() {
@@ -133,6 +137,18 @@ ensure_env() {
     file_port="$(read_env_value "${env_file}" "FLIGHTDECK_PORT")"
     FLIGHTDECK_PORT="${file_port:-8726}"
   fi
+
+  if [[ -z "${POSTGRES_USER:-}" ]]; then
+    local file_pg_user=""
+    file_pg_user="$(read_env_value "${env_file}" "POSTGRES_USER")"
+    POSTGRES_USER="${file_pg_user:-postgres}"
+  fi
+
+  if [[ -z "${POSTGRES_DB:-}" ]]; then
+    local file_pg_db=""
+    file_pg_db="$(read_env_value "${env_file}" "POSTGRES_DB")"
+    POSTGRES_DB="${file_pg_db:-flightdeck}"
+  fi
 }
 
 check_health_once() {
@@ -167,6 +183,108 @@ wait_for_health() {
   done
 }
 
+is_postgres_running() {
+  local running=""
+  running="$(docker inspect -f '{{.State.Running}}' "${POSTGRES_CONTAINER_NAME}" 2>/dev/null || true)"
+  [[ "${running}" == "true" ]]
+}
+
+check_postgres_ready_once() {
+  local health=""
+  health="$(docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{end}}' "${POSTGRES_CONTAINER_NAME}" 2>/dev/null || true)"
+  if [[ "${health}" == "starting" || "${health}" == "unhealthy" ]]; then
+    return 1
+  fi
+  docker compose exec -T "${POSTGRES_SERVICE}" \
+    pg_isready -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" >/dev/null 2>&1
+}
+
+wait_for_postgres_healthy() {
+  local timeout_secs="$1"
+  local interval_secs="$2"
+  local deadline=$(( SECONDS + timeout_secs ))
+
+  log "Waiting for PostgreSQL service '${POSTGRES_SERVICE}' to become healthy (timeout=${timeout_secs}s, interval=${interval_secs}s)..."
+  while true; do
+    if check_postgres_ready_once; then
+      log "PostgreSQL service '${POSTGRES_SERVICE}' is healthy."
+      return 0
+    fi
+    if (( SECONDS >= deadline )); then
+      err "Timed out after ${timeout_secs}s waiting for PostgreSQL service '${POSTGRES_SERVICE}' to become healthy."
+      return 1
+    fi
+    sleep "${interval_secs}"
+  done
+}
+
+backup_postgres() {
+  local timestamp="$1"
+  local backup_root="${BACKUP_ROOT:-${APP_DIR}/data/backups}"
+  local backup_dir="${backup_root}/pre-deploy-${timestamp}"
+  local dump_file="${backup_dir}/postgres-${POSTGRES_DB}.sql"
+
+  if ! is_postgres_running; then
+    log "PostgreSQL container ${POSTGRES_CONTAINER_NAME} is not running; skipping pre-deploy PostgreSQL backup."
+    return 0
+  fi
+
+  if ! (
+    umask 077
+    mkdir -p "${backup_dir}"
+    docker compose exec -T "${POSTGRES_SERVICE}" \
+      pg_dump -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" --clean --if-exists \
+      > "${dump_file}"
+  ); then
+    rm -f "${dump_file}"
+    err "Pre-deploy PostgreSQL backup failed; refusing to continue."
+    exit 1
+  fi
+
+  chmod 600 "${dump_file}"
+  if [[ ! -s "${dump_file}" ]]; then
+    rm -f "${dump_file}"
+    err "Pre-deploy PostgreSQL backup produced an empty dump file; refusing to continue."
+    exit 1
+  fi
+
+  PG_BACKUP_FILE="${dump_file}"
+  log "Backed up PostgreSQL database '${POSTGRES_DB}' to ${PG_BACKUP_FILE}."
+}
+
+restore_postgres_backup() {
+  if [[ -z "${PG_BACKUP_FILE:-}" || ! -s "${PG_BACKUP_FILE}" ]]; then
+    return 0
+  fi
+
+  log "Restoring PostgreSQL database '${POSTGRES_DB}' from ${PG_BACKUP_FILE}..."
+  if ! is_postgres_running; then
+    docker compose up -d "${POSTGRES_SERVICE}" >/dev/null 2>&1 || true
+    wait_for_postgres_healthy "${POSTGRES_HEALTH_TIMEOUT_SECONDS}" "${HEALTH_INTERVAL_SECONDS}" || true
+  fi
+
+  if docker compose exec -T "${POSTGRES_SERVICE}" \
+    psql -v ON_ERROR_STOP=1 -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" \
+    < "${PG_BACKUP_FILE}" >/dev/null; then
+    log "Restored PostgreSQL database '${POSTGRES_DB}' from ${PG_BACKUP_FILE}."
+  else
+    err "Failed to restore PostgreSQL database '${POSTGRES_DB}' from ${PG_BACKUP_FILE}."
+  fi
+}
+
+apply_postgres_schema() {
+  log "Applying idempotent PostgreSQL schema, RLS policies, and grants via /docker-entrypoint-initdb.d/01-init-rls.sh..."
+  if ! docker compose exec -T \
+    -e POSTGRES_USER="${POSTGRES_USER}" \
+    -e POSTGRES_DB="${POSTGRES_DB}" \
+    "${POSTGRES_SERVICE}" \
+    sh /docker-entrypoint-initdb.d/01-init-rls.sh >/dev/null; then
+    err "Failed to apply PostgreSQL schema/RLS updates via /docker-entrypoint-initdb.d/01-init-rls.sh."
+    return 1
+  fi
+  log "PostgreSQL schema, RLS policies, and grants applied cleanly."
+}
+
 backup_sqlite() {
   local timestamp="$1"
   local db_path="${APP_DIR}/data/flightdeck.db"
@@ -178,7 +296,10 @@ backup_sqlite() {
   fi
 
   DB_BACKUP_DIR="${backup_root}/pre-deploy-${timestamp}"
-  mkdir -p "${DB_BACKUP_DIR}"
+  (
+    umask 077
+    mkdir -p "${DB_BACKUP_DIR}"
+  )
   cp -p "${db_path}" "${DB_BACKUP_DIR}/flightdeck.db"
   if [[ -f "${db_path}-wal" ]]; then
     cp -p "${db_path}-wal" "${DB_BACKUP_DIR}/flightdeck.db-wal"
@@ -238,6 +359,7 @@ rollback() {
 
   docker compose stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
 
+  restore_postgres_backup
   restore_sqlite_backup
 
   if [[ -n "${PREV_COMMIT:-}" ]]; then
@@ -274,18 +396,21 @@ PREV_IMAGE_ID=""
 SERVICE_IMAGE=""
 ROLLBACK_IMAGE_TAG=""
 DB_BACKUP_DIR=""
+PG_BACKUP_FILE=""
 
 if [[ ! -d "${APP_DIR}/.git" ]]; then
   log "Cloning ${REPO_URL} into ${APP_DIR}..."
   git clone "${REPO_URL}" "${APP_DIR}"
   cd "${APP_DIR}"
   ensure_env
+  backup_postgres "${TIMESTAMP}"
 else
   cd "${APP_DIR}"
   ensure_env
   PREV_COMMIT="$(git -C "${APP_DIR}" rev-parse HEAD)"
   log "Recorded previous Git commit: ${PREV_COMMIT}"
   record_previous_image "${TIMESTAMP}"
+  backup_postgres "${TIMESTAMP}"
   backup_sqlite "${TIMESTAMP}"
   log "Pulling latest changes..."
   git -C "${APP_DIR}" pull --ff-only
@@ -298,6 +423,19 @@ fi
 
 # Re-verify .env secrets right before starting Compose (e.g., after git pull)
 ensure_env
+
+# Start PostgreSQL first, wait until healthy, and apply idempotent schema/RLS/grant updates
+if ! docker compose up -d "${POSTGRES_SERVICE}"; then
+  rollback "docker compose up ${POSTGRES_SERVICE} failed"
+fi
+
+if ! wait_for_postgres_healthy "${POSTGRES_HEALTH_TIMEOUT_SECONDS}" "${HEALTH_INTERVAL_SECONDS}"; then
+  rollback "postgres health check failed"
+fi
+
+if ! apply_postgres_schema; then
+  rollback "postgres schema/RLS update failed"
+fi
 
 # Start only the spatialops-flightdeck service (uses server726's existing cloudflared tunnel)
 if ! docker compose up -d --build "${SERVICE_NAME}"; then
