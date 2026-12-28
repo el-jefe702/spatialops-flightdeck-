@@ -49,7 +49,7 @@
         <div class="flex items-center gap-sm">
           <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">NO ACTIVE MATTER</span>
           </div>
           <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
         </div>
@@ -79,13 +79,13 @@
           <span data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
         </button>
 
-        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+        <button id="fd-health-pill-btn" type="button" aria-haspopup="dialog" class="fd-health-pill inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
           <span class="material-symbols-outlined text-body-md text-on-surface-variant" aria-hidden="true">dns</span>
-          <div class="flex items-center gap-xs">
+          <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
-          </div>
-        </div>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">0 QUEUED</span>
+          </span>
+        </button>
       </div>
     </header>
 
@@ -131,25 +131,25 @@
             <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">description</span>
           </div>
           <span class="font-headline text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">Typst 0.15.1 PDF</span>
-          <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">COMPILE: 1.42s · 0 ERR</span>
+          <span id="s02c-compile-summary" class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">NOT RUN YET</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATH &amp; CLAUSE PARITY</span>
-            <span class="material-symbols-outlined text-success text-title-md" aria-hidden="true">fact_check</span>
+            <span class="material-symbols-outlined text-on-surface-variant text-title-md" aria-hidden="true">fact_check</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">100.0% Match</span>
-          <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">QUOTE: $3,600.00 (-25%)</span>
+          <span id="s02c-parity-status" class="font-headline text-headline-md text-on-surface tabular-nums" data-design-text-token="headline-md">Pending</span>
+          <span id="s02c-parity-sub" class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">NO QUOTE LOCKED</span>
         </article>
 
-        <article class="panel-elevation border border-secondary rounded-md p-lg flex flex-col justify-between gap-sm">
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">ISOLATION FIREWALL</span>
             <span class="material-symbols-outlined text-on-secondary-container text-title-md" aria-hidden="true">shield_lock</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">02b Dossier Locked</span>
-          <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary self-start" data-design-text-token="mono-sm">SHARED RAG: BLOCKED</span>
+          <span id="s02c-isolation-status" class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Awaiting Matter</span>
+          <span id="s02c-isolation-badge" class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary self-start" data-design-text-token="mono-sm">SHARED RAG: BLOCKED</span>
         </article>
       </section>
 
@@ -160,48 +160,48 @@
         <section aria-label="Pre-Compile Gate Checks" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
           <header class="flex items-center justify-between pb-md border-b border-outline-variant">
             <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Pre-Compile Quality Checks</h2>
-            <span class="font-mono text-mono-sm text-success tabular-nums" data-design-text-token="mono-sm">5 / 5 CLEARED</span>
+            <span id="s02c-checks-summary" class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">0 / 5 CHECKED</span>
           </header>
 
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-sm">
-            <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+            <div data-qa-check="placeholder" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
               <div class="flex flex-col">
                 <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Placeholder &amp; TODO Scan</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">Zero outstanding TODOs or placeholder tokens</span>
+                <span data-qa-check-sub class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">Run compile on an active matter to verify</span>
               </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">PASS</span>
+              <span data-qa-check-badge class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0">NOT RUN</span>
             </div>
 
-            <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+            <div data-qa-check="images" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
               <div class="flex flex-col">
                 <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Image Reference &amp; Resolution (--min-width 1800)</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">All embedded assets valid and &gt;= 1800px wide</span>
+                <span data-qa-check-sub class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">Run compile on an active matter to verify</span>
               </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">PASS</span>
+              <span data-qa-check-badge class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0">NOT RUN</span>
             </div>
 
-            <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+            <div data-qa-check="drive_paths" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
               <div class="flex flex-col">
                 <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Raw Google Drive Path Leak Audit</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">Zero /content/drive/MyDrive path leaks in output</span>
+                <span data-qa-check-sub class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">Run compile on an active matter to verify</span>
               </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">PASS</span>
+              <span data-qa-check-badge class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0">NOT RUN</span>
             </div>
 
-            <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+            <div data-qa-check="quote_parity" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
               <div class="flex flex-col">
                 <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">Commercial Quote Parity (03-M1)</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">Partner (-25%) · $3,600.00 matches Typst 0.15.1</span>
+                <span data-qa-check-sub class="font-mono text-mono-sm text-on-surface-variant tabular-nums" data-design-text-token="mono-sm">Run compile on an active matter to verify</span>
               </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">PASS</span>
+              <span data-qa-check-badge class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0">NOT RUN</span>
             </div>
 
-            <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
+            <div data-qa-check="watermark" class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
               <div class="flex flex-col">
                 <span class="font-label text-label-lg text-on-surface" data-design-text-token="label-lg">[CLIENT-ISOLATED] Watermark &amp; Header</span>
-                <span class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">Zero cross-entity leakage detected</span>
+                <span data-qa-check-sub class="font-mono text-mono-sm text-on-surface-variant" data-design-text-token="mono-sm">Run compile on an active matter to verify</span>
               </div>
-              <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">PASS</span>
+              <span data-qa-check-badge class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0">NOT RUN</span>
             </div>
           </div>
         </section>
@@ -211,7 +211,7 @@
           <div class="flex flex-col gap-md">
             <header class="flex flex-wrap items-center justify-between gap-md pb-md border-b border-outline-variant">
               <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Colab QA &amp; Typst 0.15.1 Output</h2>
-              <span id="qa-exit-code-badge" class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary" data-design-text-token="mono-sm">EXIT CODE: 0 (PASS)</span>
+              <span id="qa-exit-code-badge" class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant" data-design-text-token="mono-sm">AWAITING COMPILE</span>
             </header>
 
             <!-- Brand Profile & White-Label Override Controls -->

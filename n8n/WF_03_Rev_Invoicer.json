@@ -30,7 +30,7 @@
         300
       ],
       "parameters": {
-        "jsCode": "const items = $input.all();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nfunction unwrapPayload(raw) {\n  if (!raw || typeof raw !== 'object') return {};\n  if (raw.body !== undefined && raw.body !== null) {\n    if (typeof raw.body === 'object' && !Array.isArray(raw.body)) {\n      return raw.body;\n    }\n    if (typeof raw.body === 'string') {\n      const trimmed = raw.body.trim();\n      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {\n        try {\n          const parsed = JSON.parse(trimmed);\n          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {\n            return parsed;\n          }\n        } catch (_) {\n          return {};\n        }\n      }\n    }\n  }\n  return raw;\n}\n\nreturn items.map((item, index) => {\n  const raw = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const inp = unwrapPayload(raw);\n\n  const rawIso = String(inp.isolation ?? inp.classification ?? '')\n    .trim()\n    .replace(/^\\[|\\]$/g, '')\n    .trim()\n    .toUpperCase()\n    .replace(/[\\s-]+/g, '_');\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const tenantId = String(inp.tenant_id || inp.tenantId || '').trim();\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(inp.entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n\n  const boolIsolated =\n    inp.isolated === true ||\n    inp.client_isolated === true ||\n    inp.is_client_isolated === true ||\n    String(inp.isolated || '').trim().toLowerCase() === 'true';\n  const isExplicitInternal = !isExternalTenant && !boolIsolated && !Boolean(clientName) && rawIso === 'INTERNAL';\n  const isIsolated = !isExplicitInternal;\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing = !isIsolated && !isExternalTenant && inp.qdrant_768d_indexing !== false && inp.allow_qdrant_768d !== false;\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_03_Rev_Invoicer';\n\n  const rawMatterId =\n    inp.matter_id !== undefined && inp.matter_id !== null && String(inp.matter_id).trim() !== ''\n      ? String(inp.matter_id).trim()\n      : (inp.matterId !== undefined && inp.matterId !== null && String(inp.matterId).trim() !== ''\n        ? String(inp.matterId).trim()\n        : '');\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      tenant_id: tenantId || null,\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      client_name: clientName,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"03-rev-invoicer: Mode 1 Quote Anchor / Mode 2 Final Invoice with entity-aware pricing (SpatialOps, LLC / SLCreations, LLC / Defiant Fungi / FieldIT).\"\n    },\n    pairedItem: { item: index }\n  };\n});",
+        "jsCode": "const items = $input.all();\nconst CANONICAL_MATTER_ID_RE = /^MAT-\\d{8}-\\d{3}$/;\n\nreturn items.map((item, index) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const guardApplied = inp.isolation_guard_applied === true;\n  const isFieldIt = inp.is_fieldit === true;\n  const isExternalTenant =\n    !guardApplied ||\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt;\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const tenantId = guardApplied && inp.tenant_id !== undefined && inp.tenant_id !== null\n    ? String(inp.tenant_id).trim()\n    : '';\n  const isIsolated = !guardApplied || isExternalTenant || inp.isolated !== false || Boolean(clientName);\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing =\n    guardApplied &&\n    !isIsolated &&\n    !isExternalTenant &&\n    inp.qdrant_768d_indexing === true &&\n    inp.qdrant_collection === 'drive_knowledge_768d';\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const stage = 'WF_03_Rev_Invoicer';\n\n  const rawMatterId =\n    inp.matter_id !== undefined && inp.matter_id !== null && String(inp.matter_id).trim() !== ''\n      ? String(inp.matter_id).trim()\n      : (inp.matterId !== undefined && inp.matterId !== null && String(inp.matterId).trim() !== ''\n        ? String(inp.matterId).trim()\n        : '');\n  const normalizedMatterId = rawMatterId ? rawMatterId.toUpperCase() : null;\n  const invalidMatterId = Boolean(normalizedMatterId) && !CANONICAL_MATTER_ID_RE.test(normalizedMatterId);\n\n  return {\n    json: {\n      ...inp,\n      ok: !invalidMatterId,\n      invalid_matter_id: invalidMatterId,\n      ...(invalidMatterId ? { error: 'invalid_matter_id' } : {}),\n      stage,\n      entity,\n      tenant_id: tenantId || null,\n      is_external_tenant: isExternalTenant,\n      is_fieldit: isFieldIt,\n      internal_connectors_allowed: !isExternalTenant,\n      isolation_guard_applied: guardApplied,\n      client_name: clientName,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: normalizedMatterId,\n      note: \"03-rev-invoicer: Mode 1 Quote Anchor / Mode 2 Final Invoice with entity-aware pricing (SpatialOps, LLC / SLCreations, LLC / Defiant Fungi / FieldIT).\"\n    },\n    pairedItem: { item: index }\n  };\n});",
         "mode": "runOnceForAllItems"
       }
     },
@@ -45,7 +45,7 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const items = $input.all();\nconst INTERNAL_TENANT_IDS = new Set([\n  'spatialops',\n  'spatialops-llc',\n  'spatialops_llc',\n  'slcreations',\n  'slcreations-llc',\n  'slcreations_llc',\n  'defiant-fungi',\n  'defiant_fungi',\n  'defiantfungi',\n  'internal',\n]);\n\nfunction isFieldItToken(val) {\n  if (val === undefined || val === null) return false;\n  const norm = String(val).trim().toLowerCase().replace(/[^a-z0-9]+/g, '');\n  return norm === 'fieldit' || norm === 'fielditwhitelabel' || norm === 'itwhitelabel' || norm === 'itfieldservices';\n}\n\nreturn items.map((item, index) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const tenantId = String(inp.tenant_id || inp.tenantId || '').trim();\n  const isFieldIt =\n    isFieldItToken(inp.avenue) ||\n    isFieldItToken(entity) ||\n    isFieldItToken(inp.brand);\n  const isExternalTenant =\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt ||\n    (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId.toLowerCase()));\n\n  const mode = String(inp.mode || 'MODE_1_QUOTE').trim().toUpperCase();\n  const matterId = String(inp.matter_id || 'MAT-UNASSIGNED').trim();\n  const gross = Number(inp.gross_amount || 0);\n  const isFN = Boolean(inp.is_field_nation || false);\n  const platformFee = isFN ? Number((gross * 0.10).toFixed(2)) : 0;\n  const bookingMgrFee = isFN ? Number((gross * 0.25).toFixed(2)) : 0;\n  const netPayout = Number((gross - platformFee - bookingMgrFee).toFixed(2));\n  const to = inp.to ? String(inp.to).trim() : '';\n  const subject = `${entity} | ${mode === 'MODE_2_CLOSEOUT' ? 'Closeout Invoice' : 'Quote'} \\u2014 ${matterId}`;\n  const message = [\n    `${entity} \\u2014 ${matterId}`,\n    `Mode: ${mode}`,\n    `Gross: $${gross.toFixed(2)}`,\n    isFN ? `Field Nation Platform Fee (10%): -$${platformFee.toFixed(2)}` : null,\n    isFN ? `Booking Manager Fee (25%): -$${bookingMgrFee.toFixed(2)}` : null,\n    `Net Payout: $${netPayout.toFixed(2)}`,\n    '',\n    isFieldIt\n      ? 'Routed to Stripe Billing (WF_Billing_Checkout_Portal). Internal Gmail drafts disabled for FieldIT.'\n      : 'Draft created automatically by WF_03_Rev_Invoicer. Review before sending.'\n  ].filter(Boolean).join('\\n');\n\n  const requestedDraft = Boolean(inp.create_gmail_draft && to);\n  const allowInternalGmailDraft = requestedDraft && !isExternalTenant;\n\n  return {\n    json: {\n      ...inp,\n      entity,\n      tenant_id: tenantId || (isFieldIt ? 'fieldit-default' : null),\n      is_external_tenant: isExternalTenant,\n      internal_connectors_allowed: !isExternalTenant,\n      matter_id: matterId,\n      mode,\n      gross_amount: gross,\n      platform_fee_10pct: platformFee,\n      booking_mgr_fee_25pct: bookingMgrFee,\n      net_payout: netPayout,\n      to,\n      subject,\n      message,\n      is_fieldit_billing: isFieldIt,\n      route_to_stripe_billing: isFieldIt,\n      billing_route: isFieldIt ? 'STRIPE_BILLING_WORKFLOW' : 'INTERNAL_GMAIL_DRAFT',\n      billing_action: isFieldIt ? String(inp.billing_action || 'checkout').trim().toLowerCase() : '',\n      plan_code: String(inp.plan_code || 'starter').trim().toLowerCase(),\n      create_gmail_draft: allowInternalGmailDraft,\n      gmail_draft_blocked: requestedDraft && isExternalTenant,\n      email_policy: isExternalTenant ? 'EXTERNAL_TENANT_GMAIL_BLOCKED' : 'PLAIN_TEXT_GMAIL_DRAFT_ONLY'\n    },\n    pairedItem: { item: index }\n  };\n});"
+        "jsCode": "const items = $input.all();\n\nreturn items.map((item, index) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const entity = inp.entity || 'SpatialOps, LLC';\n  const guardApplied = inp.isolation_guard_applied === true;\n  const isFieldIt = inp.is_fieldit === true;\n  const isExternalTenant =\n    !guardApplied ||\n    inp.is_external_tenant === true ||\n    inp.internal_connectors_allowed === false ||\n    isFieldIt;\n  const tenantId = guardApplied && inp.tenant_id !== undefined && inp.tenant_id !== null\n    ? String(inp.tenant_id).trim()\n    : '';\n  const clientName = String(inp.client_name || inp.client || '').trim();\n  const isIsolated = !guardApplied || isExternalTenant || inp.isolated !== false || Boolean(clientName);\n  const isolation = isIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n  const qdrantIndexing =\n    guardApplied &&\n    !isIsolated &&\n    !isExternalTenant &&\n    inp.qdrant_768d_indexing === true &&\n    inp.qdrant_collection === 'drive_knowledge_768d';\n\n  const mode = String(inp.mode || 'MODE_1_QUOTE').trim().toUpperCase();\n  const matterId = String(inp.matter_id || 'MAT-UNASSIGNED').trim();\n  const gross = Number(inp.gross_amount || 0);\n  const isFN = Boolean(inp.is_field_nation || false);\n  const platformFee = isFN ? Number((gross * 0.10).toFixed(2)) : 0;\n  const bookingMgrFee = isFN ? Number((gross * 0.25).toFixed(2)) : 0;\n  const netPayout = Number((gross - platformFee - bookingMgrFee).toFixed(2));\n  const to = inp.to ? String(inp.to).trim() : '';\n  const subject = `${entity} | ${mode === 'MODE_2_CLOSEOUT' ? 'Closeout Invoice' : 'Quote'} \\u2014 ${matterId}`;\n  const message = [\n    `${entity} \\u2014 ${matterId}`,\n    `Mode: ${mode}`,\n    `Gross: $${gross.toFixed(2)}`,\n    isFN ? `Field Nation Platform Fee (10%): -$${platformFee.toFixed(2)}` : null,\n    isFN ? `Booking Manager Fee (25%): -$${bookingMgrFee.toFixed(2)}` : null,\n    `Net Payout: $${netPayout.toFixed(2)}`,\n    '',\n    isFieldIt\n      ? 'Routed to Stripe Billing (WF_Billing_Checkout_Portal). Internal Gmail drafts disabled for FieldIT.'\n      : 'Draft created automatically by WF_03_Rev_Invoicer. Review before sending.'\n  ].filter(Boolean).join('\\n');\n\n  const requestedDraft = Boolean(inp.create_gmail_draft && to);\n  const allowInternalGmailDraft = requestedDraft && !isExternalTenant && !isIsolated && isolation === 'INTERNAL';\n\n  return {\n    json: {\n      ...inp,\n      entity,\n      tenant_id: tenantId || (isFieldIt ? 'fieldit-default' : null),\n      is_external_tenant: isExternalTenant,\n      is_fieldit: isFieldIt,\n      internal_connectors_allowed: !isExternalTenant,\n      isolation_guard_applied: guardApplied,\n      isolation,\n      isolated: isIsolated,\n      qdrant_768d_indexing: qdrantIndexing,\n      allow_qdrant_768d: qdrantIndexing,\n      qdrant_allowed: qdrantIndexing,\n      qdrant_collection: qdrantIndexing ? 'drive_knowledge_768d' : 'BLOCKED',\n      matter_id: matterId,\n      mode,\n      gross_amount: gross,\n      platform_fee_10pct: platformFee,\n      booking_mgr_fee_25pct: bookingMgrFee,\n      net_payout: netPayout,\n      to,\n      subject,\n      message,\n      is_fieldit_billing: isFieldIt,\n      route_to_stripe_billing: isFieldIt,\n      billing_route: isFieldIt ? 'STRIPE_BILLING_WORKFLOW' : 'INTERNAL_GMAIL_DRAFT',\n      billing_action: isFieldIt ? String(inp.billing_action || 'checkout').trim().toLowerCase() : '',\n      plan_code: String(inp.plan_code || 'starter').trim().toLowerCase(),\n      create_gmail_draft: allowInternalGmailDraft,\n      gmail_draft_blocked: requestedDraft && (isExternalTenant || isIsolated),\n      email_policy: isExternalTenant\n        ? 'EXTERNAL_TENANT_GMAIL_BLOCKED'\n        : (isIsolated ? 'CLIENT_ISOLATED_GMAIL_BLOCKED' : 'PLAIN_TEXT_GMAIL_DRAFT_ONLY')\n    },\n    pairedItem: { item: index }\n  };\n});"
       }
     },
     {
@@ -72,7 +72,7 @@
             },
             {
               "id": "block-external-tenant-gmail",
-              "leftValue": "={{ $json.is_external_tenant !== true && $json.internal_connectors_allowed !== false }}",
+              "leftValue": "={{ $json.isolation === 'INTERNAL' && $json.is_external_tenant !== true && $json.internal_connectors_allowed !== false }}",
               "rightValue": true,
               "operator": {
                 "operation": "equals",
@@ -121,7 +121,7 @@
         496
       ],
       "parameters": {
-        "authentication": "jwtAuth",
+        "authentication": "headerAuth",
         "httpMethod": "POST",
         "responseMode": "responseNode",
         "path": "wf-03-quote"
@@ -280,6 +280,56 @@
         "source": "database",
         "options": {}
       }
+    },
+    {
+      "id": "if-isolation-guard-passed-wf03",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        520,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf03",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-tenant-rejected-400-wf03",
+      "name": "Respond Tenant Rejected (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        740,
+        560
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
     }
   ],
   "connections": {
@@ -414,9 +464,27 @@
       "main": [
         [
           {
+            "node": "Isolation Guard Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
             "index": 0,
             "type": "main",
             "node": "Guardrail & Boundary Check"
+          }
+        ],
+        [
+          {
+            "node": "Respond Tenant Rejected (400)",
+            "type": "main",
+            "index": 0
           }
         ]
       ]

@@ -62,7 +62,7 @@ def _collect_requested_tenants(
     headers = getattr(handler, "headers", None)
     if headers is not None:
         for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
-            hval = db._get_header_ci(headers, hname)
+            hval = db.get_header_ci(headers, hname)
             if hval:
                 found.append(hval)
     if isinstance(body, dict):

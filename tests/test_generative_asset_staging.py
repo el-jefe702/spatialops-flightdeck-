@@ -179,9 +179,8 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
 ) -> None:
     data_dir = _init_temp_data(monkeypatch, tmp_path)
     _seed_tenant("apex-field")
-    brand_before = tb.load_tenant_brand("apex-field")
-    brand_row_before = db.get_tenant_brand("apex-field")
-    assert brand_row_before is not None
+    brand_before = db.get_tenant_brand("apex-field")
+    assert brand_before is not None
 
     # Opt in via route
     h_consent = _DummyHandler("/api/tenants/apex-field/generative/consent")
@@ -243,12 +242,12 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
     assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
 
-    # Verify files exist ONLY in staging/ and tenant_brands / live assets/ are untouched
+    # Verify files exist ONLY in staging/ and tenant_brands / assets/ are untouched
     staging_dir = data_dir / "tenants" / "apex-field" / "staging"
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()
-    assert tb.load_tenant_brand("apex-field") == brand_before
-    assert db.get_tenant_brand("apex-field") == brand_row_before
+    assert db.get_tenant_brand("apex-field") == brand_before
+    assert not (data_dir / "tenants" / "apex-field" / "brand.json").exists()
     assert not (Path(tb._tenant_assets_dir("apex-field")) / "mark.png").exists()
 
     # Verify preview route serves staged bytes with strict headers
@@ -513,6 +512,7 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
     for elem_id in (
         "generative-staging-section",
         "gen-consent-pill",
+        "gen-pending-count",
         "toggle-gen-consent",
         "gen-asset-slot",
         "gen-prompt-input",
@@ -520,10 +520,42 @@ def test_zero_new_dependencies_and_branding_html_controls_present() -> None:
         "gen-draft-review",
         "gen-draft-preview-img",
         "gen-provenance-badge",
+        "btn-gen-preview-live",
         "btn-gen-approve",
         "btn-gen-reject",
+        "preview-draft-badge",
     ):
         assert f'id="{elem_id}"' in html, f"Missing {elem_id} in branding.html"
+    assert 'aria-pressed="false"' in html
+
+    css = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding.css"
+    ).read_text(encoding="utf-8")
+    for selector in (
+        "#preview-draft-badge",
+        "#gen-pending-count",
+        "#btn-gen-draft:disabled",
+        "#btn-gen-approve:disabled",
+        "#btn-gen-reject:disabled",
+        "cursor: not-allowed",
+    ):
+        assert selector in css, f"Missing {selector} in flightdeck-branding.css"
+
+    js = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding-ui.js"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "previewDraftSlot",
+        "busyAction",
+        "preview-draft-badge",
+        "assetUrls[previewSlot] = getDraftPreviewUrl(previewSlot, previewRecord)",
+        "gen-pending-count",
+        "(Draft Pending)",
+        "setGenerativeBusy(",
+        "aria-busy",
+        ".finally(",
+    ):
+        assert token in js, f"Missing {token} in flightdeck-branding-ui.js"
 
 
 def test_cross_tenant_generative_routes_return_403_and_preserve_target_state(
