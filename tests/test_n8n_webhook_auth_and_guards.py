@@ -229,7 +229,11 @@ def test_dynamic_intake_compiler_rejects_traversal_job_id(bad_job_id: str) -> No
 
 def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     wf = _load_json(INTAKE_COMPILER_PATH)
+    norm_js = _get_node(wf, "Normalize Tier 1 Isolation")["parameters"]["jsCode"]
     merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
+    assert "INTERNAL_TENANT_IDS" not in merge_js
+    assert "Normalize Tier 1 Isolation" in merge_js
+
     tier1 = {
         "Tenant ID": "spatialops",
         "Job ID": "MAT-20261226-001",
@@ -237,16 +241,39 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
         "Isolation Classification": "CLIENT-ISOLATED",
         "Project Title": "Safe Job",
     }
+    proc_norm = _run_code_node(norm_js, [tier1])
+    assert proc_norm.returncode == 0, proc_norm.stderr
+    norm_items = json.loads(proc_norm.stdout)
+
     proc = _run_code_node(
         merge_js,
         [{"tier2_field": "ok"}],
-        node_refs={"Page 1 - Tier 1 Baseline": [tier1]},
+        node_refs={
+            "Page 1 - Tier 1 Baseline": [tier1],
+            "Normalize Tier 1 Isolation": norm_items,
+        },
     )
     assert proc.returncode == 0, proc.stderr
     [out] = json.loads(proc.stdout)
     assert out["tenant_id"] == "spatialops"
+    assert out["is_external_tenant"] is False
     assert out["job_id"] == "MAT-20261226-001"
     assert out["compiled_pdf"] == "/data/compiled/spatialops/MAT-20261226-001.pdf"
+
+    # Without Normalize Tier 1 Isolation output, Merge Intake JSON fails closed
+    proc_bypass = _run_code_node(
+        merge_js,
+        [{"tier2_field": "ok"}],
+        node_refs={
+            "Page 1 - Tier 1 Baseline": [
+                {**tier1, "Isolation Classification": "INTERNAL"}
+            ]
+        },
+    )
+    assert proc_bypass.returncode == 0, proc_bypass.stderr
+    [bypass_out] = json.loads(proc_bypass.stdout)
+    assert bypass_out["is_external_tenant"] is True
+    assert bypass_out["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_webhook_smoke_test_covers_all_five_stage_webhooks() -> None:

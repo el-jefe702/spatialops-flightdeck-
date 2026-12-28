@@ -7,6 +7,8 @@ from collections.abc import Callable
 
 PRE_QUOTE_STAGES = frozenset({"00", "01", "01b", "03-m1"})
 APPROVED_QUOTE_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
+PROTECTED_DOWNSTREAM_GATES = frozenset({"02", "02c", "03-m2", "04"})
+ALLOWED_CLIENT_HOLD_VERDICTS = frozenset({"HELD", "HOLD", "PARITY_HOLD"})
 UNTRUSTED_BYPASS_KEYS = frozenset({"pilot_zero", "bypass_quote_brake", "skip_quote_brake", "force"})
 STAGE02C_WAIVER_KEYS = frozenset(
     {"waive_cad_check", "cad_required", "waive_reference_photo", "reference_photo_required"}
@@ -95,6 +97,7 @@ class RoutePrecondition:
     stage_label: str
     pre_quote_only: bool = False
     block_frozen: bool = True
+    block_failed_hard: bool = True
     require_quote: bool = False
     require_quote_when_post_quote: bool = False
     required_predecessors: tuple[str, ...] = ()
@@ -102,13 +105,26 @@ class RoutePrecondition:
     require_pdf_sidecars: bool = False
 
 
-# Declarative precondition table covering all ten backend stage routes.
+# Declarative precondition table covering all 24 backend stage, mutation, and document routes.
 STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
     "POST /api/matters": RoutePrecondition(
         route_key="POST /api/matters",
         stage_label="00",
         pre_quote_only=True,
         block_frozen=False,
+        block_failed_hard=False,
+        require_quote=False,
+    ),
+    "POST /api/matter/nickname": RoutePrecondition(
+        route_key="POST /api/matter/nickname",
+        stage_label="matter",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/matter/remove": RoutePrecondition(
+        route_key="POST /api/matter/remove",
+        stage_label="matter",
+        block_frozen=True,
         require_quote=False,
     ),
     "POST /api/state": RoutePrecondition(
@@ -116,6 +132,7 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         stage_label="state",
         block_frozen=True,
         require_quote_when_post_quote=True,
+        check_target_stage_predecessors=True,
     ),
     "POST /api/matters/<id>/reinject": RoutePrecondition(
         route_key="POST /api/matters/<id>/reinject",
@@ -123,6 +140,60 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         block_frozen=True,
         require_quote=True,
         check_target_stage_predecessors=True,
+    ),
+    "POST /api/stage01/voice": RoutePrecondition(
+        route_key="POST /api/stage01/voice",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01b/score": RoutePrecondition(
+        route_key="POST /api/stage01b/score",
+        stage_label="01b",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01/discover": RoutePrecondition(
+        route_key="POST /api/stage01/discover",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01/lock_specs": RoutePrecondition(
+        route_key="POST /api/stage01/lock_specs",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage01/discovery_brief": RoutePrecondition(
+        route_key="POST /api/stage01/discovery_brief",
+        stage_label="01",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/approve": RoutePrecondition(
+        route_key="POST /api/stage03m1/approve",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/quote": RoutePrecondition(
+        route_key="POST /api/stage03m1/quote",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/estimate": RoutePrecondition(
+        route_key="POST /api/stage03m1/estimate",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/stage03m1/quote_sow": RoutePrecondition(
+        route_key="POST /api/stage03m1/quote_sow",
+        stage_label="03-m1",
+        block_frozen=True,
+        require_quote=False,
     ),
     "POST /api/stage02/generate": RoutePrecondition(
         route_key="POST /api/stage02/generate",
@@ -163,13 +234,33 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         require_quote=True,
         required_predecessors=("02c",),
     ),
+    "POST /api/stage04/handoff_signoff": RoutePrecondition(
+        route_key="POST /api/stage04/handoff_signoff",
+        stage_label="04",
+        block_frozen=True,
+        require_quote=True,
+        required_predecessors=("02c",),
+    ),
     "GET /api/stage05/bundle": RoutePrecondition(
         route_key="GET /api/stage05/bundle",
         stage_label="05",
         block_frozen=False,
+        block_failed_hard=True,
         require_quote=True,
         required_predecessors=("04",),
         require_pdf_sidecars=True,
+    ),
+    "POST /api/templates/letterhead/compile": RoutePrecondition(
+        route_key="POST /api/templates/letterhead/compile",
+        stage_label="templates",
+        block_frozen=True,
+        require_quote=False,
+    ),
+    "POST /api/templates/compile": RoutePrecondition(
+        route_key="POST /api/templates/compile",
+        stage_label="templates",
+        block_frozen=True,
+        require_quote=False,
     ),
 }
 
@@ -181,6 +272,7 @@ def check_route_preconditions(
     matter_id: str = "",
     target_stage: str | None = None,
     incoming_gates: dict[str, Any] | None = None,
+    incoming_pricing_tier: str | None = None,
 ) -> tuple[bool, int, dict[str, Any]]:
     """Evaluate declarative stage-gate preconditions for a route.
 
@@ -218,67 +310,139 @@ def check_route_preconditions(
             )
         return True, 200, {}
 
-    # 2. Frozen / FAILED_HARD mutation guard
-    if spec.block_frozen:
-        is_frozen = bool(current_state.get("frozenRelease"))
-        gate_02 = str(gates.get("02") or "").strip()
-        if is_frozen or gate_02 == "FAILED_HARD":
-            reason_parts = []
-            if is_frozen:
-                reason_parts.append("frozenRelease=true")
-            if gate_02 == "FAILED_HARD":
-                reason_parts.append("gate 02=FAILED_HARD")
-            return (
-                False,
-                409,
-                {
-                    "error": "MATTER_FROZEN",
-                    "message": (
-                        f"Matter {mid} is frozen ({', '.join(reason_parts)}) and cannot be modified "
-                        f"via {route_key}."
-                    ),
-                    "matter_id": mid,
+    # 2. Frozen mutation guard & decoupled FAILED_HARD guard
+    is_frozen = bool(current_state.get("frozenRelease"))
+    gate_02 = str(gates.get("02") or "").strip()
+    is_failed_hard = gate_02 == "FAILED_HARD"
+
+    if spec.block_frozen and (is_frozen or is_failed_hard):
+        reason_parts = []
+        if is_frozen:
+            reason_parts.append("frozenRelease=true")
+        if is_failed_hard:
+            reason_parts.append("gate 02=FAILED_HARD")
+        return (
+            False,
+            409,
+            {
+                "error": "MATTER_FROZEN",
+                "message": (
+                    f"Matter {mid} is frozen ({', '.join(reason_parts)}) and cannot be modified "
+                    f"via {route_key}."
+                ),
+                "matter_id": mid,
+                "frozenRelease": is_frozen,
+                "blocking_gate": {
+                    "stage": "02",
+                    "verdict": gate_02 or ("FROZEN" if is_frozen else "UNKNOWN"),
                     "frozenRelease": is_frozen,
-                    "blocking_gate": {
-                        "stage": "02",
-                        "verdict": gate_02 or ("FROZEN" if is_frozen else "UNKNOWN"),
-                        "frozenRelease": is_frozen,
-                    },
-                    "gates": gates,
                 },
-            )
+                "gates": gates,
+            },
+        )
+
+    if spec.block_failed_hard and is_failed_hard:
+        return (
+            False,
+            409,
+            {
+                "error": "MATTER_FAILED_HARD",
+                "message": (
+                    f"Matter {mid} is blocked (gate 02=FAILED_HARD) and cannot proceed "
+                    f"via {route_key}."
+                ),
+                "matter_id": mid,
+                "frozenRelease": is_frozen,
+                "blocking_gate": {
+                    "stage": "02",
+                    "verdict": "FAILED_HARD",
+                    "frozenRelease": is_frozen,
+                },
+                "gates": gates,
+            },
+        )
 
     # 3. 03-M1 Commercial Quote Brake check (evaluated strictly from persisted SQLite state)
     inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
     persisted_m1 = str(gates.get("03-m1", "UNAPPROVED") or "UNAPPROVED").strip()
     persisted_tier = str(current_state.get("pricing_tier") or "PARTNER_25").strip()
 
-    # Block inline 03-M1 self-approval through generic POST /api/state updates.
-    if route_key == "POST /api/state" and "03-m1" in inc_gates:
-        requested_m1 = str(inc_gates.get("03-m1") or "").strip().upper()
-        if requested_m1 in APPROVED_QUOTE_VERDICTS:
-            stage_desc = target_stage or "02"
-            return (
-                False,
-                409,
-                {
-                    "error": "QUOTE_BRAKE_ENGAGED",
-                    "message": (
-                        "03-M1 Commercial Quote Gate cannot be approved inline via POST /api/state; "
-                        "use POST /api/stage03m1/approve."
-                    ),
-                    "matter_id": mid,
-                    "target_stage": stage_desc,
-                    "current_03_m1": persisted_m1,
-                    "pricing_tier": persisted_tier,
-                    "blocking_gate": {
-                        "stage": "03-m1",
-                        "verdict": persisted_m1,
-                        "required": sorted(APPROVED_QUOTE_VERDICTS),
+    # Block inline 03-M1 self-approval, forged downstream gates, and post-approval pricing_tier mutations
+    # through generic POST /api/state updates.
+    if route_key == "POST /api/state":
+        for raw_gate_code, raw_verdict in inc_gates.items():
+            gate_code = str(raw_gate_code).strip().lower()
+            requested_verdict = str(raw_verdict or "").strip().upper()
+            if gate_code == "03-m1" and requested_verdict in APPROVED_QUOTE_VERDICTS:
+                stage_desc = target_stage or "02"
+                return (
+                    False,
+                    409,
+                    {
+                        "error": "QUOTE_BRAKE_ENGAGED",
+                        "message": (
+                            "03-M1 Commercial Quote Gate cannot be approved inline via POST /api/state; "
+                            "use POST /api/stage03m1/approve."
+                        ),
+                        "matter_id": mid,
+                        "target_stage": stage_desc,
+                        "current_03_m1": persisted_m1,
+                        "pricing_tier": persisted_tier,
+                        "blocking_gate": {
+                            "stage": "03-m1",
+                            "verdict": persisted_m1,
+                            "required": sorted(APPROVED_QUOTE_VERDICTS),
+                        },
+                        "gates": gates,
                     },
-                    "gates": gates,
-                },
-            )
+                )
+            if gate_code in PROTECTED_DOWNSTREAM_GATES and requested_verdict not in ALLOWED_CLIENT_HOLD_VERDICTS:
+                actual_verdict = str(gates.get(gate_code) or "PENDING").strip() or "PENDING"
+                return (
+                    False,
+                    409,
+                    {
+                        "error": "STAGE_PRECONDITION_FAILED",
+                        "message": (
+                            f"Gate {gate_code} cannot be advanced to '{str(raw_verdict or '').strip()}' via POST /api/state; "
+                            f"only server-owned stage handlers may record advancing verdicts for Stage {gate_code}."
+                        ),
+                        "matter_id": mid,
+                        "target_stage": target_stage or gate_code,
+                        "blocking_gate": {
+                            "stage": gate_code,
+                            "verdict": actual_verdict,
+                            "requested": str(raw_verdict or "").strip(),
+                            "allowed_client_verdicts": sorted(ALLOWED_CLIENT_HOLD_VERDICTS),
+                        },
+                        "gates": gates,
+                    },
+                )
+        if incoming_pricing_tier is not None and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS:
+            req_tier = str(incoming_pricing_tier).strip().upper()
+            if req_tier != persisted_tier.upper():
+                return (
+                    False,
+                    409,
+                    {
+                        "error": "QUOTE_BRAKE_ENGAGED",
+                        "message": (
+                            "pricing_tier cannot be modified via POST /api/state after 03-M1 Commercial Quote Gate "
+                            "approval; use POST /api/stage03m1/approve."
+                        ),
+                        "matter_id": mid,
+                        "target_stage": target_stage or "03-m1",
+                        "current_03_m1": persisted_m1,
+                        "pricing_tier": persisted_tier,
+                        "blocking_gate": {
+                            "stage": "03-m1",
+                            "verdict": persisted_m1,
+                            "pricing_tier": persisted_tier,
+                            "requested_pricing_tier": req_tier,
+                        },
+                        "gates": gates,
+                    },
+                )
 
     needs_quote = spec.require_quote
     effective_target = target_stage
@@ -288,10 +452,7 @@ def check_route_preconditions(
     elif needs_quote and effective_target is None:
         effective_target = spec.stage_label
 
-    quote_cleared = (
-        persisted_m1.upper() in APPROVED_QUOTE_VERDICTS
-        or persisted_tier.upper() == "PILOT_ZERO"
-    )
+    quote_cleared = persisted_m1.upper() in APPROVED_QUOTE_VERDICTS
     if needs_quote and not quote_cleared:
         stage_desc = effective_target or spec.stage_label
         return (
@@ -300,7 +461,7 @@ def check_route_preconditions(
             {
                 "error": "QUOTE_BRAKE_ENGAGED",
                 "message": (
-                    "03-M1 Commercial Quote Gate must be APPROVED (or persisted pricing_tier PILOT_ZERO) "
+                    "03-M1 Commercial Quote Gate must be APPROVED or PILOT_ZERO "
                     f"before transitioning to Stage {stage_desc}."
                 ),
                 "matter_id": mid,

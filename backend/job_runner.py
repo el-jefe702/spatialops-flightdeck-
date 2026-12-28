@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import os
 import subprocess
 import sys
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from typing import Any
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
+from typing import Any
 
 try:
     import colab_cad_client
@@ -28,7 +30,31 @@ except ImportError:
     from backend.doc_helpers import validate_matter_id  # type: ignore[no-redef]
 
 MAX_JOBS = 100
+DEFAULT_MAX_WORKERS = 4
+DEFAULT_SUBPROCESS_TIMEOUT = 300.0
 TERMINAL_STATUSES = frozenset({"succeeded", "failed", "canceled"})
+
+
+def _default_max_workers() -> int:
+    raw = os.environ.get("FLIGHTDECK_JOB_MAX_WORKERS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError as exc:
+            print(f"[job-runner] invalid FLIGHTDECK_JOB_MAX_WORKERS={raw!r}: {exc}", file=sys.stderr, flush=True)
+    return DEFAULT_MAX_WORKERS
+
+
+def _default_subprocess_timeout() -> float:
+    raw = os.environ.get("FLIGHTDECK_JOB_SUBPROCESS_TIMEOUT", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError as exc:
+            print(f"[job-runner] invalid FLIGHTDECK_JOB_SUBPROCESS_TIMEOUT={raw!r}: {exc}", file=sys.stderr, flush=True)
+    return DEFAULT_SUBPROCESS_TIMEOUT
 
 
 def _utc_now() -> str:
@@ -52,6 +78,21 @@ def _resolve_effective_tenant(
 
 class JobCanceledError(Exception):
     """Raised inside a step when cooperative cancellation is triggered."""
+
+
+class JobCapacityError(RuntimeError):
+    """Raised when the job runner cannot accept a new job (capacity full or shutting down)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "job_runner_at_capacity",
+        http_status: int = 429,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.http_status = http_status
 
 
 class JobContext:
@@ -86,8 +127,12 @@ class JobContext:
         poll_interval: float = 0.05,
         timeout: float | None = None,
     ) -> tuple[int, str, str]:
-        """Run a subprocess while honoring cooperative job cancellation."""
+        """Run a subprocess while draining stdout/stderr concurrently and honoring cancellation."""
         self.check_canceled()
+        effective_timeout = (
+            _default_subprocess_timeout() if timeout is None else max(0.001, float(timeout))
+        )
+        slice_interval = max(0.005, float(poll_interval))
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -95,22 +140,40 @@ class JobContext:
             text=True,
         )
         self.register_process(proc)
-        deadline = (time.monotonic() + float(timeout)) if timeout is not None else None
+        deadline = time.monotonic() + effective_timeout
         try:
             while True:
                 if self.is_canceled():
                     _terminate_proc(proc)
+                    _close_proc_pipes(proc)
                     raise JobCanceledError("Subprocess terminated due to job cancellation.")
-                rc = proc.poll()
-                if rc is not None:
-                    out, err = proc.communicate()
-                    return rc, out or "", err or ""
-                if deadline is not None and time.monotonic() > deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     _terminate_proc(proc)
-                    raise TimeoutError(f"Subprocess timed out after {timeout}s")
-                time.sleep(poll_interval)
+                    _close_proc_pipes(proc)
+                    raise TimeoutError(f"Subprocess timed out after {effective_timeout}s")
+                wait_slice = min(slice_interval, remaining)
+                try:
+                    out, err = proc.communicate(timeout=wait_slice)
+                except subprocess.TimeoutExpired:
+                    continue
+                if self.is_canceled():
+                    raise JobCanceledError("Subprocess terminated due to job cancellation.")
+                rc = proc.returncode if proc.returncode is not None else 0
+                return rc, out or "", err or ""
         finally:
             self.unregister_process(proc)
+
+
+def _close_proc_pipes(proc: subprocess.Popen[Any] | None) -> None:
+    if proc is None:
+        return
+    for stream in (proc.stdout, proc.stderr, proc.stdin):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception as exc:
+                print(f"[job-runner] subprocess pipe close warning: {exc}", file=sys.stderr, flush=True)
 
 
 def _terminate_proc(proc: subprocess.Popen[Any] | None) -> None:
@@ -157,6 +220,8 @@ class _JobRecord:
         self.retry_count = 0
         self.cancel_event = threading.Event()
         self.active_proc: subprocess.Popen[Any] | None = None
+        self.worker_active = False
+        self.worker_future: Future[None] | None = None
         self.step_specs = list(step_specs)
         self.finalize_fn = finalize_fn
         self.ctx_data: dict[str, Any] = dict(initial_data or {})
@@ -225,21 +290,39 @@ class _JobRecord:
 class JobRunner:
     """Thread-safe bounded in-memory job runner."""
 
-    def __init__(self, max_jobs: int = MAX_JOBS) -> None:
+    def __init__(self, max_jobs: int = MAX_JOBS, max_workers: int | None = None) -> None:
         self._lock = threading.RLock()
         self._jobs: "OrderedDict[str, _JobRecord]" = OrderedDict()
-        self._max_jobs = max(10, int(max_jobs))
+        self._max_jobs = max(1, int(max_jobs))
+        self._max_workers = max(
+            1,
+            int(max_workers) if max_workers is not None else _default_max_workers(),
+        )
+        self._executor = ThreadPoolExecutor(
+            max_workers=self._max_workers,
+            thread_name_prefix="fd-job",
+        )
+        self._shutting_down = False
+
+    def _resolve_caller_tenant(self, tenant_id: str | None = None) -> str:
+        if tenant_id is not None and str(tenant_id).strip() != "":
+            return db.validate_tenant_id(tenant_id)
+        return db.get_current_tenant_id()
 
     def _evict_if_needed(self) -> None:
         while len(self._jobs) >= self._max_jobs:
             evicted = False
             for jid, rec in list(self._jobs.items()):
-                if rec.status in TERMINAL_STATUSES:
+                if rec.status in TERMINAL_STATUSES and not rec.worker_active:
                     del self._jobs[jid]
                     evicted = True
                     break
             if not evicted:
-                self._jobs.popitem(last=False)
+                raise JobCapacityError(
+                    f"Job runner at capacity ({self._max_jobs} active jobs); retry later.",
+                    code="job_runner_at_capacity",
+                    http_status=429,
+                )
 
     def start_job(
         self,
@@ -249,11 +332,13 @@ class JobRunner:
         steps: list[tuple[str, str, Callable[[JobContext], Any]]],
         finalize_fn: Callable[[JobContext], dict[str, Any]] | None = None,
         initial_data: dict[str, Any] | None = None,
+        tenant_id: str | None = None,
     ) -> dict[str, Any]:
         valid_mid: str | None = None
         if matter_id is not None and str(matter_id).strip() != "":
             valid_mid = validate_matter_id(matter_id)
 
+        resolved_tid = self._resolve_caller_tenant(tenant_id)
         job_id = f"job_{uuid.uuid4().hex[:12]}"
         rec = _JobRecord(
             job_id=job_id,
@@ -262,20 +347,29 @@ class JobRunner:
             step_specs=steps,
             finalize_fn=finalize_fn,
             initial_data=initial_data,
-            tenant_id=db.get_current_tenant_id(),
+            tenant_id=resolved_tid,
         )
         with self._lock:
+            if self._shutting_down:
+                raise JobCapacityError(
+                    "Job runner is shutting down and cannot accept new jobs.",
+                    code="job_runner_shutting_down",
+                    http_status=503,
+                )
             self._evict_if_needed()
+            rec.worker_active = True
             self._jobs[job_id] = rec
+            try:
+                rec.worker_future = self._executor.submit(self._run_job, job_id, 0)
+            except RuntimeError as exc:
+                rec.worker_active = False
+                self._jobs.pop(job_id, None)
+                raise JobCapacityError(
+                    "Job runner is shutting down and cannot accept new jobs.",
+                    code="job_runner_shutting_down",
+                    http_status=503,
+                ) from exc
             snapshot = rec.to_public_dict()
-
-        worker = threading.Thread(
-            target=self._run_job,
-            args=(job_id, 0),
-            name=f"fd-job-{job_id}",
-            daemon=True,
-        )
-        worker.start()
         return snapshot
 
     def _is_job_canceled(self, job_id: str) -> bool:
@@ -311,13 +405,20 @@ class JobRunner:
                     break
 
     def _run_job(self, job_id: str, start_index: int) -> None:
-        with self._lock:
-            rec = self._jobs.get(job_id)
-            if rec is None:
-                return
-            tenant_id = rec.tenant_id
-        with db.tenant_scope(tenant_id):
-            self._run_job_scoped(job_id, start_index)
+        try:
+            with self._lock:
+                rec = self._jobs.get(job_id)
+                if rec is None:
+                    return
+                tenant_id = rec.tenant_id
+            with db.tenant_scope(tenant_id):
+                self._run_job_scoped(job_id, start_index)
+        finally:
+            with self._lock:
+                rec = self._jobs.get(job_id)
+                if rec is not None:
+                    rec.worker_active = False
+                    rec.worker_future = None
 
     def _run_job_scoped(self, job_id: str, start_index: int) -> None:
         with self._lock:
@@ -474,7 +575,11 @@ class JobRunner:
 
     def active_job_count(self) -> int:
         with self._lock:
-            return sum(1 for rec in self._jobs.values() if rec.status in ("pending", "running"))
+            return sum(
+                1
+                for rec in self._jobs.values()
+                if rec.worker_active or rec.status in ("pending", "running")
+            )
 
     def cancel_job(
         self,
@@ -495,6 +600,9 @@ class JobRunner:
                 return rec.to_public_dict()
             rec.cancel_event.set()
             proc_to_stop = rec.active_proc
+            if rec.worker_future is not None and rec.worker_future.cancel():
+                rec.worker_active = False
+                rec.worker_future = None
             self._mark_canceled_locked(rec)
             snapshot = rec.to_public_dict()
         if proc_to_stop is not None:
@@ -515,12 +623,14 @@ class JobRunner:
                 return None, "job_not_found"
             if effective_tenant is not None and rec.tenant_id != effective_tenant:
                 return None, "job_not_found"
+            if self._shutting_down:
+                return None, "job_runner_shutting_down"
             if rec.matter_id is not None:
                 try:
                     validate_matter_id(rec.matter_id)
                 except ValueError:
                     return None, "invalid_matter_id"
-            if rec.status in ("pending", "running"):
+            if rec.worker_active or rec.status in ("pending", "running"):
                 return None, "job_already_active"
             if rec.status == "succeeded":
                 return None, "job_already_succeeded"
@@ -551,23 +661,66 @@ class JobRunner:
             rec.ended_mono = None
             rec.ctx_data.pop("error_result", None)
             rec.retry_count += 1
+            rec.worker_active = True
+            try:
+                rec.worker_future = self._executor.submit(self._run_job, job_id, resume_idx)
+            except RuntimeError:
+                rec.worker_active = False
+                rec.status = "canceled"
+                return None, "job_runner_shutting_down"
             snapshot = rec.to_public_dict()
-
-        worker = threading.Thread(
-            target=self._run_job,
-            args=(job_id, resume_idx),
-            name=f"fd-job-retry-{job_id}",
-            daemon=True,
-        )
-        worker.start()
         return snapshot, None
 
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """Reject new submissions, cancel active jobs, terminate subprocesses, and join workers."""
+        procs_to_stop: list[subprocess.Popen[Any]] = []
+        futures_to_wait: list[Future[None]] = []
+        with self._lock:
+            self._shutting_down = True
+            executor = self._executor
+            for rec in self._jobs.values():
+                if rec.worker_active or rec.status not in TERMINAL_STATUSES:
+                    rec.cancel_event.set()
+                    if rec.active_proc is not None:
+                        procs_to_stop.append(rec.active_proc)
+                    if rec.worker_future is not None:
+                        if rec.worker_future.cancel():
+                            rec.worker_active = False
+                            rec.worker_future = None
+                            if rec.status not in TERMINAL_STATUSES:
+                                self._mark_canceled_locked(rec)
+                        else:
+                            futures_to_wait.append(rec.worker_future)
+
+        for proc in procs_to_stop:
+            _terminate_proc(proc)
+
+        wait_budget = max(0.0, float(timeout))
+        all_done = True
+        if futures_to_wait:
+            _done, not_done = wait_futures(futures_to_wait, timeout=wait_budget)
+            all_done = len(not_done) == 0
+
+        executor.shutdown(wait=all_done, cancel_futures=True)
+
     def reset(self) -> None:
+        procs_to_stop: list[subprocess.Popen[Any]] = []
         with self._lock:
             for rec in self._jobs.values():
                 rec.cancel_event.set()
-                _terminate_proc(rec.active_proc)
+                if rec.active_proc is not None:
+                    procs_to_stop.append(rec.active_proc)
+                if rec.worker_future is not None:
+                    rec.worker_future.cancel()
             self._jobs.clear()
+            if self._shutting_down:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self._max_workers,
+                    thread_name_prefix="fd-job",
+                )
+                self._shutting_down = False
+        for proc in procs_to_stop:
+            _terminate_proc(proc)
 
 
 _OTHER_JR_MOD = (
@@ -628,6 +781,10 @@ def retry_job(
     allow_all_tenants: bool = False,
 ) -> tuple[dict[str, Any] | None, str | None]:
     return RUNNER.retry_job(job_id, tenant_id=tenant_id, allow_all_tenants=allow_all_tenants)
+
+
+def shutdown_job_runner(timeout: float = 5.0) -> None:
+    RUNNER.shutdown(timeout=timeout)
 
 
 def reset_job_runner() -> None:

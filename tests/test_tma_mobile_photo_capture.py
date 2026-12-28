@@ -307,6 +307,7 @@ def test_playwright_mobile_tma_photo_capture_resizes_oversized_image_and_updates
 
     bot_token = "987654:PLAYWRIGHT-PHOTO-TOKEN"
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "7935209535")

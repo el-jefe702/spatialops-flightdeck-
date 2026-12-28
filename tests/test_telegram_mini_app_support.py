@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import re
@@ -130,18 +131,90 @@ def test_all_eight_html_pages_include_viewport_cover_and_tma_scripts() -> None:
             r'<meta\s+name="viewport"\s+content="[^"]*width=device-width[^"]*initial-scale=1\.0[^"]*viewport-fit=cover[^"]*"',
             html,
         ), f"{rel} missing viewport-fit=cover meta tag"
-        assert '<script src="/assets/vendor/telegram-web-app.js"></script>' in html, (
-            f"{rel} missing vendored telegram-web-app.js script"
+        assert "telegram-web-app.js" not in html, (
+            f"{rel} must not load telegram-web-app.js synchronously; flightdeck-tma.js lazy-loads it on demand"
         )
-        assert '<script src="/assets/flightdeck-tma.js"' in html, (
-            f"{rel} missing flightdeck-tma.js bridge script"
-        )
+        assert re.search(
+            r'<script\s+src="/assets/flightdeck-tma\.js(?:\?v=\d+)?"\s+defer></script>',
+            html,
+        ), f"{rel} missing deferred flightdeck-tma.js bridge script"
+
+    tma_bridge_src = TMA_BRIDGE_JS.read_text(encoding="utf-8")
+    assert "/assets/vendor/telegram-web-app.js" in tma_bridge_src
 
     for page in STAGE_AND_COCKPIT_HTML:
         rel = page.relative_to(REPO_ROOT)
         html = page.read_text(encoding="utf-8")
         assert "min-h-[1024px]" not in html, f"{rel} still forces min-h-[1024px]"
         assert "min-h-[100dvh]" in html, f"{rel} missing min-h-[100dvh] shell wrapper"
+
+
+def test_non_tma_html_asset_audit_cache_keys_and_nginx_gzip_level() -> None:
+    non_tma_html = [
+        DASHBOARD_DIR / "index.html",
+        DASHBOARD_DIR / "pipeline.html",
+        DASHBOARD_DIR / "branding.html",
+        *sorted(DASHBOARD_DIR.glob("stage_*/code.html")),
+    ]
+    assert len(non_tma_html) == 10
+
+    all_html = [*non_tma_html, DASHBOARD_DIR / "tma.html"]
+    version_by_script: dict[str, set[str]] = {}
+
+    for page in non_tma_html:
+        rel = page.relative_to(REPO_ROOT)
+        html = page.read_text(encoding="utf-8")
+        assert "telegram-web-app.js" not in html, f"{rel} must not include synchronous telegram-web-app.js"
+        if page.parent.name == "stage_02_build_doc_executor_02b":
+            assert '<script src="/assets/flightdeck-stage02.js?v=3"></script>' in html, (
+                f"{rel} must retain flightdeck-stage02.js?v=3"
+            )
+        else:
+            assert "flightdeck-stage02.js" not in html, (
+                f"{rel} must not load unused flightdeck-stage02.js"
+            )
+
+    tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+    assert 'src="https://telegram.org/js/telegram-web-app.js"' in tma_html
+    assert "/assets/vendor/telegram-web-app.js" in tma_html
+
+    for page in all_html:
+        rel = page.relative_to(REPO_ROOT)
+        html = page.read_text(encoding="utf-8")
+        for match in re.finditer(
+            r'<script\s+src="/assets/(flightdeck-[a-z0-9-]+\.js)(\?v=\d+)?"',
+            html,
+        ):
+            script_name, version = match.group(1), match.group(2) or ""
+            assert version == "?v=3", f"{rel} script {script_name} has version {version!r}, expected '?v=3'"
+            version_by_script.setdefault(script_name, set()).add(version)
+
+    assert version_by_script, "Expected shared flightdeck-*.js script tags across HTML pages"
+    for script_name, versions in version_by_script.items():
+        assert versions == {"?v=3"}, f"{script_name} has mismatched cache versions: {versions}"
+
+    # Verify both server blocks in nginx.conf configure gzip_comp_level 6;
+    nginx_text = NGINX_CONF.read_text(encoding="utf-8")
+    server_starts = [m.start() for m in re.finditer(r"(?m)^server\s*\{", nginx_text)]
+    assert len(server_starts) >= 2, "Expected primary and tenant server blocks in nginx.conf"
+    for idx, start in enumerate(server_starts):
+        end = server_starts[idx + 1] if idx + 1 < len(server_starts) else len(nginx_text)
+        block = nginx_text[start:end]
+        assert "gzip on;" in block, f"server block #{idx + 1} missing gzip on;"
+        assert "gzip_comp_level 6;" in block, f"server block #{idx + 1} missing gzip_comp_level 6;"
+
+    # Verify compressed byte savings from removing synchronous SDK, trimming Stage 02, and gzip level 6
+    tma_gz6 = len(gzip.compress(TMA_SDK_JS.read_bytes(), compresslevel=6))
+    stage02_gz6 = len(gzip.compress((ASSETS_DIR / "flightdeck-stage02.js").read_bytes(), compresslevel=6))
+    assert tma_gz6 >= 20_900, f"Expected telegram-web-app.js gz6 >= 20,900 bytes, got {tma_gz6}"
+    assert stage02_gz6 >= 11_400, f"Expected flightdeck-stage02.js gz6 >= 11,400 bytes, got {stage02_gz6}"
+
+    asset_files = sorted(list(ASSETS_DIR.rglob("*.js")) + list(ASSETS_DIR.rglob("*.css")))
+    gz1_total = sum(len(gzip.compress(p.read_bytes(), compresslevel=1)) for p in asset_files)
+    gz6_total = sum(len(gzip.compress(p.read_bytes(), compresslevel=6)) for p in asset_files)
+    assert (gz1_total - gz6_total) >= 54_000, (
+        f"Expected >= 54,000 bytes saved at gzip level 6 vs 1 across assets/, got {gz1_total - gz6_total}"
+    )
 
 
 def test_polish_css_defines_safe_area_insets_and_dynamic_viewport_rules() -> None:
@@ -335,6 +408,105 @@ assert.strictEqual(mainParams.color, '#F59E0B');
 assert.strictEqual(mainParams.text_color, '#0B0A10');
 mainCb();
 assert.strictEqual(mainClicked, 1);
+
+// 6. Lazy-loader does NOT inject telegram-web-app.js in a standard desktop browser
+function makeMockDoc() {
+  const appended = [];
+  return {
+    appended,
+    documentElement: {
+      style: { setProperty: () => {} },
+      classList: { add: () => {} },
+    },
+    head: {
+      appendChild: (node) => { appended.push(node); return node; },
+    },
+    querySelector: (sel) => {
+      return appended.find((n) => sel === 'script[src="' + n.src + '"]') || null;
+    },
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), src: '', async: false, onload: null, onerror: null }),
+  };
+}
+
+const desktopDoc = makeMockDoc();
+const desktopWin = {
+  location: { pathname: '/', search: '?matter=MAT-20261226-001', hash: '' },
+  sessionStorage: { getItem: () => null },
+};
+assert.strictEqual(tma.hasTelegramHostSignal(desktopWin, desktopWin.location), false);
+const desktopRes = tma.ensureTelegramSdkAndInit({ window: desktopWin, document: desktopDoc, location: desktopWin.location });
+assert.strictEqual(desktopRes.active, false);
+assert.strictEqual(desktopRes.sdkInjected, false);
+assert.strictEqual(desktopDoc.appended.length, 0);
+
+// 7. Lazy-loader injects /assets/vendor/telegram-web-app.js and runs initFlightDeckTMA() when location.hash has tgWebAppData
+const hashDoc = makeMockDoc();
+const hashCalls = [];
+const hashWin = {
+  location: { pathname: '/stage_02_build_doc_executor_02b/code.html', search: '?matter=MAT-20261226-001', hash: '#tgWebAppData=user%3D1&tgWebAppVersion=7.0' },
+  sessionStorage: { getItem: () => null },
+};
+assert.strictEqual(tma.hasTelegramHostSignal(hashWin, hashWin.location), true);
+const hashRes = tma.ensureTelegramSdkAndInit({ window: hashWin, document: hashDoc, location: hashWin.location });
+assert.strictEqual(hashRes.sdkInjected, true);
+assert.strictEqual(hashDoc.appended.length, 1);
+assert.strictEqual(hashDoc.appended[0].src, '/assets/vendor/telegram-web-app.js');
+// Simulate SDK script finishing load and populating window.Telegram.WebApp
+hashWin.Telegram = {
+  WebApp: {
+    initData: 'user=%7B%22id%22%3A1%7D',
+    platform: 'ios',
+    ready: () => hashCalls.push('ready'),
+    expand: () => hashCalls.push('expand'),
+    setHeaderColor: () => {},
+    setBackgroundColor: () => {},
+    setBottomBarColor: () => {},
+    BackButton: { show: () => hashCalls.push('back.show'), hide: () => {}, onClick: () => {}, offClick: () => {} },
+  },
+};
+hashDoc.appended[0].onload();
+assert.deepStrictEqual(hashCalls, ['ready', 'expand', 'back.show']);
+
+// 8. Lazy-loader injects SDK and initializes when window.TelegramWebviewProxy exists
+const proxyDoc = makeMockDoc();
+const proxyCalls = [];
+const proxyWin = {
+  TelegramWebviewProxy: { postEvent: () => {} },
+  location: { pathname: '/', search: '', hash: '' },
+  sessionStorage: { getItem: () => null },
+};
+assert.strictEqual(tma.hasTelegramHostSignal(proxyWin, proxyWin.location), true);
+const proxyRes = tma.ensureTelegramSdkAndInit({ window: proxyWin, document: proxyDoc, location: proxyWin.location });
+assert.strictEqual(proxyRes.sdkInjected, true);
+assert.strictEqual(proxyDoc.appended.length, 1);
+assert.strictEqual(proxyDoc.appended[0].src, '/assets/vendor/telegram-web-app.js');
+proxyWin.Telegram = {
+  WebApp: {
+    initData: 'user=%7B%22id%22%3A2%7D',
+    platform: 'android',
+    ready: () => proxyCalls.push('ready'),
+    expand: () => proxyCalls.push('expand'),
+    setHeaderColor: () => {},
+    setBackgroundColor: () => {},
+    setBottomBarColor: () => {},
+    BackButton: { show: () => {}, hide: () => proxyCalls.push('back.hide'), onClick: () => {}, offClick: () => {} },
+  },
+};
+proxyDoc.appended[0].onload();
+assert.deepStrictEqual(proxyCalls, ['ready', 'expand', 'back.hide']);
+
+// 9. Signal detection also recognizes location.search tgWebApp params and sessionStorage.__telegram__initParams
+assert.strictEqual(
+  tma.hasTelegramHostSignal({ location: { search: '?tgWebAppStartParam=MAT-20261226-001', hash: '' } }),
+  true
+);
+assert.strictEqual(
+  tma.hasTelegramHostSignal({
+    location: { search: '', hash: '' },
+    sessionStorage: { getItem: (k) => (k === '__telegram__initParams' ? '{"tgWebAppVersion":"7.0"}' : null) },
+  }),
+  true
+);
 
 console.log('OK: all flightdeck-tma.js assertions passed');
 """

@@ -27,6 +27,9 @@
   surface_light,
   surface_tint,
   text_secondary,
+  get_str,
+  get_dict,
+  get_list,
   merge_dicts,
   load_payload,
   parse_color,
@@ -42,6 +45,9 @@
 // ---- Strict White-Label Brand Resolution -----------------------------------
 
 #let _contains_parent_mark(s) = {
+  if s == none {
+    return false
+  }
   let low = lower(str(s))
   (
     low.contains("spatialops")
@@ -55,21 +61,18 @@
 }
 
 #let resolve_brand(data) = {
-  let b_in = data.at("brand", default: (:))
-  if type(b_in) != dictionary {
-    b_in = (:)
-  }
+  let b_in = get_dict(data, "brand")
   let is_wl = (
-    data.at("white_label", default: false) == true
+    (type(data) == dictionary and data.at("white_label", default: false) == true)
     or b_in.at("white_label", default: false) == true
     or brand_entity == "it_whitelabel"
-    or lower(str(b_in.at("entity", default: ""))) in ("it_whitelabel", "fieldit", "whitelabel", "white_label")
+    or lower(get_str(b_in, "entity")) in ("it_whitelabel", "fieldit", "whitelabel", "white_label")
   )
 
-  let raw_name = str(b_in.at("display_name", default: b_in.at("name", default: brand_name)))
-  let raw_tagline = str(b_in.at("tagline", default: brand_tagline))
-  let raw_issuer = str(b_in.at("issuer_line", default: b_in.at("issuer", default: brand_issuer)))
-  let raw_logo = str(b_in.at("logo_path", default: if is_wl { "" } else { brand_logo }))
+  let raw_name = get_str(b_in, "display_name", fallback: get_str(b_in, "name", fallback: brand_name))
+  let raw_tagline = get_str(b_in, "tagline", fallback: brand_tagline)
+  let raw_issuer = get_str(b_in, "issuer_line", fallback: get_str(b_in, "issuer", fallback: brand_issuer))
+  let raw_logo = get_str(b_in, "logo_path", fallback: if is_wl { "" } else { brand_logo })
 
   let safe_name = if is_wl and _contains_parent_mark(raw_name) { "IT Field Services" } else { raw_name }
   let safe_tagline = if is_wl and _contains_parent_mark(raw_tagline) {
@@ -93,14 +96,14 @@
   let c_muted = parse_color(b_in.at("muted", default: none), brand_muted)
   let c_text = parse_color(b_in.at("text", default: none), brand_text)
 
-  let fh = str(b_in.at("font_heading", default: if is_wl { "Inter" } else { brand_font_heading }))
-  let fb = str(b_in.at("font_body", default: if is_wl { "Inter" } else { brand_font_body }))
-  let fm = str(b_in.at("font_mono", default: brand_font_mono))
-  let fc = str(b_in.at("font_caption", default: if is_wl { "Inter" } else { brand_font_caption }))
+  let fh = get_str(b_in, "font_heading", fallback: if is_wl { "Inter" } else { brand_font_heading })
+  let fb = get_str(b_in, "font_body", fallback: if is_wl { "Inter" } else { brand_font_body })
+  let fm = get_str(b_in, "font_mono", fallback: brand_font_mono)
+  let fc = get_str(b_in, "font_caption", fallback: if is_wl { "Inter" } else { brand_font_caption })
 
   (
     white_label: is_wl,
-    entity: if is_wl { "it_whitelabel" } else { str(b_in.at("entity", default: brand_entity)) },
+    entity: if is_wl { "it_whitelabel" } else { get_str(b_in, "entity", fallback: brand_entity) },
     name: safe_name,
     tagline: safe_tagline,
     issuer: safe_issuer,
@@ -124,9 +127,9 @@
 // ---- Page Geometry & Output Mode ("digital" vs "print") --------------------
 
 #let resolve_output_config(data, landscape: false) = {
-  let mode = lower(str(data.at("output_mode", default: "digital")))
+  let mode = lower(get_str(data, "output_mode", fallback: "digital"))
   let is_print = mode == "print"
-  let page_size = lower(str(data.at("page_size", default: "us-letter")))
+  let page_size = lower(get_str(data, "page_size", fallback: "us-letter"))
   let is_a4 = page_size == "a4"
 
   let base_w = if is_a4 { 210mm } else { 8.5in }
@@ -140,7 +143,8 @@
   }
   let page_w = trim_w + 2 * bleed
   let page_h = trim_h + 2 * bleed
-  let show_crop = data.at("show_crop_marks", default: is_print) == true and is_print
+  let raw_crop = if type(data) == dictionary { data.at("show_crop_marks", default: none) } else { none }
+  let show_crop = (if raw_crop == none { is_print } else { raw_crop == true }) and is_print
 
   // Safe zone >= 0.5in inside trim in print mode; crisp digital margins otherwise
   let safe_x = if is_print { bleed + 0.55in } else { 0.58in }
@@ -287,8 +291,8 @@
           radius: 2.5pt,
           inset: (x: 6pt, y: 2.5pt),
         )[
-          #text(font: brand.mono_font, size: 5.8pt, fill: pill_key_col)[#p.at("k", default: "")]
-          #text(font: brand.mono_font, size: 6.5pt, weight: "bold", fill: pill_val_col)[ #p.at("v", default: "")]
+          #text(font: brand.mono_font, size: 5.8pt, fill: pill_key_col)[#get_str(p, "k")]
+          #text(font: brand.mono_font, size: 6.5pt, weight: "bold", fill: pill_val_col)[ #get_str(p, "v")]
         ]),
       )
     ]
@@ -373,8 +377,9 @@
 #let qr_badge(data_str, size: 44pt, dark: rgb("#0F172A"), light: white) = {
   let n = 13
   let cell = size / n
-  let raw = bytes(str(data_str))
-  let rlen = calc.max(1, raw.len())
+  let safe_str = if data_str == none { "" } else { str(data_str) }
+  let raw = bytes(if safe_str.len() > 0 { safe_str } else { "qr-empty" })
+  let rlen = raw.len()
   let is_finder(r, c) = {
     let in_tl = r < 5 and c < 5
     let in_tr = r < 5 and c >= n - 5

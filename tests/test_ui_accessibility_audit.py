@@ -52,7 +52,7 @@ class _LandmarkAuditParser(HTMLParser):
             is_focusable = (
                 (tag_l == "a" and "href" in attr_map)
                 or tag_l in (FOCUSABLE_TAGS - {"a"})
-                or (attr_map.get("tabindex") not in ("", "-1"))
+                or (attr_map.get("tabindex", "") not in ("", "-1"))
             )
             if is_focusable:
                 self.first_focusable = (tag_l, attr_map)
@@ -565,6 +565,60 @@ def test_branding_html_uses_fieldsets_and_one_to_one_color_labels() -> None:
     assert not parser.violations, f"branding.html has <label> elements wrapping multiple controls: {parser.violations}"
 
 
+def test_tma_semantic_nav_skip_link_and_aa_light_tokens() -> None:
+    tma_html_path = DASHBOARD_DIR / "tma.html"
+    tma_css_path = DASHBOARD_DIR / "assets" / "flightdeck-tma.css"
+    tma_app_js_path = DASHBOARD_DIR / "assets" / "flightdeck-tma-app.js"
+
+    tma_html = tma_html_path.read_text(encoding="utf-8")
+    tma_css = tma_css_path.read_text(encoding="utf-8")
+    tma_app_js = tma_app_js_path.read_text(encoding="utf-8")
+
+    # Skip link is the first focusable element inside <body> and targets #main-content
+    parsed = _parse_html(tma_html_path)
+    assert parsed.skip_links, "tma.html: missing <a href=\"#main-content\"> skip link"
+    assert parsed.first_focusable is not None, "tma.html: no focusable element in <body>"
+    first_tag, first_attrs = parsed.first_focusable
+    assert first_tag == "a" and first_attrs.get("href") == "#main-content", (
+        "tma.html: skip link must be the first focusable element inside <body>"
+    )
+    assert "tma-skip-link" in set(first_attrs.get("class", "").split())
+
+    matching_mains = [
+        m for m in parsed.main_tags
+        if m.get("id") == "main-content" and m.get("tabindex") == "-1"
+    ]
+    assert len(matching_mains) == 1, 'tma.html: expected exactly one <main id="main-content" tabindex="-1">'
+
+    # Semantic <nav> with native buttons and aria-current="page" (no role="tablist"/"tab" or aria-selected)
+    assert 'role="tablist"' not in tma_html
+    assert 'role="tab"' not in tma_html
+    assert "aria-selected=" not in tma_html
+    assert '<nav class="tma-tabbar" aria-label="Mini App navigation">' in tma_html
+    assert tma_html.count('aria-current="page"') == 1
+    assert "aria-selected" not in tma_app_js
+    assert "btn.setAttribute('aria-current', 'page');" in tma_app_js
+    assert "btn.removeAttribute('aria-current');" in tma_app_js
+
+    # AA light-theme tokens and dark-theme preservation
+    root_block = re.search(r":root\s*\{[^}]*\}", tma_css, re.DOTALL)
+    light_block = re.search(r"html\.fd-tma-light\s*\{[^}]*\}", tma_css, re.DOTALL)
+    iso_block = re.search(r"\.tma-badge-isolated\s*\{[^}]*\}", tma_css, re.DOTALL)
+    assert root_block is not None and light_block is not None and iso_block is not None
+
+    assert "--tma-isolated-text: #E879F9;" in root_block.group(0)
+    assert "--tma-accent: var(--tg-theme-button-color, #0369A1);" in light_block.group(0)
+    assert "--tma-border-strong: rgba(3, 105, 161, 0.55);" in light_block.group(0)
+    assert "--tma-isolated-text: #86198F;" in light_block.group(0)
+    assert "--tma-success: #15803D;" in light_block.group(0)
+    assert "--tma-warn: #B45309;" in light_block.group(0)
+    assert "--tma-danger: #B91C1C;" in light_block.group(0)
+    assert "--fd-accent-cyan: var(--tma-accent);" in light_block.group(0)
+    assert "color: var(--tma-isolated-text);" in iso_block.group(0)
+    assert "#E879F9" not in iso_block.group(0)
+    assert ".tma-skip-link:focus" in tma_css
+
+
 def test_pipeline_progressbar_name_and_footer_link_target_size() -> None:
     content = PIPELINE_HTML.read_text(encoding="utf-8")
     polish_css = POLISH_CSS.read_text(encoding="utf-8")
@@ -648,14 +702,40 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     pipeline_html = PIPELINE_HTML.read_text(encoding="utf-8")
     branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
 
-    # Req 1: #fd-health-pill-btn aligns accessible name with visible server726 / n8n label
-    assert "fd-health-pill-label" in core_js
-    assert "pill.setAttribute('aria-labelledby'" in core_js
-    assert "pill.setAttribute('aria-label', 'System Diagnostics and Dependency Health')" not in core_js
+    # Req 1: #fd-health-pill-btn is a native <button> with phrasing children and aria-describedby (no aria-label override)
+    health_pill_views = [
+        PIPELINE_HTML,
+        DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html",
+        DASHBOARD_DIR / "stage_01_build_solution_planner_01b" / "code.html",
+        DASHBOARD_DIR / "stage_02_build_doc_executor_02b" / "code.html",
+        DASHBOARD_DIR / "stage_02c_pre_compile_qa_colab_status" / "code.html",
+        DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html",
+        DASHBOARD_DIR / "stage_04_drive_catalog_architect" / "code.html",
+        DASHBOARD_DIR / "stage_05_self_improvement_architect" / "code.html",
+    ]
+    for view_path in health_pill_views:
+        view_html = view_path.read_text(encoding="utf-8")
+        btn_match = re.search(
+            r'<button\b[^>]*id="fd-health-pill-btn"[^>]*>(.*?)</button>',
+            view_html,
+            re.DOTALL,
+        )
+        assert btn_match is not None, f"{view_path.name} missing native <button id='fd-health-pill-btn'>"
+        open_tag = btn_match.group(0).split(">", 1)[0]
+        inner_html = btn_match.group(1)
+        assert 'type="button"' in open_tag, f"{view_path.name} #fd-health-pill-btn missing type='button'"
+        assert 'aria-haspopup="dialog"' in open_tag, f"{view_path.name} #fd-health-pill-btn missing aria-haspopup='dialog'"
+        assert "aria-label=" not in open_tag, f"{view_path.name} #fd-health-pill-btn must not set aria-label"
+        assert "<div" not in inner_html, f"{view_path.name} #fd-health-pill-btn must only contain phrasing content"
+    assert "fd-health-pill-desc" in core_js
+    assert "pill.setAttribute('aria-describedby'" in core_js
+    assert "pill.setAttribute('aria-label'" not in core_js
+    assert "pill.setAttribute('role', 'button')" not in core_js
+    assert "pill.setAttribute('tabindex', '0')" not in core_js
 
     # Req 2 & 3: flat dropzone (no nested <button>), named .sr-only file inputs, aligned caller ariaLabels
     assert '<button type="button" class="fd-dropzone-browse-btn">' not in upload_js
-    assert '<span class="fd-dropzone-browse-btn">Browse files</span>' in upload_js
+    assert '<span class="fd-dropzone-browse-link">Browse files</span>' in upload_js
     assert "fileInput.setAttribute('aria-label'" in upload_js
     assert "ariaLabel: 'Drop an intake .json payload here or browse'" in stage00_html
     assert "ariaLabel: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB) Browse files'" in stage02_js
@@ -673,8 +753,8 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     assert 'role="progressbar"' in pb_match.group(0)
     assert 'aria-label="Pipeline completion progress"' in pb_match.group(0)
 
-    # Req 7: >=24x24px target size rules for dropzone browse button, footer links, and Stage 03 order column
-    assert ".fd-dropzone-browse-btn {" in polish_css
+    # Req 7: >=24x24px target size rules for dropzone, footer links, and Stage 03 order column
+    assert ".fd-dropzone {" in polish_css and "min-height: 44px;" in polish_css
     assert "footer a," in polish_css
     assert "#fd-line-items-table td:nth-child(1) { width: 64px;" in polish_css
 
@@ -694,3 +774,76 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     assert popover_fn is not None
     assert "firstFocusable.focus()" in popover_fn.group(0)
     assert "actionsBtn.focus()" in popover_fn.group(0)
+
+
+class _Stage00BackdropParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.found_backdrop = False
+        self.backdrop_classes: list[str] = []
+        self.descendant_classes: list[str] = []
+        self.text_nodes: list[str] = []
+        self._depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        classes = attr_map.get("class", "").split()
+
+        if self._depth == 0:
+            if (
+                tag_l == "div"
+                and attr_map.get("aria-hidden", "").lower() == "true"
+                and "hidden" in classes
+                and "lg:flex" in classes
+            ):
+                self.found_backdrop = True
+                self.backdrop_classes = classes
+                self._depth = 1
+            return
+
+        self.descendant_classes.extend(classes)
+        if tag_l not in VOID_TAGS:
+            self._depth += 1
+
+    def handle_data(self, data: str) -> None:
+        if self._depth > 0 and data.strip():
+            self.text_nodes.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._depth > 0 and tag.lower() not in VOID_TAGS:
+            self._depth -= 1
+
+
+def _css_selector_pattern(cls: str) -> str:
+    escaped = "".join(
+        f"\\{ch}" if ch in {":", "/", ".", "[", "]", "#", "%"} else ch
+        for ch in cls
+    )
+    return r"\." + re.escape(escaped) + r"(?=[\s{,:])"
+
+
+def test_stage00_backdrop_uses_non_text_wireframe_silhouettes() -> None:
+    stage00_html = (
+        DASHBOARD_DIR / "stage_00_intake_router_canonical_json" / "code.html"
+    ).read_text(encoding="utf-8")
+    tailwind_css = (
+        DASHBOARD_DIR / "assets" / "vendor" / "tailwind.min.css"
+    ).read_text(encoding="utf-8")
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+
+    parser = _Stage00BackdropParser()
+    parser.feed(stage00_html)
+
+    assert parser.found_backdrop, "Stage 00 aria-hidden desktop backdrop container not found"
+    all_classes = parser.backdrop_classes + parser.descendant_classes
+    assert "opacity-35" not in all_classes, "Stage 00 backdrop must not apply opacity-35"
+    assert not parser.text_nodes, f"Stage 00 backdrop must contain zero visible text nodes, found: {parser.text_nodes}"
+
+    for cls in sorted(set(all_classes)):
+        pattern = _css_selector_pattern(cls)
+        in_tailwind = re.search(pattern, tailwind_css) is not None
+        in_polish = cls == "panel-elevation" and re.search(pattern, polish_css) is not None
+        assert in_tailwind or in_polish, (
+            f"Stage 00 backdrop class '{cls}' is missing from tailwind.min.css"
+        )

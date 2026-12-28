@@ -33,6 +33,7 @@ def _setup_fresh_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     db.init_db()
@@ -45,9 +46,12 @@ def _http_req(
     method: str = "GET",
     payload: Any = None,
     content_type: str = "application/json",
+    headers: Dict[str, str] | None = None,
 ) -> Tuple[int, Dict[str, Any]]:
     data = None
-    headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+    req_headers: Dict[str, str] = {"X-Tenant-Id": "internal"}
+    if headers:
+        req_headers.update(headers)
     if payload is not None:
         if isinstance(payload, bytes):
             data = payload
@@ -55,8 +59,8 @@ def _http_req(
             data = payload.encode("utf-8")
         else:
             data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = content_type
-    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+        req_headers["Content-Type"] = content_type
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -358,12 +362,15 @@ def test_frontend_entity_parity_templates_and_import_modal_present() -> None:
         assert f'value="{ent}"' in actions_js, f"Modal #fd-new-matter-entity missing {ent}"
         assert f"'{ent}': [" in starter_templates_block, f"flightdeck-core.js missing starter templates for {ent}"
 
-    # Launchpad has empty-state demo buttons, first-run checklist, starter templates, and import modal
+    # Launchpad has empty-state demo buttons, unified tabbed setup checklist, starter templates, and import modal
     for elem_id in (
-        'id="first-run-checklist"',
+        'id="onboarding-steps-list"',
+        'id="tab-getting-started"',
+        'id="tab-fieldit-billing"',
         'id="new-matter-templates"',
         'id="btn-load-demo"',
         'id="btn-clear-demo"',
+        'id="demo-action-status"',
         'id="import-matters-modal"',
         'id="import-file-input"',
         'id="import-column-map"',
@@ -374,3 +381,187 @@ def test_frontend_entity_parity_templates_and_import_modal_present() -> None:
 
     # In-app modal has starter templates container
     assert 'id="fd-new-matter-templates"' in actions_js
+
+
+def test_import_enforces_avenue_authorization_and_scoped_default_entity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_fresh_db(monkeypatch, tmp_path)
+    admin_token = "test-admin-import-token"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
+    server, base_url, thread = _start_server()
+    try:
+        admin_headers = {"Authorization": f"Bearer {admin_token}", "X-Tenant-Id": "spatialops-internal"}
+
+        # Issue a FieldIT-scoped tenant_operator API key via POST /api/auth/keys
+        code, key_resp = _http_req(
+            base_url,
+            "/api/auth/keys",
+            method="POST",
+            payload={
+                "tenant_id": "acme-fieldit",
+                "role": "tenant_operator",
+                "allowed_avenues": ["FieldIT"],
+                "label": "fieldit-import-test",
+            },
+            headers=admin_headers,
+        )
+        assert code == 201, f"Failed to create FieldIT key: {code} {key_resp}"
+        fieldit_key = key_resp["api_key"]
+        fieldit_headers = {"Authorization": f"Bearer {fieldit_key}", "X-Tenant-Id": "acme-fieldit"}
+
+        # 1. Explicit forbidden entity (SpatialOps) -> 403 FORBIDDEN_AVENUE, 0 created
+        code, forbidden_resp = _http_req(
+            base_url,
+            "/api/matters/import",
+            method="POST",
+            payload={
+                "rows": [
+                    {
+                        "matter_id": "MAT-20261227-099",
+                        "entity": "SpatialOps",
+                        "intake_summary": "forbidden explicit entity",
+                    }
+                ]
+            },
+            headers=fieldit_headers,
+        )
+        assert code == 403
+        assert forbidden_resp["error"] == "FORBIDDEN_AVENUE"
+        assert forbidden_resp["imported_count"] == 0
+        assert forbidden_resp["error_count"] == 1
+        assert forbidden_resp["errors"][0]["error"] == "FORBIDDEN_AVENUE"
+
+        # 2. Omitted entity defaults to caller's first allowed avenue (FieldIT), not SpatialOps
+        code, default_resp = _http_req(
+            base_url,
+            "/api/matters/import",
+            method="POST",
+            payload={
+                "rows": [
+                    {
+                        "matter_id": "MAT-20261227-100",
+                        "intake_summary": "omitted entity should default to FieldIT",
+                    }
+                ]
+            },
+            headers=fieldit_headers,
+        )
+        assert code == 201
+        assert default_resp["imported_count"] == 1
+        assert default_resp["error_count"] == 0
+        assert default_resp["created"][0]["matter_id"] == "MAT-20261227-100"
+        assert default_resp["created"][0]["entity"] == "FieldIT"
+
+        # 3. Mixed JSON batch: only authorized FieldIT rows persisted, forbidden avenues rejected
+        code, mixed_resp = _http_req(
+            base_url,
+            "/api/matters/import",
+            method="POST",
+            payload={
+                "rows": [
+                    {"matter_id": "MAT-20261227-101", "entity": "FieldIT", "nickname": "Allowed Switch"},
+                    {"matter_id": "MAT-20261227-102", "entity": "SpatialOps", "nickname": "Forbidden Spatial"},
+                    {"matter_id": "MAT-20261227-103", "entity": "SLCreations", "nickname": "Forbidden SLC"},
+                    {"matter_id": "MAT-20261227-104", "nickname": "Allowed Default"},
+                ]
+            },
+            headers=fieldit_headers,
+        )
+        assert code == 201
+        assert mixed_resp["total_rows"] == 4
+        assert mixed_resp["imported_count"] == 2
+        assert mixed_resp["error_count"] == 2
+        assert [(c["matter_id"], c["entity"]) for c in mixed_resp["created"]] == [
+            ("MAT-20261227-101", "FieldIT"),
+            ("MAT-20261227-104", "FieldIT"),
+        ]
+        err_by_row = {e["row"]: e["error"] for e in mixed_resp["errors"]}
+        assert err_by_row == {2: "FORBIDDEN_AVENUE", 3: "FORBIDDEN_AVENUE"}
+
+        # 4. Mixed CSV batch also enforces avenue access and scoped defaults
+        csv_text = "\n".join(
+            [
+                "Project Name,Brand,Scope",
+                "CSV Allowed Explicit,FieldIT,Firewall replacement",
+                "CSV Forbidden,SpatialOps,Should be blocked",
+                "CSV Allowed Default,,Cable pull",
+            ]
+        )
+        code, csv_resp = _http_req(
+            base_url,
+            "/api/matters/import",
+            method="POST",
+            payload={"format": "csv", "csv": csv_text},
+            headers=fieldit_headers,
+        )
+        assert code == 201
+        assert csv_resp["imported_count"] == 2
+        assert csv_resp["error_count"] == 1
+        assert all(c["entity"] == "FieldIT" for c in csv_resp["created"])
+        assert csv_resp["errors"][0]["row"] == 2
+        assert csv_resp["errors"][0]["error"] == "FORBIDDEN_AVENUE"
+
+        # 5. Verify via GET /api/matters?tenant_id=acme-fieldit that no SpatialOps matters exist
+        code, list_resp = _http_req(
+            base_url,
+            "/api/matters?tenant_id=acme-fieldit",
+            headers={"Authorization": f"Bearer {admin_token}", "X-Tenant-Id": "acme-fieldit"},
+        )
+        assert code == 200
+        matters_by_id = {m["matter_id"]: m for m in list_resp["matters"]}
+        assert "MAT-20261227-099" not in matters_by_id
+        assert "MAT-20261227-102" not in matters_by_id
+        assert "MAT-20261227-103" not in matters_by_id
+        assert matters_by_id["MAT-20261227-100"]["entity"] == "FieldIT"
+        assert all(m["entity"] == "FieldIT" for m in list_resp["matters"])
+
+        # 6. Non-admin principal with empty allowed_avenues has every row rejected with FORBIDDEN_AVENUE
+        empty_key = db.create_tenant_api_key(
+            tenant_id="acme-no-avenues",
+            role="tenant_operator",
+            allowed_avenues=[],
+            label="empty-avenues-test",
+        )["api_key"]
+        empty_headers = {"Authorization": f"Bearer {empty_key}", "X-Tenant-Id": "acme-no-avenues"}
+        code, empty_resp = _http_req(
+            base_url,
+            "/api/matters/import",
+            method="POST",
+            payload={
+                "rows": [
+                    {"matter_id": "MAT-20261227-110", "intake_summary": "omitted entity"},
+                    {"matter_id": "MAT-20261227-111", "entity": "FieldIT", "intake_summary": "explicit entity"},
+                ]
+            },
+            headers=empty_headers,
+        )
+        assert code == 403
+        assert empty_resp["error"] == "FORBIDDEN_AVENUE"
+        assert empty_resp["imported_count"] == 0
+        assert empty_resp["error_count"] == 2
+        assert [e["error"] for e in empty_resp["errors"]] == ["FORBIDDEN_AVENUE", "FORBIDDEN_AVENUE"]
+
+        # 7. Admin principal keeps default SpatialOps behavior and cross-avenue import access
+        code, admin_resp = _http_req(
+            base_url,
+            "/api/matters/import",
+            method="POST",
+            payload={
+                "rows": [
+                    {"matter_id": "MAT-20261227-120", "intake_summary": "admin omitted entity"},
+                    {"matter_id": "MAT-20261227-121", "entity": "FieldIT", "intake_summary": "admin explicit FieldIT"},
+                ]
+            },
+            headers=admin_headers,
+        )
+        assert code == 201
+        assert [(c["matter_id"], c["entity"]) for c in admin_resp["created"]] == [
+            ("MAT-20261227-120", "SpatialOps"),
+            ("MAT-20261227-121", "FieldIT"),
+        ]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)

@@ -47,6 +47,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from typing import Any
 
@@ -60,6 +61,10 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 from ast_quality_audit import count_js_silent_catches, count_python_silent_swallows  # noqa: E402
 PROJECT_DIR = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(SCRIPT_DIR))
+BACKEND_DIR = os.path.join(PROJECT_DIR, "backend")
+if BACKEND_DIR not in sys.path:
+    sys.path.insert(0, BACKEND_DIR)
+from quality_gates import detect_cad_template_mismatch, detect_failed_hard_lesson
 DASHBOARD_DIR = os.environ.get(
     "FLIGHTDECK_DASHBOARD_DIR",
     os.path.join(PROJECT_DIR, "stitch_spatialops_flightdeck_dashboard"),
@@ -157,6 +162,69 @@ def _ledger_mtime_ns(path: str) -> int | None:
         return os.stat(path).st_mtime_ns
     except OSError:
         return None
+
+
+_AUDIT_CACHE_LOCK = threading.Lock()
+_CACHE_MISS = object()
+_MAX_FILE_AUDIT_CACHE_ENTRIES = 512
+_MAX_STATIC_EVAL_CACHE_ENTRIES = 32
+_SOURCE_AUDIT_CACHE: OrderedDict[tuple[str, int, int], tuple[int, int, str | None]] = OrderedDict()
+_LESSON_AUDIT_CACHE: OrderedDict[tuple[str, int, int], bool] = OrderedDict()
+_SCAD_AUDIT_CACHE: OrderedDict[tuple[str, int, int], bool] = OrderedDict()
+_STATIC_EVAL_CACHE: OrderedDict[tuple[tuple[str, int, int], ...], dict[str, Any]] = OrderedDict()
+
+
+def reset_rsi_audit_cache() -> None:
+    """Clear the in-memory RSI file-audit and static-evaluation caches (used by tests)."""
+    with _AUDIT_CACHE_LOCK:
+        _SOURCE_AUDIT_CACHE.clear()
+        _LESSON_AUDIT_CACHE.clear()
+        _SCAD_AUDIT_CACHE.clear()
+        _STATIC_EVAL_CACHE.clear()
+
+
+def _file_audit_cache_get(
+    cache: OrderedDict[tuple[str, int, int], Any],
+    key: tuple[str, int, int],
+) -> Any:
+    with _AUDIT_CACHE_LOCK:
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+    return _CACHE_MISS
+
+
+def _file_audit_cache_put(
+    cache: OrderedDict[tuple[str, int, int], Any],
+    key: tuple[str, int, int],
+    value: Any,
+    max_entries: int = _MAX_FILE_AUDIT_CACHE_ENTRIES,
+) -> None:
+    normpath = key[0]
+    with _AUDIT_CACHE_LOCK:
+        stale_keys = [k for k in cache if k[0] == normpath and k != key]
+        for k in stale_keys:
+            cache.pop(k, None)
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > max_entries:
+            cache.popitem(last=False)
+
+
+def _prune_deleted_file_cache_entries(
+    cache: OrderedDict[tuple[str, int, int], Any],
+    active_normpaths: set[str],
+) -> None:
+    """Remove cached entries for files that have been deleted from disk."""
+    with _AUDIT_CACHE_LOCK:
+        if len(cache) <= max(len(active_normpaths), 64):
+            return
+        candidates = [k for k in cache if k[0] not in active_normpaths]
+    missing = [k for k in candidates if not os.path.exists(k[0])]
+    if missing:
+        with _AUDIT_CACHE_LOCK:
+            for k in missing:
+                cache.pop(k, None)
 
 _GIT_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 _STAGE_BRANCH_RE = re.compile(r"^rsi/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -650,139 +718,194 @@ def evaluate_fitness(tenant_id: str | None = None) -> dict[str, Any]:
     if not pages:
         return {"score": 0.0, "max_score": 100.0, "breakdown": breakdown, "findings": [{"id": "NO_PAGES", "msg": "No HTML pages found"}]}
 
-    # 1. Offline Sovereignty (max 20)
     fonts_css = os.path.join(DASHBOARD_DIR, "assets", "fonts", "fonts.css")
     tw_css = os.path.join(DASHBOARD_DIR, "assets", "vendor", "tailwind.min.css")
     woff2s = glob.glob(os.path.join(DASHBOARD_DIR, "assets", "fonts", "*.woff2"))
-    off_pts = 0.0
-    if os.path.exists(fonts_css):
-        with open(fonts_css, "r", encoding="utf-8", errors="replace") as f:
-            fc = f.read()
-        if "<!DOCTYPE" not in fc and all(fam in fc for fam in ("Space Grotesk", "Inter", "JetBrains Mono", "Material Symbols Outlined")):
-            off_pts += 8.0
+    js_paths = [os.path.join(DASHBOARD_DIR, "assets", fname) for fname in FLIGHTDECK_JS_MODULES]
+    nginx_sec_path = _resolve_nginx_security_headers_path()
+    nginx_html_sec_path = _resolve_nginx_html_security_headers_path()
+
+    static_fp_items: list[tuple[str, int, int]] = []
+    seen_fp_paths: set[str] = set()
+    for candidate in (
+        *pages,
+        fonts_css,
+        tw_css,
+        *woff2s,
+        *js_paths,
+        NGINX_CONF,
+        nginx_sec_path,
+        nginx_html_sec_path,
+    ):
+        norm = os.path.normpath(candidate)
+        if norm in seen_fp_paths:
+            continue
+        seen_fp_paths.add(norm)
+        try:
+            st = os.stat(candidate)
+        except OSError:
+            continue
+        static_fp_items.append((norm, st.st_mtime_ns, st.st_size))
+    static_fp = tuple(sorted(static_fp_items))
+
+    cached_static: dict[str, Any] | None = None
+    with _AUDIT_CACHE_LOCK:
+        if static_fp in _STATIC_EVAL_CACHE:
+            _STATIC_EVAL_CACHE.move_to_end(static_fp)
+            cached_static = _STATIC_EVAL_CACHE[static_fp]
+
+    if cached_static is not None:
+        breakdown.update(cached_static["breakdown"])
+        findings = [dict(item) for item in cached_static["findings"]]
+        manifest_digest = str(cached_static["manifest_digest"])
+    else:
+        # 1. Offline Sovereignty (max 20)
+        off_pts = 0.0
+        if os.path.exists(fonts_css):
+            with open(fonts_css, "r", encoding="utf-8", errors="replace") as f:
+                fc = f.read()
+            if "<!DOCTYPE" not in fc and all(fam in fc for fam in ("Space Grotesk", "Inter", "JetBrains Mono", "Material Symbols Outlined")):
+                off_pts += 8.0
+            else:
+                findings.append({"id": "FONTS_CSS_INCOMPLETE", "msg": "fonts.css missing required families or polluted"})
+        if len(woff2s) >= 8:
+            valid_magic = True
+            for w in woff2s:
+                with open(w, "rb") as wf:
+                    if wf.read(4) != b"wOF2":
+                        valid_magic = False
+                        break
+            if valid_magic:
+                off_pts += 6.0
+        if os.path.exists(tw_css) and os.path.getsize(tw_css) > 5_000:
+            off_pts += 4.0
+
+        manifest_hash = hashlib.sha256()
+        ext_leaks = 0
+        preload_count = 0
+        meta_theme_count = 0
+        dup_id_pages = 0
+        nav_js_pages = 0
+        favicon_pages = 0
+        broken_rel_links = 0
+
+        for p in pages:
+            with open(p, "rb") as f:
+                raw_html = f.read()
+            manifest_hash.update(raw_html)
+            html = raw_html.decode("utf-8")
+            if re.search(r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)", html):
+                ext_leaks += 1
+            if 'rel="preload"' in html and 'as="font"' in html:
+                preload_count += 1
+            if 'name="theme-color"' in html and 'name="color-scheme"' in html:
+                meta_theme_count += 1
+            ids = re.findall(r'(?<=\s)id="([^"]+)"', html)
+            if len(ids) != len(set(ids)):
+                dup_id_pages += 1
+            if "/assets/flightdeck-core.js" in html:
+                nav_js_pages += 1
+            if "/favicon.svg" in html:
+                favicon_pages += 1
+            if "../stage-02c-qa/" in html or "../flight-deck-pipeline/" in html or "/spatialops_flight_deck/" in html:
+                broken_rel_links += 1
+
+        if ext_leaks == 0:
+            off_pts += 2.0
         else:
-            findings.append({"id": "FONTS_CSS_INCOMPLETE", "msg": "fonts.css missing required families or polluted"})
-    if len(woff2s) >= 8:
-        valid_magic = True
-        for w in woff2s:
-            with open(w, "rb") as wf:
-                if wf.read(4) != b"wOF2":
-                    valid_magic = False
-                    break
-        if valid_magic:
-            off_pts += 6.0
-    if os.path.exists(tw_css) and os.path.getsize(tw_css) > 5_000:
-        off_pts += 4.0
+            findings.append({"id": "EXTERNAL_CDN_LEAK", "msg": f"{ext_leaks} page(s) reference external CDN/fonts"})
+        breakdown["offline_sovereignty"] = round(off_pts, 2)
 
-    manifest_hash = hashlib.sha256()
-    ext_leaks = 0
-    preload_count = 0
-    meta_theme_count = 0
-    dup_id_pages = 0
-    nav_js_pages = 0
-    favicon_pages = 0
-    broken_rel_links = 0
-
-    for p in pages:
-        with open(p, "rb") as f:
-            raw_html = f.read()
-        manifest_hash.update(raw_html)
-        html = raw_html.decode("utf-8")
-        if re.search(r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)", html):
-            ext_leaks += 1
-        if 'rel="preload"' in html and 'as="font"' in html:
-            preload_count += 1
-        if 'name="theme-color"' in html and 'name="color-scheme"' in html:
-            meta_theme_count += 1
-        ids = re.findall(r'(?<=\s)id="([^"]+)"', html)
-        if len(ids) != len(set(ids)):
-            dup_id_pages += 1
-        if "/assets/flightdeck-core.js" in html:
-            nav_js_pages += 1
-        if "/favicon.svg" in html:
-            favicon_pages += 1
-        if "../stage-02c-qa/" in html or "../flight-deck-pipeline/" in html or "/spatialops_flight_deck/" in html:
-            broken_rel_links += 1
-
-    if ext_leaks == 0:
-        off_pts += 2.0
-    else:
-        findings.append({"id": "EXTERNAL_CDN_LEAK", "msg": f"{ext_leaks} page(s) reference external CDN/fonts"})
-    breakdown["offline_sovereignty"] = round(off_pts, 2)
-
-    # 2. Routing & Link Integrity (max 20)
-    route_pts = 0.0
-    if broken_rel_links == 0:
-        route_pts += 10.0
-    else:
-        findings.append({"id": "BROKEN_REL_LINKS", "msg": f"{broken_rel_links} page(s) have legacy relative paths"})
-    if favicon_pages == len(pages):
-        route_pts += 5.0
-    else:
-        findings.append({"id": "MISSING_FAVICON_LINK", "msg": "Some pages lack /favicon.svg link"})
-    raw_ng: bytes | None = None
-    if os.path.exists(NGINX_CONF):
-        with open(NGINX_CONF, "rb") as f:
-            raw_ng = f.read()
-        ng = raw_ng.decode("utf-8")
-        if "absolute_redirect off;" in ng and "/healthz" in ng:
+        # 2. Routing & Link Integrity (max 20)
+        route_pts = 0.0
+        if broken_rel_links == 0:
+            route_pts += 10.0
+        else:
+            findings.append({"id": "BROKEN_REL_LINKS", "msg": f"{broken_rel_links} page(s) have legacy relative paths"})
+        if favicon_pages == len(pages):
             route_pts += 5.0
-    else:
-        ng = ""
-    breakdown["routing_integrity"] = round(route_pts, 2)
-
-    # 3. Accessibility & DOM Hygiene (max 15)
-    a11y_pts = 0.0
-    if dup_id_pages == 0:
-        a11y_pts += 6.0
-    else:
-        findings.append({"id": "DUPLICATE_DOM_IDS", "msg": f"{dup_id_pages} page(s) contain duplicate HTML id attributes"})
-    if meta_theme_count == len(pages):
-        a11y_pts += 5.0
-    else:
-        findings.append({"id": "META_THEME_MISSING", "msg": f"{len(pages) - meta_theme_count} page(s) missing dark color-scheme & theme-color meta tags"})
-    if preload_count == len(pages):
-        a11y_pts += 4.0
-    else:
-        findings.append({"id": "FONT_PRELOAD_MISSING", "msg": f"{len(pages) - preload_count} page(s) missing Material Symbols WOFF2 preload hint (causes icon FOUT)"})
-    breakdown["accessibility_dom"] = round(a11y_pts, 2)
-
-    # 4. Delivery & Security Hardening (max 15)
-    deliv_pts = 5.0 if os.path.exists(NGINX_CONF) else 0.0
-    if ng:
-        if "gzip on;" in ng:
-            deliv_pts += 5.0
         else:
-            findings.append({"id": "NGINX_GZIP_OFF", "msg": "Nginx gzip compression not enabled for HTML/CSS/JS/SVG"})
-        if _nginx_has_shared_security_headers(ng):
-            deliv_pts += 5.0
+            findings.append({"id": "MISSING_FAVICON_LINK", "msg": "Some pages lack /favicon.svg link"})
+        raw_ng: bytes | None = None
+        if os.path.exists(NGINX_CONF):
+            with open(NGINX_CONF, "rb") as f:
+                raw_ng = f.read()
+            ng = raw_ng.decode("utf-8")
+            if "absolute_redirect off;" in ng and "/healthz" in ng:
+                route_pts += 5.0
         else:
-            findings.append({
-                "id": "NGINX_SEC_HEADERS",
-                "msg": "Nginx shared security-headers include (/etc/nginx/snippets/security-headers.conf) missing or shadowed in location blocks",
-            })
-    breakdown["delivery_hardening"] = round(deliv_pts, 2)
+            ng = ""
+        breakdown["routing_integrity"] = round(route_pts, 2)
 
-    # 5. Stage Continuity & Live API Wiring (max 15)
-    cont_pts = 0.0
-    if nav_js_pages == len(pages):
-        cont_pts += 8.0
-    combined_nav_js = ""
-    for fname in FLIGHTDECK_JS_MODULES:
-        p_js = os.path.join(DASHBOARD_DIR, "assets", fname)
-        if os.path.exists(p_js):
-            with open(p_js, "rb") as f:
-                raw_js = f.read()
-            manifest_hash.update(raw_js)
-            combined_nav_js += raw_js.decode("utf-8") + "\n"
-    if raw_ng is not None:
-        manifest_hash.update(raw_ng)
-    if combined_nav_js:
-        if "/api/state" in combined_nav_js and "/api/rsi" in combined_nav_js:
-            cont_pts += 7.0
+        # 3. Accessibility & DOM Hygiene (max 15)
+        a11y_pts = 0.0
+        if dup_id_pages == 0:
+            a11y_pts += 6.0
         else:
-            findings.append({"id": "LIVE_API_UNBOUND", "msg": "flightdeck nav modules not yet bound to live /api/state & /api/rsi telemetry"})
-    breakdown["stage_continuity"] = round(cont_pts, 2)
+            findings.append({"id": "DUPLICATE_DOM_IDS", "msg": f"{dup_id_pages} page(s) contain duplicate HTML id attributes"})
+        if meta_theme_count == len(pages):
+            a11y_pts += 5.0
+        else:
+            findings.append({"id": "META_THEME_MISSING", "msg": f"{len(pages) - meta_theme_count} page(s) missing dark color-scheme & theme-color meta tags"})
+        if preload_count == len(pages):
+            a11y_pts += 4.0
+        else:
+            findings.append({"id": "FONT_PRELOAD_MISSING", "msg": f"{len(pages) - preload_count} page(s) missing Material Symbols WOFF2 preload hint (causes icon FOUT)"})
+        breakdown["accessibility_dom"] = round(a11y_pts, 2)
+
+        # 4. Delivery & Security Hardening (max 15)
+        deliv_pts = 5.0 if os.path.exists(NGINX_CONF) else 0.0
+        if ng:
+            if "gzip on;" in ng:
+                deliv_pts += 5.0
+            else:
+                findings.append({"id": "NGINX_GZIP_OFF", "msg": "Nginx gzip compression not enabled for HTML/CSS/JS/SVG"})
+            if _nginx_has_shared_security_headers(ng):
+                deliv_pts += 5.0
+            else:
+                findings.append({
+                    "id": "NGINX_SEC_HEADERS",
+                    "msg": "Nginx shared security-headers include (/etc/nginx/snippets/security-headers.conf) missing or shadowed in location blocks",
+                })
+        breakdown["delivery_hardening"] = round(deliv_pts, 2)
+
+        # 5. Stage Continuity & Live API Wiring (max 15)
+        cont_pts = 0.0
+        if nav_js_pages == len(pages):
+            cont_pts += 8.0
+        combined_nav_js = ""
+        for p_js in js_paths:
+            if os.path.exists(p_js):
+                with open(p_js, "rb") as f:
+                    raw_js = f.read()
+                manifest_hash.update(raw_js)
+                combined_nav_js += raw_js.decode("utf-8") + "\n"
+        if raw_ng is not None:
+            manifest_hash.update(raw_ng)
+        if combined_nav_js:
+            if "/api/state" in combined_nav_js and "/api/rsi" in combined_nav_js:
+                cont_pts += 7.0
+            else:
+                findings.append({"id": "LIVE_API_UNBOUND", "msg": "flightdeck nav modules not yet bound to live /api/state & /api/rsi telemetry"})
+        breakdown["stage_continuity"] = round(cont_pts, 2)
+
+        manifest_digest = manifest_hash.hexdigest()[:16]
+        static_payload = {
+            "breakdown": {
+                "offline_sovereignty": breakdown["offline_sovereignty"],
+                "routing_integrity": breakdown["routing_integrity"],
+                "accessibility_dom": breakdown["accessibility_dom"],
+                "delivery_hardening": breakdown["delivery_hardening"],
+                "stage_continuity": breakdown["stage_continuity"],
+            },
+            "findings": [dict(item) for item in findings],
+            "manifest_digest": manifest_digest,
+        }
+        with _AUDIT_CACHE_LOCK:
+            _STATIC_EVAL_CACHE[static_fp] = static_payload
+            _STATIC_EVAL_CACHE.move_to_end(static_fp)
+            while len(_STATIC_EVAL_CACHE) > _MAX_STATIC_EVAL_CACHE_ENTRIES:
+                _STATIC_EVAL_CACHE.popitem(last=False)
 
     # 6. Telemetry & Triage Closure (max 15)
     db_mod = _get_db_module()
@@ -845,7 +968,7 @@ def evaluate_fitness(tenant_id: str | None = None) -> dict[str, Any]:
         "breakdown": breakdown,
         "findings": findings,
         "inner_quality": inner_quality,
-        "manifest_digest": manifest_hash.hexdigest()[:16],
+        "manifest_digest": manifest_digest,
         "evaluated_at": utc_now(),
     }
 
@@ -896,7 +1019,7 @@ def audit_inner_quality() -> dict[str, Any]:
         *sorted(glob.glob(os.path.join(DASHBOARD_DIR, "assets", "flightdeck-*.js"))),
     ]
     targets: list[str] = []
-    seen_targets = set()
+    seen_targets: set[str] = set()
     for t in candidate_targets:
         norm = os.path.normpath(t)
         if norm not in seen_targets:
@@ -906,24 +1029,40 @@ def audit_inner_quality() -> dict[str, Any]:
     silent_swallows_total = 0
 
     for path in targets:
-        if not os.path.exists(path):
+        try:
+            st = os.stat(path)
+        except OSError:
             continue
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            text = f.read()
-        lines = text.count("\n") + 1
-        name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
-        if path.endswith(".py"):
-            try:
-                swallow_count = count_python_silent_swallows(text, path)
-            except SyntaxError as exc:
-                swallow_count = 0
-                flares.append({
-                    "kind": "SYNTAX_ERROR",
-                    "file": name,
-                    "msg": f"{name} failed to parse ({type(exc).__name__}: {exc}) — fix syntax error before release",
-                })
+        cache_key = (os.path.normpath(path), st.st_mtime_ns, st.st_size)
+        cached_metrics = _file_audit_cache_get(_SOURCE_AUDIT_CACHE, cache_key)
+        if cached_metrics is not _CACHE_MISS:
+            lines, swallow_count, syntax_error_detail = cached_metrics
         else:
-            swallow_count = count_js_silent_catches(text)
+            try:
+                with open(path, "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            lines = text.count("\n") + 1
+            syntax_error_detail = None
+            if path.endswith(".py"):
+                try:
+                    swallow_count = count_python_silent_swallows(text, path)
+                except SyntaxError as exc:
+                    swallow_count = 0
+                    syntax_error_detail = f"{type(exc).__name__}: {exc}"
+            else:
+                swallow_count = count_js_silent_catches(text)
+            _file_audit_cache_put(
+                _SOURCE_AUDIT_CACHE, cache_key, (lines, swallow_count, syntax_error_detail)
+            )
+        name = os.path.relpath(path, PROJECT_DIR).replace("\\", "/")
+        if syntax_error_detail is not None:
+            flares.append({
+                "kind": "SYNTAX_ERROR",
+                "file": name,
+                "msg": f"{name} failed to parse ({syntax_error_detail}) — fix syntax error before release",
+            })
         silent_swallows_total += swallow_count
         file_metrics.append({"file": name, "lines": lines, "silent_swallows": swallow_count})
 
@@ -931,6 +1070,7 @@ def audit_inner_quality() -> dict[str, Any]:
             flares.append({"kind": "ENTROPY_BLOAT", "file": name, "msg": f"{name} is {lines} lines — consider splitting modules to reduce review fatigue"})
         if swallow_count >= 1:
             flares.append({"kind": "QUIET_FAILURE", "file": name, "msg": f"{name} has {swallow_count} silent catch/except block(s) — add structured logging or surface flares"})
+    _prune_deleted_file_cache_entries(_SOURCE_AUDIT_CACHE, seen_targets)
 
     # Index post-mortem lessons & catch generic CAD box fallbacks on non-enclosure matters
     lessons_files = _dedupe_sorted_paths(
@@ -939,44 +1079,74 @@ def audit_inner_quality() -> dict[str, Any]:
         + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "lessons", "Lessons_*.md"))
         + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "*", "*_Lessons_*.md"))
     )
+    active_lesson_paths: set[str] = set()
     failed_hard_count = 0
     for lf in lessons_files:
+        norm_lf = os.path.normpath(lf)
+        active_lesson_paths.add(norm_lf)
         try:
-            with open(lf, "r", encoding="utf-8", errors="replace") as lfh:
-                ltxt = lfh.read(2000)
+            st = os.stat(lf)
         except OSError as exc:
             print(f"[flightdeck-rsi] Failed to read lesson {lf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
-        if "FAILED_HARD" in ltxt:
+        lesson_key = (norm_lf, st.st_mtime_ns, st.st_size)
+        cached_failed_hard = _file_audit_cache_get(_LESSON_AUDIT_CACHE, lesson_key)
+        if cached_failed_hard is not _CACHE_MISS:
+            is_failed_hard = bool(cached_failed_hard)
+        else:
+            try:
+                with open(lf, "r", encoding="utf-8", errors="replace") as lfh:
+                    ltxt = lfh.read(2000)
+            except OSError as exc:
+                print(f"[flightdeck-rsi] Failed to read lesson {lf}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                continue
+            is_failed_hard = detect_failed_hard_lesson(ltxt)
+            _file_audit_cache_put(_LESSON_AUDIT_CACHE, lesson_key, is_failed_hard)
+        if is_failed_hard:
             failed_hard_count += 1
             flares.append({
                 "kind": "FAILED_HARD_LESSON",
                 "file": os.path.relpath(lf, PROJECT_DIR).replace("\\", "/"),
                 "msg": f"{os.path.basename(lf)} flagged FAILED_HARD — review post-mortem before re-running matter",
             })
-    cad_mismatches = 0
+    _prune_deleted_file_cache_entries(_LESSON_AUDIT_CACHE, active_lesson_paths)
+
     scad_files = _dedupe_sorted_paths(
         glob.glob(os.path.join(DATA_DIR, "*", "*_Parametric_*.scad"))
         + glob.glob(os.path.join(DATA_DIR, "tenants", "*", "*", "*_Parametric_*.scad"))
     )
+    active_scad_paths: set[str] = set()
+    cad_mismatches = 0
     for scad_path in scad_files:
+        norm_scad = os.path.normpath(scad_path)
+        active_scad_paths.add(norm_scad)
         try:
-            with open(scad_path, "r", encoding="utf-8", errors="replace") as sf:
-                scad_txt = sf.read(600)
+            st = os.stat(scad_path)
         except OSError as exc:
             print(f"[flightdeck-rsi] Failed to read SCAD {scad_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
             continue
-        if "Parametric Enclosure / Mounting Plate" in scad_txt:
+        scad_key = (norm_scad, st.st_mtime_ns, st.st_size)
+        cached_mismatch = _file_audit_cache_get(_SCAD_AUDIT_CACHE, scad_key)
+        if cached_mismatch is not _CACHE_MISS:
+            is_mismatch = bool(cached_mismatch)
+        else:
+            try:
+                with open(scad_path, "r", encoding="utf-8", errors="replace") as sf:
+                    scad_txt = sf.read(600)
+            except OSError as exc:
+                print(f"[flightdeck-rsi] Failed to read SCAD {scad_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+                continue
+            is_mismatch = detect_cad_template_mismatch(scad_txt)
+            _file_audit_cache_put(_SCAD_AUDIT_CACHE, scad_key, is_mismatch)
+        if is_mismatch:
             matter_folder = os.path.basename(os.path.dirname(scad_path))
-            # Flag if the same matter's spec/name mentions aircraft/flyer/mustang/balsa/tree/jewelry
-            lower_ctx = scad_txt.lower()
-            if any(k in lower_ctx for k in ("mustang", "balsa", "aircraft", "glider", "flyer", "tree", "jewelry", "p35", "p-35")):
-                cad_mismatches += 1
-                flares.append({
-                    "kind": "CAD_TEMPLATE_MISMATCH",
-                    "file": os.path.relpath(scad_path, PROJECT_DIR).replace("\\", "/"),
-                    "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
-                })
+            cad_mismatches += 1
+            flares.append({
+                "kind": "CAD_TEMPLATE_MISMATCH",
+                "file": os.path.relpath(scad_path, PROJECT_DIR).replace("\\", "/"),
+                "msg": f"{matter_folder} used generic enclosure box fallback for non-box project — add/replace parametric CAD before Stage 02c release",
+            })
+    _prune_deleted_file_cache_entries(_SCAD_AUDIT_CACHE, active_scad_paths)
 
     flares.sort(
         key=lambda fl: (
