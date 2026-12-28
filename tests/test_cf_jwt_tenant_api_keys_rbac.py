@@ -642,9 +642,17 @@ def test_cf_access_identity_map_and_loopback_principal(monkeypatch: pytest.Monke
     assert res_stranger[1] == 403
     assert res_stranger[2]["error"] == "TENANT_ACCESS_DENIED"
 
-    # Loopback opt-out binds deterministic local internal_admin principal
+    # Loopback without FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true fails closed
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", raising=False)
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    res_local_denied = flightdeck_app.check_request_auth({}, "/api/matters")
+    assert res_local_denied[0] is False
+    assert res_local_denied[1] == 403
+    assert res_local_denied[2]["error"] == "CF_ACCESS_REQUIRED"
+
+    # Loopback opt-out with FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true binds local internal_admin principal
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     res_local = flightdeck_app.check_request_auth({}, "/api/matters")
     assert res_local[0] is True
     assert res_local.principal == db.LOCAL_ADMIN_PRINCIPAL

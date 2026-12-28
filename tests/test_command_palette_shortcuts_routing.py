@@ -621,7 +621,7 @@ def test_launchpad_wires_command_palette_without_shell_chrome_and_skips_duplicat
 def test_launchpad_alt_stage_shortcuts_resolve_zero_padded_routes_with_selected_matter() -> None:
     index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
     marker = "document.addEventListener('keydown', function (e) {"
-    end_idx = index_html.index("// Compact \"More\" overflow menu")
+    end_idx = index_html.index('// Compact "More" overflow menu')
     start_idx = index_html.rindex(marker, 0, end_idx)
     handler_snippet = index_html[start_idx:end_idx]
 
