@@ -584,4 +584,3 @@ def test_playwright_desktop_header_no_clipping_1280px_and_breakpoints(
     finally:
         server.shutdown()
         server.server_close()
-
