@@ -125,6 +125,8 @@ def compile_print_pack(
     entity: str = "SpatialOps",
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     output_mode: str | None = None,
     page_size: str | None = None,
     creation_timestamp: Any | None = None,
@@ -145,7 +147,10 @@ def compile_print_pack(
         entity,
         brand_override=brand_override,
         white_label=req_white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
+    resolved_tenant_slug = tenant_slug or brand.get("tenant_slug")
 
     sanitized = sanitize_print_pack_payload(raw_payload, white_label=effective_wl, escape_typst=False)
 
@@ -186,7 +191,8 @@ def compile_print_pack(
         shutil.copy2(template_src, staged_tpl)
 
         staged_logo = ""
-        if not effective_wl and brand.get("logo_path") and os.path.isfile(brand["logo_path"]):
+        has_tenant_brand = bool(resolved_tenant_slug or tenant_id)
+        if (not effective_wl or has_tenant_brand) and brand.get("logo_path") and os.path.isfile(brand["logo_path"]):
             logo_dst = os.path.join(
                 stage_templates, "assets", "brand", os.path.basename(brand["logo_path"])
             )
@@ -203,6 +209,8 @@ def compile_print_pack(
             white_label=effective_wl,
             root=stage_dir,
             logo_path_override=staged_logo,
+            tenant_id=tenant_id,
+            tenant_slug=resolved_tenant_slug,
         )
         cmd = [
             typst_bin,
@@ -276,6 +284,8 @@ def compile_print_pack_batch(
     entity: str = "SpatialOps",
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     creation_timestamp: Any | None = None,
     created_at: Any | None = None,
     typst_bin: str = "typst",
@@ -306,6 +316,8 @@ def compile_print_pack_batch(
             entity=str(item.get("entity") or entity),
             brand_override=item.get("brand_override", brand_override),
             white_label=item_wl,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
             output_mode=item_mode,
             page_size=item_size,
             creation_timestamp=item.get("creation_timestamp", creation_timestamp),
@@ -359,11 +371,22 @@ def _redact_http_result(result: dict[str, Any]) -> dict[str, Any]:
     return redacted
 
 
-def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str, str | None] | None:
-    """Resolve (output_dir, entity, created_at) with tenant, matter, and avenue authorization.
+def _resolve_output_target(
+    handler: Any, body: dict[str, Any]
+) -> tuple[str, str, str | None, str | None, str | None] | None:
+    """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) with tenant, matter, and avenue authorization.
 
     Returns None when an authorization/not-found response has already been sent to the handler.
     """
+    headers = getattr(handler, "headers", None)
+    header_slug = (
+        str(headers.get("X-Tenant-Slug") or "").strip().lower()
+        if headers is not None and hasattr(headers, "get")
+        else ""
+    )
+    body_slug = str(body.get("tenant_slug") or "").strip().lower() if isinstance(body, dict) else ""
+    tenant_slug = header_slug or body_slug or None
+
     tenant_id = db.resolve_request_tenant_id(handler, body=body)
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
@@ -378,7 +401,7 @@ def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str
         if not db.require_avenue_access(handler, entity):
             return None
         out_dir = matter_dir(tenant_id, resolved_mid)
-        return out_dir, entity, state.get("created_at")
+        return out_dir, entity, state.get("created_at"), tenant_id, tenant_slug
 
     entity = str(body.get("entity") or "SpatialOps")
     if not db.require_avenue_access(handler, entity):
@@ -386,7 +409,7 @@ def _resolve_output_target(handler: Any, body: dict[str, Any]) -> tuple[str, str
     tdir = tenant_dir(tenant_id, create=True)
     out_dir = ensure_within_data_dir(safe_join(tdir, "print_pack"), base_dir=tdir)
     os.makedirs(out_dir, exist_ok=True)
-    return out_dir, entity, None
+    return out_dir, entity, None, tenant_id, tenant_slug
 
 
 def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> bool:
@@ -409,29 +432,51 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
 
     if target is None:
         return True
-    out_dir, entity, created_at = target
+    out_dir, entity, created_at, tenant_id, tenant_slug = target
 
     brand_override = body.get("brand_override")
     white_label = bool(body.get("white_label", False))
     creation_ts = body.get("creation_timestamp")
 
     if path == "/api/print-pack/compile":
+        import template_schemas
+
         t_key = str(body.get("template") or body.get("template_key") or "").strip()
         payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
         output_mode = body.get("output_mode")
         page_size = body.get("page_size")
         try:
             entry = resolve_template_entry(t_key)
-            eff_mode = str(output_mode or payload.get("output_mode") or "digital").strip().lower()
+            canonical_name = f"print_pack_{entry['key']}"
+            merged_payload = template_schemas.load_merged_tenant_payload(
+                tenant_id or tenant_slug,
+                canonical_name,
+                payload,
+            )
+            schema_errors = template_schemas.validate_template_payload(canonical_name, merged_payload)
+            if schema_errors:
+                handler._send_json(
+                    422,
+                    {
+                        "status": "ERROR",
+                        "error": "schema_validation_failed",
+                        "template": canonical_name,
+                        "errors": schema_errors,
+                    },
+                )
+                return True
+            eff_mode = str(output_mode or merged_payload.get("output_mode") or "digital").strip().lower()
             prefix = safe_slug(str(body.get("filename_prefix") or f"print_pack_{entry['key']}_{eff_mode}"))
             out_pdf = safe_join(out_dir, f"{prefix}.pdf")
             result = compile_print_pack(
                 entry["key"],
-                payload,
+                merged_payload,
                 out_pdf,
                 entity=entity,
                 brand_override=brand_override,
                 white_label=white_label,
+                tenant_id=tenant_id,
+                tenant_slug=tenant_slug,
                 output_mode=output_mode,
                 page_size=page_size,
                 creation_timestamp=creation_ts,
@@ -463,6 +508,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             entity=entity,
             brand_override=brand_override,
             white_label=white_label,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
             creation_timestamp=creation_ts,
             created_at=created_at,
         )

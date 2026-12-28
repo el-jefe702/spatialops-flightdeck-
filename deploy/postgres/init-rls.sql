@@ -224,6 +224,15 @@ CREATE TABLE IF NOT EXISTS tenant_api_keys (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tenant_template_defaults (
+    tenant_id TEXT NOT NULL,
+    template_name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    defaults_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, template_name)
+);
+
 -- 9. Tenant-prefixed secondary indexes
 CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events (tenant_id, id DESC);
@@ -238,6 +247,7 @@ CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults (tenant_id, template_name);
 
 -- 10. Enforce Row-Level Security (RLS) with FORCE ROW LEVEL SECURITY on all tenant tables.
 ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
@@ -303,6 +313,13 @@ CREATE POLICY tenant_isolation ON tenant_brands
     USING (tenant_id = current_setting('app.current_tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
 
+ALTER TABLE tenant_template_defaults ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenant_template_defaults FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON tenant_template_defaults;
+CREATE POLICY tenant_isolation ON tenant_template_defaults
+    USING (tenant_id = current_setting('app.current_tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true));
+
 -- 11. Least-privilege grants for flightdeck_app (DML only, no DDL, no BYPASSRLS)
 GRANT USAGE ON SCHEMA public TO flightdeck_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
@@ -319,6 +336,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     usage_events,
     billing_sync_events,
     tenant_brands,
+    tenant_template_defaults,
     tenant_api_keys
 TO flightdeck_app;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO flightdeck_app;

@@ -1,0 +1,192 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/letterhead.schema.json",
+  "title": "Executive Business Letterhead",
+  "description": "Schema for letterhead.typ payloads supporting dark and light header styles, sender/recipient blocks, structured sections, callouts, tables, and signature blocks.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "header_style": {
+      "type": "string",
+      "title": "Header Style",
+      "description": "Select dark executive masthead or clean light correspondence header.",
+      "enum": ["dark", "light"],
+      "default": "dark"
+    },
+    "doc_label": {
+      "type": "string",
+      "title": "Document Label",
+      "default": "OFFICIAL CORRESPONDENCE",
+      "maxLength": 80
+    },
+    "title": {
+      "type": "string",
+      "title": "Letter Title",
+      "default": "Executive Correspondence",
+      "maxLength": 160
+    },
+    "subtitle": {
+      "type": "string",
+      "title": "Subtitle",
+      "default": "Executive Project Letterhead",
+      "maxLength": 160
+    },
+    "date": {
+      "type": "string",
+      "title": "Date Label",
+      "maxLength": 64
+    },
+    "matter_id": {
+      "type": "string",
+      "title": "Matter ID",
+      "maxLength": 64
+    },
+    "reference": {
+      "type": "string",
+      "title": "Reference Code",
+      "maxLength": 80
+    },
+    "document_number": {
+      "type": "string",
+      "title": "Document Number",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "enum": ["CLIENT-ISOLATED", "CONFIDENTIAL", "INTERNAL", "WHITE-LABEL TENANT"],
+      "default": "CLIENT-ISOLATED"
+    },
+    "status": {
+      "type": "string",
+      "title": "Status Stamp",
+      "enum": ["", "DRAFT", "VERIFIED", "APPROVED", "PAID"],
+      "default": ""
+    },
+    "white_label": {
+      "type": "boolean",
+      "title": "White-Label Isolation",
+      "default": true
+    },
+    "sender": {
+      "type": "object",
+      "title": "Default Sender Details",
+      "description": "Sender contact block printed on correspondence.",
+      "properties": {
+        "organization": { "type": "string", "title": "Organization", "maxLength": 120 },
+        "tagline": { "type": "string", "title": "Tagline", "maxLength": 140 },
+        "phone": { "type": "string", "title": "Phone", "maxLength": 48 },
+        "email": { "type": "string", "title": "Email", "maxLength": 120 },
+        "website": { "type": "string", "title": "Website", "maxLength": 160 },
+        "name": { "type": "string", "title": "Signatory Name", "maxLength": 120 },
+        "title": { "type": "string", "title": "Signatory Title", "maxLength": 120 },
+        "credentials": { "type": "string", "title": "Credentials", "maxLength": 80 },
+        "address": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "recipient": {
+      "type": "object",
+      "title": "Recipient Details",
+      "properties": {
+        "attention": { "type": "string", "title": "Attention", "maxLength": 120 },
+        "name": { "type": "string", "title": "Recipient Name", "maxLength": 120 },
+        "title": { "type": "string", "title": "Recipient Title", "maxLength": 120 },
+        "organization": { "type": "string", "title": "Recipient Organization", "maxLength": 120 },
+        "email": { "type": "string", "title": "Recipient Email", "maxLength": 120 },
+        "address": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "subject": {
+      "type": "string",
+      "title": "Subject Line",
+      "maxLength": 240
+    },
+    "salutation": {
+      "type": "string",
+      "title": "Default Salutation",
+      "default": "Dear Partner,",
+      "maxLength": 120
+    },
+    "closing": {
+      "type": "string",
+      "title": "Default Closing",
+      "default": "Sincerely,",
+      "maxLength": 80
+    },
+    "footer_note": {
+      "type": "string",
+      "title": "Footer Confidentiality Note",
+      "default": "Confidential business correspondence. Intended solely for the named recipient.",
+      "maxLength": 400
+    },
+    "signature_image": {
+      "type": "string",
+      "title": "Signature Image Path",
+      "maxLength": 256
+    },
+    "watermark_image": {
+      "type": "string",
+      "title": "Watermark Image Path",
+      "maxLength": 256
+    },
+    "stamp_image": {
+      "type": "string",
+      "title": "Stamp Image Path",
+      "maxLength": 256
+    },
+    "paragraphs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "number": { "type": "string" },
+          "heading": { "type": "string" },
+          "paragraphs": { "type": "array", "items": { "type": "string" } },
+          "bullets": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "callouts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "body": { "type": "string" }
+        }
+      }
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string" },
+          "columns": { "type": "array", "items": { "type": "string" } },
+          "aligns": { "type": "array", "items": { "type": "string" } },
+          "headers": { "type": "array", "items": { "type": "string" } },
+          "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+          "total_row_idx": { "type": "integer" }
+        }
+      }
+    },
+    "enclosures": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "cc": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

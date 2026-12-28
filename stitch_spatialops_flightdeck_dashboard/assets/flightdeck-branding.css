@@ -348,6 +348,77 @@
   color: var(--pv-muted, #94A3B8);
 }
 
+/* Template Schema Form & Inline PDF Preview */
+.fd-tpl-schema-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.75rem;
+}
+
+.fd-tpl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.fd-tpl-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.fd-tpl-fieldset {
+  grid-column: 1 / -1;
+  border: 1px solid var(--fd-border-hairline);
+  border-radius: var(--fd-radius-control);
+  padding: 0.75rem;
+  background: rgba(11, 10, 16, 0.55);
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 0.65rem;
+}
+
+.fd-tpl-fieldset legend {
+  padding: 0 0.4rem;
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--fd-accent-cyan, #00F2FF);
+}
+
+.fd-tpl-field-error {
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
+  font-size: 10px;
+  color: #FCA5A5;
+}
+
+.fd-tpl-pdf-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.85rem;
+  border-radius: var(--fd-radius-panel);
+  border: 1px solid var(--fd-border-hairline);
+  background: #0B0A10;
+}
+
+.fd-tpl-sha-badge {
+  padding: 0.15rem 0.45rem;
+  border-radius: 4px;
+  background: #0F172A;
+  border: 1px solid var(--fd-border-hairline);
+  color: #7DD3FC;
+  font-size: 10px;
+  max-width: 100%;
+}
+
+.fd-tpl-pdf-frame {
+  width: 100%;
+  height: 460px;
+  border: 1px solid var(--fd-border-hairline);
+  border-radius: var(--fd-radius-control);
+  background: #0F172A;
+}
+
 .fd-asset-upload-row {
   display: flex;
   flex-wrap: wrap;
