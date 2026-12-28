@@ -62,6 +62,12 @@ def _set_gemini_embed_trip_until(val: float) -> None:
     _GEMINI_EMBED_TRIP_UNTIL = float(val)
 
 
+def is_gemini_embed_circuit_open() -> bool:
+    """Return True while the shared Gemini embedding circuit breaker is in cooldown."""
+    with _CIRCUIT_LOCK:
+        return time.monotonic() < _get_gemini_embed_trip_until()
+
+
 def reset_embed_circuit_breaker() -> None:
     """Reset the shared Ollama and Gemini embedding circuit breakers (used by unit tests)."""
     ollama_helpers.reset_ollama_circuit_breaker()
@@ -880,8 +886,8 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
     with _CIRCUIT_LOCK:
         if time.monotonic() < _get_gemini_embed_trip_until():
             return [], "gemini_circuit_open"
-    timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
-    cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
+    timeout = ollama_helpers.parse_timeout_env("GEMINI_EMBED_TIMEOUT", 6.0)
+    cooldown = ollama_helpers.parse_positive_float_env("GEMINI_CIRCUIT_COOLDOWN", 15.0)
     payload = {
         "model": SHARED_REQUIRED_EMBED_MODEL,
         "content": {"parts": [{"text": str(text or "")[:4000]}]},
@@ -919,8 +925,8 @@ def embed_gemini_batch(texts: list[str]) -> list[tuple[list, str]]:
         if time.monotonic() < _get_gemini_embed_trip_until():
             return [([], "gemini_circuit_open") for _ in texts]
 
-    timeout = float(os.environ.get("GEMINI_EMBED_TIMEOUT", "6.0"))
-    cooldown = float(os.environ.get("GEMINI_CIRCUIT_COOLDOWN", "15.0"))
+    timeout = ollama_helpers.parse_timeout_env("GEMINI_EMBED_TIMEOUT", 6.0)
+    cooldown = ollama_helpers.parse_positive_float_env("GEMINI_CIRCUIT_COOLDOWN", 15.0)
     results: list[tuple[list, str]] = []
     batch_size = 100
     for start in range(0, len(texts), batch_size):

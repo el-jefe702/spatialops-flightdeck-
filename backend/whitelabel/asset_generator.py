@@ -25,17 +25,24 @@ from typing import Any
 
 try:
     import brand_publisher
+    import colab_cad_client
+    import integrations
+    import ollama_helpers
     from colab_cad_client import open_no_redirects, sanitize_error_text
     from doc_helpers import safe_join
     from whitelabel import engine as tb
 except ImportError:  # pragma: no cover - package-style import fallback
     from backend import brand_publisher  # type: ignore[no-redef]
+    from backend import colab_cad_client  # type: ignore[no-redef]
+    from backend import integrations  # type: ignore[no-redef]
+    from backend import ollama_helpers  # type: ignore[no-redef]
     from backend.colab_cad_client import open_no_redirects, sanitize_error_text  # type: ignore[no-redef]
     from backend.doc_helpers import safe_join  # type: ignore[no-redef]
     from backend.whitelabel import engine as tb  # type: ignore[no-redef]
 
 DEFAULT_GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image"
-DEFAULT_GEMINI_IMAGE_TIMEOUT = 30.0
+DEFAULT_GEMINI_IMAGE_TIMEOUT = 15.0
+MAX_GEMINI_IMAGE_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB
 MAX_PROMPT_CHARS = 1000
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _STAGING_DIR_NAME = "staging"
@@ -281,6 +288,19 @@ def _extract_image_from_gemini_response(resp_payload: dict[str, Any]) -> tuple[b
     raise GenerativeProviderError("Gemini response did not include a supported image (PNG, WebP, or SVG).")
 
 
+def _read_bounded_image_response(resp: Any, max_bytes: int) -> bytes:
+    """Read an upstream Gemini image HTTP response body with a hard byte cap."""
+    try:
+        raw = resp.read(max_bytes + 1)
+    except TypeError:
+        raw = resp.read()
+    if not isinstance(raw, (bytes, bytearray)):
+        raw = str(raw).encode("utf-8")
+    if len(raw) > max_bytes:
+        raise GenerativeProviderError(f"Gemini image response exceeded {max_bytes} byte limit.")
+    return bytes(raw)
+
+
 def _call_gemini_image_api(
     scrubbed_prompt: str,
     *,
@@ -289,6 +309,15 @@ def _call_gemini_image_api(
     timeout: float = DEFAULT_GEMINI_IMAGE_TIMEOUT,
 ) -> tuple[bytes, str]:
     """Invoke Gemini :generateContent over stdlib urllib.request with x-goog-api-key."""
+    if colab_cad_client._is_cad_backend_cooling_down("gemini") or integrations.is_gemini_embed_circuit_open():
+        raise GenerativeProviderError("Gemini circuit breaker open (cooldown active).")
+
+    effective_timeout = ollama_helpers.clamp_timeout_value(
+        timeout,
+        DEFAULT_GEMINI_IMAGE_TIMEOUT,
+        min_value=0.5,
+        max_value=DEFAULT_GEMINI_IMAGE_TIMEOUT,
+    )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     payload = {
         "contents": [{"role": "user", "parts": [{"text": scrubbed_prompt}]}],
@@ -307,12 +336,19 @@ def _call_gemini_image_api(
         method="POST",
     )
     try:
-        with open_no_redirects(req, timeout=float(timeout)) as resp:
-            raw_text = resp.read().decode("utf-8", errors="replace")
+        with open_no_redirects(req, timeout=effective_timeout) as resp:
+            raw_bytes = _read_bounded_image_response(resp, MAX_GEMINI_IMAGE_RESPONSE_BYTES)
+            raw_text = raw_bytes.decode("utf-8", errors="replace")
+    except GenerativeProviderError:
+        raise
     except urllib.error.HTTPError as exc:
         err_body = ""
         try:
-            err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            try:
+                err_raw = exc.read(1024)
+            except TypeError:
+                err_raw = exc.read()
+            err_body = err_raw.decode("utf-8", errors="replace")[:300]
         except OSError:
             err_body = ""
         safe_msg = sanitize_error_text(f"HTTP {exc.code}: {err_body or exc.reason}", secrets=[api_key])

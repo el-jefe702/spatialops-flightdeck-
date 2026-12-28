@@ -17,6 +17,8 @@ import os
 import re
 import socket
 import ssl
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -44,7 +46,9 @@ logger = logging.getLogger(__name__)
 MAX_SCRAPE_BYTES = 512 * 1024  # 512 KiB
 MAX_SCRAPE_REDIRECTS = 3
 SCRAPE_TIMEOUT_SECONDS = 8.0
+SCRAPE_HARD_MAX_TIMEOUT_SECONDS = 15.0
 GEMINI_TIMEOUT_SECONDS = 15.0
+MAX_GEMINI_RESPONSE_BYTES = 1024 * 1024  # 1 MiB
 MAX_HISTORY_TURNS = 12
 MAX_TURN_CHARS = 2000
 MAX_SCRAPED_TEXT_CHARS = 4000
@@ -287,6 +291,7 @@ def _fetch_pinned_https(
     resolved_ips: list[str],
     *,
     timeout: float = SCRAPE_TIMEOUT_SECONDS,
+    deadline: float | None = None,
 ) -> tuple[int, Any, bytes]:
     """Perform a single HTTPS GET directly against validated public IPs with SNI/Host bound to hostname."""
     parsed = urllib.parse.urlparse(validated_url)
@@ -302,13 +307,26 @@ def _fetch_pinned_https(
     }
     ssl_ctx = ssl.create_default_context()
     last_exc: Exception | None = None
+    bounded_timeout = ollama_helpers.clamp_timeout_value(
+        timeout,
+        SCRAPE_TIMEOUT_SECONDS,
+        min_value=0.05,
+        max_value=SCRAPE_HARD_MAX_TIMEOUT_SECONDS,
+    )
+    effective_deadline = deadline if deadline is not None else (time.monotonic() + bounded_timeout)
 
     for pinned_ip in resolved_ips:
+        remaining = effective_deadline - time.monotonic()
+        if remaining <= 0.0:
+            if last_exc is not None:
+                raise ValueError(f"Public site scrape timed out across resolved IPs: {last_exc}") from last_exc
+            raise ValueError("Public site scrape timed out.")
+        attempt_timeout = min(remaining, SCRAPE_HARD_MAX_TIMEOUT_SECONDS)
         conn = _PinnedHTTPSConnection(
             hostname,
             pinned_ip,
             port=443,
-            timeout=timeout,
+            timeout=attempt_timeout,
             context=ssl_ctx,
         )
         try:
@@ -487,17 +505,30 @@ def scrape_public_website(raw_url: str) -> dict[str, Any]:
     raw_bytes = b""
     final_url = current_url
     final_host = ""
+    total_budget = ollama_helpers.clamp_timeout_value(
+        SCRAPE_TIMEOUT_SECONDS,
+        8.0,
+        min_value=0.5,
+        max_value=SCRAPE_HARD_MAX_TIMEOUT_SECONDS,
+    )
+    deadline = time.monotonic() + total_budget
 
     for hop in range(MAX_SCRAPE_REDIRECTS + 1):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise ValueError("Public site scrape timed out.")
         validated_url, hostname, resolved_ips = validate_public_https_url(current_url)
         final_url = validated_url
         final_host = hostname
 
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            raise ValueError("Public site scrape timed out.")
         status, headers, body = _fetch_pinned_https(
             validated_url,
             hostname,
             resolved_ips,
-            timeout=SCRAPE_TIMEOUT_SECONDS,
+            timeout=remaining,
         )
         if status in (301, 302, 303, 307, 308):
             location = str(headers.get("Location") or "").strip()
@@ -557,6 +588,19 @@ def scrape_public_website(raw_url: str) -> dict[str, Any]:
     }
 
 
+def _read_bounded_response(resp: Any, max_bytes: int) -> bytes:
+    """Read an HTTP response body enforcing a hard byte cap."""
+    try:
+        raw = resp.read(max_bytes + 1)
+    except TypeError:
+        raw = resp.read()
+    if not isinstance(raw, (bytes, bytearray)):
+        raw = str(raw).encode("utf-8")
+    if len(raw) > max_bytes:
+        raise ValueError(f"Gemini response exceeded {max_bytes} byte limit.")
+    return bytes(raw)
+
+
 def _call_gemini_json(
     system_prompt: str,
     messages: list[dict[str, str]],
@@ -574,7 +618,21 @@ def _call_gemini_json(
             "model": model,
             "content": "",
         }
+    if colab_cad_client._is_cad_backend_cooling_down("gemini") or integrations.is_gemini_embed_circuit_open():
+        return {
+            "ok": False,
+            "error": "gemini_circuit_open",
+            "message": "Gemini circuit breaker open (cooldown active).",
+            "model": model,
+            "content": "",
+        }
 
+    effective_timeout = ollama_helpers.clamp_timeout_value(
+        timeout,
+        GEMINI_TIMEOUT_SECONDS,
+        min_value=0.5,
+        max_value=GEMINI_TIMEOUT_SECONDS,
+    )
     scrubbed_system = ag.strip_pii(system_prompt)
     contents: list[dict[str, Any]] = []
     for msg in messages:
@@ -606,20 +664,40 @@ def _call_gemini_json(
         method="POST",
     )
     try:
-        with colab_cad_client.open_no_redirects(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        text = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-        )
+        with colab_cad_client.open_no_redirects(req, timeout=effective_timeout) as resp:
+            raw_bytes = _read_bounded_response(resp, MAX_GEMINI_RESPONSE_BYTES)
+        data = json.loads(raw_bytes.decode("utf-8"))
+        candidates = data.get("candidates") if isinstance(data, dict) else None
+        if not isinstance(candidates, list) or not candidates:
+            return {
+                "ok": False,
+                "error": "gemini_empty_response",
+                "message": "Gemini response contained no candidates.",
+                "model": model,
+                "content": "",
+            }
+        first: dict[str, Any] = candidates[0] if isinstance(candidates[0], dict) else {}
+        raw_content = first.get("content")
+        content_obj: dict[str, Any] = raw_content if isinstance(raw_content, dict) else {}
+        raw_parts = content_obj.get("parts")
+        parts: list[Any] = raw_parts if isinstance(raw_parts, list) else []
+        text = ""
+        for part in parts:
+            if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip():
+                text = part["text"]
+                break
+        colab_cad_client._clear_cad_backend_cooldown("gemini")
         return {
             "ok": True,
             "model": model,
             "content": str(text or "").strip(),
         }
     except Exception as exc:
+        if (
+            isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException))
+            and "redirect (" not in str(exc).lower()
+        ):
+            colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
         safe_err = colab_cad_client.sanitize_error_text(exc, secrets=[api_key])
         logger.warning("Gemini onboarding assist request failed: %s", safe_err)
         return {

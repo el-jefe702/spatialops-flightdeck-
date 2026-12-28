@@ -429,7 +429,7 @@ def generate_cad(
     colab_url = os.getenv("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     colab_key = os.getenv("FLIGHTDECK_COLAB_KEY", "").strip()
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
-    gemini_model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash").strip()
+    gemini_model = os.getenv("GEMINI_CAD_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
     fallback_model = os.getenv("OLLAMA_FALLBACK_MODEL", os.getenv("OLLAMA_MODEL", "qwen2.5:3b-instruct")).strip()
     default_ollama_timeout = ollama_helpers.parse_positive_float_env("OLLAMA_MAX_TIMEOUT", 8.0)
     ollama_timeout = ollama_helpers.parse_positive_float_env("OLLAMA_CAD_TIMEOUT", default_ollama_timeout)
