@@ -148,13 +148,29 @@ def scrub_parent_brands(text: Any) -> str:
     return cleaned
 
 
-def _tenant_logos_dir() -> str:
-    """Return the tenant-scoped uploaded logo storage directory."""
+def _legacy_tenant_logos_dir() -> str:
+    """Return the legacy flat tenant_logos directory (read-only fallback for existing files)."""
     override = os.environ.get("FLIGHTDECK_TENANT_LOGOS_DIR", "").strip()
     if override:
         return os.path.abspath(override)
     db_mod = _get_db_module()
     return os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenant_logos"))
+
+
+def _tenant_logos_dir(tenant_id: str | None = None) -> str:
+    """Return the tenant-partitioned uploaded logo directory under data/tenants/<tenant_id>/logos/."""
+    db_mod = _get_db_module()
+    tenants_root = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants"))
+    if tenant_id is not None and str(tenant_id).strip():
+        tid = db_mod.validate_tenant_id(str(tenant_id).strip())
+        logos_dir = os.path.abspath(os.path.join(tenants_root, tid, "logos"))
+        if not _is_within_dir(logos_dir, tenants_root):
+            raise ValueError(f"Tenant logos directory escapes tenant root for {tid!r}")
+        return logos_dir
+    override = os.environ.get("FLIGHTDECK_TENANT_LOGOS_DIR", "").strip()
+    if override:
+        return os.path.abspath(override)
+    return tenants_root
 
 
 def assert_no_parent_brand_marks(data: dict[str, Any], source: str = "<tenant>") -> None:
@@ -360,7 +376,7 @@ def _typst_root_dir(typ_path: str = "", root_override: str | None = None) -> str
 
 
 def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None) -> str:
-    """Resolve a tenant-uploaded logo strictly inside the tenant's isolated asset directory."""
+    """Resolve a tenant-uploaded logo strictly inside the tenant's isolated asset/logo directory."""
     logo = str(configured_logo or "").strip()
     if not logo:
         return ""
@@ -373,13 +389,29 @@ def resolve_tenant_logo_path(configured_logo: str, tenant_id: str | None = None)
     if not validated_logo:
         return ""
     filename = validated_logo.rsplit("/", 1)[-1]
+    # 1. Primary tenant-partitioned logo store: data/tenants/<tenant_id>/logos/
+    try:
+        partitioned_dir = _tenant_logos_dir(tid)
+    except ValueError:
+        partitioned_dir = ""
+    if partitioned_dir:
+        cand = os.path.join(partitioned_dir, filename)
+        if os.path.isfile(cand) and _is_within_dir(cand, partitioned_dir):
+            return os.path.realpath(cand)
+    # 2. External tenant assets directory (e.g. FLIGHTDECK_TENANT_ASSETS_DIR/<tenant_id>/)
     assets_root = get_tenant_assets_dir()
     tenant_dir = os.path.abspath(os.path.join(assets_root, tid))
-    if not _is_within_dir(tenant_dir, assets_root):
-        return ""
-    cand = os.path.join(tenant_dir, filename)
-    if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
-        return os.path.realpath(cand)
+    if _is_within_dir(tenant_dir, assets_root):
+        cand = os.path.join(tenant_dir, filename)
+        if os.path.isfile(cand) and _is_within_dir(cand, tenant_dir):
+            return os.path.realpath(cand)
+    # 3. Legacy read fallback: data/tenant_logos/<tenant_id>/
+    legacy_store = _legacy_tenant_logos_dir()
+    legacy_subdir = os.path.abspath(os.path.join(legacy_store, tid))
+    if _is_within_dir(legacy_subdir, legacy_store):
+        cand = os.path.join(legacy_subdir, filename)
+        if os.path.isfile(cand) and _is_within_dir(cand, legacy_subdir):
+            return os.path.realpath(cand)
     return ""
 
 
@@ -388,7 +420,7 @@ def _resolve_logo_path(
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
 ) -> str:
-    """Resolve logo path inside tenant upload/asset store or _PROJECT_ROOT."""
+    """Resolve logo path inside tenant-partitioned logo store, legacy fallback, asset store, or _PROJECT_ROOT."""
     logo = str(configured_logo or "").strip()
     if not logo:
         return ""
@@ -402,14 +434,25 @@ def _resolve_logo_path(
         if not validated_logo:
             return ""
         filename = validated_logo.rsplit("/", 1)[-1]
-        tenant_store = _tenant_logos_dir()
-        tenant_subdir = os.path.abspath(os.path.join(tenant_store, slug))
-        if not _is_within_dir(tenant_subdir, tenant_store):
-            return ""
-        cand = os.path.join(tenant_subdir, filename)
-        if os.path.isfile(cand) and _is_within_dir(cand, tenant_subdir):
-            return os.path.realpath(cand)
-        tenant_resolved = resolve_tenant_logo_path(validated_logo, tenant_id=slug)
+        partition_key = str(tenant_id or slug).strip() or slug
+        # 1. Primary tenant-partitioned path: data/tenants/<tenant_id>/logos/
+        try:
+            partitioned_dir = _tenant_logos_dir(partition_key)
+        except ValueError:
+            partitioned_dir = ""
+        if partitioned_dir:
+            cand = os.path.join(partitioned_dir, filename)
+            if os.path.isfile(cand) and _is_within_dir(cand, partitioned_dir):
+                return os.path.realpath(cand)
+        # 2. Legacy read fallback: data/tenant_logos/<slug>/
+        legacy_store = _legacy_tenant_logos_dir()
+        legacy_subdir = os.path.abspath(os.path.join(legacy_store, slug))
+        if _is_within_dir(legacy_subdir, legacy_store):
+            cand = os.path.join(legacy_subdir, filename)
+            if os.path.isfile(cand) and _is_within_dir(cand, legacy_subdir):
+                return os.path.realpath(cand)
+        # 3. External tenant assets fallback
+        tenant_resolved = resolve_tenant_logo_path(validated_logo, tenant_id=partition_key)
         if tenant_resolved:
             return tenant_resolved
         return ""
