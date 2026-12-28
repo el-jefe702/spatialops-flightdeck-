@@ -422,3 +422,152 @@ def test_main_shutdown_drains_jobs_and_closes_pg_pools(
         assert exc_info.value.code == "job_runner_shutting_down"
     finally:
         jr.reset_job_runner()
+
+
+def test_canceled_step_raising_runtime_error_preserves_canceled_status() -> None:
+    """A canceled step raising a standard exception must keep terminal canceled status."""
+    runner = jr.JobRunner(max_jobs=4, max_workers=2)
+    step_entered = threading.Event()
+    allow_raise = threading.Event()
+    try:
+        def failing_on_cancel_step(ctx: jr.JobContext) -> str:
+            step_entered.set()
+            allow_raise.wait(timeout=5.0)
+            raise RuntimeError("subprocess exited with non-zero status after SIGTERM")
+
+        snap = runner.start_job(
+            matter_id="MAT-20261227-040",
+            stage="02c",
+            steps=[("compile", "Compile Step", failing_on_cancel_step)],
+        )
+        job_id = snap["job_id"]
+        assert step_entered.wait(timeout=2.0)
+
+        canceled = runner.cancel_job(job_id)
+        assert canceled is not None
+        assert canceled["status"] == "canceled"
+
+        allow_raise.set()
+        _wait_for_condition(lambda: runner.active_job_count() == 0, timeout=3.0)
+
+        final = runner.get_job(job_id)
+        assert final is not None
+        assert final["status"] == "canceled"
+        assert final["canceled"] is True
+        assert final["ended_at"] is not None
+        assert final["steps"][0]["status"] == "canceled"
+    finally:
+        allow_raise.set()
+        runner.shutdown(timeout=2.0)
+
+
+def test_canceled_finalizer_raising_runtime_error_preserves_canceled_status() -> None:
+    """A canceled job whose finalize_fn raises RuntimeError must keep terminal canceled status."""
+    runner = jr.JobRunner(max_jobs=4, max_workers=2)
+    finalize_entered = threading.Event()
+    allow_raise = threading.Event()
+    try:
+        def failing_on_cancel_finalize(ctx: jr.JobContext) -> dict[str, Any]:
+            finalize_entered.set()
+            allow_raise.wait(timeout=5.0)
+            raise RuntimeError("finalizer aborted during cancellation")
+
+        snap = runner.start_job(
+            matter_id="MAT-20261227-041",
+            stage="02c",
+            steps=[("prep", "Prep Step", lambda ctx: "ok")],
+            finalize_fn=failing_on_cancel_finalize,
+        )
+        job_id = snap["job_id"]
+        assert finalize_entered.wait(timeout=2.0)
+
+        canceled = runner.cancel_job(job_id)
+        assert canceled is not None
+        assert canceled["status"] == "canceled"
+
+        allow_raise.set()
+        _wait_for_condition(lambda: runner.active_job_count() == 0, timeout=3.0)
+
+        final = runner.get_job(job_id)
+        assert final is not None
+        assert final["status"] == "canceled"
+        assert final["canceled"] is True
+        assert final["ended_at"] is not None
+        assert final["steps"][0]["status"] == "succeeded"
+    finally:
+        allow_raise.set()
+        runner.shutdown(timeout=2.0)
+
+
+def test_set_active_process_on_canceled_job_terminates_outside_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_set_active_process on an already-canceled job must release self._lock before terminating."""
+    runner = jr.JobRunner(max_jobs=4, max_workers=2)
+    step_entered = threading.Event()
+    release_step = threading.Event()
+    terminate_entered = threading.Event()
+    allow_terminate_finish = threading.Event()
+    terminated_procs: list[Any] = []
+
+    def blocking_terminate(proc: Any) -> None:
+        terminated_procs.append(proc)
+        terminate_entered.set()
+        allow_terminate_finish.wait(timeout=5.0)
+
+    monkeypatch.setattr(jr, "_terminate_proc", blocking_terminate)
+    try:
+        def hold_step(ctx: jr.JobContext) -> str:
+            step_entered.set()
+            release_step.wait(timeout=5.0)
+            return "done"
+
+        snap = runner.start_job(
+            matter_id="MAT-20261227-042",
+            stage="02c",
+            steps=[("hold", "Hold Step", hold_step)],
+        )
+        job_id = snap["job_id"]
+        assert step_entered.wait(timeout=2.0)
+
+        canceled = runner.cancel_job(job_id)
+        assert canceled is not None
+        assert canceled["status"] == "canceled"
+
+        fake_proc: Any = object()
+        reg_thread = threading.Thread(
+            target=runner._set_active_process,
+            args=(job_id, fake_proc),
+            daemon=True,
+        )
+        reg_thread.start()
+        assert terminate_entered.wait(timeout=2.0)
+
+        # While _terminate_proc is blocked, get_job must complete promptly without stalling on self._lock
+        result_box: list[dict[str, Any] | None] = []
+        get_done = threading.Event()
+
+        def call_get_job() -> None:
+            result_box.append(runner.get_job(job_id))
+            get_done.set()
+
+        probe_thread = threading.Thread(target=call_get_job, daemon=True)
+        probe_thread.start()
+        assert get_done.wait(timeout=1.0), "get_job blocked on self._lock during _terminate_proc"
+        probe_thread.join(timeout=1.0)
+        assert result_box and result_box[0] is not None
+        assert result_box[0]["status"] == "canceled"
+
+        # Canceled job must not store fake_proc in rec.active_proc
+        with runner._lock:
+            rec = runner._jobs[job_id]
+            assert rec.active_proc is None
+
+        allow_terminate_finish.set()
+        reg_thread.join(timeout=2.0)
+        assert not reg_thread.is_alive()
+        assert terminated_procs == [fake_proc]
+    finally:
+        allow_terminate_finish.set()
+        release_step.set()
+        runner.shutdown(timeout=2.0)
