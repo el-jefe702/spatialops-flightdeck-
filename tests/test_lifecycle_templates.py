@@ -635,3 +635,116 @@ def test_stage04_handoff_signoff_cross_stage_determinism_and_manifest_hygiene(
     custom_payload = lifecycle_templates.build_handoff_signoff_payload(state, {"artifacts": custom_artifacts})
     assert custom_payload["artifacts"] == custom_artifacts
 
+
+def test_standalone_letterhead_enforces_tenant_scope_white_label_lock_and_defaults_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    recorded_cmds = _install_mock_typst(monkeypatch)
+
+    alpha_op = db.AuthPrincipal(
+        user_id="op-alpha",
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # 1. Cross-tenant X-Tenant-Slug header -> 403 FORBIDDEN_TENANT_SCOPE
+    h_hdr = FakeHandler()
+    h_hdr.principal = alpha_op  # type: ignore[attr-defined]
+    h_hdr.headers = {"X-Tenant-Id": "alpha", "X-Tenant-Slug": "beta"}
+    assert routes_stage02c_04.handle_post_stage02c_04(
+        h_hdr,
+        "/api/templates/letterhead/compile",
+        {"doc_title": "Cross Tenant Header"},
+    ) is True
+    assert h_hdr.status_code == 403
+    assert h_hdr.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 2. Cross-tenant body["tenant_slug"] -> 403 FORBIDDEN_TENANT_SCOPE
+    h_body = FakeHandler()
+    h_body.principal = alpha_op  # type: ignore[attr-defined]
+    h_body.headers = {"X-Tenant-Id": "alpha"}
+    assert routes_stage02c_04.handle_post_stage02c_04(
+        h_body,
+        "/api/templates/letterhead/compile",
+        {"tenant_slug": "beta", "doc_title": "Cross Tenant Body"},
+    ) is True
+    assert h_body.status_code == 403
+    assert h_body.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 3. Unauthorized avenue entity="SpatialOps" -> 403 FORBIDDEN_AVENUE
+    h_av = FakeHandler()
+    h_av.principal = alpha_op  # type: ignore[attr-defined]
+    h_av.headers = {"X-Tenant-Id": "alpha"}
+    assert routes_stage02c_04.handle_post_stage02c_04(
+        h_av,
+        "/api/templates/letterhead/compile",
+        {"entity": "SpatialOps", "white_label": False, "doc_title": "Forbidden Avenue"},
+    ) is True
+    assert h_av.status_code == 403
+    assert h_av.payload["error"] == "FORBIDDEN_AVENUE"
+    assert recorded_cmds == []
+
+    # 4. White-label tenant sending white_label=False still has white_label=True enforced and parent marks scrubbed
+    captured_sanitized: list[dict[str, Any]] = []
+    orig_sanitize_lh = routes_stage02c_04.sanitize_letterhead_payload
+
+    def _spy_sanitize_lh(payload: dict[str, Any], *, white_label: bool = False) -> dict[str, Any]:
+        result = orig_sanitize_lh(payload, white_label=white_label)
+        captured_sanitized.append({"white_label": white_label, "payload": result})
+        return result
+
+    monkeypatch.setattr(routes_stage02c_04, "sanitize_letterhead_payload", _spy_sanitize_lh)
+
+    h_wl = FakeHandler()
+    h_wl.principal = alpha_op  # type: ignore[attr-defined]
+    h_wl.headers = {"X-Tenant-Id": "alpha"}
+    assert routes_stage02c_04.handle_post_stage02c_04(
+        h_wl,
+        "/api/templates/letterhead/compile",
+        {
+            "white_label": False,
+            "doc_title": "SpatialOps Notice",
+            "reference": "SLCreations-42",
+        },
+    ) is True
+    assert h_wl.status_code == 200, h_wl.payload
+    assert h_wl.payload["white_label"] is True
+    assert h_wl.payload["brand"] == "it_whitelabel"
+    assert recorded_cmds
+    assert captured_sanitized[-1]["white_label"] is True
+    sanitized_blob = json.dumps(captured_sanitized[-1]["payload"]).lower()
+    assert "spatialops" not in sanitized_blob
+    assert "slcreations" not in sanitized_blob
+
+    # 5. Admin defaults lookup precedence: resolved_slug ("acme-wl") beats tenant_id ("tenant-wl-1")
+    base_brand, _ = branding.resolve_matter_brand("it_whitelabel")
+    acme_brand = dict(base_brand, display_name="Acme Partner IT")
+    db.upsert_tenant_brand("acme-wl", acme_brand)
+    db.upsert_tenant_template_default(
+        "tenant-wl-1",
+        "letterhead",
+        {"doc_title": "Tenant ID Letterhead Default", "reference": "TID-01"},
+        enabled=True,
+    )
+    db.upsert_tenant_template_default(
+        "acme-wl",
+        "letterhead",
+        {"doc_title": "Slug Precedence Letterhead", "reference": "SLUG-01"},
+        enabled=True,
+    )
+
+    h_prec = FakeHandler()
+    h_prec.headers = {"X-Tenant-Id": "tenant-wl-1"}
+    assert routes_stage02c_04.handle_post_stage02c_04(
+        h_prec,
+        "/api/templates/letterhead/compile",
+        {"tenant_slug": "acme-wl"},
+    ) is True
+    assert h_prec.status_code == 200, h_prec.payload
+    assert captured_sanitized[-1]["payload"]["doc_title"] == "Slug Precedence Letterhead"
+    assert captured_sanitized[-1]["payload"]["reference"] == "SLUG-01"
+

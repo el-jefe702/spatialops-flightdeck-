@@ -15,9 +15,19 @@ from typing import Any
 import branding
 import db
 try:
+    from request_helpers import (
+        is_white_label_locked,
+        resolve_brand_tenant_scope,
+        resolve_effective_white_label,
+    )
     import template_catalog as _template_catalog
     import typst_runner
 except ImportError:  # pragma: no cover - package-style import fallback
+    from backend.request_helpers import (  # type: ignore[no-redef]
+        is_white_label_locked,
+        resolve_brand_tenant_scope,
+        resolve_effective_white_label,
+    )
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
     from backend import typst_runner  # type: ignore[no-redef]
 from doc_helpers import (
@@ -373,18 +383,21 @@ def _resolve_output_target(
 
     Returns None when an authorization/not-found response has already been sent to the handler.
     """
-    headers = getattr(handler, "headers", None)
-    header_slug = (
-        str(headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or "").strip().lower()
-        if headers is not None and hasattr(headers, "get")
-        else ""
+    tenant_id = db.resolve_request_tenant_id(handler, body=body)
+    ok_scope, scoped_slug, _brand_tid = resolve_brand_tenant_scope(handler, body)
+    if not ok_scope:
+        return None
+    tenant_slug = str(db.validate_tenant_slug(scoped_slug)) if scoped_slug else None
+
+    is_wl = resolve_effective_white_label(
+        handler,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
+        requested_white_label=body.get("white_label"),
+        default_white_label=False,
     )
-    body_slug = str(body.get("tenant_slug") or "").strip().lower() if isinstance(body, dict) else ""
-    tenant_slug = header_slug or body_slug or None
-    is_wl = bool(body.get("white_label", False)) or bool(tenant_slug)
     default_entity = "it_whitelabel" if is_wl else "SpatialOps"
 
-    tenant_id = db.resolve_request_tenant_id(handler, body=body)
     raw_mid = body.get("matter_id")
     if raw_mid is not None and str(raw_mid).strip() != "":
         mid = validate_matter_id(raw_mid)
@@ -432,9 +445,15 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     out_dir, entity, created_at, tenant_id, tenant_slug = target
 
     brand_override = body.get("brand_override")
-    white_label = bool(body.get("white_label", False))
+    white_label = resolve_effective_white_label(
+        handler,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
+        entity=entity,
+        requested_white_label=body.get("white_label"),
+        default_white_label=False,
+    )
     creation_ts = body.get("creation_timestamp")
-    tenant_slug = tenant_slug or _request_tenant_slug(handler)
     strict_warnings_opt = body.get("strict_warnings")
 
     if path == "/api/print-pack/compile":
@@ -448,9 +467,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             entry = resolve_template_entry(t_key)
             canonical_name = f"print_pack_{entry['key']}"
             merged_payload = template_schemas.load_merged_tenant_payload(
-                tenant_id or tenant_slug,
+                tenant_slug or tenant_id,
                 canonical_name,
                 payload,
+                fallback_tenant_id=tenant_id if tenant_slug else None,
             )
             schema_errors = template_schemas.validate_template_payload(canonical_name, merged_payload)
             if schema_errors:
@@ -500,16 +520,39 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
 
     # POST /api/print-pack/batch
     items = body.get("items")
+    sanitized_items: list[Any] = []
     if isinstance(items, list):
+        wl_locked = is_white_label_locked(
+            handler,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+            entity=entity,
+        )
         for item in items:
             if isinstance(item, dict):
+                ok_item_scope, item_slug, _ = resolve_brand_tenant_scope(handler, item)
+                if not ok_item_scope:
+                    return True
                 item_entity = item.get("entity")
                 if item_entity is not None and str(item_entity).strip() != "":
                     if not db.require_avenue_access(handler, str(item_entity)):
                         return True
+                item_copy = dict(item)
+                if item_slug is not None:
+                    item_copy["tenant_slug"] = item_slug
+                if wl_locked or is_white_label_locked(
+                    handler,
+                    tenant_id=tenant_id,
+                    tenant_slug=item_slug or tenant_slug,
+                    entity=str(item_entity or entity),
+                ):
+                    item_copy["white_label"] = True
+                sanitized_items.append(item_copy)
+            else:
+                sanitized_items.append(item)
     try:
         result = compile_print_pack_batch(
-            items if isinstance(items, list) else [],
+            sanitized_items,
             out_dir,
             entity=entity,
             brand_override=brand_override,

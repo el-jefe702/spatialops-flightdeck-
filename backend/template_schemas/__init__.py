@@ -20,6 +20,18 @@ from typing import Any
 import branding
 import db
 import doc_helpers
+try:
+    from request_helpers import (
+        is_white_label_locked,
+        resolve_brand_tenant_scope,
+        resolve_effective_white_label,
+    )
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend.request_helpers import (  # type: ignore[no-redef]
+        is_white_label_locked,
+        resolve_brand_tenant_scope,
+        resolve_effective_white_label,
+    )
 
 from . import validator
 
@@ -420,16 +432,25 @@ def load_merged_tenant_payload(
     explicit_payload: dict[str, Any] | None,
     *,
     base_payload: dict[str, Any] | None = None,
+    fallback_tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Merge base_payload -> saved tenant_template_defaults -> explicit_payload."""
     canonical = resolve_canonical_template_name(template_name)
     merged: dict[str, Any] = copy.deepcopy(base_payload) if isinstance(base_payload, dict) else {}
+    saved: dict[str, Any] | None = None
     if tenant_id:
         saved = db.get_tenant_template_default(tenant_id, canonical)
-        if saved and saved.get("enabled", True):
-            saved_defaults = saved.get("defaults")
-            if isinstance(saved_defaults, dict) and saved_defaults:
-                merged = deep_merge_payload(merged, saved_defaults)
+    if (
+        saved is None
+        and fallback_tenant_id
+        and fallback_tenant_id != tenant_id
+        and fallback_tenant_id not in (db.DEFAULT_TENANT_ID, "spatialops-internal")
+    ):
+        saved = db.get_tenant_template_default(fallback_tenant_id, canonical)
+    if saved and saved.get("enabled", True):
+        saved_defaults = saved.get("defaults")
+        if isinstance(saved_defaults, dict) and saved_defaults:
+            merged = deep_merge_payload(merged, saved_defaults)
     if isinstance(explicit_payload, dict) and explicit_payload:
         merged = deep_merge_payload(merged, explicit_payload)
     return merged
@@ -836,32 +857,43 @@ class PayloadTooLargeError(ValueError):
     """Raised when a preview payload exceeds MAX_PREVIEW_PAYLOAD_BYTES."""
 
 
-def _resolve_defaults_tenant_id(
+def _resolve_defaults_tenant_scope(
     handler: Any,
+    *,
     qs: dict[str, list[str]] | None = None,
     body: dict[str, Any] | None = None,
-) -> str:
-    """Resolve tenant identifier for template defaults/previews."""
-    if isinstance(body, dict):
-        raw_slug = str(body.get("tenant_slug") or "").strip().lower()
-        if raw_slug:
-            return str(db.validate_tenant_slug(raw_slug))
-    if qs:
-        q_slug = (qs.get("tenant_slug", [""])[0] or "").strip().lower()
-        if q_slug:
-            return str(db.validate_tenant_slug(q_slug))
-    headers = getattr(handler, "headers", None)
-    if headers is not None and hasattr(headers, "get"):
-        h_slug = str(headers.get("X-Tenant-Slug") or "").strip().lower()
-        if h_slug:
-            return str(db.validate_tenant_slug(h_slug))
-    return str(db.resolve_request_tenant_id(handler, query=qs, body=body))
+    send_body: bool = True,
+) -> tuple[bool, str | None, str | None]:
+    """Resolve (ok, verified_tenant_id, verified_tenant_slug) with principal authorization.
+
+    Fails closed with HTTP 403 FORBIDDEN_TENANT_SCOPE on non-admin cross-tenant requests
+    before any DB or Typst call, and raises ValueError on invalid tenant syntax.
+    """
+    ok_scope, scoped_slug, _brand_tid = resolve_brand_tenant_scope(
+        handler,
+        body,
+        query=qs,
+        send_body=send_body,
+    )
+    if not ok_scope:
+        return False, None, None
+
+    validated_slug = str(db.validate_tenant_slug(scoped_slug)) if scoped_slug else None
+    principal = db.get_handler_principal(handler)
+    if principal.is_admin():
+        if validated_slug:
+            return True, validated_slug, validated_slug
+        resolved_tid = str(db.resolve_request_tenant_id(handler, query=qs, body=body))
+        return True, resolved_tid, None
+
+    resolved_tid = str(db.resolve_request_tenant_id(handler, query=qs, body=body))
+    return True, resolved_tid, validated_slug
 
 
-def _preview_bucket_key(handler: Any, tenant_id: str) -> str:
+def _preview_bucket_key(handler: Any, verified_tenant_id: str) -> str:
     client = getattr(handler, "client_address", None)
     ip = str(client[0]) if isinstance(client, tuple) and client else "local"
-    return f"{tenant_id}:{ip}"
+    return f"{verified_tenant_id}:{ip}"
 
 
 def handle_get_template_schemas(
@@ -873,11 +905,15 @@ def handle_get_template_schemas(
     """Handle GET /api/templates/<name>/schema and /api/templates[/<name>]/defaults."""
     if path == "/api/templates/defaults":
         try:
-            tenant_id = _resolve_defaults_tenant_id(handler, qs=qs)
+            ok_scope, tenant_id, _tenant_slug = _resolve_defaults_tenant_scope(
+                handler, qs=qs, send_body=send_body
+            )
         except ValueError as exc:
             handler._send_json(
                 400, {"error": "invalid_tenant_id", "detail": str(exc)}, send_body=send_body
             )
+            return True
+        if not ok_scope or not tenant_id:
             return True
         with db.STATE_LOCK:
             rows = db.list_tenant_template_defaults(tenant_id)
@@ -935,11 +971,15 @@ def handle_get_template_schemas(
             )
             return True
         try:
-            tenant_id = _resolve_defaults_tenant_id(handler, qs=qs)
+            ok_scope, tenant_id, _tenant_slug = _resolve_defaults_tenant_scope(
+                handler, qs=qs, send_body=send_body
+            )
         except ValueError as exc:
             handler._send_json(
                 400, {"error": "invalid_tenant_id", "detail": str(exc)}, send_body=send_body
             )
+            return True
+        if not ok_scope or not tenant_id:
             return True
         with db.STATE_LOCK:
             record = db.get_tenant_template_default(tenant_id, canonical)
@@ -985,9 +1025,24 @@ def handle_post_put_template_schemas(
             )
             return True
         try:
-            tenant_id = _resolve_defaults_tenant_id(handler, body=body)
+            ok_scope, tenant_id, tenant_slug = _resolve_defaults_tenant_scope(handler, body=body)
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
+            return True
+        if not ok_scope or not tenant_id:
+            return True
+
+        locked_wl = is_white_label_locked(
+            handler,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+            entity=str(body.get("entity") or "").strip() or None,
+        )
+        raw_entity = str(body.get("entity") or "").strip()
+        effective_entity = raw_entity or (
+            "it_whitelabel" if (locked_wl or tenant_id != db.DEFAULT_TENANT_ID) else "SpatialOps"
+        )
+        if not db.require_avenue_access(handler, effective_entity):
             return True
 
         raw_defaults = body.get("defaults")
@@ -999,7 +1054,14 @@ def handle_post_put_template_schemas(
             )
             return True
         enabled = bool(body.get("enabled", True))
-        white_label = bool(body.get("white_label", tenant_id != db.DEFAULT_TENANT_ID))
+        white_label = resolve_effective_white_label(
+            handler,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+            entity=effective_entity,
+            requested_white_label=body.get("white_label"),
+            default_white_label=(tenant_id != db.DEFAULT_TENANT_ID),
+        )
 
         sanitized_defaults = doc_helpers.sanitize_payload(raw_defaults, white_label=white_label)
         errors = validate_template_payload(canonical, sanitized_defaults)
@@ -1047,10 +1109,20 @@ def handle_post_put_template_schemas(
             return True
 
         try:
-            tenant_id = _resolve_defaults_tenant_id(handler, body=body)
+            ok_scope, tenant_id, tenant_slug = _resolve_defaults_tenant_scope(handler, body=body)
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
             return True
+        if not ok_scope or not tenant_id:
+            return True
+
+        entity = str(body.get("entity") or "it_whitelabel").strip() or "it_whitelabel"
+        if not db.require_avenue_access(handler, entity):
+            return True
+        brand_override = body.get("brand_override")
+        if brand_override is not None and str(brand_override).strip():
+            if not db.require_avenue_access(handler, str(brand_override).strip()):
+                return True
 
         allowed, retry_after = _check_preview_rate_limit(_preview_bucket_key(handler, tenant_id))
         if not allowed:
@@ -1079,10 +1151,14 @@ def handle_post_put_template_schemas(
         if draft_brand is not None and not isinstance(draft_brand, dict):
             draft_brand = None
 
-        tenant_slug = str(body.get("tenant_slug") or "").strip().lower() or None
-        entity = str(body.get("entity") or "it_whitelabel").strip()
-        brand_override = body.get("brand_override")
-        white_label = bool(body.get("white_label", True))
+        white_label = resolve_effective_white_label(
+            handler,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+            entity=entity,
+            requested_white_label=body.get("white_label"),
+            default_white_label=True,
+        )
         creation_ts = body.get("creation_timestamp", 0)
 
         try:

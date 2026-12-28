@@ -20,7 +20,14 @@ import db
 import doc_helpers
 import integrations
 import job_runner
-from request_helpers import request_tenant_slug, resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
+from request_helpers import (
+    is_white_label_locked,
+    request_tenant_slug,
+    resolve_brand_tenant_scope,
+    resolve_effective_white_label,
+    resolve_tenant_or_400,
+    validate_optional_matter_id,
+)
 import stage_guards
 import tempfile
 import typst_runner
@@ -2317,6 +2324,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         state: dict[str, Any] = {}
         mid = ""
         rev = "v1.0"
+        req_tenant_slug: str | None = None
         if matter_scoped:
             ok_access, scoped_mid = db.check_matter_access(self, req_mid)
             if not ok_access:
@@ -2347,6 +2355,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
             if not ok_brand or brand is None:
                 return True
+            req_tenant_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
         else:
             raw_rev = body.get("revision") or "v1.0"
             try:
@@ -2357,17 +2366,36 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             ok_scope, req_tenant_slug, brand_tid = resolve_brand_tenant_scope(self, body)
             if not ok_scope:
                 return True
-            explicit_wl = bool(body.get("white_label", False)) or bool(req_tenant_slug)
+            if req_tenant_slug:
+                try:
+                    req_tenant_slug = str(db.validate_tenant_slug(req_tenant_slug))
+                except ValueError as exc:
+                    self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)})
+                    return True
+            wl_locked = is_white_label_locked(
+                self,
+                tenant_id=brand_tid or tenant_id,
+                tenant_slug=req_tenant_slug,
+                entity=str(body.get("entity") or "").strip() or None,
+            )
             raw_entity = body.get("entity")
-            if (raw_entity is None or not str(raw_entity).strip()) and (explicit_wl or req_tenant_slug):
-                raw_entity = "it_whitelabel"
-            if not db.require_avenue_access(self, str(raw_entity or "SpatialOps")):
+            if raw_entity is None or not str(raw_entity).strip():
+                raw_entity = "it_whitelabel" if (wl_locked or bool(body.get("white_label", False))) else "SpatialOps"
+            if not db.require_avenue_access(self, str(raw_entity)):
                 return True
+            effective_wl = resolve_effective_white_label(
+                self,
+                tenant_id=brand_tid or tenant_id,
+                tenant_slug=req_tenant_slug,
+                entity=str(raw_entity),
+                requested_white_label=body.get("white_label"),
+                default_white_label=False,
+            )
             try:
                 brand, white_label = branding.resolve_matter_brand(
                     str(raw_entity or ""),
                     brand_override=body.get("brand_override"),
-                    white_label=explicit_wl,
+                    white_label=effective_wl,
                     tenant_id=brand_tid or tenant_id,
                     tenant_slug=req_tenant_slug,
                 )
@@ -2390,11 +2418,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         import template_schemas
 
-        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
+        resolved_slug = brand.get("tenant_slug") or req_tenant_slug
         raw_payload = template_schemas.load_merged_tenant_payload(
-            tenant_id or resolved_slug,
+            resolved_slug or tenant_id,
             "letterhead",
             raw_payload,
+            fallback_tenant_id=tenant_id if resolved_slug else None,
         )
         raw_payload = doc_helpers.merge_tenant_template_defaults(
             raw_payload,
@@ -2653,12 +2682,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         import template_schemas
 
-        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
         if raw_payload is not None:
             raw_payload = template_schemas.load_merged_tenant_payload(
-                tenant_id or resolved_slug,
+                resolved_slug or tenant_id,
                 template_name,
                 raw_payload,
+                fallback_tenant_id=tenant_id if resolved_slug else None,
             )
             dyn_errors = template_schemas.validate_template_payload(template_name, raw_payload)
             if dyn_errors:
@@ -2674,6 +2704,14 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 return True
         elif not body.get("payload_file"):
             saved_defaults = db.get_tenant_template_default(resolved_slug or tenant_id, template_name)
+            if (
+                saved_defaults is None
+                and resolved_slug
+                and tenant_id
+                and tenant_id != resolved_slug
+                and tenant_id not in (db.DEFAULT_TENANT_ID, "spatialops-internal")
+            ):
+                saved_defaults = db.get_tenant_template_default(tenant_id, template_name)
             if saved_defaults and saved_defaults.get("enabled", True) and saved_defaults.get("defaults"):
                 raw_payload = saved_defaults["defaults"]
 
@@ -2870,12 +2908,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         import template_schemas
 
-        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
         payload_overrides = body.get("payload") if isinstance(body.get("payload"), dict) else body
         merged_overrides = template_schemas.load_merged_tenant_payload(
-            tenant_id or resolved_slug,
+            resolved_slug or tenant_id,
             template_name,
             payload_overrides if isinstance(payload_overrides, dict) else {},
+            fallback_tenant_id=tenant_id if resolved_slug else None,
         )
         merged_overrides = doc_helpers.merge_tenant_template_defaults(
             merged_overrides,
