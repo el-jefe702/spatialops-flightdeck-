@@ -305,11 +305,29 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matters/demo/seed":
         if not db.require_write(self):
             return True
+        principal = db.get_handler_principal(self)
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
+        raw_entity = body.get("entity") if isinstance(body, dict) else None
+        if raw_entity is not None and str(raw_entity).strip():
+            entity = str(raw_entity).strip()
+        elif principal.is_admin() or "*" in principal.allowed_avenues:
+            entity = "SpatialOps"
+        else:
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            if principal.allowed_avenues and principal.allowed_avenues[0] in db.ALLOWED_ENTITIES:
+                entity = principal.allowed_avenues[0]
+            elif allowed_ents:
+                entity = allowed_ents[0]
+            elif principal.allowed_avenues:
+                entity = principal.allowed_avenues[0]
+            else:
+                entity = ""
+        if not db.require_avenue_access(self, entity):
+            return True
         with STATE_LOCK:
-            state = db.seed_demo_matter(tenant_id)
+            state = db.seed_demo_matter(tenant_id, entity=entity)
         self._send_json(201, {"status": "seeded", "tenant_id": tenant_id, "matter_id": state["matter_id"], "matter": state})
         return True
 
