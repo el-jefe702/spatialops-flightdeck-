@@ -718,6 +718,8 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         font_mono TEXT NOT NULL,
         font_caption TEXT NOT NULL,
         studio_kit_json TEXT NOT NULL DEFAULT '',
+        site_enabled INTEGER NOT NULL DEFAULT 0,
+        site_config_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
@@ -1868,6 +1870,8 @@ def _init_sqlite_db() -> None:
                 font_mono TEXT NOT NULL,
                 font_caption TEXT NOT NULL,
                 studio_kit_json TEXT NOT NULL DEFAULT '',
+                site_enabled INTEGER NOT NULL DEFAULT 0,
+                site_config_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -2031,6 +2035,10 @@ def _init_sqlite_db() -> None:
             conn.execute("UPDATE tenant_brands SET tenant_id = subdomain_slug WHERE tenant_id = ''")
         if "studio_kit_json" not in tb_cols:
             conn.execute("ALTER TABLE tenant_brands ADD COLUMN studio_kit_json TEXT NOT NULL DEFAULT ''")
+        if "site_enabled" not in tb_cols:
+            conn.execute("ALTER TABLE tenant_brands ADD COLUMN site_enabled INTEGER NOT NULL DEFAULT 0")
+        if "site_config_json" not in tb_cols:
+            conn.execute("ALTER TABLE tenant_brands ADD COLUMN site_config_json TEXT NOT NULL DEFAULT '{}'")
         now = utc_now()
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -5690,10 +5698,26 @@ def record_stripe_webhook_event(
         return _run(conn, "?")
 
 
+def _parse_site_config_json(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        print(f"[db] Failed to parse tenant site_config_json: {exc}", file=sys.stderr, flush=True)
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _row_to_tenant_brand(row: Any) -> dict[str, Any]:
     keys = set(row.keys()) if hasattr(row, "keys") else set()
     tenant_id = row["tenant_id"] if ("tenant_id" in keys and row["tenant_id"]) else row["subdomain_slug"]
     studio_kit_json = row["studio_kit_json"] if "studio_kit_json" in keys else ""
+    raw_site_enabled = row["site_enabled"] if "site_enabled" in keys else 0
+    raw_site_cfg = row["site_config_json"] if "site_config_json" in keys else "{}"
     return {
         "subdomain_slug": row["subdomain_slug"],
         "tenant_id": tenant_id,
@@ -5716,6 +5740,8 @@ def _row_to_tenant_brand(row: Any) -> dict[str, Any]:
         "font_mono": row["font_mono"],
         "font_caption": row["font_caption"],
         "studio_kit_json": studio_kit_json,
+        "site_enabled": bool(raw_site_enabled),
+        "site_config": _parse_site_config_json(raw_site_cfg),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -5726,6 +5752,9 @@ def upsert_tenant_brand(
     brand_config: dict[str, Any],
     logo_mime: str | None = None,
     studio_kit_json: str | dict[str, Any] | None = None,
+    *,
+    site_enabled: bool | None = None,
+    site_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Insert or update a schema-valid white-label tenant brand row."""
     slug = validate_tenant_id(subdomain_slug)
@@ -5748,7 +5777,7 @@ def upsert_tenant_brand(
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            f"SELECT logo_mime, studio_kit_json FROM tenant_brands WHERE subdomain_slug = {ph}",
+            f"SELECT logo_mime, studio_kit_json, site_enabled, site_config_json FROM tenant_brands WHERE subdomain_slug = {ph}",
             (slug,),
         ).fetchone()
         eff_mime = (
@@ -5761,7 +5790,25 @@ def upsert_tenant_brand(
             if serialized_kit is not None
             else (str(existing["studio_kit_json"]) if existing else "")
         )
-        placeholders = ", ".join([ph] * 23)
+        if site_enabled is not None:
+            eff_site_enabled = 1 if site_enabled else 0
+        elif "site_enabled" in brand_config:
+            eff_site_enabled = 1 if brand_config["site_enabled"] else 0
+        elif existing is not None:
+            eff_site_enabled = int(existing["site_enabled"] or 0)
+        else:
+            eff_site_enabled = 0
+
+        if site_config is not None:
+            eff_site_cfg_json = json.dumps(site_config, sort_keys=True)
+        elif isinstance(brand_config.get("site_config"), dict):
+            eff_site_cfg_json = json.dumps(brand_config["site_config"], sort_keys=True)
+        elif existing is not None:
+            eff_site_cfg_json = str(existing["site_config_json"] or "{}")
+        else:
+            eff_site_cfg_json = "{}"
+
+        placeholders = ", ".join([ph] * 25)
         conn.execute(
             f"""
             INSERT INTO tenant_brands (
@@ -5769,7 +5816,8 @@ def upsert_tenant_brand(
                 primary_color, background_color, accent_color, panel_color,
                 masthead_text_color, rule_color, muted_color, text_color,
                 font_heading, font_body, font_mono, font_caption,
-                studio_kit_json, created_at, updated_at
+                studio_kit_json, site_enabled, site_config_json,
+                created_at, updated_at
             ) VALUES ({placeholders})
             ON CONFLICT(subdomain_slug) DO UPDATE SET
                 tenant_id = excluded.tenant_id,
@@ -5792,6 +5840,8 @@ def upsert_tenant_brand(
                 font_mono = excluded.font_mono,
                 font_caption = excluded.font_caption,
                 studio_kit_json = excluded.studio_kit_json,
+                site_enabled = excluded.site_enabled,
+                site_config_json = excluded.site_config_json,
                 updated_at = excluded.updated_at
             """,
             (
@@ -5816,9 +5866,63 @@ def upsert_tenant_brand(
                 str(brand_config["font_mono"]),
                 str(brand_config["font_caption"]),
                 eff_kit,
+                eff_site_enabled,
+                eff_site_cfg_json,
                 now,
                 now,
             ),
+        )
+        row = conn.execute(
+            f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}",
+            (slug,),
+        ).fetchone()
+        return _row_to_tenant_brand(row)
+
+    if is_postgres_enabled():
+        with pg_transaction(slug) as conn:
+            return _run(conn, "%s")
+    with get_conn() as conn:
+        return _run(conn, "?")
+
+
+def update_tenant_site_settings(
+    subdomain_slug: str | None,
+    *,
+    site_enabled: bool | None = None,
+    site_config: dict[str, Any] | None = None,
+    studio_kit_json: str | dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Update site_enabled, site_config_json, and optionally studio_kit_json for an existing tenant_brands row."""
+    slug = validate_tenant_id(subdomain_slug)
+    _ensure_initialized()
+    now = utc_now()
+    serialized_kit: str | None = None
+    if studio_kit_json is not None:
+        serialized_kit = (
+            json.dumps(studio_kit_json)
+            if isinstance(studio_kit_json, dict)
+            else str(studio_kit_json)
+        )
+
+    def _run(conn: Any, ph: str) -> dict[str, Any]:
+        if ph == "?":
+            conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            f"SELECT site_enabled, site_config_json, studio_kit_json FROM tenant_brands WHERE subdomain_slug = {ph}",
+            (slug,),
+        ).fetchone()
+        if existing is None:
+            raise LookupError(f"Tenant brand not found: {slug!r}")
+        eff_enabled = (1 if site_enabled else 0) if site_enabled is not None else int(existing["site_enabled"] or 0)
+        eff_cfg = (
+            json.dumps(site_config, sort_keys=True)
+            if site_config is not None
+            else str(existing["site_config_json"] or "{}")
+        )
+        eff_kit = serialized_kit if serialized_kit is not None else str(existing["studio_kit_json"] or "")
+        conn.execute(
+            f"UPDATE tenant_brands SET site_enabled = {ph}, site_config_json = {ph}, studio_kit_json = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
+            (eff_enabled, eff_cfg, eff_kit, now, slug),
         )
         row = conn.execute(
             f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}",
