@@ -517,3 +517,157 @@ console.log('OK: all flightdeck-tma.js assertions passed');
         check=False,
     )
     assert proc.returncode == 0, f"Node TMA bridge check failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_flightdeck_tma_root_to_tma_fallback_redirect() -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    script = r"""
+const assert = require('assert');
+const tma = require(process.argv[1]);
+
+function makeMockDoc() {
+  const appended = [];
+  return {
+    appended,
+    documentElement: {
+      style: { setProperty: () => {} },
+      classList: { add: () => {} },
+    },
+    head: { appendChild: (node) => { appended.push(node); return node; } },
+    querySelector: () => null,
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), src: '', async: false, onload: null, onerror: null }),
+  };
+}
+
+// 1. Root '/' with Telegram hash signal redirects via location.replace preserving query & hash
+const replaced1 = [];
+const doc1 = makeMockDoc();
+const win1 = {
+  location: {
+    pathname: '/',
+    search: '?matter=MAT-20261226-001&tenant=apex-field',
+    hash: '#tgWebAppData=user%3D1&tgWebAppVersion=7.0',
+    replace: (u) => replaced1.push(u),
+  },
+  sessionStorage: { getItem: () => null },
+};
+const res1 = tma.ensureTelegramSdkAndInit({ window: win1, document: doc1, location: win1.location });
+assert.strictEqual(res1.redirected, true);
+assert.strictEqual(res1.sdkInjected, false);
+assert.deepStrictEqual(replaced1, ['/tma?matter=MAT-20261226-001&tenant=apex-field#tgWebAppData=user%3D1&tgWebAppVersion=7.0']);
+assert.strictEqual(doc1.appended.length, 0);
+
+// 2. '/index.html' with TelegramWebviewProxy redirects via location.replace preserving query & hash
+const replaced2 = [];
+const win2 = {
+  TelegramWebviewProxy: { postEvent: () => {} },
+  location: {
+    pathname: '/index.html',
+    search: '?matter=MAT-20261226-002',
+    hash: '#inbox',
+    replace: (u) => replaced2.push(u),
+  },
+  sessionStorage: { getItem: () => null },
+};
+const res2 = tma.ensureTelegramSdkAndInit({ window: win2, document: makeMockDoc(), location: win2.location });
+assert.strictEqual(res2.redirected, true);
+assert.deepStrictEqual(replaced2, ['/tma?matter=MAT-20261226-002#inbox']);
+
+// 3. Active Telegram.WebApp on '/' redirects via init() without calling ready()
+const replaced3 = [];
+const tgCalls3 = [];
+const activeTg3 = {
+  initData: 'user=%7B%22id%22%3A9%7D',
+  platform: 'ios',
+  ready: () => tgCalls3.push('ready'),
+  expand: () => tgCalls3.push('expand'),
+};
+const loc3 = {
+  pathname: '/',
+  search: '?tenant=spatialops',
+  hash: '#top',
+  replace: (u) => replaced3.push(u),
+};
+const res3 = tma.init({ webApp: activeTg3, location: loc3, document: makeMockDoc() });
+assert.strictEqual(res3.redirected, true);
+assert.deepStrictEqual(replaced3, ['/tma?tenant=spatialops#top']);
+assert.deepStrictEqual(tgCalls3, []);
+
+// 4. Explicit opt-out (?desktop=1 or ?desktop=true) stays on '/' and '/index.html'
+const replaced4 = [];
+const win4 = {
+  TelegramWebviewProxy: { postEvent: () => {} },
+  location: {
+    pathname: '/',
+    search: '?desktop=1&matter=MAT-20261226-001',
+    hash: '#tgWebAppData=user%3D1',
+    replace: (u) => replaced4.push(u),
+  },
+  sessionStorage: { getItem: () => null },
+};
+const doc4 = makeMockDoc();
+const res4 = tma.ensureTelegramSdkAndInit({ window: win4, document: doc4, location: win4.location });
+assert.strictEqual(Boolean(res4.redirected), false);
+assert.deepStrictEqual(replaced4, []);
+assert.strictEqual(res4.sdkInjected, true);
+
+assert.strictEqual(
+  tma.resolveRootToTmaRedirect(
+    { TelegramWebviewProxy: {} },
+    { pathname: '/index.html', search: '?desktop=true', hash: '' },
+    null
+  ),
+  null
+);
+
+// 5. Normal desktop browser and standalone empty Telegram.WebApp stub stay on '/'
+const replaced5 = [];
+const desktopWin = {
+  location: { pathname: '/', search: '?matter=MAT-1', hash: '', replace: (u) => replaced5.push(u) },
+  sessionStorage: { getItem: () => null },
+};
+const res5 = tma.ensureTelegramSdkAndInit({ window: desktopWin, document: makeMockDoc(), location: desktopWin.location });
+assert.strictEqual(Boolean(res5.redirected), false);
+assert.deepStrictEqual(replaced5, []);
+
+const stubWin = {
+  Telegram: { WebApp: { initData: '', initDataUnsafe: {}, platform: 'unknown' } },
+  location: { pathname: '/', search: '', hash: '', replace: (u) => replaced5.push(u) },
+  sessionStorage: { getItem: () => null },
+};
+const resStub = tma.ensureTelegramSdkAndInit({ window: stubWin, document: makeMockDoc(), location: stubWin.location });
+assert.strictEqual(Boolean(resStub.redirected), false);
+assert.strictEqual(resStub.active, false);
+assert.deepStrictEqual(replaced5, []);
+
+// 6. Non-root routes ('/tma', stage routes) never redirect
+assert.strictEqual(
+  tma.resolveRootToTmaRedirect(
+    { TelegramWebviewProxy: {} },
+    { pathname: '/tma', search: '?matter=MAT-1', hash: '#tgWebAppData=1' },
+    null
+  ),
+  null
+);
+assert.strictEqual(
+  tma.resolveRootToTmaRedirect(
+    { TelegramWebviewProxy: {} },
+    { pathname: '/stage_00_intake_router_canonical_json/code.html', search: '', hash: '' },
+    null
+  ),
+  null
+);
+
+console.log('OK: all root-to-/tma fallback redirect assertions passed');
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(TMA_BRIDGE_JS)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node TMA redirect test failed:\n{proc.stdout}\n{proc.stderr}"
+
