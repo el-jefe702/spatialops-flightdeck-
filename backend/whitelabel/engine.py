@@ -1551,65 +1551,73 @@ def save_tenant_asset(
     clean_slug = validate_tenant_slug(slug)
     ext, canonical_ctype, clean_bytes = validate_uploaded_asset(slot, filename, content_type, raw_bytes)
     clean_slot = str(slot).strip().lower()
+    logo_defaults = (
+        branding.load_static_brand_defaults("it_whitelabel")
+        if clean_slot == "logo"
+        else None
+    )
 
-    assets_dir = _tenant_assets_dir(clean_slug)
-    os.makedirs(assets_dir, exist_ok=True)
+    with brand_publisher.tenant_lock(clean_slug):
+        assets_dir = _tenant_assets_dir(clean_slug)
+        os.makedirs(assets_dir, exist_ok=True)
 
-    # Remove any prior extension for the same slot so resolution is deterministic
-    for old_ext in (".svg", ".png", ".webp"):
-        old_path = safe_join(assets_dir, f"{clean_slot}{old_ext}")
-        if os.path.isfile(old_path):
-            os.remove(old_path)
+        # Remove any prior extension for the same slot so resolution is deterministic
+        for old_ext in (".svg", ".png", ".webp"):
+            old_path = safe_join(assets_dir, f"{clean_slot}{old_ext}")
+            if os.path.isfile(old_path):
+                os.remove(old_path)
 
-    dst_path = safe_join(assets_dir, f"{clean_slot}{ext}")
-    with open(dst_path, "wb") as fh:
-        fh.write(clean_bytes)
+        dst_path = safe_join(assets_dir, f"{clean_slot}{ext}")
+        tmp_path = f"{dst_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "wb") as fh:
+            fh.write(clean_bytes)
+        os.replace(tmp_path, dst_path)
 
-    digest = hashlib.sha256(clean_bytes).hexdigest()
-    meta = {
-        "slot": clean_slot,
-        "filename": f"{clean_slot}{ext}",
-        "content_type": canonical_ctype,
-        "bytes": len(clean_bytes),
-        "sha256": digest,
-        "url": f"/api/tenants/{clean_slug}/assets/{clean_slot}",
-        "updated_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+        digest = hashlib.sha256(clean_bytes).hexdigest()
+        meta = {
+            "slot": clean_slot,
+            "filename": f"{clean_slot}{ext}",
+            "content_type": canonical_ctype,
+            "bytes": len(clean_bytes),
+            "sha256": digest,
+            "url": f"/api/tenants/{clean_slug}/assets/{clean_slot}",
+            "updated_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
 
-    existing_row = db.get_tenant_brand(clean_slug)
-    updated_kit_json: str | None = None
-    if existing_row is not None:
-        try:
-            kit = _row_to_studio_kit(clean_slug, existing_row)
-            visuals = kit.setdefault("visuals", {})
-            custom_assets = visuals.setdefault("custom_assets", {})
-            custom_assets[clean_slot] = meta
-            asset_urls = visuals.setdefault("asset_urls", {})
-            asset_urls[clean_slot] = meta["url"]
-            updated_kit_json = json.dumps(kit)
-        except (ValueError, TypeError) as exc:
-            print(f"[tenant-branding] failed syncing asset metadata into studio_kit_json: {exc}", flush=True)
+        with db.STATE_LOCK:
+            existing_row = db.get_tenant_brand(clean_slug)
+            updated_kit_json: str | None = None
+            if existing_row is not None:
+                try:
+                    kit = _row_to_studio_kit(clean_slug, existing_row)
+                    visuals = kit.setdefault("visuals", {})
+                    custom_assets = visuals.setdefault("custom_assets", {})
+                    custom_assets[clean_slot] = meta
+                    asset_urls = visuals.setdefault("asset_urls", {})
+                    asset_urls[clean_slot] = meta["url"]
+                    updated_kit_json = json.dumps(kit)
+                except (ValueError, TypeError) as exc:
+                    print(f"[tenant-branding] failed syncing asset metadata into studio_kit_json: {exc}", flush=True)
 
-    if clean_slot == "logo":
-        rel_logo_path = f"{clean_slug}/{clean_slot}{ext}"
-        defaults = branding.load_static_brand_defaults("it_whitelabel")
-        db.update_tenant_brand_logo(
-            clean_slug,
-            rel_logo_path,
-            canonical_ctype,
-            fallback_config=defaults,
-            studio_kit_json=updated_kit_json,
-        )
-    elif existing_row is not None and updated_kit_json is not None:
-        validated = branding.validate_tenant_brand_config(
-            clean_slug, existing_row, source=f"studio:{clean_slug}"
-        )
-        db.upsert_tenant_brand(
-            clean_slug,
-            validated,
-            logo_mime=existing_row.get("logo_mime") or None,
-            studio_kit_json=updated_kit_json,
-        )
+            if clean_slot == "logo":
+                rel_logo_path = f"{clean_slug}/{clean_slot}{ext}"
+                db.update_tenant_brand_logo(
+                    clean_slug,
+                    rel_logo_path,
+                    canonical_ctype,
+                    fallback_config=logo_defaults,
+                    studio_kit_json=updated_kit_json,
+                )
+            elif existing_row is not None and updated_kit_json is not None:
+                validated = branding.validate_tenant_brand_config(
+                    clean_slug, existing_row, source=f"studio:{clean_slug}"
+                )
+                db.upsert_tenant_brand(
+                    clean_slug,
+                    validated,
+                    logo_mime=existing_row.get("logo_mime") or None,
+                    studio_kit_json=updated_kit_json,
+                )
 
     return meta
 
@@ -1625,7 +1633,8 @@ def resolve_tenant_asset(slug: str, slot: str, generated: bool = False) -> tuple
     if generated or clean_slot in (GENERATED_ASSET_SLOTS - ALLOWED_ASSET_SLOTS):
         if clean_slot not in GENERATED_ASSET_SLOTS:
             raise LookupError(f"Unknown generated asset slot: {clean_slot}")
-        kit = load_tenant_brand(clean_slug)
+        with db.STATE_LOCK:
+            kit = load_tenant_brand(clean_slug)
         svgs = kit.get("generated_svgs") or {}
         svg_text = svgs.get(clean_slot)
         if not svg_text:
@@ -1652,44 +1661,46 @@ def remove_tenant_asset(slug: str, slot: str) -> dict[str, Any]:
     if clean_slot not in ALLOWED_ASSET_SLOTS:
         raise ValueError(f"Invalid asset slot {slot!r}. Allowed: {', '.join(sorted(ALLOWED_ASSET_SLOTS))}.")
 
-    assets_dir = _tenant_assets_dir(clean_slug)
-    removed_files = 0
-    if os.path.isdir(assets_dir):
-        for ext in (".svg", ".png", ".webp"):
-            cand = safe_join(assets_dir, f"{clean_slot}{ext}")
-            if os.path.isfile(cand):
-                os.remove(cand)
-                removed_files += 1
+    with brand_publisher.tenant_lock(clean_slug):
+        assets_dir = _tenant_assets_dir(clean_slug)
+        removed_files = 0
+        if os.path.isdir(assets_dir):
+            for ext in (".svg", ".png", ".webp"):
+                cand = safe_join(assets_dir, f"{clean_slot}{ext}")
+                if os.path.isfile(cand):
+                    os.remove(cand)
+                    removed_files += 1
 
-    existing_row = db.get_tenant_brand(clean_slug)
-    if existing_row is not None:
-        try:
-            kit = _row_to_studio_kit(clean_slug, existing_row)
-            visuals = kit.get("visuals")
-            if isinstance(visuals, dict):
-                custom_assets = visuals.get("custom_assets")
-                if isinstance(custom_assets, dict):
-                    custom_assets.pop(clean_slot, None)
-                asset_urls = visuals.get("asset_urls")
-                if isinstance(asset_urls, dict):
-                    asset_urls.pop(clean_slot, None)
-            updated_kit_json = json.dumps(kit)
-            updated_row = dict(existing_row)
-            logo_mime = existing_row.get("logo_mime") or None
-            if clean_slot == "logo":
-                updated_row["logo_path"] = ""
-                logo_mime = None
-            validated = branding.validate_tenant_brand_config(
-                clean_slug, updated_row, source=f"studio:{clean_slug}"
-            )
-            db.upsert_tenant_brand(
-                clean_slug,
-                validated,
-                logo_mime=logo_mime,
-                studio_kit_json=updated_kit_json,
-            )
-        except (LookupError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            print(f"[tenant-branding] failed syncing asset removal into tenant_brands: {exc}", flush=True)
+        with db.STATE_LOCK:
+            existing_row = db.get_tenant_brand(clean_slug)
+            if existing_row is not None:
+                try:
+                    kit = _row_to_studio_kit(clean_slug, existing_row)
+                    visuals = kit.get("visuals")
+                    if isinstance(visuals, dict):
+                        custom_assets = visuals.get("custom_assets")
+                        if isinstance(custom_assets, dict):
+                            custom_assets.pop(clean_slot, None)
+                        asset_urls = visuals.get("asset_urls")
+                        if isinstance(asset_urls, dict):
+                            asset_urls.pop(clean_slot, None)
+                    updated_kit_json = json.dumps(kit)
+                    updated_row = dict(existing_row)
+                    logo_mime = existing_row.get("logo_mime") or None
+                    if clean_slot == "logo":
+                        updated_row["logo_path"] = ""
+                        logo_mime = None
+                    validated = branding.validate_tenant_brand_config(
+                        clean_slug, updated_row, source=f"studio:{clean_slug}"
+                    )
+                    db.upsert_tenant_brand(
+                        clean_slug,
+                        validated,
+                        logo_mime=logo_mime,
+                        studio_kit_json=updated_kit_json,
+                    )
+                except (LookupError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                    print(f"[tenant-branding] failed syncing asset removal into tenant_brands: {exc}", flush=True)
 
     return {"slot": clean_slot, "removed": True, "files_removed": removed_files}
 
@@ -1784,7 +1795,8 @@ def sanitize_onboarding_suggestions(
 
 def build_export_manifest(slug: str) -> dict[str, Any]:
     """Build a portable, parent-brand-free white-label brand kit manifest JSON."""
-    kit = load_tenant_brand(slug)
+    with db.STATE_LOCK:
+        kit = load_tenant_brand(slug)
     manifest = {
         "manifest_type": "flightdeck-whitelabel-brand-kit",
         "schema_version": kit.get("schema_version", "1.0"),
@@ -1849,197 +1861,204 @@ def build_and_publish_tenant_site(
     clean_slug = validate_tenant_slug(slug)
     overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
 
-    kit: dict[str, Any] | None = None
-    try:
-        kit = load_tenant_brand(clean_slug)
-    except LookupError:
-        kit = None
+    with brand_publisher.tenant_lock(clean_slug):
+        kit: dict[str, Any] | None = None
+        with db.STATE_LOCK:
+            try:
+                kit = load_tenant_brand(clean_slug)
+            except LookupError:
+                kit = None
+            db_row = db.get_tenant_brand(clean_slug)
+        if kit is None and db_row is None:
+            raise LookupError(f"Tenant brand not found: {clean_slug}")
 
-    db_row = db.get_tenant_brand(clean_slug)
-    if kit is None and db_row is None:
-        raise LookupError(f"Tenant brand not found: {clean_slug}")
+        if kit is not None:
+            ident = kit.get("identity") or {}
+            brand_name = str(ident.get("brand_name") or clean_slug)
+            tagline = str(ident.get("tagline") or "")
+            support_label = str(ident.get("support_label") or "")
+            existing_site = kit.get("site") if isinstance(kit.get("site"), dict) else None
+        else:
+            assert db_row is not None
+            brand_name = str(db_row.get("display_name") or clean_slug)
+            tagline = str(db_row.get("tagline") or "")
+            support_label = ""
+            existing_site = dict(db_row.get("site_config") or {})
+            if "enabled" not in existing_site:
+                existing_site["enabled"] = bool(db_row.get("site_enabled"))
 
-    if kit is not None:
-        ident = kit.get("identity") or {}
-        brand_name = str(ident.get("brand_name") or clean_slug)
-        tagline = str(ident.get("tagline") or "")
-        support_label = str(ident.get("support_label") or "")
-        existing_site = kit.get("site") if isinstance(kit.get("site"), dict) else None
-    else:
-        assert db_row is not None
-        brand_name = str(db_row.get("display_name") or clean_slug)
-        tagline = str(db_row.get("tagline") or "")
-        support_label = ""
-        existing_site = dict(db_row.get("site_config") or {})
-        if "enabled" not in existing_site:
-            existing_site["enabled"] = bool(db_row.get("site_enabled"))
+        site_override = overrides.get("site") if isinstance(overrides.get("site"), dict) else {}
+        merged_override = dict(site_override)
+        web_override = overrides.get("website") if isinstance(overrides.get("website"), dict) else {}
+        for k in ("website_enabled", "site_title", "site_description", "base_url", "index_body"):
+            if k in web_override and k not in merged_override:
+                merged_override[k] = web_override[k]
+        for k in ("enabled", "site_enabled", "website_enabled", "title", "site_title", "description", "site_description", "index_body", "extra_pages"):
+            if k in overrides and k not in merged_override:
+                merged_override[k] = overrides[k]
+        if "enabled" not in merged_override and "site_enabled" not in merged_override and "website_enabled" in merged_override:
+            merged_override["enabled"] = _coerce_bool(merged_override["website_enabled"])
 
-    site_override = overrides.get("site") if isinstance(overrides.get("site"), dict) else {}
-    merged_override = dict(site_override)
-    web_override = overrides.get("website") if isinstance(overrides.get("website"), dict) else {}
-    for k in ("website_enabled", "site_title", "site_description", "base_url", "index_body"):
-        if k in web_override and k not in merged_override:
-            merged_override[k] = web_override[k]
-    for k in ("enabled", "site_enabled", "website_enabled", "title", "site_title", "description", "site_description", "index_body", "extra_pages"):
-        if k in overrides and k not in merged_override:
-            merged_override[k] = overrides[k]
-    if "enabled" not in merged_override and "site_enabled" not in merged_override and "website_enabled" in merged_override:
-        merged_override["enabled"] = _coerce_bool(merged_override["website_enabled"])
+        if isinstance(existing_site, dict) and not existing_site.get("enabled") and db_row and db_row.get("website_enabled"):
+            existing_site = {**existing_site, "enabled": True}
 
-    if isinstance(existing_site, dict) and not existing_site.get("enabled") and db_row and db_row.get("website_enabled"):
-        existing_site = {**existing_site, "enabled": True}
-
-    site_cfg = validate_site_config(
-        merged_override,
-        slug=clean_slug,
-        brand_name=brand_name,
-        tagline=tagline,
-        support_label=support_label,
-        existing_site=existing_site,
-    )
-    if not site_cfg["enabled"]:
-        raise SiteDisabledError(
-            f"Static website is disabled for tenant '{clean_slug}'. Enable the website toggle before building."
+        site_cfg = validate_site_config(
+            merged_override,
+            slug=clean_slug,
+            brand_name=brand_name,
+            tagline=tagline,
+            support_label=support_label,
+            existing_site=existing_site,
         )
-
-    eff_source_date_epoch = source_date_epoch
-    if eff_source_date_epoch is None and overrides.get("source_date_epoch") is not None:
-        try:
-            eff_source_date_epoch = max(0, int(overrides["source_date_epoch"]))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Field 'source_date_epoch' must be a non-negative integer.") from exc
-
-    # Ensure tenant_brands DB row exists and reflects site_enabled=True before compiling/publishing.
-    if db_row is None and kit is not None:
-        validated = branding.validate_tenant_brand_config(
-            clean_slug,
-            _kit_to_brand_config(clean_slug, kit),
-            source=f"studio:{clean_slug}",
-        )
-        db.upsert_tenant_brand(
-            clean_slug,
-            validated,
-            studio_kit_json=json.dumps(kit),
-            site_enabled=True,
-            site_config=site_cfg,
-        )
-    else:
-        db.update_tenant_site_settings(clean_slug, site_enabled=True, site_config=site_cfg)
-
-    matter_id = doc_helpers.validate_matter_id(
-        overrides.get("matter_id") or DEFAULT_SITE_MATTER_ID
-    )
-    revision = doc_helpers.validate_revision(
-        overrides.get("revision") or DEFAULT_SITE_REVISION
-    )
-    raw_base_url = (
-        overrides.get("base_url")
-        or web_override.get("base_url")
-        or (db_row.get("base_url") if db_row else "")
-        or ""
-    )
-    if str(raw_base_url).strip():
-        base_url = validate_website_base_url(raw_base_url, required=True)
-    else:
-        base_url = f"https://{clean_slug}.fieldit.app/site"
-    active_pages = [
-        {
-            "slug": p["slug"],
-            "title": p["title"],
-            "description": p.get("description", ""),
-            "body": p.get("body", ""),
-        }
-        for p in site_cfg.get("extra_pages", [])
-        if p.get("enabled", True)
-    ]
-
-    publish_flag = overrides.get("publish", True)
-    should_publish = publish_flag if isinstance(publish_flag, bool) else str(publish_flag).lower() in {"1", "true", "yes"}
-
-    with tempfile.TemporaryDirectory(prefix=f"flightdeck_tenant_site_{clean_slug}_") as tmp_dir:
-        out_dir = os.path.join(tmp_dir, "public")
-        log_path = os.path.join(tmp_dir, "zola_build_log.json")
-        build_res = zola_runner.build_zola_site(
-            out_dir,
-            "it_whitelabel",
-            white_label=True,
-            site_title=site_cfg["title"],
-            site_description=site_cfg["description"],
-            index_body=site_cfg["index_body"],
-            base_url=base_url,
-            extra_pages=active_pages,
-            build_log_path=log_path,
-            expected_version=expected_version or zola_runner.REQUIRED_ZOLA_VERSION,
-            source_date_epoch=eff_source_date_epoch,
-            tenant_id=clean_slug,
-            tenant_slug=clean_slug,
-            run_cmd=run_cmd,
-        )
-        stored_tree = doc_helpers.store_matter_site_tree(
-            matter_id,
-            revision,
-            out_dir,
-            tenant_id=clean_slug,
-            isolated=True,
-            classification="CLIENT-ISOLATED",
-        )
-        published: dict[str, Any] | None = None
-        if should_publish:
-            published = brand_publisher.publish_tenant_site(
-                clean_slug,
-                out_dir,
-                output_dir=output_dir,
-                dashboard_dir=dashboard_dir,
+        if not site_cfg["enabled"]:
+            raise SiteDisabledError(
+                f"Static website is disabled for tenant '{clean_slug}'. Enable the website toggle before building."
             )
 
-    last_build = {
-        "built_at": build_res.timestamp,
-        "zola_version": build_res.zola_version,
-        "manifest_sha256": build_res.manifest_sha256,
-        "file_count": build_res.file_count,
-        "total_bytes": build_res.total_bytes,
-        "matter_id": matter_id,
-        "revision": revision,
-        "site_manifest_name": stored_tree["manifest_name"],
-        "pages": [p["slug"] for p in active_pages],
-        "published": bool(published and published.get("site_published")),
-        "preview_path": "/site/",
-        "preview_url": f"https://{clean_slug}.fieldit.app/site/",
-    }
-    site_cfg["last_build"] = last_build
-    updated_kit_json: str | None = None
-    if kit is not None:
-        kit["site"] = site_cfg
-        kit["updated_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        updated_kit_json = json.dumps(kit)
-    db.update_tenant_site_settings(
-        clean_slug,
-        site_enabled=True,
-        site_config=site_cfg,
-        studio_kit_json=updated_kit_json,
-    )
+        eff_source_date_epoch = source_date_epoch
+        if eff_source_date_epoch is None and overrides.get("source_date_epoch") is not None:
+            try:
+                eff_source_date_epoch = max(0, int(overrides["source_date_epoch"]))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Field 'source_date_epoch' must be a non-negative integer.") from exc
 
-    return {
-        "ok": True,
-        "status": "PASS",
-        "slug": clean_slug,
-        "entity": build_res.entity,
-        "white_label": build_res.white_label,
-        "base_url": base_url,
-        "zola_version": build_res.zola_version,
-        "manifest_sha256": build_res.manifest_sha256,
-        "index_sha256": build_res.index_sha256,
-        "file_count": build_res.file_count,
-        "total_bytes": build_res.total_bytes,
-        "source_date_epoch": build_res.source_date_epoch,
-        "warnings": build_res.warnings,
-        "warning_count": build_res.warning_count,
-        "built_at": build_res.timestamp,
-        "pages": [p["slug"] for p in active_pages],
-        "site_manifest_name": stored_tree["manifest_name"],
-        "site_manifest": stored_tree["manifest"],
-        "published": published,
-        "preview_path": "/site/",
-        "preview_url": f"https://{clean_slug}.fieldit.app/site/",
-        "site": site_cfg,
-    }
+        # Ensure tenant_brands DB row exists and reflects site_enabled=True before compiling/publishing.
+        if db_row is None and kit is not None:
+            validated = branding.validate_tenant_brand_config(
+                clean_slug,
+                _kit_to_brand_config(clean_slug, kit),
+                source=f"studio:{clean_slug}",
+            )
+            serialized_kit = json.dumps(kit)
+            with db.STATE_LOCK:
+                db.upsert_tenant_brand(
+                    clean_slug,
+                    validated,
+                    studio_kit_json=serialized_kit,
+                    site_enabled=True,
+                    site_config=site_cfg,
+                )
+        else:
+            with db.STATE_LOCK:
+                db.update_tenant_site_settings(clean_slug, site_enabled=True, site_config=site_cfg)
+
+        matter_id = doc_helpers.validate_matter_id(
+            overrides.get("matter_id") or DEFAULT_SITE_MATTER_ID
+        )
+        revision = doc_helpers.validate_revision(
+            overrides.get("revision") or DEFAULT_SITE_REVISION
+        )
+        raw_base_url = (
+            overrides.get("base_url")
+            or web_override.get("base_url")
+            or (db_row.get("base_url") if db_row else "")
+            or ""
+        )
+        if str(raw_base_url).strip():
+            base_url = validate_website_base_url(raw_base_url, required=True)
+        else:
+            base_url = f"https://{clean_slug}.fieldit.app/site"
+        active_pages = [
+            {
+                "slug": p["slug"],
+                "title": p["title"],
+                "description": p.get("description", ""),
+                "body": p.get("body", ""),
+            }
+            for p in site_cfg.get("extra_pages", [])
+            if p.get("enabled", True)
+        ]
+
+        publish_flag = overrides.get("publish", True)
+        should_publish = publish_flag if isinstance(publish_flag, bool) else str(publish_flag).lower() in {"1", "true", "yes"}
+
+        # Run Zola subprocess, matter site tree storage, and static bundle publishing
+        # OUTSIDE db.STATE_LOCK (serialized per tenant via brand_publisher.tenant_lock).
+        with tempfile.TemporaryDirectory(prefix=f"flightdeck_tenant_site_{clean_slug}_") as tmp_dir:
+            out_dir = os.path.join(tmp_dir, "public")
+            log_path = os.path.join(tmp_dir, "zola_build_log.json")
+            build_res = zola_runner.build_zola_site(
+                out_dir,
+                "it_whitelabel",
+                white_label=True,
+                site_title=site_cfg["title"],
+                site_description=site_cfg["description"],
+                index_body=site_cfg["index_body"],
+                base_url=base_url,
+                extra_pages=active_pages,
+                build_log_path=log_path,
+                expected_version=expected_version or zola_runner.REQUIRED_ZOLA_VERSION,
+                source_date_epoch=eff_source_date_epoch,
+                tenant_id=clean_slug,
+                tenant_slug=clean_slug,
+                run_cmd=run_cmd,
+            )
+            stored_tree = doc_helpers.store_matter_site_tree(
+                matter_id,
+                revision,
+                out_dir,
+                tenant_id=clean_slug,
+                isolated=True,
+                classification="CLIENT-ISOLATED",
+            )
+            published: dict[str, Any] | None = None
+            if should_publish:
+                published = brand_publisher.publish_tenant_site(
+                    clean_slug,
+                    out_dir,
+                    output_dir=output_dir,
+                    dashboard_dir=dashboard_dir,
+                )
+
+        last_build = {
+            "built_at": build_res.timestamp,
+            "zola_version": build_res.zola_version,
+            "manifest_sha256": build_res.manifest_sha256,
+            "file_count": build_res.file_count,
+            "total_bytes": build_res.total_bytes,
+            "matter_id": matter_id,
+            "revision": revision,
+            "site_manifest_name": stored_tree["manifest_name"],
+            "pages": [p["slug"] for p in active_pages],
+            "published": bool(published and published.get("site_published")),
+            "preview_path": "/site/",
+            "preview_url": f"https://{clean_slug}.fieldit.app/site/",
+        }
+        site_cfg["last_build"] = last_build
+        updated_kit_json: str | None = None
+        if kit is not None:
+            kit["site"] = site_cfg
+            kit["updated_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            updated_kit_json = json.dumps(kit)
+        with db.STATE_LOCK:
+            db.update_tenant_site_settings(
+                clean_slug,
+                site_enabled=True,
+                site_config=site_cfg,
+                studio_kit_json=updated_kit_json,
+            )
+
+        return {
+            "ok": True,
+            "status": "PASS",
+            "slug": clean_slug,
+            "entity": build_res.entity,
+            "white_label": build_res.white_label,
+            "base_url": base_url,
+            "zola_version": build_res.zola_version,
+            "manifest_sha256": build_res.manifest_sha256,
+            "index_sha256": build_res.index_sha256,
+            "file_count": build_res.file_count,
+            "total_bytes": build_res.total_bytes,
+            "source_date_epoch": build_res.source_date_epoch,
+            "warnings": build_res.warnings,
+            "warning_count": build_res.warning_count,
+            "built_at": build_res.timestamp,
+            "pages": [p["slug"] for p in active_pages],
+            "site_manifest_name": stored_tree["manifest_name"],
+            "site_manifest": stored_tree["manifest"],
+            "published": published,
+            "preview_path": "/site/",
+            "preview_url": f"https://{clean_slug}.fieldit.app/site/",
+            "site": site_cfg,
+        }

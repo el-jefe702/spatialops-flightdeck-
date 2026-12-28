@@ -174,7 +174,7 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         try:
             with STATE_LOCK:
                 kit = tb.load_tenant_brand(slug)
-                pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
+            pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
             return True
@@ -192,8 +192,7 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         if not ok:
             return True
         try:
-            with STATE_LOCK:
-                manifest = tb.build_export_manifest(slug)
+            manifest = tb.build_export_manifest(slug)
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_brand_export", "message": str(exc)}, send_body=send_body)
             return True
@@ -218,8 +217,7 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         slot = parts[4]
         generated = (qs.get("generated", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
         try:
-            with STATE_LOCK:
-                raw, ctype, fname = tb.resolve_tenant_asset(slug, slot, generated=generated)
+            raw, ctype, fname = tb.resolve_tenant_asset(slug, slot, generated=generated)
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
             return True
@@ -255,8 +253,7 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
             return True
         if len(parts) == 4 or (len(parts) == 5 and parts[4] == "status"):
             try:
-                with STATE_LOCK:
-                    status_payload = ag.get_staging_status(slug)
+                status_payload = ag.get_staging_status(slug)
             except ValueError as exc:
                 handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
                 return True
@@ -266,8 +263,7 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
         if len(parts) == 7 and parts[4] == "drafts" and parts[6] == "preview":
             slot = parts[5]
             try:
-                with STATE_LOCK:
-                    raw, ctype, fname = ag.resolve_staged_draft(slug, slot)
+                raw, ctype, fname = ag.resolve_staged_draft(slug, slot)
             except ValueError as exc:
                 handler._send_json(400, {"error": "invalid_draft_request", "message": str(exc)}, send_body=send_body)
                 return True
@@ -490,8 +486,7 @@ def handle_post_branding(
         if not ok:
             return True
         try:
-            with STATE_LOCK:
-                result = tb.build_and_publish_tenant_site(slug, body)
+            result = tb.build_and_publish_tenant_site(slug, body)
         except tb.SiteDisabledError as exc:
             handler._send_json(409, {"ok": False, "error": "site_disabled", "message": str(exc)})
             return True
@@ -543,6 +538,7 @@ def handle_post_branding(
         if not ok:
             return True
         try:
+            forbidden_downgrade = False
             with STATE_LOCK:
                 clean_slug = tb.validate_tenant_slug(slug)
                 existing_isolated = False
@@ -557,21 +553,24 @@ def handle_post_branding(
                 )
                 if existing_isolated and not requested_isolated:
                     if principal.role not in {db.ROLE_INTERNAL_ADMIN, db.ROLE_TENANT_ADMIN}:
-                        handler._send_json(
-                            403,
-                            {
-                                "error": "FORBIDDEN_ADMIN_ONLY",
-                                "message": (
-                                    "Downgrading tenant isolation from CLIENT-ISOLATED to STANDARD "
-                                    "requires tenant_admin or internal_admin role."
-                                ),
-                                "role": principal.role,
-                                "tenant_id": principal.tenant_id,
-                            },
-                        )
-                        return True
-                kit = tb.save_tenant_brand(slug, body)
-                pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
+                        forbidden_downgrade = True
+                if not forbidden_downgrade:
+                    kit = tb.save_tenant_brand(slug, body)
+            if forbidden_downgrade:
+                handler._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_ADMIN_ONLY",
+                        "message": (
+                            "Downgrading tenant isolation from CLIENT-ISOLATED to STANDARD "
+                            "requires tenant_admin or internal_admin role."
+                        ),
+                        "role": principal.role,
+                        "tenant_id": principal.tenant_id,
+                    },
+                )
+                return True
+            pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
             handler._send_json(422, {"error": "invalid_brand_kit", "message": str(exc)})
             return True
@@ -597,8 +596,7 @@ def handle_post_branding(
         if not ok:
             return True
         try:
-            with STATE_LOCK:
-                pub_result = brand_publisher.publish_tenant_brand(slug)
+            pub_result = brand_publisher.publish_tenant_brand(slug)
         except LookupError as exc:
             handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)})
             return True
@@ -621,8 +619,7 @@ def handle_post_branding(
         action = str(body.get("action") or "").strip().lower()
         if action == "remove":
             try:
-                with STATE_LOCK:
-                    res_meta = tb.remove_tenant_asset(slug, slot)
+                res_meta = tb.remove_tenant_asset(slug, slot)
             except ValueError as exc:
                 handler._send_json(422, {"error": "invalid_asset_remove", "message": str(exc)})
                 return True
@@ -643,8 +640,7 @@ def handle_post_branding(
             else:
                 raise ValueError("Provide either 'content_base64' or 'svg_text'.")
 
-            with STATE_LOCK:
-                meta = tb.save_tenant_asset(slug, slot, filename, content_type, raw_bytes)
+            meta = tb.save_tenant_asset(slug, slot, filename, content_type, raw_bytes)
         except ValueError as exc:
             handler._send_json(422, {"error": "invalid_asset_upload", "message": str(exc)})
             return True
@@ -683,8 +679,7 @@ def handle_post_branding(
                 )
                 return True
             try:
-                with STATE_LOCK:
-                    record = ag.set_tenant_egress_consent(slug, raw_consent, updated_by=actor)
+                record = ag.set_tenant_egress_consent(slug, raw_consent, updated_by=actor)
             except ValueError as exc:
                 handler._send_json(422, {"error": "invalid_tenant_slug", "message": str(exc)})
                 return True
@@ -733,12 +728,11 @@ def handle_post_branding(
         if action == "approve":
             slot = str(body.get("slot") or "mark").strip().lower()
             try:
-                with STATE_LOCK:
-                    asset_meta, provenance = ag.approve_and_freeze_draft(
-                        slug,
-                        slot,
-                        approved_by=actor,
-                    )
+                asset_meta, provenance = ag.approve_and_freeze_draft(
+                    slug,
+                    slot,
+                    approved_by=actor,
+                )
             except LookupError as exc:
                 handler._send_json(404, {"error": "draft_not_found", "message": str(exc)})
                 return True
@@ -751,8 +745,7 @@ def handle_post_branding(
         if action == "reject":
             slot = str(body.get("slot") or "mark").strip().lower()
             try:
-                with STATE_LOCK:
-                    result = ag.reject_staged_draft(slug, slot)
+                result = ag.reject_staged_draft(slug, slot)
             except LookupError as exc:
                 handler._send_json(404, {"error": "draft_not_found", "message": str(exc)})
                 return True
