@@ -696,34 +696,6 @@
       });
   }
 
-  function hydrateStudioChromeIfPresent() {
-    if (containsParentBrand(document.title)) {
-      document.title = 'White-Label Branding Studio';
-    }
-    const slug = getActiveTenantSlug();
-    if (!slug) return Promise.resolve(null);
-    const requestKit = typeof window.apiFetch === 'function'
-      ? window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
-          .then(function (res) { return res && res.ok ? res.data : null; })
-      : fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
-          .then(function (r) { return r.ok ? r.json() : null; });
-    return requestKit
-      .then(function (kit) {
-        if (kit && kit.white_label) {
-          applyBrandTokens(kit);
-          if (kit.identity && kit.identity.brand_name && !containsParentBrand(kit.identity.brand_name)) {
-            document.title = kit.identity.brand_name + ' — Brand Studio';
-          }
-          if (kit.generated_svgs && kit.generated_svgs.favicon) {
-            applyFavicon(kit.generated_svgs.favicon);
-          }
-          return kit;
-        }
-        return null;
-      })
-      .catch(function () { return null; });
-  }
-
   window.FlightDeckBranding = {
     ACTIVE_TENANT_KEY: ACTIVE_TENANT_KEY,
     ACTIVE_TENANT_PREFIX: ACTIVE_TENANT_PREFIX,
@@ -753,15 +725,6 @@
 
   if (isTenantSubdomainHost()) {
     ensureFailClosedCurtain('pending');
-  }
-
-  function bootHydration() {
-    if (document.body && document.body.dataset && document.body.dataset.brandingStudio) {
-      removeFailClosedCurtain();
-      hydrateStudioChromeIfPresent();
-    } else {
-      hydrateActiveTenantIfPresent();
-    }
   }
 
   if (document.readyState === 'loading') {
