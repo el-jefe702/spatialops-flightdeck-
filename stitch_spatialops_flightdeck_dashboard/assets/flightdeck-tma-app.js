@@ -1570,7 +1570,29 @@
 
     var hasConflict = renderConflictUi();
     if (!hasConflict) {
-      if (typeof globalScope.getPendingMutationCount === 'function') {
+      var listFn = typeof globalScope.listUnifiedOfflineQueue === 'function' ? globalScope.listUnifiedOfflineQueue : null;
+      if (listFn) {
+        listFn()
+          .then(function (items) {
+            var pending = 0, failed = 0, paused = 0;
+            (Array.isArray(items) ? items : []).forEach(function (it) {
+              if (!it) return;
+              if (it.status === 'failed') failed += 1;
+              else { pending += 1; if (it.status === 'auth_paused') paused += 1; }
+            });
+            if (!renderConflictUi() && queueEl) {
+              if (paused > 0) queueEl.textContent = 'Auth paused (' + pending + ' preserved)';
+              else if (failed > 0 && pending > 0) queueEl.textContent = pending + ' pending · ' + failed + ' failed';
+              else if (failed > 0) queueEl.textContent = failed + ' failed — review queue';
+              else if (pending > 0) queueEl.textContent = pending + ' pending offline';
+              else queueEl.textContent = '0 pending (Synced)';
+            }
+          })
+          .catch(function (err) {
+            console.warn('[tma] listUnifiedOfflineQueue failed:', err);
+            if (queueEl) queueEl.textContent = '0 pending';
+          });
+      } else if (typeof globalScope.getPendingMutationCount === 'function') {
         globalScope.getPendingMutationCount()
           .then(function (cnt) {
             var mid = getTmaActiveMatterId();
@@ -1780,6 +1802,30 @@
     }
 
     var syncBtn = $('tma-btn-sync-queue');
+    if (syncBtn && syncBtn.parentElement && !$('tma-btn-inspect-queue') && typeof document.createElement === 'function') {
+      var inspectBtn = document.createElement('button');
+      inspectBtn.id = 'tma-btn-inspect-queue';
+      inspectBtn.type = 'button';
+      inspectBtn.className = 'tma-btn tma-btn-compact';
+      inspectBtn.textContent = 'Inspect Queue';
+      inspectBtn.addEventListener('click', function () {
+        haptic('light');
+        if (typeof globalScope.openOfflineQueueDrawer === 'function') {
+          globalScope.openOfflineQueueDrawer({ triggerEl: inspectBtn, onUpdated: function () { runDiagnostics(); } });
+        }
+      });
+      if (typeof syncBtn.parentElement.insertBefore === 'function') syncBtn.parentElement.insertBefore(inspectBtn, syncBtn.nextSibling);
+      else if (typeof syncBtn.parentElement.appendChild === 'function') syncBtn.parentElement.appendChild(inspectBtn);
+    }
+    var diagQueueEl = $('tma-diag-queue');
+    if (diagQueueEl) {
+      if (diagQueueEl.style) diagQueueEl.style.cursor = 'pointer';
+      diagQueueEl.addEventListener('click', function () {
+        if (typeof globalScope.openOfflineQueueDrawer === 'function') {
+          globalScope.openOfflineQueueDrawer({ triggerEl: diagQueueEl, onUpdated: function () { runDiagnostics(); } });
+        }
+      });
+    }
     if (syncBtn) {
       syncBtn.addEventListener('click', function () {
         haptic('light');
@@ -1817,10 +1863,16 @@
               return;
             }
             var droppedAuth = Number(replayRes.droppedAuth) || 0;
-            var droppedClientError = Number(replayRes.droppedClientError) || 0;
+            var pausedAuth = Boolean(replayRes.pausedAuth || (flushRes && flushRes.status === 'auth_required'));
+            var droppedClientError = Number(replayRes.droppedClientError || replayRes.failedClientError) || 0;
             var flushRemaining = Number(flushRes.remaining) || 0;
             var replayRemaining = Number(replayRes.remaining) || 0;
             var totalRemaining = flushRemaining + replayRemaining;
+            if (pausedAuth) {
+              showTmaToast('Sync paused — sign in or reopen from Telegram. Queued edits are preserved.', 'error');
+              runDiagnostics();
+              return;
+            }
             if (droppedAuth > 0 || droppedClientError > 0) {
               var issueParts = [];
               if (droppedAuth > 0) issueParts.push(droppedAuth + ' dropped (auth required)');
