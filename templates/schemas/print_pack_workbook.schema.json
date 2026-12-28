@@ -1,0 +1,108 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/print_pack_workbook.schema.json",
+  "title": "Print Pack — Client Workbook / SOP Field Manual",
+  "description": "Schema for print_pack_workbook.typ covering cover page, TOC, structured checklist modules, ruled notes boxes, and sign-off.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "output_mode": {
+      "type": "string",
+      "title": "Output Mode",
+      "enum": ["digital", "print"],
+      "default": "digital"
+    },
+    "page_size": {
+      "type": "string",
+      "title": "Page Size",
+      "enum": ["us-letter", "a4"],
+      "default": "us-letter"
+    },
+    "show_crop_marks": {
+      "type": "boolean",
+      "title": "Show Crop Marks",
+      "default": false
+    },
+    "white_label": {
+      "type": "boolean",
+      "title": "White-Label Isolation",
+      "default": true
+    },
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "default": "WB-OPS-101",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "default": "CLIENT WORKBOOK",
+      "maxLength": 64
+    },
+    "edition": {
+      "type": "string",
+      "title": "Edition Label",
+      "default": "DIGITAL ANNOTATION EDITION",
+      "maxLength": 80
+    },
+    "title": {
+      "type": "string",
+      "title": "Workbook Title",
+      "maxLength": 160
+    },
+    "subtitle": {
+      "type": "string",
+      "title": "Subtitle",
+      "maxLength": 240
+    },
+    "prepared_for": {
+      "type": "string",
+      "title": "Prepared For",
+      "maxLength": 160
+    },
+    "cover_summary": {
+      "type": "string",
+      "title": "Cover Summary",
+      "maxLength": 1000
+    },
+    "how_to_use": {
+      "type": "string",
+      "title": "How to Use Instructions",
+      "maxLength": 1000
+    },
+    "signoff": {
+      "type": "object",
+      "title": "Workbook Sign-Off",
+      "properties": {
+        "heading": { "type": "string", "title": "Sign-Off Heading", "maxLength": 120 },
+        "statement": { "type": "string", "title": "Sign-Off Statement", "maxLength": 600 },
+        "fields": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "modules": {
+      "type": "array",
+      "title": "Workbook Modules",
+      "items": {
+        "type": "object",
+        "properties": {
+          "number": { "type": "string" },
+          "title": { "type": "string" },
+          "duration": { "type": "string" },
+          "objective": { "type": "string" },
+          "steps": { "type": "array", "items": { "type": "string" } },
+          "callout_title": { "type": "string" },
+          "callout_body": { "type": "string" },
+          "notes_title": { "type": "string" },
+          "notes_lines": { "type": "integer", "minimum": 0, "maximum": 40 }
+        }
+      }
+    }
+  }
+}

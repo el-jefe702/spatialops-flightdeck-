@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/print_pack_cards.schema.json",
+  "title": "Print Pack — Business & Rack Card Imposition Sheet",
+  "description": "Schema for print_pack_cards.typ supporting 10-up business cards, 2-up rack cards, and 4-up quick-reference cards.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "output_mode": {
+      "type": "string",
+      "title": "Output Mode",
+      "enum": ["digital", "print"],
+      "default": "print"
+    },
+    "page_size": {
+      "type": "string",
+      "title": "Page Size",
+      "enum": ["us-letter", "a4"],
+      "default": "us-letter"
+    },
+    "card_mode": {
+      "type": "string",
+      "title": "Card Imposition Mode",
+      "description": "Choose 10-up business card, 2-up rack card, or 4-up quick-reference layout.",
+      "enum": ["business_card", "rack_card", "reference_card"],
+      "default": "business_card"
+    },
+    "show_crop_marks": {
+      "type": "boolean",
+      "title": "Show Cut / Crop Marks",
+      "default": true
+    },
+    "white_label": {
+      "type": "boolean",
+      "title": "White-Label Isolation",
+      "default": true
+    },
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "default": "CRD-BIZ-10UP",
+      "maxLength": 64
+    },
+    "person_name": {
+      "type": "string",
+      "title": "Person / Desk Name",
+      "maxLength": 120
+    },
+    "person_title": {
+      "type": "string",
+      "title": "Role / Title",
+      "maxLength": 120
+    },
+    "department": {
+      "type": "string",
+      "title": "Department Line",
+      "maxLength": 120
+    },
+    "email": {
+      "type": "string",
+      "title": "Email",
+      "maxLength": 120
+    },
+    "phone": {
+      "type": "string",
+      "title": "Phone",
+      "maxLength": 48
+    },
+    "website": {
+      "type": "string",
+      "title": "Website",
+      "maxLength": 160
+    },
+    "location": {
+      "type": "string",
+      "title": "Location",
+      "maxLength": 120
+    },
+    "qr_url": {
+      "type": "string",
+      "title": "QR Code URL",
+      "maxLength": 240
+    },
+    "rack_headline": {
+      "type": "string",
+      "title": "Rack Card Headline",
+      "maxLength": 140
+    },
+    "back_headline": {
+      "type": "string",
+      "title": "Back Side Headline",
+      "maxLength": 140
+    },
+    "back_subtext": {
+      "type": "string",
+      "title": "Back Side Subtext",
+      "maxLength": 400
+    },
+    "rack_kpis": {
+      "type": "array",
+      "title": "Rack Card KPIs",
+      "items": {
+        "type": "object",
+        "properties": {
+          "k": { "type": "string" },
+          "v": { "type": "string" }
+        }
+      }
+    },
+    "back_bullets": {
+      "type": "array",
+      "title": "Back Side Bullets",
+      "items": { "type": "string" }
+    }
+  }
+}

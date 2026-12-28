@@ -717,6 +717,11 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         font_body TEXT NOT NULL,
         font_mono TEXT NOT NULL,
         font_caption TEXT NOT NULL,
+        website_enabled INTEGER NOT NULL DEFAULT 0,
+        site_title TEXT NOT NULL DEFAULT '',
+        site_description TEXT NOT NULL DEFAULT '',
+        base_url TEXT NOT NULL DEFAULT '',
+        index_body TEXT NOT NULL DEFAULT '',
         studio_kit_json TEXT NOT NULL DEFAULT '',
         site_enabled INTEGER NOT NULL DEFAULT 0,
         site_config_json TEXT NOT NULL DEFAULT '{}',
@@ -724,6 +729,11 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         updated_at TEXT NOT NULL
     )
     """,
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS website_enabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_title TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_description TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS base_url TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS index_body TEXT NOT NULL DEFAULT ''",
     """
     CREATE TABLE IF NOT EXISTS tenant_api_keys (
         id BIGSERIAL PRIMARY KEY,
@@ -737,6 +747,16 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         revoked INTEGER NOT NULL DEFAULT 0,
         revoked_at TEXT,
         created_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS tenant_template_defaults (
+        tenant_id TEXT NOT NULL,
+        template_name TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        defaults_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (tenant_id, template_name)
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events (tenant_id, matter_id, id DESC)",
@@ -756,6 +776,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans (plan_id)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults (tenant_id, template_name)",
 ]
 
 _RLS_TABLES = (
@@ -767,6 +788,7 @@ _RLS_TABLES = (
     "webhook_idempotency",
     "events",
     "tenant_brands",
+    "tenant_template_defaults",
 )
 
 DEFAULT_PLANS: list[dict[str, Any]] = [
@@ -1869,6 +1891,11 @@ def _init_sqlite_db() -> None:
                 font_body TEXT NOT NULL,
                 font_mono TEXT NOT NULL,
                 font_caption TEXT NOT NULL,
+                website_enabled INTEGER NOT NULL DEFAULT 0,
+                site_title TEXT NOT NULL DEFAULT '',
+                site_description TEXT NOT NULL DEFAULT '',
+                base_url TEXT NOT NULL DEFAULT '',
+                index_body TEXT NOT NULL DEFAULT '',
                 studio_kit_json TEXT NOT NULL DEFAULT '',
                 site_enabled INTEGER NOT NULL DEFAULT 0,
                 site_config_json TEXT NOT NULL DEFAULT '{}',
@@ -1890,6 +1917,16 @@ def _init_sqlite_db() -> None:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS tenant_template_defaults (
+                tenant_id TEXT NOT NULL,
+                template_name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                defaults_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tenant_id, template_name)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults(tenant_id, template_name);
             CREATE INDEX IF NOT EXISTS idx_events_matter_id ON events(matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_events_tenant_matter_id ON events(tenant_id, matter_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_events_tenant_id_desc ON events(tenant_id, id DESC);
@@ -2035,10 +2072,17 @@ def _init_sqlite_db() -> None:
             conn.execute("UPDATE tenant_brands SET tenant_id = subdomain_slug WHERE tenant_id = ''")
         if "studio_kit_json" not in tb_cols:
             conn.execute("ALTER TABLE tenant_brands ADD COLUMN studio_kit_json TEXT NOT NULL DEFAULT ''")
-        if "site_enabled" not in tb_cols:
-            conn.execute("ALTER TABLE tenant_brands ADD COLUMN site_enabled INTEGER NOT NULL DEFAULT 0")
-        if "site_config_json" not in tb_cols:
-            conn.execute("ALTER TABLE tenant_brands ADD COLUMN site_config_json TEXT NOT NULL DEFAULT '{}'")
+        for col_name, col_ddl in (
+            ("website_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("site_title", "TEXT NOT NULL DEFAULT ''"),
+            ("site_description", "TEXT NOT NULL DEFAULT ''"),
+            ("base_url", "TEXT NOT NULL DEFAULT ''"),
+            ("index_body", "TEXT NOT NULL DEFAULT ''"),
+            ("site_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("site_config_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ):
+            if col_name not in tb_cols:
+                conn.execute(f"ALTER TABLE tenant_brands ADD COLUMN {col_name} {col_ddl}")
         now = utc_now()
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
@@ -3838,6 +3882,16 @@ def update_state(
             _replace_line_items_conn(conn, mid, body["quote_line_items"], now, tenant_id=tid)
 
         if isinstance(body.get("gates"), dict):
+            existing_gates: dict[str, str] = {}
+            if not (allow_protected_gates or allow_quote_approval):
+                gate_rows = conn.execute(
+                    f"SELECT stage_code, verdict FROM stage_gates WHERE tenant_id = {ph} AND matter_id = {ph}",
+                    (tid, mid),
+                ).fetchall()
+                existing_gates = {
+                    str(r["stage_code"]).strip().lower(): str(r["verdict"] or "").strip().upper()
+                    for r in gate_rows
+                }
             for stage_code, verdict in body["gates"].items():
                 code_str = str(stage_code)
                 code_norm = code_str.strip().lower()
@@ -3849,27 +3903,18 @@ def update_state(
                     and not allow_quote_approval
                 ):
                     continue
+                is_clearing_parity_hold = (
+                    code_norm == "02"
+                    and verdict_norm == "FILES_PRODUCED"
+                    and existing_gates.get("02") == "PARITY_HOLD"
+                    and existing_gates.get("03-m1") in _QUOTE_APPROVAL_VERDICTS
+                )
                 if (
                     code_norm in _PROTECTED_DOWNSTREAM_GATES
                     and verdict_norm not in _ALLOWED_CLIENT_HOLD_VERDICTS
-                    and not (allow_protected_gates or allow_quote_approval)
+                    and not (allow_protected_gates or allow_quote_approval or is_clearing_parity_hold)
                 ):
-                    clearing_stage02_parity_hold = False
-                    if code_norm == "02" and verdict_norm == "FILES_PRODUCED":
-                        gate_rows = conn.execute(
-                            f"SELECT stage_code, verdict FROM stage_gates WHERE tenant_id = {ph} AND matter_id = {ph} AND stage_code IN ('02', '03-m1')",
-                            (tid, mid),
-                        ).fetchall()
-                        cur_gates = {
-                            str(r["stage_code"]).strip().lower(): str(r["verdict"] or "").strip().upper()
-                            for r in gate_rows
-                        }
-                        clearing_stage02_parity_hold = (
-                            cur_gates.get("02") == "PARITY_HOLD"
-                            and cur_gates.get("03-m1") in _QUOTE_APPROVAL_VERDICTS
-                        )
-                    if not clearing_stage02_parity_hold:
-                        continue
+                    continue
                 if is_pg:
                     conn.execute(
                         """
@@ -5754,6 +5799,11 @@ def _row_to_tenant_brand(row: Any) -> dict[str, Any]:
         "font_body": row["font_body"],
         "font_mono": row["font_mono"],
         "font_caption": row["font_caption"],
+        "website_enabled": bool(row["website_enabled"]) if "website_enabled" in keys else False,
+        "site_title": str(row["site_title"] or "") if "site_title" in keys else "",
+        "site_description": str(row["site_description"] or "") if "site_description" in keys else "",
+        "base_url": str(row["base_url"] or "") if "base_url" in keys else "",
+        "index_body": str(row["index_body"] or "") if "index_body" in keys else "",
         "studio_kit_json": studio_kit_json,
         "site_enabled": bool(raw_site_enabled),
         "site_config": _parse_site_config_json(raw_site_cfg),
@@ -5792,7 +5842,10 @@ def upsert_tenant_brand(
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            f"SELECT logo_mime, studio_kit_json, site_enabled, site_config_json FROM tenant_brands WHERE subdomain_slug = {ph}",
+            f"""
+            SELECT logo_mime, studio_kit_json, website_enabled, site_title, site_description, base_url, index_body, site_enabled, site_config_json
+            FROM tenant_brands WHERE subdomain_slug = {ph}
+            """,
             (slug,),
         ).fetchone()
         eff_mime = (
@@ -5800,6 +5853,26 @@ def upsert_tenant_brand(
             if logo_mime is not None
             else (str(existing["logo_mime"]) if existing and brand_config.get("logo_path") else "")
         )
+        if "website_enabled" in brand_config:
+            eff_website_enabled = 1 if bool(brand_config["website_enabled"]) else 0
+        else:
+            eff_website_enabled = int(existing["website_enabled"]) if existing else 0
+        if "site_title" in brand_config:
+            eff_site_title = str(brand_config.get("site_title") or "")
+        else:
+            eff_site_title = str(existing["site_title"] or "") if existing else ""
+        if "site_description" in brand_config:
+            eff_site_description = str(brand_config.get("site_description") or "")
+        else:
+            eff_site_description = str(existing["site_description"] or "") if existing else ""
+        if "base_url" in brand_config:
+            eff_base_url = str(brand_config.get("base_url") or "")
+        else:
+            eff_base_url = str(existing["base_url"] or "") if existing else ""
+        if "index_body" in brand_config:
+            eff_index_body = str(brand_config.get("index_body") or "")
+        else:
+            eff_index_body = str(existing["index_body"] or "") if existing else ""
         eff_kit = (
             serialized_kit
             if serialized_kit is not None
@@ -5809,6 +5882,8 @@ def upsert_tenant_brand(
             eff_site_enabled = 1 if site_enabled else 0
         elif "site_enabled" in brand_config:
             eff_site_enabled = 1 if brand_config["site_enabled"] else 0
+        elif "website_enabled" in brand_config:
+            eff_site_enabled = eff_website_enabled
         elif existing is not None:
             eff_site_enabled = int(existing["site_enabled"] or 0)
         else:
@@ -5823,7 +5898,7 @@ def upsert_tenant_brand(
         else:
             eff_site_cfg_json = "{}"
 
-        placeholders = ", ".join([ph] * 25)
+        placeholders = ", ".join([ph] * 30)
         conn.execute(
             f"""
             INSERT INTO tenant_brands (
@@ -5831,6 +5906,7 @@ def upsert_tenant_brand(
                 primary_color, background_color, accent_color, panel_color,
                 masthead_text_color, rule_color, muted_color, text_color,
                 font_heading, font_body, font_mono, font_caption,
+                website_enabled, site_title, site_description, base_url, index_body,
                 studio_kit_json, site_enabled, site_config_json,
                 created_at, updated_at
             ) VALUES ({placeholders})
@@ -5854,6 +5930,11 @@ def upsert_tenant_brand(
                 font_body = excluded.font_body,
                 font_mono = excluded.font_mono,
                 font_caption = excluded.font_caption,
+                website_enabled = excluded.website_enabled,
+                site_title = excluded.site_title,
+                site_description = excluded.site_description,
+                base_url = excluded.base_url,
+                index_body = excluded.index_body,
                 studio_kit_json = excluded.studio_kit_json,
                 site_enabled = excluded.site_enabled,
                 site_config_json = excluded.site_config_json,
@@ -5880,6 +5961,11 @@ def upsert_tenant_brand(
                 str(brand_config["font_body"]),
                 str(brand_config["font_mono"]),
                 str(brand_config["font_caption"]),
+                eff_website_enabled,
+                eff_site_title,
+                eff_site_description,
+                eff_base_url,
+                eff_index_body,
                 eff_kit,
                 eff_site_enabled,
                 eff_site_cfg_json,
@@ -6086,6 +6172,156 @@ def delete_tenant_brand(subdomain_slug: str | None = None) -> bool:
             (slug,),
         )
         return cur.rowcount > 0
+
+
+def _row_to_template_default(row: Any) -> dict[str, Any]:
+    raw_json = str(row["defaults_json"] or "{}")
+    try:
+        parsed = json.loads(raw_json)
+        defaults = parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError as exc:
+        print(
+            f"[flightdeck-db] invalid defaults_json for {row['tenant_id']}/{row['template_name']}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        defaults = {}
+    return {
+        "tenant_id": str(row["tenant_id"]),
+        "template_name": str(row["template_name"]),
+        "enabled": bool(int(row["enabled"])),
+        "defaults": defaults,
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def list_tenant_template_defaults(tenant_id: str) -> list[dict[str, Any]]:
+    """List all saved per-template default overrides for a tenant."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            rows = conn.execute(
+                "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+                "FROM tenant_template_defaults WHERE tenant_id = %s ORDER BY template_name ASC",
+                (tid,),
+            ).fetchall()
+            return [_row_to_template_default(r) for r in rows]
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+            "FROM tenant_template_defaults WHERE tenant_id = ? ORDER BY template_name ASC",
+            (tid,),
+        ).fetchall()
+        return [_row_to_template_default(r) for r in rows]
+
+
+def get_tenant_template_default(tenant_id: str, template_name: str) -> dict[str, Any] | None:
+    """Fetch a single tenant's saved defaults for template_name, or None if not set."""
+    tid = validate_tenant_id(tenant_id)
+    tname = str(template_name or "").strip().lower()
+    if not tname:
+        raise ValueError("template_name is required")
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            row = conn.execute(
+                "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+                "FROM tenant_template_defaults WHERE tenant_id = %s AND template_name = %s",
+                (tid, tname),
+            ).fetchone()
+            return _row_to_template_default(row) if row else None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
+            "FROM tenant_template_defaults WHERE tenant_id = ? AND template_name = ?",
+            (tid, tname),
+        ).fetchone()
+        return _row_to_template_default(row) if row else None
+
+
+def upsert_tenant_template_default(
+    tenant_id: str,
+    template_name: str,
+    defaults: dict[str, Any],
+    *,
+    enabled: bool = True,
+) -> dict[str, Any]:
+    """Insert or update a tenant's per-template defaults and enablement flag."""
+    tid = validate_tenant_id(tenant_id)
+    tname = str(template_name or "").strip().lower()
+    if not tname:
+        raise ValueError("template_name is required")
+    if not isinstance(defaults, dict):
+        raise ValueError("defaults must be a JSON object")
+    defaults_str = json.dumps(defaults, ensure_ascii=False, sort_keys=True)
+    enabled_int = 1 if enabled else 0
+    now = utc_now()
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            conn.execute(
+                """
+                INSERT INTO tenant_template_defaults (tenant_id, template_name, enabled, defaults_json, updated_at)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (tenant_id, template_name) DO UPDATE SET
+                    enabled = EXCLUDED.enabled,
+                    defaults_json = EXCLUDED.defaults_json,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (tid, tname, enabled_int, defaults_str, now),
+            )
+        return {
+            "tenant_id": tid,
+            "template_name": tname,
+            "enabled": bool(enabled_int),
+            "defaults": defaults,
+            "updated_at": now,
+        }
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO tenant_template_defaults (tenant_id, template_name, enabled, defaults_json, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(tenant_id, template_name) DO UPDATE SET
+                enabled = excluded.enabled,
+                defaults_json = excluded.defaults_json,
+                updated_at = excluded.updated_at
+            """,
+            (tid, tname, enabled_int, defaults_str, now),
+        )
+    return {
+        "tenant_id": tid,
+        "template_name": tname,
+        "enabled": bool(enabled_int),
+        "defaults": defaults,
+        "updated_at": now,
+    }
+
+
+def delete_tenant_template_default(tenant_id: str, template_name: str) -> bool:
+    """Delete a tenant's saved defaults for template_name."""
+    tid = validate_tenant_id(tenant_id)
+    tname = str(template_name or "").strip().lower()
+    if not tname:
+        raise ValueError("template_name is required")
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            cur = conn.execute(
+                "DELETE FROM tenant_template_defaults WHERE tenant_id = %s AND template_name = %s",
+                (tid, tname),
+            )
+            return cur.rowcount > 0
+    with get_conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "DELETE FROM tenant_template_defaults WHERE tenant_id = ? AND template_name = ?",
+            (tid, tname),
+        )
+        return cur.rowcount > 0
+
 
 
 
