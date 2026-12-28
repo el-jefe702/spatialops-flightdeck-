@@ -1,0 +1,555 @@
+"""Tests for TMA offline photo queue, multi-select picker, mobile preview modal, and tenant-scoped photo delete."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import mimetypes
+import re
+import struct
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+ASSETS_DIR = DASHBOARD_DIR / "assets"
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "backend") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "backend"))
+
+
+def _sign_telegram_init_data(bot_token: str, fields: dict[str, str]) -> str:
+    data_check_string = "\n".join(
+        f"{k}={fields[k]}" for k in sorted(fields.keys()) if k != "hash"
+    )
+    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    digest = hmac.new(
+        secret_key, data_check_string.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    params = dict(fields)
+    params["hash"] = digest
+    return urllib.parse.urlencode(params)
+
+
+def _minimal_valid_jpeg_bytes() -> bytes:
+    return (
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+        b"\xff\xdb\x00C\x00" + b"\x08" * 64 + b"\xff\xd9"
+    )
+
+
+def _write_test_bmp(target: Path, width: int = 180, height: int = 120, color: tuple[int, int, int] = (0x60, 0xA5, 0xFA)) -> None:
+    row_stride = (width * 3 + 3) & ~3
+    pixel_bytes = row_stride * height
+    file_size = 54 + pixel_bytes
+    header = struct.pack("<2sIHHI", b"BM", file_size, 0, 0, 54) + struct.pack(
+        "<IiiHHIIiiII", 40, width, height, 1, 24, 0, pixel_bytes, 2835, 2835, 0, 0
+    )
+    b, g, r = color
+    row = (bytes([b, g, r]) * width).ljust(row_stride, b"\x00")
+    with target.open("wb") as fh:
+        fh.write(header)
+        for _ in range(height):
+            fh.write(row)
+
+
+def _start_test_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[ThreadingHTTPServer, str, Path]:
+    import db
+    from backend import app as flightdeck_app
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    db.init_db()
+
+    class _StaticAndApiHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path.startswith("/api/"):
+                super().do_GET()
+                return
+
+            if parsed.path in ("/", "/index.html"):
+                rel = "index.html"
+            elif parsed.path in ("/tma", "/tma/", "/tma.html"):
+                rel = "tma.html"
+            else:
+                rel = parsed.path.lstrip("/")
+
+            candidate = (DASHBOARD_DIR / rel).resolve()
+            if candidate.is_dir():
+                candidate = candidate / "code.html"
+            if not str(candidate).startswith(str(DASHBOARD_DIR.resolve())) or not candidate.is_file():
+                self.send_response(404)
+                self.end_headers()
+                return
+
+            ctype, _ = mimetypes.guess_type(str(candidate))
+            body = candidate.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _StaticAndApiHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}", data_dir
+
+
+def test_delete_matter_object_local_and_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import db
+    import doc_helpers
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_S3_BUCKET", raising=False)
+
+    mid = "MAT-20261228-001"
+    doc_helpers.put_matter_bytes(mid, "panel_01.jpg", _minimal_valid_jpeg_bytes(), tenant_id="tenant-a")
+    doc_helpers.put_matter_bytes(mid, "panel_01.jpg", _minimal_valid_jpeg_bytes(), tenant_id="tenant-b")
+
+    assert doc_helpers.matter_object_exists(mid, "panel_01.jpg", tenant_id="tenant-a")
+    assert doc_helpers.matter_object_exists(mid, "panel_01.jpg", tenant_id="tenant-b")
+
+    # Deleting from tenant-a removes only tenant-a's file
+    assert doc_helpers.delete_matter_object(mid, "panel_01.jpg", tenant_id="tenant-a") is True
+    assert not doc_helpers.matter_object_exists(mid, "panel_01.jpg", tenant_id="tenant-a")
+    assert doc_helpers.matter_object_exists(mid, "panel_01.jpg", tenant_id="tenant-b")
+
+    # Deleting an absent file returns False
+    assert doc_helpers.delete_matter_object(mid, "panel_01.jpg", tenant_id="tenant-a") is False
+
+    # Reject path traversal and blocked DB filenames
+    with pytest.raises(ValueError):
+        doc_helpers.delete_matter_object(mid, "../escape.jpg", tenant_id="tenant-b")
+    with pytest.raises(ValueError):
+        doc_helpers.delete_matter_object(mid, "flightdeck.db", tenant_id="tenant-b")
+
+
+def test_delete_matter_object_s3_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+    import doc_helpers
+
+    monkeypatch.setenv("S3_BUCKET", "test-flightdeck-bucket")
+    doc_helpers.reset_storage_cache()
+
+    mid = "MAT-20261228-002"
+    tid = "tenant-s3"
+    key = doc_helpers.matter_object_key(mid, "site_photo.jpg", tenant_id=tid)
+    objects: dict[str, bytes] = {key: _minimal_valid_jpeg_bytes()}
+    deleted_calls: list[tuple[str, str]] = []
+
+    try:
+        from botocore.exceptions import ClientError as _ClientError
+    except ModuleNotFoundError:
+        class _ClientError(Exception):  # type: ignore[no-redef]
+            def __init__(self, error_response: dict[str, Any], operation_name: str) -> None:
+                super().__init__(operation_name)
+                self.response = error_response
+
+        fake_botocore = types.ModuleType("botocore")
+        fake_exceptions = types.ModuleType("botocore.exceptions")
+        fake_exceptions.ClientError = _ClientError  # type: ignore[attr-defined]
+        fake_botocore.exceptions = fake_exceptions  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "botocore", fake_botocore)
+        monkeypatch.setitem(sys.modules, "botocore.exceptions", fake_exceptions)
+
+    class _FakeS3Client:
+        def head_bucket(self, Bucket: str) -> dict[str, Any]:
+            return {"Bucket": Bucket}
+
+        def head_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+            if Key not in objects:
+                raise _ClientError(
+                    {"Error": {"Code": "404", "Message": "Not Found"}, "ResponseMetadata": {"HTTPStatusCode": 404}},
+                    "HeadObject",
+                )
+            return {"ContentLength": len(objects[Key]), "Metadata": {}}
+
+        def delete_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+            deleted_calls.append((Bucket, Key))
+            objects.pop(Key, None)
+            return {}
+
+    monkeypatch.setattr(doc_helpers, "_get_s3_client", lambda: _FakeS3Client())
+    try:
+        assert doc_helpers.delete_matter_object(mid, "site_photo.jpg", tenant_id=tid) is True
+        assert deleted_calls == [("test-flightdeck-bucket", key)]
+        assert key not in objects
+
+        # Second delete returns False (missing) without calling delete_object again
+        assert doc_helpers.delete_matter_object(mid, "site_photo.jpg", tenant_id=tid) is False
+        assert len(deleted_calls) == 1
+    finally:
+        doc_helpers.reset_storage_cache()
+
+
+def test_stage02_delete_endpoint_security_audit_and_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import db
+    import doc_helpers
+
+    bot_token = "987654:TEST-PHOTO-DELETE-BOT"
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "7935209535")
+    monkeypatch.setenv("TELEGRAM_INIT_DATA_MAX_AGE_SECONDS", "3600")
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+
+    server, base_url, _ = _start_test_server(monkeypatch, tmp_path)
+    now = int(time.time())
+    valid_init = _sign_telegram_init_data(
+        bot_token,
+        {
+            "query_id": "AAHdF6IQAAAAAN0XohDhrOrc",
+            "user": json.dumps({"id": 7935209535, "first_name": "Tech", "username": "fieldtech"}),
+            "auth_date": str(now),
+        },
+    )
+
+    def _post_delete(payload: dict[str, Any], headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        req_headers = {"Content-Type": "application/json"}
+        if headers:
+            req_headers.update(headers)
+        req = urllib.request.Request(
+            f"{base_url}/api/stage02/delete",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=req_headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    try:
+        mid = "MAT-20261228-010"
+        other_mid = "MAT-20261228-011"
+        unapproved_mid = "MAT-20261228-012"
+        tg_tenant = "spatialops-internal"
+        db.upsert_subscription(tg_tenant, "fieldit_pro", status="active", provisioned=True)
+        db.create_matter(tg_tenant, mid, entity="FieldIT-WhiteLabel", isolated=True)
+        db.update_state(
+            tg_tenant,
+            {"matter_id": mid, "gates": {"00": "LOCKED", "01": "LOCKED", "03-m1": "APPROVED"}},
+            allow_quote_approval=True,
+        )
+        doc_helpers.put_matter_bytes(mid, "panel_north_01.jpg", _minimal_valid_jpeg_bytes(), tenant_id=tg_tenant)
+
+        db.create_matter(tg_tenant, unapproved_mid, entity="FieldIT-WhiteLabel", isolated=True)
+        doc_helpers.put_matter_bytes(unapproved_mid, "blocked.jpg", _minimal_valid_jpeg_bytes(), tenant_id=tg_tenant)
+
+        db.create_matter("other-tenant", other_mid, entity="FieldIT-WhiteLabel", isolated=True)
+        db.update_state(
+            "other-tenant",
+            {"matter_id": other_mid, "gates": {"03-m1": "APPROVED"}},
+            allow_quote_approval=True,
+        )
+        doc_helpers.put_matter_bytes(other_mid, "secret.jpg", _minimal_valid_jpeg_bytes(), tenant_id="other-tenant")
+
+        auth_hdr = {"X-Telegram-Init-Data": valid_init}
+
+        # 1. Unauthenticated -> 401/403
+        code, _ = _post_delete({"matter_id": mid, "name": "panel_north_01.jpg"})
+        assert code in (401, 403)
+
+        # 2. Cross-tenant -> 403/404 and file remains intact
+        code, _ = _post_delete({"matter_id": other_mid, "name": "secret.jpg"}, auth_hdr)
+        assert code in (403, 404)
+        assert doc_helpers.matter_object_exists(other_mid, "secret.jpg", tenant_id="other-tenant")
+
+        # 3. Stage guard rejects unapproved quote
+        code, _ = _post_delete({"matter_id": unapproved_mid, "name": "blocked.jpg"}, auth_hdr)
+        assert code in (409, 422)
+        assert doc_helpers.matter_object_exists(unapproved_mid, "blocked.jpg", tenant_id=tg_tenant)
+
+        # 4. Invalid filename / path traversal / disallowed extension -> 400
+        for bad_name in ("", "../panel_north_01.jpg", "sub/panel_north_01.jpg", "flightdeck.db", "payload.exe"):
+            code, _ = _post_delete({"matter_id": mid, "name": bad_name}, auth_hdr)
+            assert code == 400, f"Expected 400 for bad_name={bad_name!r}, got {code}"
+
+        # 5. Missing file -> 404
+        code, body = _post_delete({"matter_id": mid, "name": "nonexistent.jpg"}, auth_hdr)
+        assert code == 404
+        assert body.get("error") == "file_not_found"
+
+        # 6. Read-only role -> 403
+        import routes_stage02
+
+        orig_require_write = routes_stage02.db.require_write
+
+        def _deny_write(handler: Any) -> bool:
+            handler._send_json(403, {"error": "write_forbidden"})
+            return False
+
+        monkeypatch.setattr(routes_stage02.db, "require_write", _deny_write)
+        code, body = _post_delete({"matter_id": mid, "name": "panel_north_01.jpg"}, auth_hdr)
+        assert code == 403
+        assert doc_helpers.matter_object_exists(mid, "panel_north_01.jpg", tenant_id=tg_tenant)
+        monkeypatch.setattr(routes_stage02.db, "require_write", orig_require_write)
+
+        # 7. Authorized delete succeeds with 200, removes file, and writes audit log
+        code, body = _post_delete({"matter_id": mid, "name": "panel_north_01.jpg"}, auth_hdr)
+        assert code == 200
+        assert body["deleted"] == "panel_north_01.jpg"
+        assert not any(f["name"] == "panel_north_01.jpg" for f in body["files"])
+        assert not doc_helpers.matter_object_exists(mid, "panel_north_01.jpg", tenant_id=tg_tenant)
+
+        updated_state = db.get_state(tg_tenant, mid)
+        events = updated_state.get("events") or []
+        assert any("Stage 02 deleted panel_north_01.jpg" in str(ev) for ev in events), f"Audit log missing delete event: {events}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_tma_frontend_contracts_for_photo_queue_picker_modal_and_delete() -> None:
+    html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+    js = (ASSETS_DIR / "flightdeck-tma-app.js").read_text(encoding="utf-8")
+    css = (ASSETS_DIR / "flightdeck-tma.css").read_text(encoding="utf-8")
+
+    # Multi-select picker without capture="environment", no Tailwind, no desktop lightbox
+    input_match = re.search(r'<input[^>]*id="tma-photo-input"[^>]*>', html)
+    assert input_match is not None
+    input_tag = input_match.group(0)
+    assert 'accept="image/*"' in input_tag
+    assert "multiple" in input_tag
+    assert 'capture="environment"' not in input_tag
+    assert "flightdeck-lightbox.js" not in html
+    assert "tailwindcss" not in html
+
+    # Lightweight preview modal uses existing .fd-modal-backdrop and .fd-modal-panel
+    assert 'id="tma-photo-preview-modal"' in html
+    assert "fd-modal-backdrop" in html
+    assert "fd-modal-panel" in html
+    assert 'id="tma-photo-preview-prev"' in html
+    assert 'id="tma-photo-preview-next"' in html
+    assert 'id="tma-photo-preview-delete"' in html
+
+    # JS checks r && r.queued, uses deleteOfflineMutation, and calls POST /api/stage02/delete via tmaApiFetch
+    assert "r && r.queued" in js
+    assert "deleteOfflineMutation" in js
+    assert "tmaApiFetch('/api/stage02/delete'" in js
+    assert "uploadSitePhotos" in js
+    assert "openPhotoPreviewModal" in js
+    direct_fetch_re = re.compile(r"(?<![A-Za-z0-9_])fetch\(\s*['\"]/api/")
+    assert not direct_fetch_re.findall(js)
+
+    # CSS hides backdrop when [hidden] and styles pending sync + preview modal
+    assert ".fd-modal-backdrop[hidden]" in css
+    assert ".tma-photo-pending" in css
+    assert ".tma-photo-preview-stage" in css
+
+
+def test_playwright_tma_multi_upload_preview_modal_delete_and_offline_queue(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    import db
+    import doc_helpers
+
+    bot_token = "987654:PLAYWRIGHT-GALLERY-TOKEN"
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "7935209535")
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+
+    server, base_url, _ = _start_test_server(monkeypatch, tmp_path)
+    mid = "MAT-20261228-020"
+    now = int(time.time())
+    signed_init = _sign_telegram_init_data(
+        bot_token,
+        {
+            "query_id": "AAHdF6IQAAAAAN0XohDhrOrc",
+            "user": json.dumps({"id": 7935209535, "first_name": "FieldTech", "username": "fieldtech"}),
+            "auth_date": str(now),
+        },
+    )
+
+    img1 = tmp_path / "panel_north_01.bmp"
+    img2 = tmp_path / "conduit_east_02.bmp"
+    img3 = tmp_path / "offline_meter_03.bmp"
+    _write_test_bmp(img1, color=(0xD4, 0xB6, 0x06))
+    _write_test_bmp(img2, color=(0x5F, 0xB9, 0xFF))
+    _write_test_bmp(img3, color=(0xA3, 0xDE, 0x4E))
+
+    try:
+        db.upsert_subscription("internal", "fieldit_pro", status="active", provisioned=True)
+        db.create_matter("internal", mid, entity="FieldIT-WhiteLabel", isolated=True)
+        db.update_state(
+            "internal",
+            {
+                "matter_id": mid,
+                "nickname": "Northside Substation",
+                "revision": "v2.0",
+                "selectedStage": "02c",
+                "gates": {
+                    "00": "LOCKED",
+                    "01": "LOCKED",
+                    "02": "REVISED_v2.0",
+                    "03-m1": "APPROVED",
+                },
+            },
+            allow_quote_approval=True,
+        )
+        doc_helpers.put_matter_text(mid, "spec.md", "# Northside Substation\n", tenant_id="internal")
+
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                mob_ctx = browser.new_context(viewport={"width": 390, "height": 844})
+                page = mob_ctx.new_page()
+                page_errors: list[str] = []
+                page.on("pageerror", lambda e: page_errors.append(str(e)))
+                page.route(
+                    "https://telegram.org/js/telegram-web-app.js",
+                    lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* mocked */"),
+                )
+                page.add_init_script(f"""
+                    window.Telegram = {{
+                      WebApp: {{
+                        initData: {json.dumps(signed_init)},
+                        initDataUnsafe: {{ user: {{ id: 7935209535, first_name: 'FieldTech', username: 'fieldtech' }} }},
+                        platform: 'ios',
+                        colorScheme: 'dark',
+                        viewportHeight: 844,
+                        viewportStableHeight: 844,
+                        themeParams: {{
+                          bg_color: '#0C1322',
+                          secondary_bg_color: '#141B2B',
+                          section_bg_color: '#191F2F',
+                          text_color: '#DCE2F7',
+                          hint_color: '#BCC9CD',
+                          button_color: '#4CD7F6',
+                          button_text_color: '#003640'
+                        }},
+                        ready: () => {{}},
+                        expand: () => {{}},
+                        setHeaderColor: () => {{}},
+                        setBackgroundColor: () => {{}},
+                        setBottomBarColor: () => {{}},
+                        onEvent: () => {{}},
+                        HapticFeedback: {{ impactOccurred: () => {{}} }},
+                        BackButton: {{ show: () => {{}}, hide: () => {{}}, onClick: () => {{}}, offClick: () => {{}} }},
+                        MainButton: {{ setText: () => {{}}, show: () => {{}}, hide: () => {{}}, onClick: () => {{}} }}
+                      }}
+                    }};
+                """)
+
+                page.goto(f"{base_url}/tma.html?view=pipeline&stage=02c&matter={mid}", wait_until="load")
+                page.wait_for_selector("#tma-site-photos-card", state="visible")
+                page.wait_for_timeout(300)
+
+                assert page.locator("#tma-photo-count-text").text_content() == "0 reference photos"
+                assert page.locator("#tma-stage02c-photo-warning").is_visible()
+
+                # 1. Multi-select sequential upload of 2 files
+                page.locator("#tma-photo-input").set_input_files([str(img1), str(img2)])
+                page.wait_for_function(
+                    "() => document.getElementById('tma-photo-count-text')?.textContent === '2 reference photos'",
+                    timeout=10000,
+                )
+                assert not page.locator("#tma-stage02c-photo-warning").is_visible()
+                assert page.locator("#tma-site-photos-list .tma-photo-row").count() == 2
+
+                # 2. Tap first photo row -> lightweight mobile preview modal opens
+                page.locator("#tma-site-photos-list .tma-photo-row").first.click()
+                page.wait_for_selector("#tma-photo-preview-modal", state="visible")
+                assert page.locator("#tma-photo-preview-counter").text_content() == "1 / 2"
+                assert page.locator("#tma-photo-preview-prev").is_disabled()
+                assert not page.locator("#tma-photo-preview-next").is_disabled()
+                page.screenshot(path="/tmp/tma-photo-preview-modal.png", full_page=False)
+
+                # Navigate Next -> 2 / 2
+                page.locator("#tma-photo-preview-next").click()
+                assert page.locator("#tma-photo-preview-counter").text_content() == "2 / 2"
+                assert not page.locator("#tma-photo-preview-prev").is_disabled()
+                assert page.locator("#tma-photo-preview-next").is_disabled()
+                second_name = page.locator("#tma-photo-preview-title").text_content() or ""
+                assert second_name.endswith(".jpg")
+
+                # 3. Confirmed delete inside modal: first Cancel does not delete, then Confirm deletes
+                page.locator("#tma-photo-preview-delete").click()
+                page.wait_for_selector("#tma-photo-delete-confirm-modal", state="visible")
+                page.locator("#tma-photo-delete-confirm-modal .fd-modal-cancel").click()
+                page.wait_for_selector("#tma-photo-delete-confirm-modal", state="detached")
+                assert page.locator("#tma-photo-count-text").text_content() == "2 reference photos"
+
+                page.locator("#tma-photo-preview-delete").click()
+                page.wait_for_selector("#tma-photo-delete-confirm-modal", state="visible")
+                with page.expect_response(lambda r: "/api/stage02/delete" in r.url and r.request.method == "POST") as del_resp:
+                    page.locator("#tma-photo-delete-confirm-modal .fd-modal-confirm").click()
+                assert del_resp.value.status == 200
+                page.wait_for_function(
+                    "() => document.getElementById('tma-photo-count-text')?.textContent === '1 reference photo'",
+                    timeout=5000,
+                )
+                assert not doc_helpers.matter_object_exists(mid, second_name, tenant_id="internal")
+                page.locator("#tma-photo-preview-close").click()
+                page.wait_for_selector("#tma-photo-preview-modal", state="hidden")
+
+                # 4. Offline queued upload: optimistic amber Pending Sync row, positive green toast, 1 IDB mutation
+                mob_ctx.set_offline(True)
+                page.locator("#tma-photo-input").set_input_files(str(img3))
+                page.wait_for_selector("#tma-site-photos-list .tma-photo-row.is-pending", state="visible", timeout=10000)
+                assert page.locator("#tma-photo-count-text").text_content() == "2 reference photos"
+                assert "Pending Sync" in (page.locator("#tma-site-photos-list .tma-photo-row.is-pending").text_content() or "")
+                toast_cls = page.locator("#tma-toast").get_attribute("class") or ""
+                toast_txt = page.locator("#tma-toast").text_content() or ""
+                assert "is-ok" in toast_cls and "is-error" not in toast_cls
+                assert "Offline" in toast_txt and "queued" in toast_txt
+                idb_count = page.evaluate("() => window.readOfflineMutations().then(items => items.length)")
+                assert idb_count == 1, f"Expected exactly 1 IndexedDB mutation, got {idb_count}"
+
+                page.evaluate("() => { const el = document.getElementById('tma-site-photos-card'); if (el) window.scrollTo(0, el.offsetTop - 68); }")
+                page.wait_for_timeout(150)
+                page.screenshot(path="/tmp/tma-photo-offline-pending.png", full_page=False)
+
+                # 5. Cancel pending offline photo via deleteOfflineMutation
+                page.locator("#tma-site-photos-list .tma-photo-cancel-btn").click()
+                page.wait_for_function(
+                    "() => document.querySelectorAll('#tma-site-photos-list .tma-photo-row.is-pending').length === 0",
+                    timeout=5000,
+                )
+                assert page.locator("#tma-photo-count-text").text_content() == "1 reference photo"
+                idb_count_after = page.evaluate("() => window.readOfflineMutations().then(items => items.length)")
+                assert idb_count_after == 0
+
+                # No horizontal overflow on 390px mobile viewport and zero page errors
+                scroll_w = page.evaluate("() => document.documentElement.scrollWidth")
+                assert scroll_w <= 390, f"Horizontal overflow on 390px viewport: scrollWidth={scroll_w}"
+                assert not page_errors, f"Mobile TMA page errors: {page_errors}"
+                mob_ctx.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()

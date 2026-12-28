@@ -438,6 +438,61 @@ def get_matter_text(
     return raw.decode("utf-8", errors="replace")
 
 
+def delete_matter_object(
+    matter_id: str,
+    filename: str,
+    *,
+    tenant_id: str | None = None,
+) -> bool:
+    """Delete a tenant-scoped matter object from S3/MinIO or local DATA_DIR storage.
+
+    Returns True if the object existed and was deleted, or False if it was not found.
+    """
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    base = _validate_object_filename(filename)
+    if is_blocked_db_file(base):
+        raise ValueError(f"forbidden_file_type: {base}")
+
+    if is_s3_enabled():
+        key = matter_object_key(mid, base, tenant_id=tid)
+        if head_key_metadata(key) is None:
+            return False
+        bucket = ensure_s3_bucket()
+        client = _get_s3_client()
+        client.delete_object(Bucket=bucket, Key=key)
+        return True
+
+    tdir = tenant_dir(tid, create=False)
+    candidates: list[str] = []
+    for cand_dir in (
+        safe_join(tdir, safe_slug(mid)),
+        safe_join(tdir, "matters", safe_slug(mid)),
+    ):
+        try:
+            tcand = safe_join(cand_dir, base)
+            ensure_within_data_dir(tcand, base_dir=tdir)
+            candidates.append(tcand)
+        except ValueError:
+            pass
+    if matches_matter_root_file(base, mid):
+        try:
+            cand_root = safe_join(tdir, base)
+            ensure_within_data_dir(cand_root, base_dir=tdir)
+            candidates.append(cand_root)
+        except ValueError:
+            pass
+
+    deleted = False
+    for target_path in candidates:
+        if os.path.islink(target_path):
+            raise ValueError(f"symlink_not_allowed: {base}")
+        if os.path.isfile(target_path):
+            os.unlink(target_path)
+            deleted = True
+    return deleted
+
+
 def list_matter_objects(
     matter_id: str,
     *,
