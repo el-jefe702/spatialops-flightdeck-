@@ -145,6 +145,114 @@ def test_request_tenant_slug_case_insensitive_and_normalized() -> None:
 
 
 # ---------------------------------------------------------------------------
+# request_helpers FieldIT canonical slug matching & resolve_brand_tenant_scope
+# ---------------------------------------------------------------------------
+
+
+def test_extract_canonical_tenant_slug_and_matches_principal_tenant_slug() -> None:
+    assert request_helpers.extract_canonical_tenant_slug("tenant-fieldit-acme") == "acme"
+    assert request_helpers.extract_canonical_tenant_slug("  TENANT-FIELDIT-ACME-OPS  ") == "acme-ops"
+
+    # Reject missing prefix, arbitrary prefixes, empty remainder, and invalid/reserved slugs
+    for raw in (
+        None,
+        "",
+        "acme",
+        "tenant-fieldit-",
+        "tenant-other-acme",
+        "fieldit-acme",
+        "tenant-fieldit-admin",
+        "tenant-fieldit-www",
+        "tenant-fieldit-spatialops",
+        "tenant-fieldit-slcreations",
+        "tenant-fieldit-defiant",
+        "tenant-fieldit-../etc",
+        "tenant-fieldit-BAD_SLUG!",
+    ):
+        assert request_helpers.extract_canonical_tenant_slug(raw) is None, f"Expected None for {raw!r}"
+
+    # Slug matching accepts exact match or validated tenant-fieldit- canonical slug only
+    assert request_helpers.matches_principal_tenant_slug("acme", "tenant-fieldit-acme") is True
+    assert request_helpers.matches_principal_tenant_slug("ACME", "tenant-fieldit-acme") is True
+    assert request_helpers.matches_principal_tenant_slug("tenant-fieldit-acme", "tenant-fieldit-acme") is True
+    assert request_helpers.matches_principal_tenant_slug("acme", "acme") is True
+
+    # Fail closed on cross-tenant, arbitrary prefix, invalid/reserved slug, and empty values
+    assert request_helpers.matches_principal_tenant_slug("beta", "tenant-fieldit-acme") is False
+    assert request_helpers.matches_principal_tenant_slug("tenant-fieldit-beta", "tenant-fieldit-acme") is False
+    assert request_helpers.matches_principal_tenant_slug("acme", "tenant-other-acme") is False
+    assert request_helpers.matches_principal_tenant_slug("admin", "tenant-fieldit-admin") is False
+    assert request_helpers.matches_principal_tenant_slug("spatialops", "tenant-fieldit-spatialops") is False
+    assert request_helpers.matches_principal_tenant_slug("tenant-fieldit-acme", "acme") is False
+    assert request_helpers.matches_principal_tenant_slug("", "tenant-fieldit-acme") is False
+    assert request_helpers.matches_principal_tenant_slug("acme", "") is False
+
+
+def test_resolve_brand_tenant_scope_fieldit_prefixed_principal() -> None:
+    prefixed_principal = db.AuthPrincipal(
+        user_id="op@acme",
+        tenant_id="tenant-fieldit-acme",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="oidc",
+    )
+
+    # Bare X-Tenant-Slug: acme matches tenant-fieldit-acme and derives canonical slug
+    h_ok = _FakeHandler(headers={"X-Tenant-Slug": "acme"}, principal=prefixed_principal)
+    assert request_helpers.resolve_brand_tenant_scope(h_ok, {}) == (True, "acme", "tenant-fieldit-acme")
+    assert h_ok.responses == []
+
+    # Exact prefixed slug also matches
+    h_exact = _FakeHandler(headers={"X-Tenant-Slug": "tenant-fieldit-acme"}, principal=prefixed_principal)
+    assert request_helpers.resolve_brand_tenant_scope(h_exact, {}) == (
+        True,
+        "tenant-fieldit-acme",
+        "tenant-fieldit-acme",
+    )
+
+    # Cross-tenant X-Tenant-Slug rejected with HTTP 403 FORBIDDEN_TENANT_SCOPE
+    h_cross = _FakeHandler(headers={"X-Tenant-Slug": "beta"}, principal=prefixed_principal)
+    assert request_helpers.resolve_brand_tenant_scope(h_cross, {}) == (False, None, None)
+    assert h_cross.responses[0][0] == 403
+    assert h_cross.responses[0][1]["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Spoofed X-Tenant-Id: acme (bare slug in tenant_id slot) rejected with HTTP 403
+    h_spoof_tid = _FakeHandler(
+        headers={"X-Tenant-Slug": "acme", "X-Tenant-Id": "acme"},
+        principal=prefixed_principal,
+    )
+    assert request_helpers.resolve_brand_tenant_scope(h_spoof_tid, {}) == (False, None, None)
+    assert h_spoof_tid.responses[0][0] == 403
+    assert h_spoof_tid.responses[0][1]["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Arbitrary prefix principal rejects bare slug with HTTP 403
+    other_prefix_principal = db.AuthPrincipal(
+        user_id="op@other",
+        tenant_id="tenant-other-acme",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="oidc",
+    )
+    h_other_prefix = _FakeHandler(headers={"X-Tenant-Slug": "acme"}, principal=other_prefix_principal)
+    assert request_helpers.resolve_brand_tenant_scope(h_other_prefix, {}) == (False, None, None)
+    assert h_other_prefix.responses[0][0] == 403
+    assert h_other_prefix.responses[0][1]["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Reserved/invalid canonical slug rejects bare slug with HTTP 403
+    reserved_principal = db.AuthPrincipal(
+        user_id="op@admin",
+        tenant_id="tenant-fieldit-admin",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="oidc",
+    )
+    h_reserved = _FakeHandler(headers={"X-Tenant-Slug": "admin"}, principal=reserved_principal)
+    assert request_helpers.resolve_brand_tenant_scope(h_reserved, {}) == (False, None, None)
+    assert h_reserved.responses[0][0] == 403
+    assert h_reserved.responses[0][1]["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+
+# ---------------------------------------------------------------------------
 # db.get_header_ci
 # ---------------------------------------------------------------------------
 

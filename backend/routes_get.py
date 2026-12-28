@@ -26,7 +26,7 @@ import health_diagnostics
 import job_runner
 import quality_gates
 import recursive_self_improve as rsi
-from request_helpers import resolve_tenant_or_400
+from request_helpers import matches_principal_tenant_slug, resolve_tenant_or_400
 import stage_guards
 import svg_sanitizer
 from whitelabel import routes as routes_branding
@@ -463,29 +463,32 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     send_body=send_body,
                 )
                 return
-            supplied: list[str] = []
+            slug_candidates: list[str] = []
             if raw_slug:
-                supplied.append(raw_slug)
-            for key in ("tenant_id", "tenant_slug"):
-                if qs.get(key) and str(qs[key][0] or "").strip():
-                    supplied.append(str(qs[key][0]).strip())
+                slug_candidates.append(raw_slug)
+            if qs.get("tenant_slug") and str(qs["tenant_slug"][0] or "").strip():
+                slug_candidates.append(str(qs["tenant_slug"][0]).strip())
+            tid_candidates: list[str] = []
+            if qs.get("tenant_id") and str(qs["tenant_id"][0] or "").strip():
+                tid_candidates.append(str(qs["tenant_id"][0]).strip())
             if headers is not None:
                 for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id"):
                     hval = db.get_header_ci(headers, hname)
                     if hval:
-                        supplied.append(hval)
-            for cand in supplied:
-                if cand.lower() != bound_tid.lower():
-                    self._send_json(
-                        403,
-                        {
-                            "error": "FORBIDDEN_TENANT_SCOPE",
-                            "message": "Requested tenant does not match authenticated tenant.",
-                            "tenant_id": bound_tid,
-                        },
-                        send_body=send_body,
-                    )
-                    return
+                        tid_candidates.append(hval)
+            slug_mismatch = any(not matches_principal_tenant_slug(cand, bound_tid) for cand in slug_candidates)
+            tid_mismatch = any(cand.lower() != bound_tid.lower() for cand in tid_candidates)
+            if slug_mismatch or tid_mismatch:
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_TENANT_SCOPE",
+                        "message": "Requested tenant does not match authenticated tenant.",
+                        "tenant_id": bound_tid,
+                    },
+                    send_body=send_body,
+                )
+                return
         if not raw_slug:
             self._send_json(404, {"error": "tenant_not_configured"}, send_body=send_body)
             return
@@ -1129,23 +1132,36 @@ def _extract_tenant_id(handler: Any, qs: dict[str, list[str]], body: dict[str, A
         if not bound_raw:
             raise PermissionError("Authenticated principal is missing a tenant scope.")
         bound_tid = db.validate_tenant_id(bound_raw)
-        supplied: list[str] = []
+        tid_candidates: list[str] = []
+        slug_candidates: list[str] = []
         if qs:
-            for key in ("tenant_id", "tenant_slug"):
-                if qs.get(key) and str(qs[key][0] or "").strip():
-                    supplied.append(str(qs[key][0]).strip())
+            if qs.get("tenant_id") and str(qs["tenant_id"][0] or "").strip():
+                tid_candidates.append(str(qs["tenant_id"][0]).strip())
+            if qs.get("tenant_slug") and str(qs["tenant_slug"][0] or "").strip():
+                slug_candidates.append(str(qs["tenant_slug"][0]).strip())
         if headers is not None:
-            for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id", "X-Tenant-Slug"):
+            for hname in ("X-FlightDeck-Tenant", "X-Tenant-Id", "X-FlightDeck-Tenant-Id"):
                 hval = db.get_header_ci(headers, hname)
                 if hval:
-                    supplied.append(hval)
+                    tid_candidates.append(hval)
+            slug_hdr = db.get_header_ci(headers, "X-Tenant-Slug")
+            if slug_hdr:
+                slug_candidates.append(slug_hdr)
         if isinstance(body, dict):
-            for bkey in ("tenant_id", "slug", "tenant_slug"):
+            tid_val = body.get("tenant_id")
+            if tid_val is not None and str(tid_val).strip():
+                tid_candidates.append(str(tid_val).strip())
+            for bkey in ("slug", "tenant_slug"):
                 bval = body.get(bkey)
                 if bval is not None and str(bval).strip():
-                    supplied.append(str(bval).strip())
-        for cand in supplied:
+                    slug_candidates.append(str(bval).strip())
+        for cand in tid_candidates:
             if cand.lower() != bound_tid.lower():
+                raise PermissionError(
+                    f"Requested tenant {cand!r} does not match authenticated tenant {bound_tid!r}."
+                )
+        for cand in slug_candidates:
+            if not matches_principal_tenant_slug(cand, bound_tid):
                 raise PermissionError(
                     f"Requested tenant {cand!r} does not match authenticated tenant {bound_tid!r}."
                 )

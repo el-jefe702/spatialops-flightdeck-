@@ -235,9 +235,18 @@ def test_nginx_conf_wildcard_tenant_proxy_rules_and_header_stripping() -> None:
 
     # Wildcard *.fieldit.app server block with tenant_slug capture
     assert r"server_name ~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$;" in nginx
-    # Reject unknown subdomains with 404 (no parent fallback)
-    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" in nginx
-    assert "return 404;" in nginx
+    wildcard_block = nginx[nginx.index(r"server_name ~^(?<tenant_slug>") :]
+    # Server-wide block must NOT gate /api/ or /healthz before first brand.css publish
+    before_first_location = wildcard_block[: wildcard_block.index("location = / {")]
+    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" not in before_first_location
+    # Static/HTML tenant routes reject unknown/unpublished subdomains with 404 (no parent fallback)
+    assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css) { return 404; }" in wildcard_block
+    api_block = wildcard_block[wildcard_block.index("location /api/ {") :]
+    api_block = api_block[: api_block.index("}")]
+    assert "brand.css" not in api_block
+    healthz_block = wildcard_block[wildcard_block.index("location = /healthz {") :]
+    healthz_block = healthz_block[: healthz_block.index("}")]
+    assert "brand.css" not in healthz_block
     # Internal server strips spoofed X-Tenant-Slug; tenant server injects verified $tenant_slug
     assert 'proxy_set_header X-Tenant-Slug "";' in nginx
     assert "proxy_set_header X-Tenant-Slug $tenant_slug;" in nginx

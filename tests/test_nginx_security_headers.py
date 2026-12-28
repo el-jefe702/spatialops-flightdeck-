@@ -92,6 +92,60 @@ def _extract_server_blocks(nginx_text: str) -> list[str]:
     return blocks
 
 
+def _extract_location_blocks(server_block: str) -> list[tuple[str, str]]:
+    """Extract (normalized_location, full_body) pairs using brace-balanced scanning."""
+    locations: list[tuple[str, str]] = []
+    idx = 0
+    pattern = re.compile(r"location\s+([^{]+?)\s*\{")
+    while True:
+        match = pattern.search(server_block, idx)
+        if not match:
+            break
+        loc = " ".join(match.group(1).split())
+        brace_start = match.end() - 1
+        depth = 0
+        for pos in range(brace_start, len(server_block)):
+            ch = server_block[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    locations.append((loc, server_block[brace_start + 1 : pos]))
+                    idx = pos + 1
+                    break
+        else:
+            raise AssertionError(f"Unclosed location {loc!r} block in nginx.conf")
+    return locations
+
+
+def _strip_location_blocks(server_block: str) -> str:
+    """Return server block text with all brace-balanced location {} blocks removed."""
+    out: list[str] = []
+    idx = 0
+    pattern = re.compile(r"location\s+[^{]+?\{")
+    while True:
+        match = pattern.search(server_block, idx)
+        if not match:
+            out.append(server_block[idx:])
+            break
+        out.append(server_block[idx : match.start()])
+        brace_start = match.end() - 1
+        depth = 0
+        for pos in range(brace_start, len(server_block)):
+            ch = server_block[pos]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    idx = pos + 1
+                    break
+        else:
+            raise AssertionError("Unclosed location {} block in nginx.conf")
+    return "".join(out)
+
+
 def test_nginx_conf_includes_shared_security_headers_in_server_and_every_location() -> None:
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
     server_blocks = _extract_server_blocks(nginx)
@@ -99,29 +153,37 @@ def test_nginx_conf_includes_shared_security_headers_in_server_and_every_locatio
 
     primary_server = server_blocks[0]
     # Primary server block (outside location blocks) includes the HTML shared snippet as fallback
-    primary_server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", primary_server, flags=re.DOTALL)
+    primary_server_only = _strip_location_blocks(primary_server)
     assert HTML_INCLUDE_DIRECTIVE in primary_server_only
 
     # Every location block in the primary server includes the appropriate shared snippet so add_header Cache-Control cannot shadow it
-    primary_locations = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", primary_server, flags=re.DOTALL)
+    primary_locations = _extract_location_blocks(primary_server)
     assert len(primary_locations) >= 8
-    for raw_loc, loc_body in primary_locations:
-        loc = " ".join(raw_loc.split())
+    for loc, loc_body in primary_locations:
         expected_include = HTML_INCLUDE_DIRECTIVE if loc in HTML_LOCATION_KEYS else INCLUDE_DIRECTIVE
         assert expected_include in loc_body, f"primary location {loc} is missing {expected_include}"
 
     # Additional server blocks (e.g. *.fieldit.app tenant portal) allow Telegram framing on HTML routes and keep strict headers on non-HTML routes
+    brand_css_guard = "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)"
     tenant_html_locations = {"= /", "= /index.html", "= /tma", "= /portal/code.html", r"~* \.(?:html)$", "/"}
+    bootstrap_exempt_locations = {"/api/", "= /healthz"}
     for extra_server in server_blocks[1:]:
-        extra_server_only = re.sub(r"location\s+[^{]+\{[^}]*\}", "", extra_server, flags=re.DOTALL)
+        extra_server_only = _strip_location_blocks(extra_server)
         assert HTML_INCLUDE_DIRECTIVE in extra_server_only
-        assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" in extra_server_only
-        extra_locations = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", extra_server, flags=re.DOTALL)
-        loc_map = {" ".join(raw_loc.split()): loc_body for raw_loc, loc_body in extra_locations}
+        # Server-wide brand.css guard must NOT block /api/ or /healthz bootstrap before first brand publish
+        assert brand_css_guard not in extra_server_only
+        loc_map = dict(_extract_location_blocks(extra_server))
         for loc, loc_body in loc_map.items():
             expected_include = HTML_INCLUDE_DIRECTIVE if loc in tenant_html_locations else INCLUDE_DIRECTIVE
             assert expected_include in loc_body, f"tenant location {loc} is missing {expected_include}"
+            if loc in bootstrap_exempt_locations:
+                assert brand_css_guard not in loc_body, f"tenant location {loc} must stay reachable before brand.css publish"
+            elif "return 404;" not in loc_body or brand_css_guard in loc_body:
+                assert brand_css_guard in loc_body and "return 404;" in loc_body, (
+                    f"tenant static/HTML location {loc} must fail closed with HTTP 404 when brand.css is missing"
+                )
         assert "/api/" in loc_map
+        assert "= /healthz" in loc_map
         assert "proxy_set_header X-Telegram-Init-Data $http_x_telegram_init_data;" in loc_map["/api/"]
 
     # Existing Cache-Control rules remain intact (HTML & /sw.js use ETag no-cache for SW precaching; /api/ keeps no-store)
