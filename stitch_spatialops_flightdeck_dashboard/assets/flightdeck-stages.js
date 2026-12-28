@@ -1335,15 +1335,16 @@ function mountStage01DiscoveryWorkbench() {
         badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
       }
     });
-    const cards = document.querySelectorAll('section[aria-label="Solution Planner Telemetry"] article');
-    if (cards[0]) {
-      const sp = cards[0].querySelector('span.font-headline');
-      if (sp) sp.textContent = '16 Locked';
-    }
-    if (cards[1]) {
-      const sp = cards[1].querySelector('span.font-headline');
-      if (sp) sp.textContent = '0 Open';
-    }
+    const lockedRows = document.querySelectorAll('.fact-row[data-status="LOCKED"]').length;
+    const openRows = document.querySelectorAll('.fact-row[data-status="OPEN"]').length;
+    const lockedEl = document.getElementById('s01-metric-locked-count');
+    const openEl = document.getElementById('s01-metric-open-count');
+    if (lockedEl) lockedEl.textContent = lockedRows + ' Locked';
+    if (openEl) openEl.textContent = openRows + ' Open';
+    const filterOpen = document.getElementById('s01-filter-open');
+    if (filterOpen) filterOpen.textContent = 'OPEN (' + openRows + ')';
+    const filterLocked = document.getElementById('s01-filter-locked');
+    if (filterLocked) filterLocked.textContent = 'LOCKED (' + lockedRows + ')';
   }
 
   function questionsSignature(qs) {
@@ -1365,6 +1366,7 @@ function mountStage01DiscoveryWorkbench() {
   // Flush pending outbox entries before hydrating Stage 01 discovery from /api/state
   const mid = activeMatterId();
   function hydrateStage01Discovery() {
+    if (!mid) return Promise.resolve();
     const statePromise = typeof fetchMatterState === 'function'
       ? fetchMatterState(mid)
       : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
@@ -1548,4 +1550,436 @@ function mountStage01DiscoveryWorkbench() {
     const vp = (vBox && !vBox.value.startsWith('Click "Generate')) ? vBox.value : '';
     return { questions: qs, voice_prompt: vp };
   };
+}
+
+function hydrateStage01Telemetry(state) {
+  if (!window.location.pathname.includes('stage_01_build_solution_planner_01b')) return;
+  const s = state || loadState();
+  const gates = (s && s.gates) || {};
+  const gate01 = String(gates['01'] || 'PENDING').toUpperCase();
+  const gate01b = String(gates['01b'] || '').toUpperCase();
+
+  let lockedCount = 0;
+  let openCount = 0;
+  if (s && s.discovery_json) {
+    try {
+      const parsed = typeof s.discovery_json === 'string' ? JSON.parse(s.discovery_json) : s.discovery_json;
+      const qs = Array.isArray(parsed && parsed.questions) ? parsed.questions : [];
+      qs.forEach(function (q) {
+        if (q && String(q.answer || '').trim()) lockedCount += 1;
+        else openCount += 1;
+      });
+    } catch (err) {
+      console.warn('[flightdeck] unable to parse discovery_json for Stage 01 telemetry:', err);
+    }
+  }
+
+  const lockedEl = document.getElementById('s01-metric-locked-count');
+  const lockedSubEl = document.getElementById('s01-metric-locked-sub');
+  if (lockedEl) lockedEl.textContent = lockedCount + ' Locked';
+  if (lockedSubEl) {
+    const isLocked = gate01 === 'PREWORK_LOCKED' || gate01 === 'LOCKED' || gate01 === 'SPECS_LOCKED' || gate01 === 'APPROVED';
+    lockedSubEl.textContent = isLocked ? 'PRE-WORK LOCKED' : (lockedCount > 0 ? 'SCOPE BASELINE SET' : 'PENDING');
+    lockedSubEl.className = 'font-mono text-mono-sm ' + (isLocked || lockedCount > 0 ? 'text-success' : 'text-on-surface-variant');
+  }
+
+  const openEl = document.getElementById('s01-metric-open-count');
+  const openSubEl = document.getElementById('s01-metric-open-sub');
+  if (openEl) openEl.textContent = openCount + ' Open';
+  if (openSubEl) {
+    openSubEl.textContent = openCount > 0 ? 'RESOLVE OR WAIVE' : 'PENDING';
+    openSubEl.className = 'font-mono text-mono-sm ' + (openCount > 0 ? 'text-warning' : 'text-on-surface-variant');
+  }
+
+  const filterOpen = document.getElementById('s01-filter-open');
+  if (filterOpen) filterOpen.textContent = 'OPEN (' + openCount + ')';
+  const filterLocked = document.getElementById('s01-filter-locked');
+  if (filterLocked) filterLocked.textContent = 'LOCKED (' + lockedCount + ')';
+
+  const voiceEl = document.getElementById('voice-metric-state');
+  if (voiceEl) {
+    if (gate01 === 'FACTS_EXTRACTED') {
+      voiceEl.textContent = 'Extracted';
+    } else if (s && s.discovery_json && String(s.discovery_json).includes('"notes"')) {
+      voiceEl.textContent = 'Notes Saved';
+    } else {
+      voiceEl.textContent = 'Not Run';
+    }
+  }
+
+  const momScoreEl = document.getElementById('s01-metric-mom-score');
+  const momVerdictEl = document.getElementById('s01-metric-mom-verdict');
+  const momBadgeEl = document.getElementById('s01-mom-badge');
+  const scoreVal = s && s.viability_score != null ? Number(s.viability_score) : null;
+  const hasMom = Boolean(gate01b && gate01b !== 'PENDING') || (scoreVal != null && !isNaN(scoreVal));
+  if (momScoreEl) {
+    momScoreEl.textContent = (scoreVal != null && !isNaN(scoreVal)) ? (scoreVal.toFixed(1) + ' / 100') : '— / 100';
+  }
+  if (momVerdictEl) {
+    const verdictLabel = hasMom ? (gate01b || 'SCORED').replace(/_/g, ' ') : 'NOT RUN';
+    momVerdictEl.textContent = verdictLabel;
+    momVerdictEl.className = 'font-mono text-mono-sm ' + (
+      verdictLabel.includes('PASS') ? 'text-success' : (verdictLabel.includes('HOLD') ? 'text-warning' : 'text-on-surface-variant')
+    );
+  }
+  if (momBadgeEl) {
+    if (hasMom) {
+      const verdictText = (gate01b || 'SCORED').replace(/_/g, ' ');
+      momBadgeEl.textContent = (scoreVal != null && !isNaN(scoreVal))
+        ? (scoreVal.toFixed(1) + ' / 100 · ' + verdictText)
+        : verdictText;
+      momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums';
+    } else {
+      momBadgeEl.textContent = 'NOT RUN · PENDING';
+      momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant tabular-nums';
+    }
+  }
+
+  const lockSwitch = document.getElementById('planner-lock-switch');
+  if (lockSwitch) {
+    const isLocked = gate01 === 'PREWORK_LOCKED' || gate01 === 'LOCKED' || gate01 === 'SPECS_LOCKED' || gate01 === 'APPROVED';
+    lockSwitch.setAttribute('aria-checked', String(isLocked));
+    const thumb = lockSwitch.querySelector('.switch-thumb');
+    if (isLocked) {
+      lockSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+      lockSwitch.classList.add('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+      }
+    } else {
+      lockSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+      lockSwitch.classList.remove('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+      }
+    }
+  }
+}
+
+function hydrateStage02Telemetry(state) {
+  if (!window.location.pathname.includes('stage_02_build_doc_executor_02b')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const gates = (s && s.gates) || {};
+  const g03m1 = String(gates['03-m1'] || 'UNAPPROVED').toUpperCase();
+  const g02c = String(gates['02c'] || 'PENDING').toUpperCase();
+  const p = resolveMatterPricing(s);
+  const quoteApproved = Boolean(mid && g03m1 === 'APPROVED');
+
+  const parityPill = document.getElementById('s02-parity-pill');
+  if (parityPill) {
+    parityPill.textContent = quoteApproved ? 'PARITY: LOCKED' : 'PARITY: PENDING';
+    parityPill.className = quoteApproved
+      ? 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary'
+      : 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant';
+  }
+
+  const qaPill = document.getElementById('s02-qa-pill');
+  const qaPillText = document.getElementById('s02-qa-pill-text');
+  if (qaPill && qaPillText) {
+    const isPass = g02c === 'PASS' || g02c === 'APPROVED';
+    const isHold = g02c.includes('HOLD') || g02c.includes('FAIL') || g02c.includes('ERR');
+    qaPillText.textContent = '02c COLAB QA: ' + (isPass ? 'PASS' : (isHold ? 'HOLD' : 'PENDING'));
+    qaPill.className = 'inline-flex items-center gap-xs px-md py-xs rounded bg-surface-container border font-mono text-mono-sm hover:border-primary transition-colors duration-state-change ease-state-change ' + (
+      isPass ? 'text-success border-primary' : (isHold ? 'text-warning border-secondary' : 'text-on-surface-variant border-outline-variant')
+    );
+  }
+
+  const parityMetric = document.getElementById('s02-metric-parity');
+  const paritySub = document.getElementById('s02-metric-parity-sub');
+  if (parityMetric) parityMetric.textContent = quoteApproved ? 'Locked' : 'Pending';
+  if (paritySub) paritySub.textContent = quoteApproved ? ('03-M1 LOCK: ' + fmtUsd(p.due, 2)) : '03-M1 LOCK: PENDING';
+
+  const dossierMetric = document.getElementById('s02-metric-dossier');
+  if (dossierMetric) {
+    dossierMetric.textContent = !mid ? 'Pending' : (s.isolated ? 'Active · Isolated' : 'Internal');
+  }
+
+  const qaStatus = document.getElementById('s02-metric-qa-status');
+  const qaSub = document.getElementById('s02-metric-qa-sub');
+  if (qaStatus && qaSub) {
+    const isPass = g02c === 'PASS' || g02c === 'APPROVED';
+    const isHold = g02c.includes('HOLD') || g02c.includes('FAIL') || g02c.includes('ERR');
+    qaStatus.textContent = isPass ? 'Typst 0.15.1 Verified' : (isHold ? 'QA Hold' : 'Pending');
+    qaSub.textContent = isPass ? 'COLAB QA: PASS' : (isHold ? 'COLAB QA: HOLD' : 'COLAB QA: NOT RUN');
+    qaSub.className = 'font-mono text-mono-sm ' + (
+      isPass ? 'text-success' : (isHold ? 'text-warning' : 'text-on-surface-variant')
+    );
+  }
+
+  const parityHeld = String(gates['02'] || '').trim().toUpperCase() === 'PARITY_HOLD';
+  const guardBadge = document.getElementById('stage02-parity-guard-badge') || document.getElementById('s02-parity-guard-badge');
+  const guardDesc = document.getElementById('stage02-parity-guard-copy') || document.getElementById('s02-parity-guard-desc');
+  if (!parityHeld) {
+    if (guardBadge) {
+      guardBadge.textContent = quoteApproved ? 'LOCKED' : 'PENDING';
+      guardBadge.className = 'font-mono text-mono-sm ' + (quoteApproved ? 'text-success' : 'text-on-surface-variant');
+    }
+    if (guardDesc) {
+      guardDesc.textContent = quoteApproved
+        ? ('Deliverables align with locked 03-M1 ' + p.tierLabel + ' quote (' + fmtUsd(p.due, 2) + ').')
+        : 'Awaiting 03-M1 quote lock and Stage 02c compile verification.';
+    }
+  }
+}
+
+function hydrateStage02cTelemetry(state, compileResult) {
+  if (!window.location.pathname.includes('stage_02c_pre_compile_qa_colab_status')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const gates = (s && s.gates) || {};
+  const g03m1 = String(gates['03-m1'] || 'UNAPPROVED').toUpperCase();
+  const g02c = String(gates['02c'] || 'PENDING').toUpperCase();
+  const p = resolveMatterPricing(s);
+  const quoteApproved = Boolean(mid && g03m1 === 'APPROVED');
+
+  const compileSummaryEl = document.getElementById('s02c-compile-summary');
+  if (compileSummaryEl) {
+    if (compileResult && typeof compileResult === 'object') {
+      const dur = compileResult.duration_sec != null ? (Number(compileResult.duration_sec).toFixed(2) + 's') : null;
+      const errCount = compileResult.status === 'PASS' ? (Number(compileResult.warning_count) || 0) : 1;
+      if (compileResult.status === 'PASS') {
+        compileSummaryEl.textContent = 'COMPILE: ' + (dur || 'OK') + ' · ' + errCount + (errCount === 1 && compileResult.warning_count ? ' WARN' : ' ERR');
+        compileSummaryEl.className = 'font-mono text-mono-sm text-success tabular-nums';
+      } else {
+        compileSummaryEl.textContent = 'COMPILE: ' + (dur ? (dur + ' · ') : '') + 'HOLD';
+        compileSummaryEl.className = 'font-mono text-mono-sm text-warning tabular-nums';
+      }
+    } else if (mid && (g02c === 'PASS' || g02c === 'APPROVED')) {
+      compileSummaryEl.textContent = 'COMPILED · PASS';
+      compileSummaryEl.className = 'font-mono text-mono-sm text-success tabular-nums';
+    } else if (mid && (g02c.includes('HOLD') || g02c.includes('FAIL'))) {
+      compileSummaryEl.textContent = 'LAST RUN: HOLD';
+      compileSummaryEl.className = 'font-mono text-mono-sm text-warning tabular-nums';
+    } else {
+      compileSummaryEl.textContent = 'NOT RUN YET';
+      compileSummaryEl.className = 'font-mono text-mono-sm text-on-surface-variant tabular-nums';
+    }
+  }
+
+  const parityStatusEl = document.getElementById('s02c-parity-status');
+  const paritySubEl = document.getElementById('s02c-parity-sub');
+  if (parityStatusEl) parityStatusEl.textContent = quoteApproved ? 'Locked' : 'Pending';
+  if (paritySubEl) {
+    paritySubEl.textContent = quoteApproved
+      ? ('QUOTE: ' + fmtUsd(p.due, 2) + ' (' + p.tierLabel + ')')
+      : 'NO QUOTE LOCKED';
+    paritySubEl.className = 'font-mono text-mono-sm tabular-nums ' + (quoteApproved ? 'text-tertiary' : 'text-on-surface-variant');
+  }
+
+  const isoStatusEl = document.getElementById('s02c-isolation-status');
+  const isoBadgeEl = document.getElementById('s02c-isolation-badge');
+  if (isoStatusEl) {
+    isoStatusEl.textContent = !mid ? 'Awaiting Matter' : (s.isolated ? '02b Dossier Locked' : 'Internal Workspace');
+  }
+  if (isoBadgeEl) {
+    isoBadgeEl.textContent = (!mid || s.isolated) ? 'SHARED RAG: BLOCKED' : 'SHARED RAG: ENABLED';
+  }
+
+  const checksSummaryEl = document.getElementById('s02c-checks-summary');
+  const checkRows = document.querySelectorAll('[data-qa-check]');
+  if (!checkRows.length) return;
+
+  let checkMode = 'not_run';
+  if (compileResult && typeof compileResult === 'object') {
+    checkMode = compileResult.status === 'PASS' ? 'pass' : 'hold';
+  } else if (mid && (g02c === 'PASS' || g02c === 'APPROVED')) {
+    checkMode = 'pass';
+  } else if (mid && (g02c.includes('HOLD') || g02c.includes('FAIL'))) {
+    checkMode = 'hold';
+  }
+
+  const errText = compileResult && (compileResult.error || compileResult.message || compileResult.stdout)
+    ? String(compileResult.error || compileResult.message || compileResult.stdout).toLowerCase()
+    : '';
+
+  let passedCount = 0;
+  checkRows.forEach(function (row) {
+    const key = row.dataset.qaCheck;
+    const sub = row.querySelector('[data-qa-check-sub]');
+    const badge = row.querySelector('[data-qa-check-badge]');
+    if (!badge) return;
+
+    if (checkMode === 'not_run') {
+      badge.textContent = 'NOT RUN';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0';
+      if (sub) sub.textContent = 'Run compile on an active matter to verify';
+      return;
+    }
+
+    if (checkMode === 'pass') {
+      passedCount += 1;
+      badge.textContent = 'PASS';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary shrink-0';
+      if (sub) {
+        if (key === 'placeholder') sub.textContent = 'Zero outstanding TODOs or placeholder tokens';
+        else if (key === 'images') sub.textContent = 'Embedded assets verified by Typst compiler';
+        else if (key === 'drive_paths') sub.textContent = 'Zero raw /content/drive/MyDrive path leaks';
+        else if (key === 'quote_parity') sub.textContent = quoteApproved ? (p.tierLabel + ' · ' + fmtUsd(p.due, 2) + ' verified') : 'Compiled with current matter pricing';
+        else if (key === 'watermark') sub.textContent = s.isolated ? '[CLIENT-ISOLATED] boundary enforced' : 'INTERNAL classification applied';
+      }
+      return;
+    }
+
+    // HOLD / ERROR mode: mark specific failing check if identifiable, otherwise HOLD
+    const failedThis =
+      (key === 'placeholder' && (errText.includes('todo') || errText.includes('placeholder') || errText.includes('forbidden'))) ||
+      (key === 'images' && (errText.includes('image') || errText.includes('resolution') || errText.includes('svg'))) ||
+      (key === 'drive_paths' && (errText.includes('mydrive') || errText.includes('drive'))) ||
+      (key === 'quote_parity' && (errText.includes('quote') || errText.includes('03-m1') || errText.includes('parity'))) ||
+      (key === 'watermark' && (errText.includes('isolat') || errText.includes('watermark') || errText.includes('brand'))) ||
+      !errText;
+
+    if (failedThis) {
+      badge.textContent = 'HOLD';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary shrink-0';
+      if (sub) sub.textContent = 'Blocked during pre-compile QA — inspect compiler output';
+    } else {
+      badge.textContent = 'CHECKED';
+      badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant shrink-0';
+      if (sub) sub.textContent = 'Compile halted before full clearance';
+    }
+  });
+
+  if (checksSummaryEl) {
+    if (checkMode === 'pass') {
+      checksSummaryEl.textContent = passedCount + ' / ' + checkRows.length + ' CLEARED';
+      checksSummaryEl.className = 'font-mono text-mono-sm text-success tabular-nums';
+    } else if (checkMode === 'hold') {
+      checksSummaryEl.textContent = 'HOLD · REVIEW LOG';
+      checksSummaryEl.className = 'font-mono text-mono-sm text-warning tabular-nums';
+    } else {
+      checksSummaryEl.textContent = '0 / ' + checkRows.length + ' CHECKED';
+      checksSummaryEl.className = 'font-mono text-mono-sm text-on-surface-variant tabular-nums';
+    }
+  }
+}
+
+function hydrateStage04Telemetry(state) {
+  if (!window.location.pathname.includes('stage_04_drive_catalog_architect')) return;
+  const s = state || loadState();
+  const mid = s && s.matter_id ? String(s.matter_id).trim() : '';
+  const gates = (s && s.gates) || {};
+  const g04 = String(gates['04'] || 'DRAFT_V1_1').toUpperCase();
+  const rev = (s && s.revision) || 'v1.1';
+
+  const routePathEl = document.getElementById('metric-route-path');
+  if (routePathEl) routePathEl.textContent = mid ? (mid + '/') : '—';
+
+  const toggle = document.getElementById('catalog-version-toggle');
+  const toggleLabel = document.getElementById('catalog-version-label');
+  if (toggle && toggleLabel) {
+    const isMaster = g04.includes('MASTER') || g04.includes('COMMITTED');
+    const mode = isMaster ? 'MASTER' : 'DRAFT';
+    toggle.dataset.mode = mode;
+    toggleLabel.textContent = 'CATALOG: ' + mode + ' ' + rev;
+  }
+}
+
+function mountStageFlowNav() {
+  if (isMainFlightDeckPath()) return;
+  if (document.getElementById('fd-stage-flow-nav')) return;
+  const currentView = detectCurrentViewKey();
+  if (!currentView || currentView === 'landing' || currentView === 'rail') return;
+
+  const prevKey = (typeof PREV_STAGE_MAP !== 'undefined' && PREV_STAGE_MAP[currentView]) || 'landing';
+  const nextKey = (typeof NEXT_STAGE_MAP !== 'undefined' && NEXT_STAGE_MAP[currentView]) || 'rail';
+  const activeMid = activeMatterId();
+
+  function stageNavLabel(key) {
+    if (key === 'landing') return 'Launchpad';
+    if (key === 'rail') return 'Pipeline Rail';
+    const found = Array.isArray(PIPELINE_STEPS) ? PIPELINE_STEPS.find(function (s) { return s.key === key; }) : null;
+    return found ? found.label : ('Stage ' + String(key).toUpperCase());
+  }
+
+  const bar = document.createElement('nav');
+  bar.id = 'fd-stage-flow-nav';
+  bar.setAttribute('aria-label', 'Stage-to-stage navigation');
+  bar.className = 'w-full px-3 md:px-2xl py-sm border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm';
+
+  const prevLink = document.createElement('a');
+  prevLink.id = 'fd-stage-prev-link';
+  prevLink.dataset.flowKey = prevKey;
+  prevLink.href = buildMatterUrl(STAGE_ROUTES[prevKey] || STAGE_ROUTES.landing, activeMid);
+  prevLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  prevLink.textContent = '← Previous: ' + stageNavLabel(prevKey);
+
+  const centerGroup = document.createElement('div');
+  centerGroup.className = 'flex flex-wrap items-center gap-xs';
+
+  const hubLink = document.createElement('a');
+  hubLink.id = 'fd-stage-hub-link';
+  hubLink.dataset.flowKey = 'landing';
+  hubLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
+  hubLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  hubLink.textContent = 'Dashboard / Launchpad';
+
+  const tmaLink = document.createElement('a');
+  tmaLink.id = 'fd-stage-tma-link';
+  tmaLink.dataset.flowKey = 'tma';
+  tmaLink.href = buildMatterUrl((STAGE_ROUTES && STAGE_ROUTES.tma) || '/tma.html', activeMid);
+  tmaLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
+  tmaLink.textContent = 'Mini App';
+
+  centerGroup.appendChild(hubLink);
+  centerGroup.appendChild(tmaLink);
+
+  const nextLink = document.createElement('a');
+  nextLink.id = 'fd-stage-next-link';
+  nextLink.dataset.flowKey = nextKey;
+  nextLink.href = buildMatterUrl(STAGE_ROUTES[nextKey] || STAGE_ROUTES.rail, activeMid);
+  nextLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container font-semibold hover:bg-primary hover:text-on-primary transition-colors';
+  nextLink.textContent = 'Next: ' + stageNavLabel(nextKey) + ' →';
+
+  bar.appendChild(prevLink);
+  bar.appendChild(centerGroup);
+  bar.appendChild(nextLink);
+
+  const footer = document.querySelector('footer');
+  const mainEl = document.querySelector('main');
+  if (footer && footer.parentElement) {
+    footer.parentElement.insertBefore(bar, footer);
+  } else if (mainEl && mainEl.parentElement) {
+    mainEl.insertAdjacentElement('afterend', bar);
+  } else if (document.body) {
+    document.body.appendChild(bar);
+  }
+}
+
+function _syncStage05FreezeVisuals(state) {
+  if (!window.location || !window.location.pathname.includes('stage_05_self_improvement_architect')) return;
+  const freezeSwitch = document.getElementById('freeze-toggle');
+  const badge = document.getElementById('ship-status-badge');
+  const frozen = Boolean(state && state.frozenRelease);
+  if (freezeSwitch) {
+    freezeSwitch.setAttribute('aria-checked', String(frozen));
+    const thumb = freezeSwitch.querySelector('.switch-thumb');
+    if (frozen) {
+      freezeSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
+      freezeSwitch.classList.add('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.remove('bg-outline', 'translate-x-0.5');
+        thumb.classList.add('bg-primary', 'translate-x-5');
+      }
+    } else {
+      freezeSwitch.classList.add('bg-surface-container', 'border-outline-variant');
+      freezeSwitch.classList.remove('bg-primary-container', 'border-primary');
+      if (thumb) {
+        thumb.classList.add('bg-outline', 'translate-x-0.5');
+        thumb.classList.remove('bg-primary', 'translate-x-5');
+      }
+    }
+  }
+  if (badge) {
+    if (frozen) {
+      badge.textContent = 'RELEASE: FROZEN v1.1 · READY TO SHIP';
+      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container';
+    } else {
+      badge.textContent = 'RELEASE: UNFROZEN';
+      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning';
+    }
+  }
 }

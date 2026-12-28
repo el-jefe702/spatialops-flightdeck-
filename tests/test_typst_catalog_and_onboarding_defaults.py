@@ -602,6 +602,8 @@ def test_all_compile_routes_propagate_tenant_brand_and_merge_defaults(
             "pricing_tier": "PILOT_ZERO",
             "gates": {"00": "PASS", "01": "PASS", "02": "PASS", "03-M1": "APPROVED", "03-m1": "APPROVED"},
         },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
     )
     calls.clear()
     code, s02c = _http_json(
@@ -617,7 +619,12 @@ def test_all_compile_routes_propagate_tenant_brand_and_merge_defaults(
     assert calls[0]["inputs"]["brand_primary"] == "#112233"
 
     # 4e. Stage 03-M2 invoice compile (POST /api/stage03m2/invoice) — tenant_id resolved from auth
-    db.update_state(tid, {"matter_id": mid, "gates": {"02c": "PASS", "03-m1": "APPROVED"}})
+    db.update_state(
+        tid,
+        {"matter_id": mid, "gates": {"02c": "PASS", "03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
     calls.clear()
     code, s03m2 = _http_json(
         base_url,
