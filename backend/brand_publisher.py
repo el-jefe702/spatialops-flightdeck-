@@ -148,7 +148,7 @@ _SHARED_ASSET_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _TECHNICAL_HTML_ATTR_RE = re.compile(
-    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo"|(?:id|aria-controls|aria-labelledby)="(?:tab|panel)-fieldit-billing")',
+    r'(?:value="FieldIT-WhiteLabel"|data-lp-entity="FieldIT-WhiteLabel"|data-entity="FieldIT"|id="tma-btn-fieldit-wo"|id="tab-fieldit-billing"|aria-controls="panel-fieldit-billing"|id="panel-fieldit-billing"|aria-labelledby="tab-fieldit-billing")',
 )
 _SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 

@@ -48,7 +48,7 @@
         <div class="flex items-center gap-sm">
           <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">NO ACTIVE MATTER</span>
           </div>
           <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
         </div>
@@ -80,7 +80,7 @@
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
           <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">0 QUEUED</span>
           </span>
         </button>
       </div>
@@ -112,7 +112,7 @@
         <article class="panel-elevation border border-secondary rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-mono text-mono-sm px-xs py-0.5 rounded bg-secondary-container text-on-secondary-container border border-secondary">PRIORITY 1</span>
-            <span class="font-mono text-mono-sm text-on-secondary-container tabular-nums">1 OPEN</span>
+            <span id="stage05-p1-count" class="font-mono text-mono-sm text-on-secondary-container tabular-nums">0 OPEN</span>
           </div>
           <span class="font-headline text-headline-md text-on-surface">Critical Gate Hardening</span>
           <span class="font-body text-body-sm text-on-surface-variant">Must resolve or explicitly waive before Freeze v1.1.</span>
@@ -121,7 +121,7 @@
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-mono text-mono-sm text-warning">PRIORITY 2</span>
-            <span class="font-mono text-mono-sm text-warning tabular-nums">2 QUEUED</span>
+            <span id="stage05-p2-count" class="font-mono text-mono-sm text-warning tabular-nums">0 QUEUED</span>
           </div>
           <span class="font-headline text-headline-md text-on-surface">Pipeline Efficiency</span>
           <span class="font-body text-body-sm text-on-surface-variant">Scheduled for next n8n / Colab sprint cycle.</span>
@@ -130,7 +130,7 @@
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-mono text-mono-sm text-tertiary">PRIORITY 3</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums">4 LOGGED</span>
+            <span id="stage05-p3-count" class="font-mono text-mono-sm text-tertiary tabular-nums">0 LOGGED</span>
           </div>
           <span class="font-headline text-headline-md text-on-surface">Telemetry &amp; Hygiene</span>
           <span class="font-body text-body-sm text-on-surface-variant">Low-risk refinements archived to backlog.</span>
@@ -208,11 +208,11 @@
 
             <!-- Release Manifest -->
             <pre id="stage05-release-manifest" tabindex="0" role="region" aria-label="Release manifest JSON" class="p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words leading-relaxed">{
-  &#34;matter_id&#34;: &#34;MAT-20261216-001&#34;,
+  &#34;matter_id&#34;: null,
   &#34;release_tag&#34;: &#34;v1.1&#34;,
   &#34;classification&#34;: &#34;CLIENT-ISOLATED&#34;,
   &#34;qdrant_768d_leakage&#34;: 0,
-  &#34;triage_counts&#34;: { &#34;P1&#34;: 1, &#34;P2&#34;: 2, &#34;P3&#34;: 4 },
+  &#34;triage_counts&#34;: { &#34;P1&#34;: 0, &#34;P2&#34;: 0, &#34;P3&#34;: 0 },
   &#34;gmail_auto_send&#34;: false
 }</pre>
           </div>

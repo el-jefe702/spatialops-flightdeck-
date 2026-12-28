@@ -70,6 +70,12 @@ def _run_code_node(
     return json.loads(proc.stdout)
 
 
+def _run_isolation_guard(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    guard_wf = _load_wf("WF_Common_Isolation_Guard.json")
+    guard_js = _get_node(guard_wf, "Normalize & Enforce Fail-Closed Isolation")["parameters"]["jsCode"]
+    return _run_code_node(guard_js, items)
+
+
 def _eval_if_node(if_node: dict[str, Any], item: dict[str, Any]) -> bool:
     """Evaluate an n8n IF v2.2 node's boolean condition expressions in Node.js."""
     node_bin = shutil.which("node")
@@ -129,7 +135,7 @@ def test_wf03_blocks_external_fieldit_gmail_draft_while_preserving_internal() ->
         "create_gmail_draft": True,
         "isolation": "INTERNAL",
     }
-    [guarded] = _run_code_node(guard_js, [ext_payload])
+    [guarded] = _run_code_node(guard_js, _run_isolation_guard([ext_payload]))
     assert guarded["is_external_tenant"] is True
     assert guarded["internal_connectors_allowed"] is False
     assert guarded["isolation"] == "CLIENT-ISOLATED"
@@ -149,7 +155,7 @@ def test_wf03_blocks_external_fieldit_gmail_draft_while_preserving_internal() ->
         "create_gmail_draft": True,
         "isolation": "INTERNAL",
     }
-    [int_guarded] = _run_code_node(guard_js, [internal_payload])
+    [int_guarded] = _run_code_node(guard_js, _run_isolation_guard([internal_payload]))
     [int_computed] = _run_code_node(compute_js, [int_guarded])
     assert int_computed["is_external_tenant"] is False
     assert int_computed["create_gmail_draft"] is True
@@ -192,7 +198,7 @@ def test_wf03_blocks_internal_tenant_client_isolated_gmail_draft() -> None:
             "create_gmail_draft": True,
         },
     ):
-        [guarded] = _run_code_node(guard_js, [payload])
+        [guarded] = _run_code_node(guard_js, _run_isolation_guard([payload]))
         [computed] = _run_code_node(compute_js, [guarded])
         assert computed["is_external_tenant"] is False
         assert computed["isolation"] == "CLIENT-ISOLATED"
@@ -228,7 +234,7 @@ def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -
         "isolation": "INTERNAL",
         "files": ["site-survey.pdf"],
     }
-    [guarded] = _run_code_node(guard_js, [ext_payload])
+    [guarded] = _run_code_node(guard_js, _run_isolation_guard([ext_payload]))
     [cataloged] = _run_code_node(org_js, [guarded])
     assert cataloged["is_external_tenant"] is True
     assert cataloged["drive_search_allowed"] is False
@@ -246,7 +252,7 @@ def test_wf04_bypasses_internal_drive_and_strips_spatialops_path_for_fieldit() -
         "isolation": "INTERNAL",
         "files": ["internal-spec.pdf"],
     }
-    [int_guarded] = _run_code_node(guard_js, [int_payload])
+    [int_guarded] = _run_code_node(guard_js, _run_isolation_guard([int_payload]))
     [int_cataloged] = _run_code_node(org_js, [int_guarded])
     assert int_cataloged["is_external_tenant"] is False
     assert int_cataloged["drive_search_allowed"] is True
@@ -277,7 +283,7 @@ def test_wf04_blocks_internal_tenant_client_isolated_drive_search() -> None:
             "files": ["client-cad.step"],
         },
     ):
-        [guarded] = _run_code_node(guard_js, [iso_payload])
+        [guarded] = _run_code_node(guard_js, _run_isolation_guard([iso_payload]))
         [cataloged] = _run_code_node(org_js, [guarded])
         assert cataloged["is_external_tenant"] is False
         assert cataloged["isolation"] == "CLIENT-ISOLATED"
@@ -516,36 +522,40 @@ def test_redis_lock_namespaces_per_tenant_and_rejects_invalid_tenant_id() -> Non
 
 def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> None:
     wf = _load_wf("Dynamic_Intake_Compiler.json")
+    norm_js = _get_node(wf, "Normalize Tier 1 Isolation")["parameters"]["jsCode"]
     merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
+
+    t1_a = {
+        "Tenant ID": "tenant-alpha",
+        "Job ID": "MAT-20261226-201",
+        "Entity": "FieldIT",
+        "Isolation Classification": "INTERNAL",
+        "Project Title": "Alpha Site",
+    }
+    t1_b = {
+        "Tenant ID": "tenant-beta",
+        "Job ID": "MAT-20261226-201",
+        "Entity": "FieldIT",
+        "Isolation Classification": "INTERNAL",
+        "Project Title": "Beta Site",
+    }
+    norm_a = _run_code_node(norm_js, [t1_a])
+    norm_b = _run_code_node(norm_js, [t1_b])
 
     [res_a] = _run_code_node(
         merge_js,
         [{"field": "val"}],
         named_nodes={
-            "Page 1 - Tier 1 Baseline": [
-                {
-                    "Tenant ID": "tenant-alpha",
-                    "Job ID": "MAT-20261226-201",
-                    "Entity": "FieldIT",
-                    "Isolation Classification": "INTERNAL",
-                    "Project Title": "Alpha Site",
-                }
-            ]
+            "Page 1 - Tier 1 Baseline": [t1_a],
+            "Normalize Tier 1 Isolation": norm_a,
         },
     )
     [res_b] = _run_code_node(
         merge_js,
         [{"field": "val"}],
         named_nodes={
-            "Page 1 - Tier 1 Baseline": [
-                {
-                    "Tenant ID": "tenant-beta",
-                    "Job ID": "MAT-20261226-201",
-                    "Entity": "FieldIT",
-                    "Isolation Classification": "INTERNAL",
-                    "Project Title": "Beta Site",
-                }
-            ]
+            "Page 1 - Tier 1 Baseline": [t1_b],
+            "Normalize Tier 1 Isolation": norm_b,
         },
     )
     assert res_a["compiled_pdf"] == "/data/compiled/tenant-alpha/MAT-20261226-201.pdf"
@@ -575,6 +585,89 @@ def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> 
                     ]
                 },
             )
+
+
+@pytest.mark.parametrize("token_field", ["brand", "entity"])
+def test_whitelabel_token_classified_external_and_isolated_across_workflows(token_field: str) -> None:
+    # 1. WF_03_Rev_Invoicer
+    wf03 = _load_wf("WF_03_Rev_Invoicer.json")
+    wf03_guard_js = _get_node(wf03, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    wf03_compute_js = _get_node(wf03, "Compute Invoice & Draft Payload")["parameters"]["jsCode"]
+    wf03_payload = {
+        "tenant_id": "spatialops",
+        "matter_id": "MAT-20261226-401",
+        "isolation": "INTERNAL",
+        "gross_amount": 500,
+        "to": "ops@spatialops.example",
+        "create_gmail_draft": True,
+        token_field: "whitelabel",
+    }
+    [wf03_guarded] = _run_code_node(wf03_guard_js, _run_isolation_guard([wf03_payload]))
+    [wf03_computed] = _run_code_node(wf03_compute_js, [wf03_guarded])
+    assert wf03_guarded["is_external_tenant"] is True
+    assert wf03_guarded["isolated"] is True
+    assert wf03_guarded["isolation"] == "CLIENT-ISOLATED"
+    assert wf03_guarded["qdrant_collection"] == "BLOCKED"
+    assert wf03_computed["is_external_tenant"] is True
+    assert wf03_computed["is_fieldit_billing"] is True
+    assert wf03_computed["create_gmail_draft"] is False
+    assert wf03_computed["gmail_draft_blocked"] is True
+
+    # 2. WF_04_Drive_Catalog
+    wf04 = _load_wf("WF_04_Drive_Catalog.json")
+    wf04_guard_js = _get_node(wf04, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    wf04_org_js = _get_node(wf04, "Drive Org & Dedup Engine")["parameters"]["jsCode"]
+    wf04_payload = {
+        "tenant_id": "spatialops",
+        "matter_id": "MAT-20261226-402",
+        "isolation": "INTERNAL",
+        "files": ["diagram.pdf"],
+        token_field: "whitelabel",
+    }
+    [wf04_guarded] = _run_code_node(wf04_guard_js, _run_isolation_guard([wf04_payload]))
+    [wf04_cataloged] = _run_code_node(wf04_org_js, [wf04_guarded])
+    assert wf04_cataloged["is_external_tenant"] is True
+    assert wf04_cataloged["isolated"] is True
+    assert wf04_cataloged["isolation"] == "CLIENT-ISOLATED"
+    assert wf04_cataloged["drive_search_allowed"] is False
+    assert wf04_cataloged["qdrant_collection"] == "BLOCKED"
+
+    # 3. Dynamic_Intake_Compiler
+    compiler = _load_wf("Dynamic_Intake_Compiler.json")
+    norm_js = _get_node(compiler, "Normalize Tier 1 Isolation")["parameters"]["jsCode"]
+    tier1 = {
+        "Tenant ID": "spatialops",
+        "Job ID": "MAT-20261226-403",
+        "Entity": "whitelabel" if token_field == "entity" else "SpatialOps, LLC",
+        "Isolation Classification": "INTERNAL",
+        "Project Title": "WhiteLabel Job",
+    }
+    if token_field == "brand":
+        tier1["brand"] = "whitelabel"
+    [norm_res] = _run_code_node(norm_js, [tier1])
+    assert norm_res["is_fieldit"] is True
+    assert norm_res["is_external_tenant"] is True
+    assert norm_res["isolation"] == "CLIENT-ISOLATED"
+    assert norm_res["is_internal"] is False
+
+    # 4. FlightDeck_Real_Time_Error_Alert_System
+    err_wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
+    classify_js = _get_node(err_wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
+    err_event: dict[str, Any] = {
+        "tenant_id": "spatialops",
+        token_field: "whitelabel",
+        "workflow": {"id": "OG1VuU1FG25wg9hy", "name": "WF_03_Rev_Invoicer"},
+        "execution": {
+            "id": "exec-wl-1",
+            "lastNodeExecuted": "Compute Invoice & Draft Payload",
+            "error": {"message": "WHITELABEL_SECRET_PAYLOAD"},
+        },
+    }
+    [err_res] = _run_code_node(classify_js, [err_event])
+    assert err_res["is_external_tenant"] is True
+    assert err_res["allow_internal_telegram"] is False
+    assert err_res["alertText"] == ""
+    assert "WHITELABEL_SECRET_PAYLOAD" not in json.dumps(err_res)
 
 
 # ---------------------------------------------------------------------------
@@ -768,6 +861,45 @@ def test_n8n_drift_check_passes_for_repo_and_fails_on_drift(tmp_path: Path) -> N
     assert any("f0w1yNOJCJuRaUic" in msg for msg in missing_messages)
     cred_messages = [f["message"] for f in findings if f["rule"] == "leaked-credential-id"]
     assert any("aU4jDp80s2oqIVR3" in msg for msg in cred_messages)
+
+
+def test_n8n_drift_check_catches_duplicate_helpers_and_whitelabel_drift(tmp_path: Path) -> None:
+    for src in N8N_DIR.glob("*.json"):
+        (tmp_path / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # 1. Inject duplicate helper into WF_01_Lock_Gate_Planner.json
+    wf01_path = tmp_path / "WF_01_Lock_Gate_Planner.json"
+    wf01_data = json.loads(wf01_path.read_text(encoding="utf-8"))
+    for node in wf01_data["nodes"]:
+        if node.get("name") == "Guardrail & Boundary Check":
+            node["parameters"]["jsCode"] = (
+                "function unwrapPayload(raw) { return raw; }\n" + node["parameters"]["jsCode"]
+            )
+    wf01_path.write_text(json.dumps(wf01_data, indent=2), encoding="utf-8")
+
+    # 2. Omit 'whitelabel' from FlightDeck_Real_Time_Error_Alert_System.json
+    err_path = tmp_path / "FlightDeck_Real_Time_Error_Alert_System.json"
+    err_path.write_text(
+        err_path.read_text(encoding="utf-8").replace("'whitelabel',", ""),
+        encoding="utf-8",
+    )
+
+    # 3. Reintroduce INTERNAL_TENANT_IDS into Dynamic_Intake_Compiler.json Merge Intake JSON
+    comp_path = tmp_path / "Dynamic_Intake_Compiler.json"
+    comp_data = json.loads(comp_path.read_text(encoding="utf-8"))
+    for node in comp_data["nodes"]:
+        if node.get("name") == "Merge Intake JSON":
+            node["parameters"]["jsCode"] = (
+                "const INTERNAL_TENANT_IDS = new Set(['spatialops']);\n"
+                + node["parameters"]["jsCode"]
+            )
+    comp_path.write_text(json.dumps(comp_data, indent=2), encoding="utf-8")
+
+    findings = check_n8n_drift.check_n8n_directory(tmp_path)
+    rules = {f["rule"] for f in findings}
+    assert "downstream-duplicate-isolation-helper" in rules
+    assert "standalone-fieldit-tokens-drift" in rules
+    assert "compiler-duplicate-isolation-helper" in rules
 
 
 def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> None:

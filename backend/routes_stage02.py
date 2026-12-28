@@ -20,6 +20,7 @@ import db
 import doc_helpers
 import job_runner
 import ollama_helpers
+from request_helpers import request_tenant_slug, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from svg_sanitizer import sanitize_svg
 from doc_helpers import (
@@ -36,15 +37,6 @@ ALLOWED_SAVE_EXTS = {
     ".png", ".jpg", ".jpeg", ".webp", ".zip",
 }
 MAX_STAGE02_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
-
-
-def _request_tenant_slug(self: Any) -> str | None:
-    headers = getattr(self, "headers", None)
-    if headers is None:
-        return None
-    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
-    slug = str(raw).strip().lower()
-    return slug or None
 
 
 def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
@@ -317,26 +309,6 @@ def _build_jewelry_tree_svg(
 </svg>"""
 
 
-def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
-    raw = body.get("matter_id")
-    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
-        return True, None
-    try:
-        return True, validate_matter_id(raw)
-    except ValueError:
-        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
-        return False, None
-
-
-def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
-    try:
-        return db.resolve_request_tenant_id(self, body=body)
-    except ValueError as exc:
-        err_code = str(exc).split(":", 1)[0]
-        self._send_json(400, {"error": err_code, "message": str(exc)})
-        return None
-
-
 def _sync_bom_csv_text_for_revision(
     src_text: str,
     overage_count: int,
@@ -415,10 +387,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -448,7 +420,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        tenant_slug = request_tenant_slug(self)
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
@@ -695,7 +667,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             if cad_used:
                 state_update["cad_archetype"] = cad_used
             with STATE_LOCK:
-                updated_state = db.update_state(tenant_id, state_update)
+                updated_state = db.update_state(tenant_id, state_update, allow_protected_gates=True)
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
 
@@ -719,13 +691,17 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         steps.append(("state_update", "Update Matter State & Gate 02", _step_state_update))
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="02",
-                steps=steps,
-                finalize_fn=_finalize_stage02,
-                initial_data={"generated": [], "cad_archetype_used": None},
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="02",
+                    steps=steps,
+                    finalize_fn=_finalize_stage02,
+                    initial_data={"generated": [], "cad_archetype_used": None},
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 
@@ -750,10 +726,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -778,7 +754,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        tenant_slug = request_tenant_slug(self)
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
@@ -1069,7 +1045,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["cad_archetype"] = cad_archetype_used
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, rev_state_update)
+                state = db.update_state(tenant_id, rev_state_update, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1099,10 +1075,10 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -1210,6 +1186,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "gates": {"02": "FILES_PRODUCED"},
                         "event": f"Stage 02 saved {safe_name} ({size} bytes)",
                     },
+                    allow_protected_gates=True,
                 )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
