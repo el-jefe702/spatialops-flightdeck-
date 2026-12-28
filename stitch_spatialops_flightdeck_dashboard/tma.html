@@ -145,7 +145,7 @@
           <div id="tma-site-photos-list" class="tma-photo-list" aria-live="polite">
             <div class="tma-mono tma-muted">No site photos attached yet. Capture or upload a reference photo before Stage 02c compile.</div>
           </div>
-          <input id="tma-photo-input" type="file" accept="image/*" capture="environment" hidden />
+          <input id="tma-photo-input" type="file" accept="image/*" multiple hidden />
           <button id="tma-btn-capture-photo" type="button" class="tma-btn tma-btn-full tma-photo-capture-btn">
             <svg class="tma-svg-icon tma-svg-accent" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
@@ -153,6 +153,7 @@
             </svg>
             <span id="tma-btn-capture-photo-label">Capture or Upload Photo</span>
           </button>
+          <p class="tma-photo-hint">Supports camera or multi-select photo library</p>
         </div>
 
         <div class="tma-card">
@@ -297,6 +298,35 @@
     </nav>
 
     <div id="tma-toast" class="tma-toast" role="status" aria-live="polite" hidden></div>
+
+    <!-- Lightweight Mobile Photo Preview Modal -->
+    <div id="tma-photo-preview-modal" class="fd-modal-backdrop tma-photo-preview-backdrop" role="dialog" aria-modal="true" aria-labelledby="tma-photo-preview-title" hidden>
+      <div class="fd-modal-panel tma-photo-preview-panel">
+        <div class="tma-photo-preview-header">
+          <div class="tma-photo-preview-heading">
+            <h2 id="tma-photo-preview-title" class="tma-photo-preview-title">Site Photo</h2>
+            <span id="tma-photo-preview-meta" class="tma-mono tma-muted"></span>
+          </div>
+          <button id="tma-photo-preview-close" type="button" class="fd-modal-close" aria-label="Close photo preview">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div class="fd-modal-body tma-photo-preview-body">
+          <div class="tma-photo-preview-stage">
+            <img id="tma-photo-preview-img" class="tma-photo-preview-img" alt="" />
+          </div>
+          <div class="tma-photo-preview-nav">
+            <button id="tma-photo-preview-prev" type="button" class="tma-btn tma-btn-compact" aria-label="Previous photo">← Prev</button>
+            <span id="tma-photo-preview-counter" class="tma-mono tma-muted">1 / 1</span>
+            <button id="tma-photo-preview-next" type="button" class="tma-btn tma-btn-compact" aria-label="Next photo">Next →</button>
+          </div>
+        </div>
+        <div class="tma-photo-preview-footer">
+          <button id="tma-photo-preview-delete" type="button" class="tma-btn tma-btn-danger tma-btn-compact">Delete Photo</button>
+          <button id="tma-photo-preview-done" type="button" class="fd-modal-cancel">Close</button>
+        </div>
+      </div>
+    </div>
   </div>
 </body>
 </html>

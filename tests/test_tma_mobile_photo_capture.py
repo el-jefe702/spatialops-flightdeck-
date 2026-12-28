@@ -149,7 +149,8 @@ def test_tma_html_and_js_expose_site_photo_capture_contract() -> None:
     assert 'id="tma-site-photos-list"' in html
     assert 'id="tma-photo-input"' in html
     assert 'accept="image/*"' in html
-    assert 'capture="environment"' in html
+    assert "multiple" in html
+    assert 'capture="environment"' not in html
     assert 'id="tma-btn-capture-photo"' in html
     assert "Capture or Upload Photo" in html
     assert 'id="tma-stage02c-photo-warning"' in html

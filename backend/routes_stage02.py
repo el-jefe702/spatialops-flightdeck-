@@ -1226,4 +1226,84 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         )
         return True
 
+    if path == "/api/stage02/delete":
+        if not db.require_write(self):
+            return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
+        if tenant_id is None:
+            return True
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
+        if not ok_mid:
+            return True
+        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
+        if not ok_access:
+            return True
+        try:
+            with STATE_LOCK:
+                state = db.get_state(tenant_id, scoped_mid)
+                try:
+                    mid = validate_matter_id(state["matter_id"])
+                except ValueError:
+                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
+                    return True
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/save", state, matter_id=mid
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
+            return True
+        raw_name = str(body.get("name") or "").strip()
+        if (
+            not raw_name
+            or raw_name in (".", "..")
+            or any(ch in raw_name for ch in ("/", "\\", "\r", "\n", "\x00"))
+            or ".." in raw_name
+        ):
+            self._send_json(400, {"error": "valid filename is required"})
+            return True
+        safe_name = safe_slug_filename(raw_name)
+        if not safe_name:
+            self._send_json(400, {"error": "valid filename is required"})
+            return True
+        ext = os.path.splitext(safe_name)[1].lower()
+        if is_blocked_db_file(safe_name) or ext not in ALLOWED_SAVE_EXTS:
+            self._send_json(
+                400,
+                {
+                    "error": "disallowed_file_extension",
+                    "extension": ext or "(none)",
+                    "allowed_extensions": sorted(ALLOWED_SAVE_EXTS),
+                },
+            )
+            return True
+        try:
+            deleted = doc_helpers.delete_matter_object(mid, safe_name, tenant_id=tenant_id)
+        except ValueError:
+            self._send_json(400, {"error": "invalid_path"})
+            return True
+        if not deleted:
+            self._send_json(404, {"error": "file_not_found", "name": safe_name, "matter_id": mid})
+            return True
+        try:
+            with STATE_LOCK:
+                db.update_state(
+                    tenant_id,
+                    {
+                        "matter_id": mid,
+                        "event": f"Stage 02 deleted {safe_name}",
+                    },
+                )
+        except LookupError:
+            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
+        self._send_json(
+            200,
+            {"deleted": safe_name, "matter_id": mid, "files": list_matter_files(tenant_id, mid)},
+        )
+        return True
+
     return False
