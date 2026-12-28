@@ -3014,26 +3014,7 @@ def create_matter(
             with pg_transaction(tid) as conn:
                 _ensure_tenant_pg(conn, tid, now=now)
                 if validated_mid is None:
-                    date_ymd = now[:10].replace("-", "")
-                    seq_row = conn.execute(
-                        "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
-                        (tid, date_ymd),
-                    ).fetchone()
-                    last_seq = int(seq_row["last_seq"]) if seq_row else 0
-                    max_existing = 0
-                    for row in conn.execute(
-                        "SELECT matter_id FROM matters WHERE tenant_id = %s AND matter_id LIKE %s",
-                        (tid, f"MAT-{date_ymd}-%"),
-                    ).fetchall():
-                        existing_id = row["matter_id"]
-                        if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
-                            suffix = int(existing_id[13:16])
-                            if suffix > max_existing:
-                                max_existing = suffix
-                    next_seq = max(last_seq, max_existing) + 1
-                    if next_seq > 999:
-                        raise OverflowError("matter_sequence_exhausted")
-                    allocated_mid = f"MAT-{date_ymd}-{next_seq:03d}"
+                    allocated_mid = generate_next_matter_id(conn, date_str=now[:10], tenant_id=tid)
                 else:
                     allocated_mid = validated_mid
                 _seed_matter_pg(
@@ -3058,26 +3039,7 @@ def create_matter(
         with get_conn() as conn:
             conn.execute("BEGIN IMMEDIATE")
             if validated_mid is None:
-                date_ymd = now[:10].replace("-", "")
-                seq_row = conn.execute(
-                    "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
-                    (tid, date_ymd),
-                ).fetchone()
-                last_seq = int(seq_row["last_seq"]) if seq_row else 0
-                max_existing = 0
-                for row in conn.execute(
-                    "SELECT matter_id FROM matters WHERE tenant_id = ? AND matter_id LIKE ?",
-                    (tid, f"MAT-{date_ymd}-%"),
-                ).fetchall():
-                    existing_id = row["matter_id"]
-                    if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
-                        suffix = int(existing_id[13:16])
-                        if suffix > max_existing:
-                            max_existing = suffix
-                next_seq = max(last_seq, max_existing) + 1
-                if next_seq > 999:
-                    raise OverflowError("matter_sequence_exhausted")
-                allocated_mid = f"MAT-{date_ymd}-{next_seq:03d}"
+                allocated_mid = generate_next_matter_id(conn, date_str=now[:10], tenant_id=tid)
             else:
                 allocated_mid = validated_mid
             seed_matter(

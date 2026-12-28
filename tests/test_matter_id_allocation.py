@@ -8,6 +8,7 @@ import threading
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -307,3 +308,89 @@ def test_daily_sequence_exhaustion_returns_409_conflict(
     routes_stage01.handle_post_stage01(handler, "/api/matters", {"entity": "SpatialOps", "nickname": "Overflow"})
     assert handler.status_code == 409
     assert handler.payload == {"error": "matter_sequence_exhausted"}
+
+
+def test_create_matter_postgres_delegates_to_generate_next_matter_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timestamps = iter(["2026-12-28T23:59:59Z", "2026-12-29T00:00:00Z"])
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "utc_now", lambda: next(timestamps))
+
+    class _FakeCursor:
+        def __init__(self, one: dict[str, Any] | None = None, many: list[dict[str, Any]] | None = None) -> None:
+            self._one = one
+            self._many = many if many is not None else []
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return self._one
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return list(self._many)
+
+    class _FakePgConn:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, tuple[Any, ...]]] = []
+
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeCursor:
+            self.queries.append((sql, params))
+            if "FROM matter_sequences" in sql:
+                return _FakeCursor(one={"last_seq": 4})
+            if "FROM matters" in sql:
+                return _FakeCursor(many=[{"matter_id": "MAT-20261228-006"}])
+            return _FakeCursor()
+
+    fake_conn = _FakePgConn()
+    delegated_calls: list[tuple[Any, str | None, str | None]] = []
+    seeded_calls: list[tuple[Any, str, str, str]] = []
+    orig_generate = db.generate_next_matter_id
+
+    @contextmanager
+    def _fake_pg_transaction(tenant_id: str) -> Any:
+        assert tenant_id == "tenant-pg"
+        yield fake_conn
+
+    def _spy_generate_next_matter_id(
+        conn: Any,
+        date_str: str | None = None,
+        tenant_id: str | None = None,
+    ) -> str:
+        delegated_calls.append((conn, date_str, tenant_id))
+        return orig_generate(conn, date_str=date_str, tenant_id=tenant_id)
+
+    def _fake_ensure_tenant_pg(conn: Any, tenant_id: str, now: str | None = None) -> None:
+        assert conn is fake_conn
+        assert tenant_id == "tenant-pg"
+        assert now == "2026-12-28T23:59:59Z"
+
+    def _fake_seed_matter_pg(
+        conn: Any,
+        tenant_id: str,
+        matter_id: str,
+        entity: str,
+        isolated: bool,
+        now: str,
+        **kwargs: Any,
+    ) -> None:
+        seeded_calls.append((conn, tenant_id, matter_id, now))
+
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+    monkeypatch.setattr(db, "generate_next_matter_id", _spy_generate_next_matter_id)
+    monkeypatch.setattr(db, "_ensure_tenant_pg", _fake_ensure_tenant_pg)
+    monkeypatch.setattr(db, "_seed_matter_pg", _fake_seed_matter_pg)
+    monkeypatch.setattr(
+        db,
+        "_read_state",
+        lambda conn, tid, mid: {"matter_id": mid, "tenant_id": tid},
+    )
+
+    result = db.create_matter("tenant-pg", None, entity="SpatialOps", nickname="PG Test")
+
+    assert result == {"matter_id": "MAT-20261228-007", "tenant_id": "tenant-pg"}
+    assert delegated_calls == [(fake_conn, "2026-12-28", "tenant-pg")]
+    assert seeded_calls == [(fake_conn, "tenant-pg", "MAT-20261228-007", "2026-12-28T23:59:59Z")]
+    assert len(fake_conn.queries) == 2
+    assert "FOR UPDATE" in fake_conn.queries[0][0]
+    assert fake_conn.queries[0][1] == ("tenant-pg", "20261228")
+    assert fake_conn.queries[1][1] == ("tenant-pg", "MAT-20261228-%")
