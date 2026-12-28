@@ -53,6 +53,7 @@ def _setup_isolated_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     db.init_db()
     return db_path

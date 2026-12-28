@@ -33,6 +33,7 @@ def _setup_fresh_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     db.init_db()

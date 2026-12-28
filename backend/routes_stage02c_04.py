@@ -20,7 +20,7 @@ import db
 import doc_helpers
 import integrations
 import job_runner
-from request_helpers import request_tenant_slug, resolve_tenant_or_400, validate_optional_matter_id
+from request_helpers import resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 import tempfile
 import typst_runner
@@ -64,7 +64,9 @@ def _resolve_matter_brand(
     body: dict[str, Any],
 ) -> tuple[bool, dict[str, str] | None, bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
-    tenant_slug = request_tenant_slug(self)
+    ok_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
+    if not ok_scope:
+        return False, None, False
     raw_state_entity = state.get("entity")
     try:
         state_key = branding.resolve_entity_key(raw_state_entity, white_label=False)
@@ -140,12 +142,11 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
-    tenant_id = body.get("tenant_id") if isinstance(body, dict) else None
     try:
         brand = branding.load_brand(
             effective_base_key,
             white_label=locked_white_label,
-            tenant_id=tenant_id,
+            tenant_id=brand_tenant_id,
             tenant_slug=tenant_slug,
         )
     except LookupError as exc:
@@ -676,6 +677,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     with open(tmp_svg, "wb") as sf:
                         sf.write(svg_bytes)
                     compile_assets = {svg_rel_typst: tmp_svg}
+                compile_brand_tenant_id = (
+                    principal.tenant_id
+                    if not principal.is_admin()
+                    else (body.get("tenant_id") if isinstance(body, dict) else None)
+                )
                 result = typst_runner.compile_typst(
                     tmp_typ,
                     tmp_pdf,
@@ -685,7 +691,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
                     assets=compile_assets,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
+                    tenant_id=compile_brand_tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                     run_cmd=ctx.run_subprocess_cancellable if is_async else None,
                 )
@@ -1295,6 +1301,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 tmp_build_log = os.path.join(tmp_dir, inv_build_log_name)
                 with open(tmp_typ, "w", encoding="utf-8") as f:
                     f.write(inv_typ)
+                inv_principal = db.get_handler_principal(self)
+                inv_brand_tenant_id = (
+                    inv_principal.tenant_id
+                    if not inv_principal.is_admin()
+                    else (body.get("tenant_id") if isinstance(body, dict) else None)
+                )
                 result = typst_runner.compile_typst(
                     tmp_typ,
                     tmp_pdf,
@@ -1303,7 +1315,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     build_log_path=tmp_build_log,
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
+                    tenant_id=inv_brand_tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                 )
                 with open(tmp_pdf, "rb") as pf:

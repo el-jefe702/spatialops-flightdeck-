@@ -235,6 +235,7 @@ def test_check_request_auth_rejects_non_allowlisted_user_and_unconfigured_env(
 
     # Even when loopback opt-out is enabled, an invalid X-Telegram-Init-Data header must fail closed
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     ok_loop, code_loop, err_loop = flightdeck_app.check_request_auth(
         {"X-Telegram-Init-Data": "tampered=1&hash=deadbeef"}, "/api/state"
