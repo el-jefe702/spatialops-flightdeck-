@@ -212,7 +212,16 @@ def test_generative_routes_enforce_tenant_scope_and_write_rbac(
     assert whitelabel_routes.handle_get_branding(h_get_status, "/api/tenants/tenant-a/generative/status", {})
     assert h_get_status.status_code == 200
 
-    h_consent = _FakeHandler(op_a, path="/api/tenants/tenant-a/generative/consent")
+    # Changing cloud-egress consent requires tenant_admin or internal_admin
+    h_consent_op = _FakeHandler(op_a, path="/api/tenants/tenant-a/generative/consent")
+    assert whitelabel_routes.handle_post_branding(
+        h_consent_op, "/api/tenants/tenant-a/generative/consent", {"cloud_egress_consent": True}
+    )
+    assert h_consent_op.status_code == 403
+    assert h_consent_op.json_body["error"] == "FORBIDDEN_ADMIN_ONLY"
+
+    tenant_admin_a = _make_principal("tenant-a", db.ROLE_TENANT_ADMIN)
+    h_consent = _FakeHandler(tenant_admin_a, path="/api/tenants/tenant-a/generative/consent")
     assert whitelabel_routes.handle_post_branding(
         h_consent, "/api/tenants/tenant-a/generative/consent", {"cloud_egress_consent": True}
     )
