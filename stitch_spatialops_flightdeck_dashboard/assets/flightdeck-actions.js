@@ -2331,9 +2331,16 @@ function wireMatterSwitcher() {
       });
   }
 
+  const portfolioDialog = createAccessibleDialog(drawer, {
+    initialFocus: searchInput,
+    onClose: function () {
+      backdrop.hidden = true;
+      listBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+
   function openPortfolioDrawer(opts) {
     const o = opts || {};
-    portfolioState.triggerEl = o.triggerEl || document.activeElement;
     if (typeof o.entity === 'string') {
       portfolioState.entity = o.entity;
       portfolioState.offset = 0;
@@ -2346,22 +2353,13 @@ function wireMatterSwitcher() {
     syncEntityChipVisuals();
     syncIsoBtnVisuals();
     backdrop.hidden = false;
-    drawer.hidden = false;
     listBtn.setAttribute('aria-expanded', 'true');
+    portfolioDialog.open(o.triggerEl || document.activeElement);
     fetchPortfolio();
-    setTimeout(function () {
-      searchInput.focus();
-    }, 0);
   }
 
-  function closePortfolioDrawer() {
-    if (drawer.hidden) return;
-    drawer.hidden = true;
-    backdrop.hidden = true;
-    listBtn.setAttribute('aria-expanded', 'false');
-    if (portfolioState.triggerEl && typeof portfolioState.triggerEl.focus === 'function') {
-      portfolioState.triggerEl.focus();
-    }
+  function closePortfolioDrawer(restoreFocus) {
+    portfolioDialog.close({ restoreFocus: restoreFocus !== false });
   }
 
   window.openMatterPortfolioDrawer = openPortfolioDrawer;
@@ -2378,7 +2376,7 @@ function wireMatterSwitcher() {
       confirmLabel: 'Remove Matter',
       cancelLabel: 'Cancel',
       tone: 'error',
-      triggerEl: removeBtn
+      triggerEl: moreBtn
     }).then(function (confirmed) {
       if (!confirmed) return;
       withPendingButton(removeBtn, {
@@ -2496,11 +2494,6 @@ function wireMatterSwitcher() {
 
   document.addEventListener('keydown', function (e) {
     if (drawer.hidden) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closePortfolioDrawer();
-      return;
-    }
     if (e.key === '/' && document.activeElement !== searchInput) {
       e.preventDefault();
       searchInput.focus();
@@ -2516,12 +2509,19 @@ function wireMatterSwitcher() {
       updateFocusedRow(portfolioState.focusedIndex - 1);
       return;
     }
-    if (e.key === 'Enter' && document.activeElement !== closeBtn && document.activeElement !== prevBtn && document.activeElement !== nextBtn && document.activeElement.tagName !== 'SELECT') {
-      const target = portfolioState.items[portfolioState.focusedIndex];
-      if (target) {
-        e.preventDefault();
-        closePortfolioDrawer();
-        switchMatter(target, false);
+    if (e.key === 'Enter') {
+      const active = document.activeElement;
+      const isSearch = active === searchInput;
+      const isRow = Boolean(active && active.classList && active.classList.contains('fd-portfolio-row'));
+      if (isSearch || isRow) {
+        const target = isRow
+          ? (portfolioState.items.find(function (m) { return m.matter_id === (active.dataset && active.dataset.mid); }) || portfolioState.items[portfolioState.focusedIndex])
+          : portfolioState.items[portfolioState.focusedIndex];
+        if (target) {
+          e.preventDefault();
+          closePortfolioDrawer(false);
+          switchMatter(target, false);
+        }
       }
     }
   });
@@ -2700,6 +2700,7 @@ function wireCommandPalette() {
   const modal = document.createElement('div');
   modal.id = 'fd-cmdk-modal';
   modal.className = 'fd-cmdk-modal';
+  modal.hidden = true;
   modal.setAttribute('role', 'dialog');
   modal.setAttribute('aria-modal', 'true');
   modal.setAttribute('aria-label', 'Command Palette');
@@ -3007,8 +3008,15 @@ function wireCommandPalette() {
       });
   }
 
+  const cmdkDialog = createAccessibleDialog(modal, {
+    initialFocus: input,
+    onClose: function () {
+      cmdkState.open = false;
+      backdrop.hidden = true;
+    }
+  });
+
   function openCommandPalette(triggerEl) {
-    cmdkState.triggerEl = triggerEl || document.activeElement;
     cmdkState.open = true;
     cmdkState.query = '';
     cmdkState.selectedIndex = 0;
@@ -3016,18 +3024,12 @@ function wireCommandPalette() {
     backdrop.hidden = false;
     renderPalette();
     fetchPaletteMatters();
-    setTimeout(function () {
-      if (typeof input.focus === 'function') input.focus();
-    }, 0);
+    cmdkDialog.open(triggerEl || document.activeElement);
   }
 
   function closeCommandPalette(restoreFocus) {
-    if (!cmdkState.open && backdrop.hidden) return;
-    cmdkState.open = false;
-    backdrop.hidden = true;
-    if (restoreFocus !== false && cmdkState.triggerEl && typeof cmdkState.triggerEl.focus === 'function') {
-      cmdkState.triggerEl.focus();
-    }
+    if (!cmdkState.open && backdrop.hidden && modal.hidden) return;
+    cmdkDialog.close({ restoreFocus: restoreFocus !== false });
   }
 
   function toggleCommandPalette(triggerEl) {
@@ -3052,11 +3054,6 @@ function wireCommandPalette() {
 
   document.addEventListener('keydown', function (e) {
     if (!cmdkState.open || backdrop.hidden) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeCommandPalette(true);
-      return;
-    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (cmdkState.visibleItems.length) {

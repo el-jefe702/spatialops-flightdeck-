@@ -980,23 +980,26 @@
     }
   }
 
-  function setBillingPanelHidden(hidden, tabName) {
-    const isHidden = Boolean(hidden);
-    if (!isHidden && tabName) {
-      setActiveModalTab(tabName);
+  const onboardingDialog = onboardingModal && window.createAccessibleDialog(onboardingModal, {
+    labelledBy: 'onboarding-modal-title',
+    initialFocus: function () {
+      return (tabFielditBilling && tabFielditBilling.getAttribute('aria-selected') === 'true' ? tabFielditBilling : tabGettingStarted) || onboardingDismissBtn;
+    },
+    onClose: function () {
+      if (openOnboardingBtn) openOnboardingBtn.setAttribute('aria-expanded', 'false');
     }
-    if (onboardingModal) onboardingModal.hidden = isHidden;
-    if (openOnboardingBtn) openOnboardingBtn.setAttribute('aria-expanded', String(!isHidden));
-    if (!isHidden) {
+  });
+
+  function setBillingPanelHidden(hidden, tabName, opts) {
+    const o = opts || {};
+    if (!hidden) {
+      if (tabName) setActiveModalTab(tabName);
       renderOnboardingChecklistProgress();
-      const activeTab = (tabFielditBilling && tabFielditBilling.getAttribute('aria-selected') === 'true')
-        ? tabFielditBilling
-        : tabGettingStarted;
-      if (activeTab) {
-        activeTab.focus();
-      } else if (onboardingDismissBtn) {
-        onboardingDismissBtn.focus();
-      }
+      if (openOnboardingBtn) openOnboardingBtn.setAttribute('aria-expanded', 'true');
+      const active = document.activeElement;
+      onboardingDialog.open(o.triggerEl || (active && active !== document.body ? active : openOnboardingBtn));
+    } else if (onboardingDialog) {
+      onboardingDialog.close({ restoreFocus: o.restoreFocus !== false });
     }
   }
 
@@ -1029,29 +1032,21 @@
 
   if (openOnboardingBtn) {
     openOnboardingBtn.addEventListener('click', function () {
-      setBillingPanelHidden(false, 'getting-started');
+      setBillingPanelHidden(false, 'getting-started', { triggerEl: openOnboardingBtn });
     });
   }
   if (onboardingDismissBtn) {
     onboardingDismissBtn.addEventListener('click', function () {
       setBillingPanelHidden(true);
-      if (openOnboardingBtn) openOnboardingBtn.focus();
     });
   }
   if (onboardingModal) {
     onboardingModal.addEventListener('click', function (e) {
       if (e.target === onboardingModal) {
         setBillingPanelHidden(true);
-        if (openOnboardingBtn) openOnboardingBtn.focus();
       }
     });
   }
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && onboardingModal && !onboardingModal.hidden) {
-      setBillingPanelHidden(true);
-      if (openOnboardingBtn) openOnboardingBtn.focus();
-    }
-  });
   renderOnboardingChecklistProgress();
 
   function setBillingFeedback(message, tone) {
@@ -2155,10 +2150,10 @@
     stepBtn.addEventListener('click', function () {
       const stepKey = stepBtn.dataset.onboardingStep;
       if (stepKey === 'entitySelected') {
-        setBillingPanelHidden(true);
+        setBillingPanelHidden(true, null, { restoreFocus: false });
         if (newEntitySelect) newEntitySelect.focus();
       } else if (stepKey === 'templateUsed') {
-        setBillingPanelHidden(true);
+        setBillingPanelHidden(true, null, { restoreFocus: false });
         const firstChip = templateChipsEl && templateChipsEl.querySelector('.fd-template-chip');
         if (firstChip) {
           firstChip.click();
@@ -2166,10 +2161,10 @@
           briefInput.focus();
         }
       } else if (stepKey === 'firstRealMatterCreated') {
-        setBillingPanelHidden(true);
+        setBillingPanelHidden(true, null, { restoreFocus: false });
         if (briefInput) briefInput.focus();
       } else if (stepKey === 'demoRemoved') {
-        setBillingPanelHidden(true);
+        setBillingPanelHidden(true, null, { restoreFocus: false });
         if (!clearDemoBtn.hidden) {
           handleClearDemo();
         } else {
@@ -2414,16 +2409,21 @@
     });
   }
 
-  function openImportModal() {
-    setBillingPanelHidden(true);
-    importModal.hidden = false;
+  const importDialog = importModal && window.createAccessibleDialog(importModal, {
+    labelledBy: 'import-modal-title',
+    initialFocus: importFileInput
+  });
+
+  function openImportModal(e) {
+    const trigger = (e && e.focus) ? e : (e && e.currentTarget && e.currentTarget.focus) ? e.currentTarget : document.activeElement;
+    setBillingPanelHidden(true, null, { restoreFocus: false });
     importSummaryEl.hidden = true;
     importSummaryEl.textContent = '';
-    importFileInput.focus();
+    importDialog.open(trigger);
   }
 
   function closeImportModal() {
-    importModal.hidden = true;
+    importDialog.close({ restoreFocus: true });
   }
 
   document.getElementById('btn-open-import').addEventListener('click', openImportModal);
@@ -2432,11 +2432,6 @@
   document.getElementById('import-modal-cancel').addEventListener('click', closeImportModal);
   importModal.addEventListener('click', function (e) {
     if (e.target === importModal) closeImportModal();
-  });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && importModal && !importModal.hidden) {
-      closeImportModal();
-    }
   });
 
   window.addEventListener('DOMContentLoaded', function () {

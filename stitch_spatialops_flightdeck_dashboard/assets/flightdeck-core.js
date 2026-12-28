@@ -6769,7 +6769,7 @@ function getFocusableElements(container) {
     if (
       el.hidden ||
       (typeof el.closest === 'function' && el.closest('[hidden]')) ||
-      (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true')
+      (typeof el.getAttribute === 'function' && (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('tabindex') === '-1'))
     ) {
       return false;
     }
@@ -6811,6 +6811,7 @@ function createAccessibleDialog(modal, options) {
 
   function close(closeOpts) {
     if (modal.hidden) return;
+    if (typeof opts.canClose === 'function' && !opts.canClose()) return;
     modal.hidden = true;
     const restore = !closeOpts || closeOpts.restoreFocus !== false;
     if (typeof opts.onClose === 'function') {
@@ -7030,6 +7031,7 @@ if (typeof window !== 'undefined' && window) {
   window.clearMatterOutbox = clearMatterOutbox;
   window.applyRemoteHydration = applyRemoteHydration;
   window.openFlightdeckModal = openFlightdeckModal;
+  window.createAccessibleDialog = createAccessibleDialog;
   window.computeConflictFieldDiff = computeConflictFieldDiff;
   window.openConflictResolutionModal = openConflictResolutionModal;
   window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;
