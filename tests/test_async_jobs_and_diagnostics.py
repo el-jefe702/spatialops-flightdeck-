@@ -1596,3 +1596,147 @@ def test_diagnostics_export_respects_tenant_job_scope(
     assert attacker_job["job_id"] in exported_ids
     assert victim_job["job_id"] not in exported_ids
 
+
+def test_is_record_shared_blocked_variants() -> None:
+    # Underscore, hyphen, alias label, and boolean flag variants must all fail closed
+    for blocked_record in (
+        {"classification": "CLIENT_ISOLATED"},
+        {"classification": "CLIENT-ISOLATED"},
+        {"isolation": "CLIENT-ISOLATED"},
+        {"isolation": "CLIENT_ISOLATED"},
+        {"client_isolated": True},
+        {"is_client_isolated": True},
+        {"isolated": True},
+        {"qdrant_firewall": "BLOCKED"},
+        {"qdrant_firewall": "ISOLATED"},
+        {"qdrant_768d_indexing": False},
+        {"qdrant_768d_indexing": "false"},
+        {"entity": "it_whitelabel"},
+        {"entity": "FieldIT-WhiteLabel"},
+        {"entity": "UnknownEntityXYZ"},
+    ):
+        assert hd._is_record_shared_blocked(blocked_record, default_isolated=False) is True, (
+            f"Expected blocked=True for {blocked_record!r}"
+        )
+
+    # default_isolated=True fails closed when 'isolated' key is absent
+    assert hd._is_record_shared_blocked({"classification": "INTERNAL", "entity": "SpatialOps"}, default_isolated=True) is True
+    # Explicit non-isolated internal record passes
+    assert (
+        hd._is_record_shared_blocked(
+            {"isolated": False, "classification": "INTERNAL", "entity": "SpatialOps"},
+            default_isolated=True,
+        )
+        is False
+    )
+
+
+def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import doc_helpers
+
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-key")
+
+    # 1. Non-isolated matter with staged items carrying alias isolation keys (shared) and item-level opt-out (vault)
+    db.create_matter("internal", "MAT-20261228-501", entity="SpatialOps", isolated=False)
+    stage_item = data_dir / "qdrant_stage" / "mat_20261228_501"
+    stage_item.mkdir(parents=True, exist_ok=True)
+    (stage_item / "shared_gemini_pending.json").write_text(
+        json.dumps(
+            [
+                {"doc_id": "d1", "chunk_index": 0, "classification": "CLIENT_ISOLATED", "text": "underscore"},
+                {"doc_id": "d2", "chunk_index": 1, "isolation": "CLIENT-ISOLATED", "text": "isolation-alias"},
+                {"doc_id": "d3", "chunk_index": 2, "client_isolated": True, "text": "client-isolated-flag"},
+                {"doc_id": "d4", "chunk_index": 3, "is_client_isolated": True, "text": "is-client-isolated-flag"},
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (stage_item / "vault_nomic_pending.json").write_text(
+        json.dumps(
+            [
+                {
+                    "doc_id": "v1",
+                    "chunk_index": 0,
+                    "entity": "SpatialOps",
+                    "qdrant_768d_indexing": False,
+                    "text": "item-level vault opt-out",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    # 2. Matter whose catalog manifest opts out via qdrant_768d_indexing=False
+    db.create_matter("internal", "MAT-20261228-502", entity="SpatialOps", isolated=False)
+    doc_helpers.put_matter_bytes(
+        "MAT-20261228-502",
+        "MAT-20261228-502_catalog_manifest.json",
+        json.dumps({"matter_id": "MAT-20261228-502", "isolated": False, "qdrant_768d_indexing": False}).encode("utf-8"),
+        tenant_id="internal",
+    )
+    stage_manifest = data_dir / "qdrant_stage" / "mat_20261228_502"
+    stage_manifest.mkdir(parents=True, exist_ok=True)
+    (stage_manifest / "vault_nomic_pending.json").write_text(
+        json.dumps([{"doc_id": "v2", "chunk_index": 0, "entity": "SpatialOps", "text": "manifest vault opt-out"}]),
+        encoding="utf-8",
+    )
+
+    # 3. Matter record itself opts out via qdrant_768d_indexing=False
+    orig_list_matters = db.list_matters
+    db.create_matter("internal", "MAT-20261228-503", entity="SpatialOps", isolated=False)
+    stage_matter = data_dir / "qdrant_stage" / "mat_20261228_503"
+    stage_matter.mkdir(parents=True, exist_ok=True)
+    (stage_matter / "vault_nomic_pending.json").write_text(
+        json.dumps([{"doc_id": "v3", "chunk_index": 0, "entity": "SpatialOps", "text": "matter vault opt-out"}]),
+        encoding="utf-8",
+    )
+
+    def _list_matters_with_optout(tid: str, archived: str = "all") -> list[dict[str, Any]]:
+        rows = orig_list_matters(tid, archived=archived)
+        for row in rows:
+            if row.get("matter_id") == "MAT-20261228-503":
+                row["qdrant_768d_indexing"] = False
+        return rows
+
+    monkeypatch.setattr(db, "list_matters", _list_matters_with_optout)
+
+    ollama_calls: list[list[str]] = []
+    gemini_calls: list[list[str]] = []
+    qdrant_calls: list[tuple[str, list[dict[str, Any]]]] = []
+
+    monkeypatch.setattr(
+        integrations,
+        "embed_ollama_batch",
+        lambda texts: (ollama_calls.append(list(texts)) or [([0.1] * 768, "ollama") for _ in texts]),
+    )
+    monkeypatch.setattr(
+        integrations,
+        "embed_gemini_batch",
+        lambda texts: (gemini_calls.append(list(texts)) or [([0.2] * 768, integrations.SHARED_REQUIRED_EMBED_MODEL) for _ in texts]),
+    )
+    monkeypatch.setattr(
+        integrations,
+        "_qdrant_put",
+        lambda _u, _k, col, pts: qdrant_calls.append((col, pts)),
+    )
+
+    res = hd.replay_pending_queues()
+    assert ollama_calls == []
+    assert gemini_calls == []
+    assert qdrant_calls == []
+    assert res["replayed_vault"] == 0
+    assert res["replayed_shared"] == 0
+    assert res["remaining_vault"] == 3
+    assert res["remaining_shared"] == 4
+    assert "mat_20261228_501" in res["blocked_isolated_matters"]
+
+    for stage_dir in (stage_item, stage_manifest, stage_matter):
+        remaining = json.loads((stage_dir / "vault_nomic_pending.json").read_text(encoding="utf-8"))
+        assert len(remaining) == 1
+        assert remaining[0]["reason"] == "blocked_qdrant_indexing_opted_out"
+
+

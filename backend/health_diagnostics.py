@@ -585,15 +585,11 @@ def _is_record_shared_blocked(record: dict[str, Any], *, default_isolated: bool 
     """Return True if a matter, manifest, or queue item must be blocked from shared Gemini egress."""
     if not isinstance(record, dict):
         return True
-    if "isolated" in record:
-        if bool(record.get("isolated")):
-            return True
-    elif default_isolated:
+    if default_isolated and "isolated" not in record:
         return True
-    indexing = record.get("qdrant_768d_indexing")
-    if indexing is False or (isinstance(indexing, str) and indexing.strip().lower() == "false"):
+    if integrations.is_isolated_classification(record) or integrations.is_client_isolated_payload(record):
         return True
-    if str(record.get("classification") or "").strip().upper() == "CLIENT-ISOLATED":
+    if integrations._is_indexing_opted_out(record):
         return True
     if str(record.get("qdrant_firewall") or "").strip().upper() in {"BLOCKED", "ISOLATED"}:
         return True
@@ -607,14 +603,21 @@ def _is_record_shared_blocked(record: dict[str, Any], *, default_isolated: bool 
     return False
 
 
-def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
-    """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED], opted out, or unknown."""
+def _load_staged_matter_context(
+    slug: str,
+    tenant_id: str | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+    """Load the matter record and catalog manifest for a staged slug.
+
+    Returns (matter_record, manifest_record, lookup_error). When lookup_error is True,
+    callers must fail closed.
+    """
     if tenant_id is not None and str(tenant_id).strip() != "":
         try:
             lookup_tid = db.validate_tenant_id(tenant_id)
         except ValueError as exc:
             print(f"[health-diagnostics] invalid staged tenant_id ({tenant_id!r}); failing closed: {exc}", file=sys.stderr, flush=True)
-            return True
+            return None, None, True
     else:
         lookup_tid = db.INTERNAL_TENANT_ID
 
@@ -623,14 +626,13 @@ def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
             matters = db.list_matters(lookup_tid, archived="all")
     except Exception as exc:
         print(f"[health-diagnostics] matter isolation lookup failed ({lookup_tid}/{slug}); failing closed: {exc}", file=sys.stderr, flush=True)
-        return True
+        return None, None, True
     norm_slug = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
     for m in matters:
         mid = str(m.get("matter_id") or "")
         m_slug = re.sub(r"[^a-z0-9]+", "_", mid.lower()).strip("_")
         if m_slug == norm_slug:
-            if _is_record_shared_blocked(m, default_isolated=True):
-                return True
+            manifest: dict[str, Any] | None = None
             if mid:
                 try:
                     raw_manifest = doc_helpers.get_matter_bytes(
@@ -640,18 +642,30 @@ def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
                     )
                 except Exception as exc:
                     print(f"[health-diagnostics] manifest lookup failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
-                    return True
+                    return m, None, True
                 if raw_manifest is not None:
                     try:
-                        manifest = json.loads(raw_manifest.decode("utf-8"))
+                        parsed_manifest = json.loads(raw_manifest.decode("utf-8"))
                     except Exception as exc:
                         print(f"[health-diagnostics] manifest parse failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
-                        return True
-                    if _is_record_shared_blocked(manifest, default_isolated=False):
-                        return True
-            return False
-    # Fail closed if no matching matter record exists in SQLite
-    return True
+                        return m, None, True
+                    if not isinstance(parsed_manifest, dict):
+                        return m, None, True
+                    manifest = parsed_manifest
+            return m, manifest, False
+    return None, None, False
+
+
+def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
+    """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED], opted out, or unknown."""
+    matter_rec, manifest_rec, lookup_err = _load_staged_matter_context(slug, tenant_id=tenant_id)
+    if lookup_err or matter_rec is None:
+        return True
+    if _is_record_shared_blocked(matter_rec, default_isolated=True):
+        return True
+    if manifest_rec is not None and _is_record_shared_blocked(manifest_rec, default_isolated=False):
+        return True
+    return False
 
 
 def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
@@ -693,7 +707,14 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
 
     try:
         for staged_tenant_id, entry, sub in _iter_staged_matter_dirs(stage_root, target_slug=target_slug):
-            isolated = _is_slug_client_isolated(entry, tenant_id=staged_tenant_id)
+            matter_rec, manifest_rec, context_err = _load_staged_matter_context(entry, tenant_id=staged_tenant_id)
+            isolated = (
+                context_err
+                or matter_rec is None
+                or _is_record_shared_blocked(matter_rec, default_isolated=True)
+                or (manifest_rec is not None and _is_record_shared_blocked(manifest_rec, default_isolated=False))
+            )
+            vault_opted_out = context_err or integrations._is_indexing_opted_out(matter_rec, manifest_rec)
             v_path = os.path.join(sub, "vault_nomic_pending.json")
             s_path = os.path.join(sub, "shared_gemini_pending.json")
             m_replayed_v = 0
@@ -717,6 +738,11 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                     for item in v_items:
                         if not isinstance(item, dict):
                             still_pending.append({"raw": item, "reason": "blocked_invalid_item"})
+                            continue
+                        if vault_opted_out or integrations._is_indexing_opted_out(item):
+                            updated_item = dict(item)
+                            updated_item["reason"] = "blocked_qdrant_indexing_opted_out"
+                            still_pending.append(updated_item)
                             continue
                         raw_ent = str(item.get("entity")).strip() if ("entity" in item and item.get("entity") is not None) else "spatialops"
                         try:
