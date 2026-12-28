@@ -1670,6 +1670,18 @@ def _proxy_oidc_token_request(raw_body: bytes) -> tuple[int, dict[str, Any]]:
     return status_code, parsed_resp
 
 
+def _extract_billing_webhook_tenant_slug(clean_path: str) -> str | None:
+    """Return '' for /api/billing/webhook, tenant slug for /api/billing/webhook/<slug>, else None."""
+    if clean_path == "/api/billing/webhook":
+        return ""
+    prefix = "/api/billing/webhook/"
+    if clean_path.startswith(prefix):
+        slug = clean_path[len(prefix):]
+        if slug and "/" not in slug:
+            return slug
+    return None
+
+
 def check_request_auth(headers: Any, path: str) -> AuthResult:
     """Fail-closed authentication & route-level RBAC guard for /api/* routes returning AuthResult (with .principal).
 
@@ -1690,7 +1702,10 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
          are unset AND bound to loopback.
     """
     clean_path = (path or "").split("?", 1)[0]
-    if clean_path in {"/api/health", "/api/auth/config", "/api/auth/oidc/token", "/api/billing/webhook"}:
+    if (
+        clean_path in {"/api/health", "/api/auth/config", "/api/auth/oidc/token"}
+        or _extract_billing_webhook_tenant_slug(clean_path) is not None
+    ):
         return AuthResult(True, 200, {}, None)
 
     def _enforce_route_rbac(principal: AuthPrincipal) -> AuthResult:
@@ -2426,13 +2441,19 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             self._send_json(status_code, result)
             return
         # Stripe webhook MUST verify HMAC-SHA256 on exact raw request bytes before JSON parsing.
-        if path == "/api/billing/webhook":
+        webhook_tenant_slug = _extract_billing_webhook_tenant_slug(path)
+        if webhook_tenant_slug is not None:
             raw_body = self._read_raw_body()
             if raw_body is None:
                 return
             sig_header = db.get_header_ci(self.headers, "Stripe-Signature")
+            resolved_slug = urllib.parse.unquote(webhook_tenant_slug) if webhook_tenant_slug else None
             with STATE_LOCK:
-                status_code, result = billing.handle_webhook(raw_body, sig_header)
+                status_code, result = billing.handle_webhook(
+                    raw_body,
+                    sig_header,
+                    tenant_slug=resolved_slug,
+                )
             self._send_json(status_code, result)
             return
 

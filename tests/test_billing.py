@@ -228,8 +228,8 @@ def test_checkout_and_portal_sessions_via_stdlib_urllib(
     code, res = billing.create_checkout_session(
         tenant_id="tenant_acme",
         plan_id="fieldit_pro",
-        success_url="https://flightdeck.local/?checkout=success",
-        cancel_url="https://flightdeck.local/?checkout=canceled",
+        success_url="https://flightdeck.example.com/?checkout=success",
+        cancel_url="https://flightdeck.example.com/?checkout=canceled",
         seats=3,
         customer_email="ops@acme.test",
     )
@@ -251,7 +251,7 @@ def test_checkout_and_portal_sessions_via_stdlib_urllib(
     # Portal fails with 404 before a Stripe customer exists
     code_no_cust, res_no_cust = billing.create_portal_session(
         tenant_id="tenant_acme",
-        return_url="https://flightdeck.local/",
+        return_url="https://flightdeck.example.com/",
     )
     assert code_no_cust == 404
     assert res_no_cust["error"] == "no_stripe_customer"
@@ -267,7 +267,7 @@ def test_checkout_and_portal_sessions_via_stdlib_urllib(
     )
     code_p, res_p = billing.create_portal_session(
         tenant_id="tenant_acme",
-        return_url="https://flightdeck.local/",
+        return_url="https://flightdeck.example.com/",
     )
     assert code_p == 200
     assert res_p["url"] == "https://billing.stripe.com/p/session/bps_test_456"
@@ -747,8 +747,8 @@ def test_checkout_blocked_with_409_for_active_and_trialing_subscribers(
         code, res = billing.create_checkout_session(
             tenant_id=tid,
             plan_id="fieldit_pro",
-            success_url="https://flightdeck.local/?checkout=success",
-            cancel_url="https://flightdeck.local/?checkout=canceled",
+            success_url="https://flightdeck.example.com/?checkout=success",
+            cancel_url="https://flightdeck.example.com/?checkout=canceled",
             seats=3,
         )
         assert code == 409
@@ -763,8 +763,8 @@ def test_checkout_blocked_with_409_for_active_and_trialing_subscribers(
             "tenant_id": "tenant_active",
             "plan_id": "fieldit_pro",
             "seats": 3,
-            "success_url": "https://flightdeck.local/?checkout=success",
-            "cancel_url": "https://flightdeck.local/?checkout=canceled",
+            "success_url": "https://flightdeck.example.com/?checkout=success",
+            "cancel_url": "https://flightdeck.example.com/?checkout=canceled",
         }
     ).encode("utf-8")
     h = _CapturingHandler("/api/billing/checkout", {"Content-Length": str(len(raw)), "Content-Type": "application/json"}, raw)
@@ -784,8 +784,8 @@ def test_checkout_blocked_with_409_for_active_and_trialing_subscribers(
     code_ok, res_ok = billing.create_checkout_session(
         tenant_id="tenant_canceled",
         plan_id="fieldit_pro",
-        success_url="https://flightdeck.local/?checkout=success",
-        cancel_url="https://flightdeck.local/?checkout=canceled",
+        success_url="https://flightdeck.example.com/?checkout=success",
+        cancel_url="https://flightdeck.example.com/?checkout=canceled",
         seats=5,
     )
     assert code_ok == 200
@@ -818,7 +818,7 @@ def test_portal_session_supports_subscription_update_deep_link(
     )
     code, res = billing.create_portal_session(
         tenant_id="tenant_dl",
-        return_url="https://flightdeck.local/",
+        return_url="https://flightdeck.example.com/",
         flow_type="subscription_update",
     )
     assert code == 200
@@ -831,7 +831,7 @@ def test_portal_session_supports_subscription_update_deep_link(
     raw = json.dumps(
         {
             "tenant_id": "tenant_dl",
-            "return_url": "https://flightdeck.local/",
+            "return_url": "https://flightdeck.example.com/",
             "flow_type": "subscription_update",
         }
     ).encode("utf-8")
@@ -2067,8 +2067,8 @@ def test_checkout_rejects_placeholder_stripe_price_ids_locally(
         code, res = billing.create_checkout_session(
             tenant_id="tenant_placeholder_check",
             plan_id=plan_id,
-            success_url="https://flightdeck.local/?checkout=success",
-            cancel_url="https://flightdeck.local/?checkout=canceled",
+            success_url="https://flightdeck.example.com/?checkout=success",
+            cancel_url="https://flightdeck.example.com/?checkout=canceled",
             seats=1,
         )
         assert code == 503
@@ -2085,8 +2085,8 @@ def test_checkout_rejects_placeholder_stripe_price_ids_locally(
         code_env, res_env = billing.create_checkout_session(
             tenant_id="tenant_placeholder_check",
             plan_id=plan_id,
-            success_url="https://flightdeck.local/?checkout=success",
-            cancel_url="https://flightdeck.local/?checkout=canceled",
+            success_url="https://flightdeck.example.com/?checkout=success",
+            cancel_url="https://flightdeck.example.com/?checkout=canceled",
             seats=1,
         )
         assert code_env == 503
@@ -2200,8 +2200,8 @@ def test_admin_default_billing_tenant_id_unified_across_status_checkout_and_port
             "/api/billing/checkout",
             {
                 "plan_id": "fieldit_pro",
-                "success_url": "https://flightdeck.local/?checkout=success",
-                "cancel_url": "https://flightdeck.local/?checkout=canceled",
+                "success_url": "https://flightdeck.example.com/?checkout=success",
+                "cancel_url": "https://flightdeck.example.com/?checkout=canceled",
             },
         )
         assert co_code == 200
@@ -2219,7 +2219,7 @@ def test_admin_default_billing_tenant_id_unified_across_status_checkout_and_port
         po_code, po_body = _call_api(
             "POST",
             "/api/billing/portal",
-            {"return_url": "https://flightdeck.local/"},
+            {"return_url": "https://flightdeck.example.com/"},
         )
         assert po_code == 200
         assert po_body["ok"] is True
@@ -2244,8 +2244,8 @@ def test_admin_default_billing_tenant_id_unified_across_status_checkout_and_port
             "/api/billing/checkout",
             {
                 "plan_id": "fieldit_pro",
-                "success_url": "https://flightdeck.local/?checkout=success",
-                "cancel_url": "https://flightdeck.local/?checkout=canceled",
+                "success_url": "https://flightdeck.example.com/?checkout=success",
+                "cancel_url": "https://flightdeck.example.com/?checkout=canceled",
             },
         )
         assert co_direct_code == 200
@@ -2264,7 +2264,7 @@ def test_admin_default_billing_tenant_id_unified_across_status_checkout_and_port
         po_direct_code, po_direct_body = _call_api(
             "POST",
             "/api/billing/portal",
-            {"return_url": "https://flightdeck.local/"},
+            {"return_url": "https://flightdeck.example.com/"},
         )
         assert po_direct_code == 200
         assert po_direct_body["tenant_id"] == "default"
@@ -2291,3 +2291,167 @@ def test_cloudflare_access_webhook_bypass_manifest_is_valid_and_scoped() -> None
     waf_expr = manifest["recommended_waf_custom_rule"]["expression"]
     assert "/api/billing/webhook" in waf_expr
     assert 'http.request.method ne "POST"' in waf_expr
+
+
+def test_validate_redirect_url_rejects_local_and_loopback_hosts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """_validate_redirect_url and create_matter_payment_link fail closed on missing, .local, or loopback hosts."""
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_redirect_validation")
+    monkeypatch.delenv("STRIPE_INVOICE_SUCCESS_URL", raising=False)
+    monkeypatch.delenv("STRIPE_INVOICE_CANCEL_URL", raising=False)
+
+    for bad_url in (
+        "",
+        "https://pay.local/success",
+        "https://flightdeck.local/?checkout=success",
+        "http://localhost:8080/ok",
+        "https://sub.localhost/ok",
+        "http://127.0.0.1:8080/ok",
+        "http://[::1]:8080/ok",
+        "http://0.0.0.0/ok",
+    ):
+        with pytest.raises(ValueError):
+            billing._validate_redirect_url(bad_url, "success_url")
+
+    assert billing._validate_redirect_url("https://app.example.com/?payment=success", "success_url") == (
+        "https://app.example.com/?payment=success"
+    )
+
+    # Without env defaults or explicit URLs -> 400 (never falls back to pay.local)
+    code, res = billing.create_matter_payment_link(
+        tenant_id="internal",
+        matter_id="MAT-20261228-901",
+        amount_usd=250.0,
+        description="Invoice MAT-20261228-901",
+    )
+    assert code == 400
+    assert res["ok"] is False
+    assert res["reason"] == "invalid_success_url"
+    assert "public" in res["message"].lower()
+
+    # Explicit .local URL -> 400
+    code_local, res_local = billing.create_matter_payment_link(
+        tenant_id="internal",
+        matter_id="MAT-20261228-901",
+        amount_usd=250.0,
+        description="Invoice MAT-20261228-901",
+        success_url="https://pay.local/success",
+        cancel_url="https://app.example.com/?payment=canceled",
+    )
+    assert code_local == 400
+    assert res_local["ok"] is False
+    assert res_local["reason"] == "disallowed_redirect_host_success_url"
+
+
+def test_tenant_scoped_webhook_route_verifies_per_tenant_secret_and_blocks_mismatch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """POST /api/billing/webhook/<tenant_slug> verifies STRIPE_WEBHOOK_SECRET_TENANT_<SLUG> and enforces tenant match."""
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "tok_strict_tenant_webhook")
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_global_parent_only")
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET_TENANT_ACME_IT", raising=False)
+
+    # Auth transport allows single-segment /api/billing/webhook/<tenant_slug> but not nested paths
+    ok_t, _, _ = flightdeck_app.check_request_auth({}, "/api/billing/webhook/acme-it")
+    assert ok_t is True
+    ok_nested, code_nested, _ = flightdeck_app.check_request_auth({}, "/api/billing/webhook/acme-it/extra")
+    assert ok_nested is False
+    assert code_nested == 401
+
+    # Seed matters for acme-it and beta-co
+    db.create_matter("acme-it", matter_id="MAT-20261228-701", entity="FieldIT", isolated=False, nickname="Acme Job")
+    db.create_matter("beta-co", matter_id="MAT-20261228-702", entity="FieldIT", isolated=False, nickname="Beta Job")
+
+    acme_payload = json.dumps(
+        {
+            "id": "evt_acme_deposit_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_acme_1",
+                    "mode": "payment",
+                    "payment_status": "paid",
+                    "client_reference_id": "MAT-20261228-701",
+                    "metadata": {
+                        "tenant_id": "acme-it",
+                        "matter_id": "MAT-20261228-701",
+                        "payment_kind": "deposit",
+                    },
+                }
+            },
+        }
+    ).encode("utf-8")
+
+    # 1. Missing tenant webhook secret MUST fail closed (never falls back to global STRIPE_WEBHOOK_SECRET)
+    global_sig = billing.build_stripe_signature_header(acme_payload, "whsec_global_parent_only")
+    h_missing = _CapturingHandler(
+        "/api/billing/webhook/acme-it",
+        {"Content-Length": str(len(acme_payload)), "Stripe-Signature": global_sig},
+        acme_payload,
+    )
+    h_missing.do_POST()
+    assert h_missing.sent[0][0] == 401
+    assert h_missing.sent[0][1]["reason"] == "stripe_webhook_secret_not_configured"
+    assert db.get_state("acme-it", "MAT-20261228-701")["payment_status"] == "UNPAID"
+
+    # 2. Configure per-tenant secret; malformed JSON with bad signature fails with 401 BEFORE JSON parsing
+    tenant_secret = "whsec_tenant_acme_it_secret"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET_TENANT_ACME_IT", tenant_secret)
+    bad_json = b"{not-valid-json"
+    h_preparse = _CapturingHandler(
+        "/api/billing/webhook/acme-it",
+        {"Content-Length": str(len(bad_json)), "Stripe-Signature": "t=1,v1=deadbeef"},
+        bad_json,
+    )
+    h_preparse.do_POST()
+    assert h_preparse.sent[0][0] == 401
+    assert h_preparse.sent[0][1]["error"] == "invalid_stripe_signature"
+
+    # 3. Valid tenant signature updates matter status to DEPOSIT_PAID
+    acme_sig = billing.build_stripe_signature_header(acme_payload, tenant_secret)
+    h_ok = _CapturingHandler(
+        "/api/billing/webhook/acme-it",
+        {"Content-Length": str(len(acme_payload)), "Stripe-Signature": acme_sig},
+        acme_payload,
+    )
+    h_ok.do_POST()
+    assert h_ok.sent[0][0] == 200
+    assert h_ok.sent[0][1]["ok"] is True
+    assert h_ok.sent[0][1]["tenant_id"] == "acme-it"
+    assert db.get_state("acme-it", "MAT-20261228-701")["payment_status"] == "DEPOSIT_PAID"
+
+    # 4. Cross-tenant payload signed with acme-it secret targeting beta-co MUST return 403 with zero state changes
+    cross_payload = json.dumps(
+        {
+            "id": "evt_cross_tenant_attack_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_cross_1",
+                    "mode": "payment",
+                    "payment_status": "paid",
+                    "client_reference_id": "MAT-20261228-702",
+                    "metadata": {
+                        "tenant_id": "beta-co",
+                        "matter_id": "MAT-20261228-702",
+                        "payment_kind": "full",
+                    },
+                }
+            },
+        }
+    ).encode("utf-8")
+    cross_sig = billing.build_stripe_signature_header(cross_payload, tenant_secret)
+    h_cross = _CapturingHandler(
+        "/api/billing/webhook/acme-it",
+        {"Content-Length": str(len(cross_payload)), "Stripe-Signature": cross_sig},
+        cross_payload,
+    )
+    h_cross.do_POST()
+    assert h_cross.sent[0][0] == 403
+    assert h_cross.sent[0][1]["ok"] is False
+    assert h_cross.sent[0][1]["error"] == "webhook_tenant_mismatch"
+    assert db.get_state("beta-co", "MAT-20261228-702")["payment_status"] == "UNPAID"
+    assert db.get_state("acme-it", "MAT-20261228-701")["payment_status"] == "DEPOSIT_PAID"

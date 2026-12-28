@@ -1617,6 +1617,80 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         bill_to_text = " · ".join(bill_to_parts) if bill_to_parts else f"Client of {project_line}"
         terms_text = f"Terms: {payment_terms} · Issue Date: {issue_date} · Due Date: {due_date}"
 
+        include_payment_link = bool(body.get("include_payment_link", False))
+        payment_status = str(state.get("payment_status") or "UNPAID").strip().upper()
+        if payment_status not in db.VALID_PAYMENT_STATUSES:
+            payment_status = "UNPAID"
+        payment_link_url = str(state.get("payment_link_url") or "").strip()
+        generated_payment_link_url = ""
+        payment_link_result: dict[str, Any] = {
+            "ok": False,
+            "status": "NOT_REQUESTED",
+            "payment_link_url": payment_link_url,
+        }
+        charge_label = "Total"
+        if include_payment_link:
+            if payment_status == "PAID":
+                payment_link_result = {
+                    "ok": False,
+                    "status": "SKIPPED_ALREADY_PAID",
+                    "reason": "already_paid",
+                    "payment_link_url": "",
+                }
+            else:
+                if payment_status == "DEPOSIT_PAID" and balance_due > 0:
+                    charge_amount = balance_due
+                    charge_kind = "balance"
+                    charge_label = "Balance"
+                elif payment_status == "UNPAID" and deposit_due > 0:
+                    charge_amount = deposit_due
+                    charge_kind = "deposit"
+                    charge_label = "Deposit"
+                elif payment_status == "DEPOSIT_PAID":
+                    charge_amount = balance_due
+                    charge_kind = "balance"
+                    charge_label = "Balance"
+                else:
+                    charge_amount = net_total
+                    charge_kind = "full"
+                    charge_label = "Total"
+                pl_code, payment_link_result = billing.create_matter_payment_link(
+                    tenant_id=tenant_id,
+                    matter_id=mid,
+                    amount_usd=charge_amount,
+                    description=f"Invoice {inv_name} ({charge_label})",
+                    entity=brand["entity"],
+                    white_label=white_label,
+                    isolated=isolated,
+                    customer_email=client_email or None,
+                    payment_kind=charge_kind,
+                    success_url=body.get("payment_success_url"),
+                    cancel_url=body.get("payment_cancel_url"),
+                )
+                if pl_code == 400:
+                    self._send_json(
+                        400,
+                        {
+                            "ok": False,
+                            "error": payment_link_result.get("reason") or "invalid_payment_redirect_url",
+                            "message": payment_link_result.get("message")
+                            or "Valid public payment_success_url and payment_cancel_url are required.",
+                            "payment_link": payment_link_result,
+                        },
+                    )
+                    return True
+                if payment_link_result.get("ok") and payment_link_result.get("payment_link_url"):
+                    generated_payment_link_url = str(payment_link_result["payment_link_url"]).strip()
+                    payment_link_url = generated_payment_link_url
+
+        payment_callout_markup = ""
+        if generated_payment_link_url:
+            payment_callout_markup = (
+                '#v(6pt)\n'
+                f'#callout_box({typst_str(f"ONLINE PAYMENT ({charge_label.upper()})")}, '
+                f'[Pay online securely: #link({typst_str(generated_payment_link_url)})])\n'
+            )
+
         theme_import = branding.typst_template_import_path()
         inv_typ = (
             f'#import "{theme_import}": *\n'
@@ -1646,6 +1720,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "))\n\n"
             '#section_bar("01", "Itemized Value & Commercial Summary")\n'
             f'{bom_table_markup}\n'
+            f'{payment_callout_markup}'
             '#v(10pt)\n'
             '#callout_box("DISPATCH & REMITTANCE POLICY", "Delivered as a PLAIN_TEXT Gmail draft only (automated send disabled). Reference invoice number on remittance.")\n'
         )
@@ -1740,60 +1815,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             content_type="application/json; charset=utf-8",
             scope="root",
         )
-
-        include_payment_link = bool(body.get("include_payment_link", False))
-        payment_status = str(state.get("payment_status") or "UNPAID").strip().upper()
-        if payment_status not in db.VALID_PAYMENT_STATUSES:
-            payment_status = "UNPAID"
-        payment_link_url = str(state.get("payment_link_url") or "").strip()
-        generated_payment_link_url = ""
-        payment_link_result: dict[str, Any] = {
-            "ok": False,
-            "status": "NOT_REQUESTED",
-            "payment_link_url": payment_link_url,
-        }
-        charge_label = "Total"
-        if include_payment_link:
-            if payment_status == "PAID":
-                payment_link_result = {
-                    "ok": False,
-                    "status": "SKIPPED_ALREADY_PAID",
-                    "reason": "already_paid",
-                    "payment_link_url": "",
-                }
-            else:
-                if payment_status == "DEPOSIT_PAID" and balance_due > 0:
-                    charge_amount = balance_due
-                    charge_kind = "balance"
-                    charge_label = "Balance"
-                elif payment_status == "UNPAID" and deposit_due > 0:
-                    charge_amount = deposit_due
-                    charge_kind = "deposit"
-                    charge_label = "Deposit"
-                elif payment_status == "DEPOSIT_PAID":
-                    charge_amount = balance_due
-                    charge_kind = "balance"
-                    charge_label = "Balance"
-                else:
-                    charge_amount = net_total
-                    charge_kind = "full"
-                    charge_label = "Total"
-                _, payment_link_result = billing.create_matter_payment_link(
-                    tenant_id=tenant_id,
-                    matter_id=mid,
-                    amount_usd=charge_amount,
-                    description=f"Invoice {inv_name} ({charge_label})",
-                    entity=brand["entity"],
-                    white_label=white_label,
-                    isolated=isolated,
-                    customer_email=client_email or None,
-                    payment_kind=charge_kind,
-                    success_url=body.get("payment_success_url"),
-                    cancel_url=body.get("payment_cancel_url"),
-                )
-                if payment_link_result.get("ok") and payment_link_result.get("payment_link_url"):
-                    generated_payment_link_url = str(payment_link_result["payment_link_url"]).strip()
-                    payment_link_url = generated_payment_link_url
 
         greeting = f"{client_name}," if client_name else "Hello,"
         credit_line = f"Courtesy / Tier Credit ({tier}): -${credit_val:,.2f}\n" if credit_val > 0 else f"Tier: {tier}\n"
