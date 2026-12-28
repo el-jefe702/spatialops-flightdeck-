@@ -114,7 +114,7 @@
         }
       },
       "id": "http-embed-ollama-768d",
-      "retryOnFail": true,
+      "retryOnFail": false,
       "waitBetweenTries": 1000,
       "maxTries": 3,
       "typeVersion": 4.2,

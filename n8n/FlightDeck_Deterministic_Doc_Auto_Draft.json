@@ -61,7 +61,7 @@
       "name": "Draft Strict JSON (FlightDeck + Ollama)",
       "typeVersion": 4.3,
       "maxTries": 2,
-      "retryOnFail": true,
+      "retryOnFail": false,
       "position": [
         448,
         96
