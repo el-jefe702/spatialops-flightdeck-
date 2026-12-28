@@ -353,15 +353,6 @@ def handle_get_print_pack(handler: Any, path: str, send_body: bool = True) -> bo
     return False
 
 
-def _request_tenant_slug(handler: Any) -> str | None:
-    headers = getattr(handler, "headers", None)
-    if headers is None:
-        return None
-    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
-    slug = str(raw).strip().lower()
-    return slug or None
-
-
 def _redact_http_item(item: dict[str, Any]) -> dict[str, Any]:
     """Strip absolute server filesystem paths from a single print-pack HTTP response object."""
     redacted = dict(item)
@@ -459,6 +450,12 @@ def _resolve_output_target(
     entity = str(body.get("entity") or default_entity)
     if not db.require_avenue_access(handler, entity):
         return None
+    if route_key == "POST /api/print-pack/batch" and isinstance(body.get("items"), list):
+        for item in body["items"]:
+            if isinstance(item, dict):
+                ok_item_scope, _, _ = resolve_brand_tenant_scope(handler, item)
+                if not ok_item_scope:
+                    return None
     tdir = tenant_dir(tenant_id, create=True)
     out_dir = ensure_within_data_dir(safe_join(tdir, "print_pack"), base_dir=tdir)
     os.makedirs(out_dir, exist_ok=True)
