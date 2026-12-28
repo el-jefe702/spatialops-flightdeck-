@@ -367,11 +367,15 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/templates":
+        principal = db.get_handler_principal(self)
+        allowed_brands = list(
+            principal.allowed_entity_names(["spatialops", "slcreations", "defiant_fungi", "it_whitelabel"])
+        )
         self._send_json(
             200,
             {
                 "templates": list_typst_templates(),
-                "brands": ["spatialops", "slcreations", "defiant_fungi", "it_whitelabel"],
+                "brands": allowed_brands,
             },
             send_body=send_body,
         )
@@ -1406,7 +1410,7 @@ def handle_get_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], send
             }
         )
     manifest = {
-        "name": f"{display_name} — Flight Deck",
+        "name": f"{display_name} — Operations Portal",
         "short_name": display_name[:24],
         "start_url": "/",
         "display": "standalone",

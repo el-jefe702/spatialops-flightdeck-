@@ -3026,13 +3026,38 @@ def create_matter(
         raise FileExistsError("matter_already_exists") from exc
 
 
-def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
+def seed_demo_matter(tenant_id: str | None = None, entity: str = "SpatialOps") -> dict[str, Any]:
     """Idempotently seed one flagged demo matter (is_demo = 1) on demand."""
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     now = utc_now()
     is_pg = is_postgres_enabled()
     ph = "%s" if is_pg else "?"
+    target_entity = str(entity or "SpatialOps").strip() or "SpatialOps"
+    is_whitelabel = False
+    try:
+        import branding as _branding
+        is_whitelabel = _branding.resolve_entity_key(target_entity, white_label=False) == "it_whitelabel"
+    except (ImportError, ValueError):
+        is_whitelabel = target_entity.lower().replace("-", "_").replace(" ", "_") in {
+            "it_whitelabel",
+            "fieldit",
+            "fieldit_whitelabel",
+        }
+    if is_whitelabel:
+        if target_entity not in ALLOWED_ENTITIES:
+            target_entity = "FieldIT-WhiteLabel"
+        demo_nickname = "Branch Site Network Cutover"
+        demo_summary = (
+            "Sample managed IT site survey, rack remediation, and structured cabling dispatch "
+            "for guided operations portal walkthrough."
+        )
+    else:
+        demo_nickname = "726 Telemetry Rig"
+        demo_summary = (
+            "Sample SpatialOps telemetry enclosure & ESP32-P4 MIPI-DSI desk HUD build "
+            "for guided FlightDeck walkthrough."
+        )
 
     def _run(conn: Any) -> dict[str, Any]:
         existing = conn.execute(
@@ -3051,12 +3076,12 @@ def seed_demo_matter(tenant_id: str | None = None) -> dict[str, Any]:
             conn,
             tid,
             mid,
-            "SpatialOps",
+            target_entity,
             True,
             now,
             selected_stage="03-m1",
-            nickname="726 Telemetry Rig",
-            intake_summary="Sample SpatialOps telemetry enclosure & ESP32-P4 MIPI-DSI desk HUD build for guided FlightDeck walkthrough.",
+            nickname=demo_nickname,
+            intake_summary=demo_summary,
             is_demo=True,
         )
         return _read_state(conn, tid, mid)
