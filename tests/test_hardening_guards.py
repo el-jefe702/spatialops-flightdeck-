@@ -987,6 +987,7 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
                 "pdf": own_inv,
                 "pdf_bytes": len(inv_bytes),
                 "pdf_sha256": hashlib.sha256(inv_bytes).hexdigest(),
+                "typst_version": "typst 0.15.1",
             }
         ),
         encoding="utf-8",

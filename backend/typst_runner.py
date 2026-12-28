@@ -6,7 +6,10 @@ PDF SHA-256 digest computation, and structured JSON build log persistence.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +22,8 @@ except ImportError:  # pragma: no cover - package-style import fallback
     from backend import runner_utils  # type: ignore[no-redef]
 
 REQUIRED_TYPST_VERSION = "0.15.1"
+DEFAULT_SIDECAR_TENANT_ID = "internal"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class TypstError(RuntimeError):
@@ -84,6 +89,8 @@ class TypstCompileResult:
     build_log_path: str | None = None
     timestamp: str = ""
     strict_warnings: bool = False
+    meta_path: str | None = None
+    meta: dict[str, Any] | None = None
 
 
 def is_strict_warnings_enabled(strict_warnings: bool | None = None) -> bool:
@@ -101,6 +108,238 @@ def sidecar_meta_path(pdf_path: str) -> str:
     if pdf_path.lower().endswith(".pdf"):
         return pdf_path[:-4] + ".meta.json"
     return pdf_path + ".meta.json"
+
+
+def extract_typst_version(raw_version: str) -> str:
+    """Extract the semantic version (e.g. '0.15.1') from a Typst version string."""
+    match = runner_utils.VERSION_RE.search(str(raw_version or ""))
+    return match.group(1) if match else ""
+
+
+def is_pinned_typst_version(
+    raw_version: Any,
+    expected_version: str = REQUIRED_TYPST_VERSION,
+) -> bool:
+    """Return True when raw_version is a non-empty string matching the pinned Typst version."""
+    if not isinstance(raw_version, str) or not raw_version.strip():
+        return False
+    return extract_typst_version(raw_version) == expected_version
+
+
+def _normalize_brand_key(raw_brand: str) -> str:
+    cleaned = raw_brand.strip()
+    try:
+        return branding.resolve_entity_key(cleaned)
+    except ValueError:
+        return cleaned.lower()
+
+
+def build_sidecar_metadata(
+    pdf_path: str,
+    *,
+    pdf_bytes: int,
+    pdf_sha256: str,
+    typst_version: str,
+    brand: str,
+    white_label: bool = False,
+    tenant_id: str | None = None,
+    matter_id: str | None = None,
+    compiled_at: str | None = None,
+    build_timestamp: str | None = None,
+    creation_timestamp: int | None = None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the canonical `.meta.json` sidecar payload shared by all PDF compilers."""
+    pdf_name = os.path.basename(pdf_path)
+    resolved_tenant = (tenant_id or "").strip() or DEFAULT_SIDECAR_TENANT_ID
+    resolved_matter = (matter_id or "").strip()
+    compiled_at_val = (compiled_at or "").strip() or runner_utils.utc_now()
+    build_ts_val = (build_timestamp or "").strip() or compiled_at_val
+    creation_ts_val = 0 if creation_timestamp is None else int(creation_timestamp)
+    typst_ver_val = str(typst_version or "").strip() or REQUIRED_TYPST_VERSION
+
+    payload: dict[str, Any] = {
+        "tenant_id": resolved_tenant,
+    }
+    if resolved_matter:
+        payload["matter_id"] = resolved_matter
+
+    payload.update(
+        {
+            "pdf": pdf_name,
+            "pdf_file": pdf_name,
+            "pdf_bytes": int(pdf_bytes),
+            "pdf_sha256": str(pdf_sha256).strip().lower(),
+            "compiled_at": compiled_at_val,
+            "build_timestamp": build_ts_val,
+            "creation_timestamp": creation_ts_val,
+            "brand": str(brand).strip(),
+            "white_label": bool(white_label),
+            "typst_version": typst_ver_val,
+        }
+    )
+
+    if extra:
+        for key, value in extra.items():
+            if key not in payload:
+                payload[key] = value
+    return payload
+
+
+def write_sidecar_metadata(meta_path: str, payload: dict[str, Any]) -> str:
+    """Persist a canonical `.meta.json` sidecar payload to disk."""
+    out_abs = os.path.abspath(meta_path)
+    parent = os.path.dirname(out_abs)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(out_abs, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    return out_abs
+
+
+def validate_pdf_sidecar(
+    raw_meta: bytes | str | dict[str, Any],
+    *,
+    sidecar_name: str,
+    pdf_name: str,
+    pdf_data: bytes,
+    matter_id: str,
+    tenant_id: str,
+    expected_brand: str | None = None,
+    expected_typst_version: str = REQUIRED_TYPST_VERSION,
+    actual_sha256: str | None = None,
+) -> tuple[bool, dict[str, Any], str | None]:
+    """Strictly validate a matter PDF sidecar against its PDF bytes and canonical contract.
+
+    Returns ``(ok, info, error_detail)``. Used by both ``doc_helpers.verify_matter_pdf_sidecars``
+    (stage guards) and ``quality_gates.verify_pdf_sidecars`` (Stage 05 bundle export) so both
+    enforce identical rules.
+    """
+    meta: Any
+    if isinstance(raw_meta, bytes):
+        try:
+            meta = json.loads(raw_meta.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return False, {}, f"Corrupt sidecar {sidecar_name}: {exc}"
+    elif isinstance(raw_meta, str):
+        try:
+            meta = json.loads(raw_meta)
+        except json.JSONDecodeError as exc:
+            return False, {}, f"Corrupt sidecar {sidecar_name}: {exc}"
+    else:
+        meta = raw_meta
+
+    if not isinstance(meta, dict):
+        return False, {}, f"Sidecar {sidecar_name} must be a JSON object"
+
+    # 1. Verify pdf_sha256 against PDF bytes
+    exp_sha_raw = meta.get("pdf_sha256")
+    if not isinstance(exp_sha_raw, str) or not exp_sha_raw.strip():
+        return False, {}, f"Sidecar {sidecar_name} missing required pdf_sha256"
+    exp_sha = exp_sha_raw.strip().lower()
+    if not _SHA256_HEX_RE.fullmatch(exp_sha):
+        return False, {}, f"Sidecar {sidecar_name} has invalid pdf_sha256 format"
+    computed_sha = (actual_sha256 or hashlib.sha256(pdf_data).hexdigest()).strip().lower()
+    if computed_sha != exp_sha:
+        return (
+            False,
+            {},
+            f"SHA-256 mismatch for {pdf_name}: expected {exp_sha}, got {computed_sha}",
+        )
+
+    # 2. Verify pdf_bytes against PDF byte length
+    exp_bytes = meta.get("pdf_bytes")
+    if isinstance(exp_bytes, bool) or not isinstance(exp_bytes, int) or exp_bytes < 0:
+        return False, {}, f"Sidecar {sidecar_name} missing or invalid pdf_bytes"
+    actual_bytes = len(pdf_data)
+    if actual_bytes != exp_bytes:
+        return (
+            False,
+            {},
+            f"Byte length mismatch for {pdf_name}: expected {exp_bytes}, got {actual_bytes}",
+        )
+
+    # 3. Require matching matter_id
+    meta_mid = meta.get("matter_id")
+    if not isinstance(meta_mid, str) or not meta_mid.strip():
+        return False, {}, f"Sidecar {sidecar_name} missing required matter_id"
+    if meta_mid.strip() != matter_id:
+        return (
+            False,
+            {},
+            f"Sidecar {sidecar_name} matter_id mismatch: expected {matter_id!r}, got {meta_mid!r}",
+        )
+
+    # 4. Require matching tenant_id
+    meta_tid = meta.get("tenant_id")
+    if not isinstance(meta_tid, str) or not meta_tid.strip():
+        return False, {}, f"Sidecar {sidecar_name} missing required tenant_id"
+    if meta_tid.strip() != tenant_id:
+        return (
+            False,
+            {},
+            f"Sidecar {sidecar_name} tenant_id mismatch: expected {tenant_id!r}, got {meta_tid!r}",
+        )
+
+    # 5. Verify pdf_file and/or pdf filename when present
+    for name_key in ("pdf_file", "pdf"):
+        if name_key in meta and meta[name_key] is not None:
+            meta_pdf_name = meta[name_key]
+            if not isinstance(meta_pdf_name, str) or meta_pdf_name.strip() != pdf_name:
+                return (
+                    False,
+                    {},
+                    f"Sidecar {sidecar_name} {name_key} mismatch: expected {pdf_name!r}, got {meta_pdf_name!r}",
+                )
+
+    # 6. Verify brand when present
+    exp_brand_norm = (
+        _normalize_brand_key(expected_brand)
+        if isinstance(expected_brand, str) and expected_brand.strip()
+        else None
+    )
+    meta_brand_str: str | None = None
+    if "brand" in meta and meta["brand"] is not None:
+        meta_brand = meta["brand"]
+        if not isinstance(meta_brand, str) or not meta_brand.strip():
+            return False, {}, f"Sidecar {sidecar_name} has invalid brand"
+        meta_brand_str = meta_brand.strip()
+        if exp_brand_norm is not None and _normalize_brand_key(meta_brand_str) != exp_brand_norm:
+            return (
+                False,
+                {},
+                f"Sidecar {sidecar_name} brand mismatch: expected {exp_brand_norm!r}, got {meta_brand_str!r}",
+            )
+
+    # 7. Require pinned typst_version (0.15.1) for all matter PDFs
+    typst_ver_raw = meta.get("typst_version")
+    if typst_ver_raw is None or (isinstance(typst_ver_raw, str) and not typst_ver_raw.strip()):
+        return (
+            False,
+            {},
+            f"Sidecar {sidecar_name} missing required typst_version (expected {expected_typst_version})",
+        )
+    if not isinstance(typst_ver_raw, str):
+        return False, {}, f"Sidecar {sidecar_name} has invalid typst_version"
+    typst_ver_str = typst_ver_raw.strip()
+    if extract_typst_version(typst_ver_str) != expected_typst_version:
+        return (
+            False,
+            {},
+            f"Sidecar {sidecar_name} typst_version mismatch: required {expected_typst_version}, got {typst_ver_str!r}",
+        )
+
+    return (
+        True,
+        {
+            "pdf_sha256": computed_sha,
+            "pdf_bytes": actual_bytes,
+            "brand": meta_brand_str,
+            "typst_version": typst_ver_str,
+            "meta": meta,
+        },
+        None,
+    )
 
 
 def verify_typst_version(
@@ -196,6 +435,12 @@ def compile_typst(
     brand_config: dict[str, str] | None = None,
     timeout: float | None = None,
     run_cmd: Any | None = None,
+    write_sidecar: bool = False,
+    meta_path: str | None = None,
+    matter_id: str | None = None,
+    build_timestamp: str | None = None,
+    compiled_at: str | None = None,
+    sidecar_extra: dict[str, Any] | None = None,
 ) -> TypstCompileResult:
     """
     Verify Typst version, compile `typ_path` to `pdf_path` with captured stdout/stderr,
@@ -371,6 +616,30 @@ def compile_typst(
     if build_log_path:
         write_build_log(build_log_path, log_payload)
 
+    written_meta_path: str | None = None
+    written_meta: dict[str, Any] | None = None
+    if write_sidecar or meta_path is not None:
+        resolved_meta_path = (
+            os.path.abspath(meta_path)
+            if meta_path
+            else os.path.abspath(sidecar_meta_path(pdf_path))
+        )
+        written_meta = build_sidecar_metadata(
+            pdf_path,
+            pdf_bytes=pdf_bytes,
+            pdf_sha256=pdf_sha256,
+            typst_version=typst_version,
+            brand=canonical_entity,
+            white_label=white_label,
+            tenant_id=tenant_id,
+            matter_id=matter_id,
+            compiled_at=compiled_at or ts_now,
+            build_timestamp=build_timestamp,
+            creation_timestamp=ts_arg,
+            extra=sidecar_extra,
+        )
+        written_meta_path = write_sidecar_metadata(resolved_meta_path, written_meta)
+
     return TypstCompileResult(
         typst_version=typst_version,
         entity=canonical_entity,
@@ -385,4 +654,6 @@ def compile_typst(
         build_log_path=build_log_path,
         timestamp=ts_now,
         strict_warnings=strict,
+        meta_path=written_meta_path,
+        meta=written_meta,
     )

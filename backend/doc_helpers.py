@@ -2408,26 +2408,27 @@ def compile_lifecycle_template(
     pdf_sha256 = compile_res.pdf_sha256
     compiled_at = db.utc_now()
     pdf_name = os.path.basename(output_pdf)
+    resolved_matter_id = (matter_id or str(merged_payload.get("matter_id") or "")).strip() or None
 
-    meta_payload: dict[str, Any] = {
-        "template": spec["template_rel"],
-        "pdf": pdf_name,
-        "pdf_file": pdf_name,
-        "compiled_at": compiled_at,
-        "pdf_sha256": pdf_sha256,
-        "matter_id": matter_id or str(merged_payload.get("matter_id") or ""),
-        "revision": rev or str(merged_payload.get("rev") or "v1.1"),
-        "stage": spec["stage"],
-        "brand": brand["entity"],
-        "white_label": effective_white_label,
-        "pdf_bytes": pdf_bytes,
-        "build_timestamp": build_ts_iso,
-        "creation_timestamp": build_ts_epoch,
-        "typst_version": compile_res.typst_version,
-    }
-    os.makedirs(os.path.dirname(os.path.abspath(out_meta_path)), exist_ok=True)
-    with open(out_meta_path, "w", encoding="utf-8") as mf:
-        json.dump(meta_payload, mf, indent=2)
+    meta_payload = _typst_runner.build_sidecar_metadata(
+        output_pdf,
+        pdf_bytes=pdf_bytes,
+        pdf_sha256=pdf_sha256,
+        typst_version=compile_res.typst_version,
+        brand=brand["entity"],
+        white_label=effective_white_label,
+        tenant_id=tenant_id,
+        matter_id=resolved_matter_id,
+        compiled_at=compiled_at,
+        build_timestamp=build_ts_iso,
+        creation_timestamp=build_ts_epoch,
+        extra={
+            "template": spec["template_rel"],
+            "revision": rev or str(merged_payload.get("rev") or "v1.1"),
+            "stage": spec["stage"],
+        },
+    )
+    _typst_runner.write_sidecar_metadata(out_meta_path, meta_payload)
 
     if copy_to_dir:
         os.makedirs(copy_to_dir, exist_ok=True)
@@ -2491,14 +2492,14 @@ def verify_matter_pdf_sidecars(
     second storage read, and ``failure`` is ``None``. When ``ok`` is False, ``failure``
     describes the offending PDF and reason.
     """
+    try:
+        import typst_runner as _typst_runner
+    except ImportError:  # pragma: no cover - package-style import fallback
+        from backend import typst_runner as _typst_runner  # type: ignore[no-redef]
+
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
     objects = list_matter_objects(mid, tenant_id=tid)
-    exp_brand_norm = (
-        _normalize_brand_key(expected_brand)
-        if isinstance(expected_brand, str) and expected_brand.strip()
-        else None
-    )
 
     def _fail(pdf_file: str, sidecar: str | None, detail: str) -> dict[str, Any]:
         return {
@@ -2547,133 +2548,21 @@ def verify_matter_pdf_sidecars(
                 ),
             )
 
-        try:
-            meta = json.loads(raw_meta.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            return False, [], _fail(fname, sidecar_name, f"Corrupt sidecar {sidecar_name}: {exc}")
-        if not isinstance(meta, dict):
-            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} must be a JSON object")
-
-        # 1. Verify pdf_sha256 against PDF bytes
-        exp_sha_raw = meta.get("pdf_sha256")
-        if not isinstance(exp_sha_raw, str) or not exp_sha_raw.strip():
-            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} missing required pdf_sha256")
-        exp_sha = exp_sha_raw.strip().lower()
-        if not _SHA256_HEX_RE.match(exp_sha):
-            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} has invalid pdf_sha256 format")
-        actual_sha = hashlib.sha256(pdf_data).hexdigest()
-        if actual_sha != exp_sha:
+        ok_sc, sc_info, sc_err = _typst_runner.validate_pdf_sidecar(
+            raw_meta,
+            sidecar_name=sidecar_name,
+            pdf_name=fname,
+            pdf_data=pdf_data,
+            matter_id=mid,
+            tenant_id=tid,
+            expected_brand=expected_brand,
+        )
+        if not ok_sc:
             return (
                 False,
                 [],
-                _fail(
-                    fname,
-                    sidecar_name,
-                    f"SHA-256 mismatch for {fname}: expected {exp_sha}, got {actual_sha}",
-                ),
+                _fail(fname, sidecar_name, sc_err or f"Sidecar verification failed for {sidecar_name}"),
             )
-
-        # 2. Verify pdf_bytes against PDF byte length
-        exp_bytes = meta.get("pdf_bytes")
-        if isinstance(exp_bytes, bool) or not isinstance(exp_bytes, int) or exp_bytes < 0:
-            return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} missing or invalid pdf_bytes")
-        actual_bytes = len(pdf_data)
-        if actual_bytes != exp_bytes:
-            return (
-                False,
-                [],
-                _fail(
-                    fname,
-                    sidecar_name,
-                    f"Byte length mismatch for {fname}: expected {exp_bytes}, got {actual_bytes}",
-                ),
-            )
-
-        # 3. Verify matter_id when present
-        if "matter_id" in meta and meta["matter_id"] is not None:
-            meta_mid = meta["matter_id"]
-            if not isinstance(meta_mid, str) or meta_mid.strip() != mid:
-                return (
-                    False,
-                    [],
-                    _fail(
-                        fname,
-                        sidecar_name,
-                        f"Sidecar {sidecar_name} matter_id mismatch: expected {mid!r}, got {meta_mid!r}",
-                    ),
-                )
-
-        # 4. Verify tenant_id when present
-        if "tenant_id" in meta and meta["tenant_id"] is not None:
-            meta_tid = meta["tenant_id"]
-            if not isinstance(meta_tid, str) or meta_tid.strip() != tid:
-                return (
-                    False,
-                    [],
-                    _fail(
-                        fname,
-                        sidecar_name,
-                        f"Sidecar {sidecar_name} tenant_id mismatch: expected {tid!r}, got {meta_tid!r}",
-                    ),
-                )
-
-        # 5. Verify pdf_file and/or pdf filename when present
-        for name_key in ("pdf_file", "pdf"):
-            if name_key in meta and meta[name_key] is not None:
-                meta_pdf_name = meta[name_key]
-                if not isinstance(meta_pdf_name, str) or meta_pdf_name.strip() != fname:
-                    return (
-                        False,
-                        [],
-                        _fail(
-                            fname,
-                            sidecar_name,
-                            f"Sidecar {sidecar_name} {name_key} mismatch: expected {fname!r}, got {meta_pdf_name!r}",
-                        ),
-                    )
-
-        # 6. Verify brand when present
-        meta_brand_str: str | None = None
-        if "brand" in meta and meta["brand"] is not None:
-            meta_brand = meta["brand"]
-            if not isinstance(meta_brand, str) or not meta_brand.strip():
-                return False, [], _fail(fname, sidecar_name, f"Sidecar {sidecar_name} has invalid brand")
-            meta_brand_str = meta_brand.strip()
-            if exp_brand_norm is not None and _normalize_brand_key(meta_brand_str) != exp_brand_norm:
-                return (
-                    False,
-                    [],
-                    _fail(
-                        fname,
-                        sidecar_name,
-                        f"Sidecar {sidecar_name} brand mismatch: expected {exp_brand_norm!r}, got {meta_brand_str!r}",
-                    ),
-                )
-
-        # 7. Validate typst_version (required when stage == "02c")
-        stage_val = str(meta.get("stage") or "").strip().lower()
-        typst_ver_raw = meta.get("typst_version")
-        typst_ver_str: str | None = None
-        if stage_val == "02c":
-            if not isinstance(typst_ver_raw, str) or not typst_ver_raw.strip():
-                return (
-                    False,
-                    [],
-                    _fail(
-                        fname,
-                        sidecar_name,
-                        f"Sidecar {sidecar_name} missing required typst_version for stage 02c",
-                    ),
-                )
-            typst_ver_str = typst_ver_raw.strip()
-        elif "typst_version" in meta and typst_ver_raw is not None:
-            if not isinstance(typst_ver_raw, str) or not typst_ver_raw.strip():
-                return (
-                    False,
-                    [],
-                    _fail(fname, sidecar_name, f"Sidecar {sidecar_name} has invalid typst_version"),
-                )
-            typst_ver_str = typst_ver_raw.strip()
 
         scope = str(item.get("scope") or "workspace")
         arc_path = fname if scope == "root" else f"deliverables/{fname}"
@@ -2683,10 +2572,10 @@ def verify_matter_pdf_sidecars(
                 "scope": scope,
                 "path": arc_path,
                 "sidecar": sidecar_name,
-                "pdf_sha256": actual_sha,
-                "pdf_bytes": actual_bytes,
-                "brand": meta_brand_str,
-                "typst_version": typst_ver_str,
+                "pdf_sha256": sc_info["pdf_sha256"],
+                "pdf_bytes": sc_info["pdf_bytes"],
+                "brand": sc_info["brand"],
+                "typst_version": sc_info["typst_version"],
                 "verified": True,
                 "data": pdf_data,
             }

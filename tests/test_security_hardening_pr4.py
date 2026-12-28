@@ -329,6 +329,7 @@ def test_exact_matter_lookup_blocks_cross_matter_substring_disclosure(
                 "pdf": inv_file_b,
                 "pdf_bytes": len(inv_b_bytes),
                 "pdf_sha256": hashlib.sha256(inv_b_bytes).hexdigest(),
+                "typst_version": "typst 0.15.1",
             }
         ),
         encoding="utf-8",
