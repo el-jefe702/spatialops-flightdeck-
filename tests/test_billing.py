@@ -2291,4 +2291,3 @@ def test_cloudflare_access_webhook_bypass_manifest_is_valid_and_scoped() -> None
     waf_expr = manifest["recommended_waf_custom_rule"]["expression"]
     assert "/api/billing/webhook" in waf_expr
     assert 'http.request.method ne "POST"' in waf_expr
-
