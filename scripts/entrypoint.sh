@@ -5,6 +5,7 @@ export FLIGHTDECK_ROOT="${FLIGHTDECK_ROOT:-/app}"
 export FLIGHTDECK_DASHBOARD_DIR="${FLIGHTDECK_DASHBOARD_DIR:-/usr/share/nginx/html}"
 export FLIGHTDECK_NGINX_CONF="${FLIGHTDECK_NGINX_CONF:-/etc/nginx/conf.d/default.conf}"
 export FLIGHTDECK_DATA_DIR="${FLIGHTDECK_DATA_DIR:-/app/data}"
+export FLIGHTDECK_TENANTS_DIR="${FLIGHTDECK_TENANTS_DIR:-/usr/share/nginx/tenants}"
 
 if [ -z "${QDRANT_API_KEY:-}" ]; then
   echo "[flightdeck-entrypoint] FATAL: QDRANT_API_KEY is blank -- refusing to start." >&2
@@ -89,6 +90,17 @@ shutdown_children() {
 
 trap 'shutdown_children TERM 0' TERM QUIT
 trap 'shutdown_children INT 0' INT
+
+# Ensure tenant publish directory exists and is writable, then reconcile missing/stale bundles before Nginx serves traffic
+if mkdir -p "${FLIGHTDECK_TENANTS_DIR}" 2>/dev/null && [ -w "${FLIGHTDECK_TENANTS_DIR}" ]; then
+  if ! python3 "${FLIGHTDECK_ROOT}/scripts/publish_tenant_brands.py" \
+    --output-dir "${FLIGHTDECK_TENANTS_DIR}" \
+    --dashboard-dir "${FLIGHTDECK_DASHBOARD_DIR}"; then
+    echo "[flightdeck-entrypoint] WARN: tenant bundle reconciliation exited non-zero -- continuing startup." >&2
+  fi
+else
+  echo "[flightdeck-entrypoint] WARN: tenants directory ${FLIGHTDECK_TENANTS_DIR} is not writable -- skipping startup tenant reconciliation." >&2
+fi
 
 # Start live Telemetry & RSI HTTP API on 127.0.0.1:8081
 python3 "${FLIGHTDECK_ROOT}/backend/app.py" &
