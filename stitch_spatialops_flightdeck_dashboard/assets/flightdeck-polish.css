@@ -280,8 +280,21 @@ pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar
   header.fd-responsive-header #active-matter-id, header.fd-responsive-header #active-matter-nickname { font-size: 11px !important; white-space: nowrap; }
 }
 @media (min-width: 1280px) and (max-width: 1535px) {
-  header.fd-responsive-header .fd-mobile-matter-pill > div > span:first-child:not(#active-matter-id), header.fd-responsive-header .fd-mobile-matter-pill > span:not(.fd-mobile-matter-sep), header.fd-responsive-header nav[aria-label="Entity switcher"] .material-symbols-outlined, header.fd-responsive-header nav[aria-label="Entity switcher"] > span, header.fd-responsive-header #fd-health-pill-btn, header.fd-responsive-header #fd-sync-status-pill, header.fd-responsive-header #fd-matter-controls .material-symbols-outlined { display: none !important; }
-  header.fd-responsive-header #fd-matter-controls { gap: 0.25rem !important; }
+  header.fd-responsive-header{padding:.4rem .75rem!important;gap:.375rem!important}
+  header.fd-responsive-header>:first-child,.fd-responsive-header .fd-mobile-matter-pill{flex:1 1 auto;min-width:0}
+  header.fd-responsive-header>nav,header.fd-responsive-header>:not(:first-child),#classification-toggle,.fd-mobile-matter-pill>:first-child,#fd-matter-controls{flex-shrink:0}
+  .fd-responsive-header>:first-child>:first-child{padding-right:.5rem!important;gap:.375rem!important}
+  header.fd-responsive-header :is([data-brand-slot="topbar-title"],[data-brand-slot="header_title"]){font-size:.75rem!important}
+  header.fd-responsive-header :is([data-brand-slot="topbar-subtitle"],[data-brand-slot="header_subtitle"]){font-size:9px!important}
+  header.fd-responsive-header :is(.fd-mobile-matter-pill,#fd-matter-controls){gap:.25rem!important}
+  .fd-mobile-matter-pill #active-matter-nickname:not([hidden]){display:inline-block!important;max-width:9rem;min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+  header.fd-responsive-header :is(nav button,#classification-toggle,#fd-matter-controls>button,#fd-matter-controls .fd-overflow-trigger){padding:.2rem .375rem!important}
+  .fd-responsive-header :is(.fd-mobile-matter-pill>div>span:first-child:not(#active-matter-id),.fd-mobile-matter-pill>span:not(.fd-mobile-matter-sep),nav .material-symbols-outlined,nav>span,#fd-health-pill-btn,#fd-sync-status-pill,#fd-matter-controls .material-symbols-outlined){display:none!important}
+  #fd-sync-status-badge[data-sync-state="online"][data-pending-count="0"]{padding:.2rem!important;min-width:26px;min-height:26px;justify-content:center;gap:0}
+  #fd-sync-status-badge[data-sync-state="online"][data-pending-count="0"] .fd-sync-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+}
+@media (min-width: 1280px) and (max-width: 1439px) {
+  #classification-toggle .fd-classification-detail{display:none}
 }
 @media (max-width: 767px) {
   header.fd-responsive-header { padding: calc(0.5rem + var(--fd-safe-top)) calc(0.75rem + var(--fd-safe-right)) 0.5rem calc(0.75rem + var(--fd-safe-left)) !important; gap: 0.5rem !important; flex-wrap: nowrap !important; min-height: 52px; }
