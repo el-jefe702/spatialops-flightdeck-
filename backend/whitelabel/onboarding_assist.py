@@ -9,13 +9,14 @@ Strict guardrails:
 """
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import logging
 import os
 import re
 import socket
-import urllib.error
+import ssl
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -24,11 +25,17 @@ from typing import Any
 
 try:
     import branding
+    import colab_cad_client
+    import integrations
     import ollama_helpers
+    from whitelabel import asset_generator as ag
     from whitelabel import engine as tb
 except ImportError:
     from backend import branding  # type: ignore[no-redef]
+    from backend import colab_cad_client  # type: ignore[no-redef]
+    from backend import integrations  # type: ignore[no-redef]
     from backend import ollama_helpers  # type: ignore[no-redef]
+    from backend.whitelabel import asset_generator as ag  # type: ignore[no-redef]
     from backend.whitelabel import engine as tb  # type: ignore[no-redef]
 
 
@@ -114,26 +121,36 @@ def scrub_text_of_parent_brands(text: str) -> str:
     return cleaned.strip()
 
 
+def _record_signals_isolation(record: dict[str, Any]) -> bool:
+    """Return True if a brand record or request payload signals CLIENT-ISOLATED."""
+    if integrations.is_isolated_classification(record):
+        return True
+    raw_mode = record.get("isolation_mode")
+    if raw_mode is not None:
+        mode_text = str(raw_mode).strip()
+        if mode_text:
+            norm_mode = re.sub(r"^\[+|\]+$", "", mode_text).strip().upper()
+            norm_mode = re.sub(r"[\s_-]+", "-", norm_mode)
+            if norm_mode not in ("STANDARD", "INTERNAL"):
+                if integrations.normalize_isolation_classification(mode_text) != "INTERNAL":
+                    return True
+    return False
+
+
 def resolve_tenant_isolation(slug: str, body: dict[str, Any]) -> bool:
-    """Determine if a tenant is CLIENT-ISOLATED (fail-closed: persisted policy cannot be downgraded)."""
+    """Determine if a tenant is CLIENT-ISOLATED (fail-closed: missing/unreadable or persisted policy cannot be downgraded)."""
     try:
         persisted = tb.load_tenant_brand(slug)
     except (LookupError, ValueError, OSError, json.JSONDecodeError):
-        persisted = None
-
-    if isinstance(persisted, dict):
-        if persisted.get("isolated") is True:
-            return True
-        p_mode = str(persisted.get("isolation_mode") or "").strip().upper()
-        p_class = str(persisted.get("classification") or "").strip().upper()
-        if p_mode == "CLIENT-ISOLATED" or p_class == "CLIENT-ISOLATED":
-            return True
-
-    if body.get("isolated") is True:
         return True
-    req_mode = str(body.get("isolation_mode") or "").strip().upper()
-    req_class = str(body.get("classification") or "").strip().upper()
-    if req_mode == "CLIENT-ISOLATED" or req_class == "CLIENT-ISOLATED":
+
+    if not isinstance(persisted, dict):
+        return True
+
+    if _record_signals_isolation(persisted):
+        return True
+
+    if isinstance(body, dict) and _record_signals_isolation(body):
         return True
 
     return False
@@ -223,19 +240,100 @@ def validate_public_https_url(raw_url: str) -> tuple[str, str, list[str]]:
     return url, hostname, resolved_ips
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Prevent urllib from automatically following redirects without SSRF re-validation."""
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects directly to a pre-validated IP while keeping TLS SNI/cert validation on hostname."""
 
-    def redirect_request(
+    def __init__(
         self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
+        hostname: str,
+        pinned_ip: str,
+        *,
+        port: int = 443,
+        timeout: float = SCRAPE_TIMEOUT_SECONDS,
+        context: ssl.SSLContext | None = None,
     ) -> None:
-        return None
+        self._pinned_ip = pinned_ip
+        self._sni_hostname = hostname
+        self._ssl_context = context or ssl.create_default_context()
+        super().__init__(
+            hostname,
+            port=port,
+            timeout=timeout,
+            context=self._ssl_context,
+        )
+
+    def connect(self) -> None:
+        ip_obj = ipaddress.ip_address(self._pinned_ip)
+        family = socket.AF_INET6 if isinstance(ip_obj, ipaddress.IPv6Address) else socket.AF_INET
+        sockaddr: tuple[Any, ...] = (
+            (ip_obj.compressed, self.port, 0, 0)
+            if family == socket.AF_INET6
+            else (ip_obj.compressed, self.port)
+        )
+        raw_sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            if self.timeout is not None:
+                raw_sock.settimeout(self.timeout)
+            raw_sock.connect(sockaddr)
+            self.sock = self._ssl_context.wrap_socket(raw_sock, server_hostname=self._sni_hostname)
+        except Exception:
+            raw_sock.close()
+            raise
+
+
+def _fetch_pinned_https(
+    validated_url: str,
+    hostname: str,
+    resolved_ips: list[str],
+    *,
+    timeout: float = SCRAPE_TIMEOUT_SECONDS,
+) -> tuple[int, Any, bytes]:
+    """Perform a single HTTPS GET directly against validated public IPs with SNI/Host bound to hostname."""
+    parsed = urllib.parse.urlparse(validated_url)
+    target_path = parsed.path or "/"
+    if parsed.query:
+        target_path = f"{target_path}?{parsed.query}"
+    host_header = f"[{hostname}]" if ":" in hostname else hostname
+    req_headers = {
+        "Host": host_header,
+        "User-Agent": "WhiteLabelOnboardingScraper/1.0 (+public-metadata)",
+        "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8",
+        "Connection": "close",
+    }
+    ssl_ctx = ssl.create_default_context()
+    last_exc: Exception | None = None
+
+    for pinned_ip in resolved_ips:
+        conn = _PinnedHTTPSConnection(
+            hostname,
+            pinned_ip,
+            port=443,
+            timeout=timeout,
+            context=ssl_ctx,
+        )
+        try:
+            conn.request("GET", target_path, headers=req_headers)
+            resp = conn.getresponse()
+            status = int(resp.status)
+            headers = resp.headers
+            if status in (301, 302, 303, 307, 308):
+                return status, headers, b""
+            if status >= 400:
+                raise ValueError(f"Public site returned HTTP {status}.")
+            content_type = str(headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if content_type and content_type not in ("text/html", "application/xhtml+xml", "text/plain"):
+                raise ValueError(f"Unsupported scraped Content-Type: {content_type!r}")
+            body = resp.read(MAX_SCRAPE_BYTES + 1)
+            return status, headers, body
+        except ssl.SSLError as exc:
+            raise ValueError(f"TLS verification failed for public site: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            last_exc = exc
+            continue
+        finally:
+            conn.close()
+
+    raise ValueError(f"Unable to fetch public site: {last_exc}") from last_exc
 
 
 def _normalize_hex_token(raw: str) -> str | None:
@@ -386,50 +484,29 @@ class _BrandHTMLParser(HTMLParser):
 def scrape_public_website(raw_url: str) -> dict[str, Any]:
     """Fetch a public HTTPS page with strict SSRF protections and extract sanitized brand tokens."""
     current_url = str(raw_url or "").strip()
-    opener = urllib.request.build_opener(_NoRedirectHandler())
     raw_bytes = b""
-    content_type = ""
     final_url = current_url
     final_host = ""
 
     for hop in range(MAX_SCRAPE_REDIRECTS + 1):
-        validated_url, hostname, _ips = validate_public_https_url(current_url)
+        validated_url, hostname, resolved_ips = validate_public_https_url(current_url)
         final_url = validated_url
         final_host = hostname
 
-        req = urllib.request.Request(
+        status, headers, body = _fetch_pinned_https(
             validated_url,
-            headers={
-                "User-Agent": "WhiteLabelOnboardingScraper/1.0 (+public-metadata)",
-                "Accept": "text/html,application/xhtml+xml,text/plain;q=0.8",
-            },
-            method="GET",
+            hostname,
+            resolved_ips,
+            timeout=SCRAPE_TIMEOUT_SECONDS,
         )
-        try:
-            with opener.open(req, timeout=SCRAPE_TIMEOUT_SECONDS) as resp:
-                status = int(getattr(resp, "status", 200))
-                headers = resp.headers
-                if status in (301, 302, 303, 307, 308):
-                    location = headers.get("Location", "").strip()
-                    if not location or hop >= MAX_SCRAPE_REDIRECTS:
-                        raise SSRFBlockedError("Too many redirects or missing redirect Location.")
-                    current_url = urllib.parse.urljoin(validated_url, location)
-                    continue
-                content_type = str(headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-                if content_type and content_type not in ("text/html", "application/xhtml+xml", "text/plain"):
-                    raise ValueError(f"Unsupported scraped Content-Type: {content_type!r}")
-                raw_bytes = resp.read(MAX_SCRAPE_BYTES + 1)
-                break
-        except urllib.error.HTTPError as exc:
-            if exc.code in (301, 302, 303, 307, 308):
-                location = str(exc.headers.get("Location") or "").strip()
-                if not location or hop >= MAX_SCRAPE_REDIRECTS:
-                    raise SSRFBlockedError("Too many redirects or missing redirect Location.") from exc
-                current_url = urllib.parse.urljoin(validated_url, location)
-                continue
-            raise ValueError(f"Public site returned HTTP {exc.code}.") from exc
-        except urllib.error.URLError as exc:
-            raise ValueError(f"Unable to fetch public site: {exc.reason}") from exc
+        if status in (301, 302, 303, 307, 308):
+            location = str(headers.get("Location") or "").strip()
+            if not location or hop >= MAX_SCRAPE_REDIRECTS:
+                raise SSRFBlockedError("Too many redirects or missing redirect Location.")
+            current_url = urllib.parse.urljoin(validated_url, location)
+            continue
+        raw_bytes = body
+        break
 
     if len(raw_bytes) > MAX_SCRAPE_BYTES:
         raw_bytes = raw_bytes[:MAX_SCRAPE_BYTES]
@@ -498,10 +575,11 @@ def _call_gemini_json(
             "content": "",
         }
 
+    scrubbed_system = ag.strip_pii(system_prompt)
     contents: list[dict[str, Any]] = []
     for msg in messages:
         role = "model" if msg.get("role") == "assistant" else "user"
-        text = str(msg.get("content") or "").strip()
+        text = ag.strip_pii(str(msg.get("content") or "")).strip()
         if text:
             contents.append({"role": role, "parts": [{"text": text}]})
 
@@ -510,7 +588,7 @@ def _call_gemini_json(
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
     payload = {
-        "systemInstruction": {"parts": [{"text": system_prompt}]},
+        "systemInstruction": {"parts": [{"text": scrubbed_system}]},
         "contents": contents,
         "generationConfig": {
             "temperature": 0.2,
@@ -528,7 +606,7 @@ def _call_gemini_json(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with colab_cad_client.open_no_redirects(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         text = (
             data.get("candidates", [{}])[0]
@@ -542,7 +620,7 @@ def _call_gemini_json(
             "content": str(text or "").strip(),
         }
     except Exception as exc:
-        safe_err = str(exc).replace(api_key, "[REDACTED]")
+        safe_err = colab_cad_client.sanitize_error_text(exc, secrets=[api_key])
         logger.warning("Gemini onboarding assist request failed: %s", safe_err)
         return {
             "ok": False,
@@ -754,6 +832,21 @@ def run_onboarding_assist(slug: str, body: dict[str, Any]) -> tuple[int, dict[st
             "isolated": True,
             "isolation_mode": "CLIENT-ISOLATED",
         }
+
+    # Explicit persisted admin cloud-egress consent is required before any Gemini call or external scrape
+    if use_gemini or scrape_url:
+        consent = ag.get_tenant_egress_consent(clean_slug)
+        if consent.get("cloud_egress_consent") is not True:
+            return 403, {
+                "ok": False,
+                "error": "cloud_egress_consent_required",
+                "message": (
+                    f"Cloud egress consent is required for tenant '{clean_slug}' before using "
+                    "Gemini cloud inference or external URL scraping."
+                ),
+                "isolated": isolated,
+                "cloud_egress_consent": False,
+            }
 
     scraped: dict[str, Any] | None = None
     if scrape_url:
