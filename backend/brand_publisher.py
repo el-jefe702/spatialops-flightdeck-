@@ -208,15 +208,19 @@ _TECHNICAL_HTML_ATTR_RE = re.compile(
 _SCRIPT_BLOCK_RE = re.compile(r"<script\b[^>]*>.*?</script>", re.IGNORECASE | re.DOTALL)
 
 
-def _css_font_token(font_name: str, fallback: str) -> str:
+def css_font_token(font_name: str, fallback: str) -> str:
     cleaned = str(font_name or "").strip()
     if not cleaned or not _SAFE_CSS_FONT_RE.fullmatch(cleaned):
         return fallback
     return f"'{cleaned}', {fallback}"
 
 
-def _css_string_escape(val: str) -> str:
+def css_string_escape(val: str) -> str:
     return str(val or "").replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", "")
+
+
+_css_font_token = css_font_token
+_css_string_escape = css_string_escape
 
 
 def _assert_clean_output(content: str, label: str, *, html_mode: bool = False) -> None:
@@ -239,20 +243,26 @@ def _assert_clean_output(content: str, label: str, *, html_mode: bool = False) -
         )
 
 
-def render_tenant_brand_css(
+def render_brand_css(
     slug: str,
     brand: dict[str, str],
     logo_url: str = "",
+    *,
+    header_label: str = "Pre-rendered white-label brand variables for tenant",
+    hide_internal_only: bool = True,
+    assert_clean: bool = True,
 ) -> str:
-    """Render per-tenant CSS variable overrides loaded before body paint."""
-    heading_font = _css_font_token(brand["font_heading"], "sans-serif")
-    body_font = _css_font_token(brand["font_body"], "sans-serif")
-    mono_font = _css_font_token(brand["font_mono"], "monospace")
-    caption_font = _css_font_token(brand["font_caption"], "sans-serif")
-    logo_css = f'url("{_css_string_escape(logo_url)}")' if logo_url else "none"
+    """Render shared --fd-* brand CSS custom properties and base typography rules."""
+    heading_font = css_font_token(brand["font_heading"], "sans-serif")
+    body_font = css_font_token(brand["font_body"], "sans-serif")
+    mono_font = css_font_token(brand["font_mono"], "monospace")
+    caption_font = css_font_token(brand["font_caption"], "sans-serif")
+    esc_slug = css_string_escape(slug)
+    esc_name = css_string_escape(brand["display_name"])
+    logo_css = f'url("{css_string_escape(logo_url)}")' if logo_url else "none"
 
     css = (
-        f"/* Pre-rendered white-label brand variables for tenant: {slug} */\n"
+        f"/* {header_label}: {slug} */\n"
         ":root {\n"
         f"  --fd-bg-canvas: {brand['background']};\n"
         f"  --fd-bg-panel: {brand['panel']};\n"
@@ -273,8 +283,8 @@ def render_tenant_brand_css(
         f"  --fd-font-body: {body_font};\n"
         f"  --fd-font-mono: {mono_font};\n"
         f"  --fd-font-caption: {caption_font};\n"
-        f'  --fd-tenant-slug: "{_css_string_escape(slug)}";\n'
-        f'  --fd-tenant-name: "{_css_string_escape(brand["display_name"])}";\n'
+        f'  --fd-tenant-slug: "{esc_slug}";\n'
+        f'  --fd-tenant-name: "{esc_name}";\n'
         f"  --fd-tenant-logo-url: {logo_css};\n"
         "}\n\n"
         "body {\n"
@@ -287,13 +297,34 @@ def render_tenant_brand_css(
         "}\n\n"
         ".font-mono {\n"
         "  font-family: var(--fd-font-mono);\n"
-        "}\n\n"
-        '[data-internal-only="true"] {\n'
-        "  display: none !important;\n"
         "}\n"
     )
-    _assert_clean_output(css, f"{slug}/brand.css")
+    if hide_internal_only:
+        css += (
+            "\n"
+            '[data-internal-only="true"] {\n'
+            "  display: none !important;\n"
+            "}\n"
+        )
+    if assert_clean:
+        _assert_clean_output(css, f"{slug}/brand.css")
     return css
+
+
+def render_tenant_brand_css(
+    slug: str,
+    brand: dict[str, str],
+    logo_url: str = "",
+) -> str:
+    """Render per-tenant CSS variable overrides loaded before body paint."""
+    return render_brand_css(
+        slug,
+        brand,
+        logo_url=logo_url,
+        header_label="Pre-rendered white-label brand variables for tenant",
+        hide_internal_only=True,
+        assert_clean=True,
+    )
 
 
 def render_tenant_manifest(
