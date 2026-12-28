@@ -158,7 +158,7 @@ jobs:
         run: ruff check .
 
       - name: Run mypy static type checks
-        run: mypy backend/ scripts/smoke_test.py
+        run: mypy backend/ mcp/ scripts/ colab/
 
       - name: Run pre-commit hooks and YAML validation
         run: pre-commit run --all-files --show-diff-on-failure

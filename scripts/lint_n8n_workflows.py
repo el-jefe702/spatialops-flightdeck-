@@ -156,7 +156,8 @@ def _lint_isolation_and_qdrant(
             continue
         node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
         node_type = str(node.get("type") or "")
-        params = node.get("parameters") if isinstance(node.get("parameters"), dict) else {}
+        raw_params = node.get("parameters")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
 
         if _is_isolation_guard_call(node):
             guard_call_nodes.append(node)

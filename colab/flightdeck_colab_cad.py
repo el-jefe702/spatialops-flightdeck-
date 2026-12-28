@@ -260,11 +260,16 @@ if __name__ == "__main__":
     print(f"[FlightDeck-Colab] Worker is healthy on port {worker_port}.")
     tunnel_proc = subprocess.Popen(["/usr/local/bin/cloudflared", "tunnel", "--url", f"http://{worker_host}:{worker_port}", "--no-autoupdate"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     public_url = None
-    for _ in range(40):
-        line = tunnel_proc.stdout.readline()
-        if not line: break
-        m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
-        if m: public_url = m.group(0); break
+    tunnel_stdout = tunnel_proc.stdout
+    if tunnel_stdout is not None:
+        for _ in range(40):
+            line = tunnel_stdout.readline()
+            if not line:
+                break
+            m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
+            if m:
+                public_url = m.group(0)
+                break
     if public_url:
         print(f"\nFLIGHTDECK_COLAB_URL = {public_url}\nHealth check = {public_url}/health\n")
         threading.Thread(target=notify_n8n_webhook, args=(public_url,), daemon=True).start()

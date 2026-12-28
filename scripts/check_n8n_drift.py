@@ -429,7 +429,7 @@ def check_n8n_directory(
             ("settings", dict),
         ):
             val = wf.get(req_key)
-            if not isinstance(val, expected_type) or (expected_type is str and not val.strip()):
+            if not isinstance(val, expected_type) or (isinstance(val, str) and not val.strip()):
                 findings.append(
                     {
                         "rule": "missing-required-field",
@@ -613,7 +613,8 @@ def check_n8n_directory(
 
         # Error workflow check (every non-exempt workflow must route errors to 51wm6aCPgbnUSRSC)
         if wf_id and wf_id not in ERROR_WORKFLOW_EXEMPT_IDS:
-            settings = wf.get("settings") if isinstance(wf.get("settings"), dict) else {}
+            raw_settings = wf.get("settings")
+            settings: dict[str, Any] = raw_settings if isinstance(raw_settings, dict) else {}
             if settings.get("errorWorkflow") != ERROR_WORKFLOW_ID:
                 findings.append(
                     {
@@ -774,7 +775,7 @@ def check_n8n_directory(
             gname = str(gnode.get("name") or "")
             outgoing = connections.get(gname, {}).get("main", [])
             next_names = [
-                edge.get("node")
+                str(edge["node"])
                 for branch in outgoing
                 for edge in branch
                 if isinstance(edge, dict) and edge.get("node")
@@ -803,7 +804,7 @@ def check_n8n_directory(
 
             gate_branches = connections.get(str(gate_node.get("name") or ""), {}).get("main", [])
             false_targets = [
-                edge.get("node")
+                str(edge["node"])
                 for edge in (gate_branches[1] if len(gate_branches) > 1 else [])
                 if isinstance(edge, dict) and edge.get("node")
             ]
@@ -878,7 +879,7 @@ def check_n8n_directory(
         mid_gate = _node_by_name(stage_wf, "Valid Matter ID?")
         mid_branches = (stage_wf.get("connections") or {}).get("Valid Matter ID?", {}).get("main", [])
         mid_false_targets = [
-            edge.get("node")
+            str(edge["node"])
             for edge in (mid_branches[1] if len(mid_branches) > 1 else [])
             if isinstance(edge, dict) and edge.get("node")
         ]

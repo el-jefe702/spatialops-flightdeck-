@@ -325,6 +325,7 @@ def main() -> None:
         method = req.get("method", "")
         params = req.get("params") or {}
 
+        res: dict[str, Any]
         if method == "initialize":
             res = {
                 "protocolVersion": "2024-11-05",
