@@ -68,7 +68,7 @@
       ],
       "parameters": {
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ matter_id: String($json.body?.matter_id ?? $json.matter_id ?? \"\").trim(), tenant_id: $json.tenant_id || $json.tenantId || \"internal\", doc_type: String($json.body?.doc_type ?? $json.doc_type ?? \"invoice\").trim(), brand_entity: $json.body?.brand_entity ?? $json.brand_entity, classification: $json.isolation, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, brand_confirmed: false, firewall_confirmed: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ matter_id: String($json.body?.matter_id ?? $json.matter_id ?? \"\").trim(), tenant_id: $json.tenant_id, doc_type: String($json.body?.doc_type ?? $json.doc_type ?? \"invoice\").trim(), brand_entity: $json.body?.brand_entity ?? $json.brand_entity, classification: $json.isolation, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, brand_confirmed: false, firewall_confirmed: false }) }}",
         "authentication": "genericCredentialType",
         "sendHeaders": true,
         "specifyHeaders": "keypair",
@@ -79,8 +79,12 @@
               "value": "application/json"
             },
             {
+              "name": "Accept",
+              "value": "application/json"
+            },
+            {
               "name": "X-Tenant-Id",
-              "value": "={{ $json.tenant_id || $json.tenantId || 'internal' }}"
+              "value": "={{ $json.tenant_id }}"
             }
           ]
         },
@@ -90,16 +94,7 @@
         },
         "url": "http://host.docker.internal:8726/api/stage02/generate",
         "method": "POST",
-        "specifyBody": "json",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "Accept",
-              "value": "application/json"
-            }
-          ]
-        }
+        "specifyBody": "json"
       },
       "waitBetweenTries": 2000,
       "onError": "continueErrorOutput"
