@@ -148,6 +148,8 @@ def test_post_api_templates_compile_accepts_all_11_templates_and_stages_print_pa
     staged_checks: dict[str, bool] = {}
 
     def fake_run(cmd: list[str], *a: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1\n", stderr="")
         root_dir = Path(cmd[cmd.index("--root") + 1])
         tpl_path = Path(cmd[-2])
         if tpl_path.name.startswith("print_pack_"):

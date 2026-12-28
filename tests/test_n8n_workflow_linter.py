@@ -204,3 +204,165 @@ def test_cli_repo_root_catches_root_level_workflow_lint_violations(tmp_path: Pat
     assert "code-v2-unguarded-input-first-json" in proc.stderr
     assert "n8n-stale-root.json" in proc.stderr
 
+
+def test_flags_missing_if_gate_after_isolation_guard(tmp_path: Path) -> None:
+    bad_wf = {
+        "name": "Missing Gate WF",
+        "nodes": [
+            {
+                "id": "guard-1",
+                "name": "Invoke Isolation Guard",
+                "type": "n8n-nodes-base.executeWorkflow",
+                "parameters": {"workflowId": {"mode": "id", "value": "HHsaJGvWPIAg0JIU"}},
+            },
+            {
+                "id": "work-1",
+                "name": "Do Work",
+                "type": "n8n-nodes-base.noOp",
+                "parameters": {},
+            },
+        ],
+        "connections": {
+            "Invoke Isolation Guard": {
+                "main": [[{"node": "Do Work", "type": "main", "index": 0}]]
+            }
+        },
+    }
+    findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "missing_gate.json", bad_wf))
+    assert any(f["rule"] == "isolation-guard-missing-if-gate" for f in findings)
+
+    good_wf = {
+        "name": "Gated WF",
+        "nodes": [
+            bad_wf["nodes"][0],
+            {
+                "id": "if-1",
+                "name": "Isolation Guard Passed?",
+                "type": "n8n-nodes-base.if",
+                "parameters": {
+                    "conditions": {
+                        "conditions": [
+                            {"leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}"}
+                        ]
+                    }
+                },
+            },
+        ],
+        "connections": {
+            "Invoke Isolation Guard": {
+                "main": [[{"node": "Isolation Guard Passed?", "type": "main", "index": 0}]]
+            }
+        },
+    }
+    assert lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "gated.json", good_wf)) == []
+
+
+def test_flags_tenant_id_internal_fallback_and_missing_x_tenant_id(tmp_path: Path) -> None:
+    bad_http_wf = {
+        "name": "Bad FlightDeck Callback",
+        "nodes": [
+            {
+                "id": "http-1",
+                "name": "Call FlightDeck",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://host.docker.internal:8726/api/stage02/generate",
+                    "jsonBody": "={{ JSON.stringify({ tenant_id: $json.tenant_id || 'internal' }) }}",
+                    "sendHeaders": True,
+                    "headerParameters": {
+                        "parameters": [
+                            {"name": "Accept", "value": "application/json"},
+                        ]
+                    },
+                },
+            }
+        ],
+        "connections": {},
+    }
+    findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "bad_http.json", bad_http_wf))
+    rules = {f["rule"] for f in findings}
+    assert "tenant-id-internal-fallback" in rules
+    assert "flightdeck-missing-x-tenant-id" in rules
+
+    bad_header_wf = {
+        "name": "Bad Header Fallback",
+        "nodes": [
+            {
+                "id": "http-2",
+                "name": "Call FlightDeck",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://host.docker.internal:8726/api/stage02c/compile",
+                    "sendHeaders": True,
+                    "headerParameters": {
+                        "parameters": [
+                            {"name": "X-Tenant-Id", "value": "={{ $json.tenant_id || 'internal' }}"},
+                        ]
+                    },
+                },
+            }
+        ],
+        "connections": {},
+    }
+    header_findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "bad_hdr.json", bad_header_wf))
+    assert any(f["rule"] == "tenant-id-internal-fallback" for f in header_findings)
+
+    health_wf = {
+        "name": "Health Check Only",
+        "nodes": [
+            {
+                "id": "http-health",
+                "name": "Check Health",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://host.docker.internal:8726/api/health",
+                    "sendHeaders": True,
+                    "headerParameters": {"parameters": [{"name": "Accept", "value": "application/json"}]},
+                },
+            }
+        ],
+        "connections": {},
+    }
+    assert lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "health.json", health_wf)) == []
+
+
+def test_flags_fail_open_error_alert_and_non_atomic_redis_release(tmp_path: Path) -> None:
+    bad_err_wf = {
+        "name": "Fail Open Error Workflow",
+        "nodes": [
+            {"id": "err-trig", "name": "Error Trigger", "type": "n8n-nodes-base.errorTrigger", "parameters": {}},
+            {
+                "id": "err-code",
+                "name": "Classify",
+                "type": "n8n-nodes-base.code",
+                "typeVersion": 2,
+                "parameters": {
+                    "jsCode": "const isExternal = (Boolean(tenantId) && !INTERNAL_TENANT_IDS.has(tenantId)); return [];"
+                },
+            },
+            {"id": "err-tg", "name": "Send Telegram Alert", "type": "n8n-nodes-base.telegram", "parameters": {}},
+        ],
+        "connections": {
+            "Error Trigger": {"main": [[{"node": "Classify", "type": "main", "index": 0}]]},
+            "Classify": {"main": [[{"node": "Send Telegram Alert", "type": "main", "index": 0}]]},
+        },
+    }
+    err_findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "bad_err.json", bad_err_wf))
+    assert [f["rule"] for f in err_findings].count("error-alert-fail-open") == 2
+
+    bad_redis_wf = {
+        "name": "Non-Atomic Lock",
+        "nodes": [
+            {"id": "r-get", "name": "Verify Lock", "type": "n8n-nodes-base.redis", "parameters": {"operation": "get"}},
+            {"id": "r-if", "name": "Still Owns?", "type": "n8n-nodes-base.if", "parameters": {}},
+            {"id": "r-del", "name": "Delete Lock", "type": "n8n-nodes-base.redis", "parameters": {"operation": "delete"}},
+        ],
+        "connections": {
+            "Verify Lock": {"main": [[{"node": "Still Owns?", "type": "main", "index": 0}]]},
+            "Still Owns?": {"main": [[{"node": "Delete Lock", "type": "main", "index": 0}]]},
+        },
+    }
+    redis_findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "bad_redis.json", bad_redis_wf))
+    assert any(f["rule"] == "redis-non-atomic-lock-release" for f in redis_findings)
+
+

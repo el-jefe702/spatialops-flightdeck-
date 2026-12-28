@@ -978,3 +978,147 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
     assert "leaked-credentials-block" in rules
+
+
+def test_error_alert_system_defaults_is_external_tenant_true_when_tenant_absent() -> None:
+    wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
+    classify_js = _get_node(wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
+    [res] = _run_code_node(
+        classify_js,
+        [
+            {
+                "workflow": {"id": "OG1VuU1FG25wg9hy", "name": "WF_03_Rev_Invoicer"},
+                "execution": {"id": "exec-no-tenant", "lastNodeExecuted": "Compute", "error": {"message": "boom"}},
+            }
+        ],
+    )
+    assert res["is_external_tenant"] is True
+    assert res["allow_internal_telegram"] is False
+    assert res["alertText"] == ""
+    assert res["redacted_event"]["internal_telegram_suppressed"] is True
+
+
+def test_tier3_redis_lock_hardening_ttl_allowlist_header_and_atomic_lua_release() -> None:
+    wf = _load_wf("Tier3_Redis_Concurrency_Lock.json")
+    init_js = _get_node(wf, "Init Lock State")["parameters"]["jsCode"]
+    acquire_node = _get_node(wf, "Redis Acquire Lock (SET NX EX)")
+    worker_node = _get_node(wf, "Call Tier 3 Worker")
+    release_node = _get_node(wf, "Redis Release Lock (Atomic Lua CAS)")
+
+    # TTL must exceed worker timeout * maxTries (180s * 2 = 360s)
+    worker_window_sec = (worker_node["parameters"]["options"]["timeout"] / 1000) * worker_node["maxTries"]
+    assert acquire_node["parameters"]["ttl"] > worker_window_sec
+
+    # Call Tier 3 Worker must forward X-Tenant-Id
+    headers = {
+        h["name"]: h["value"]
+        for h in worker_node["parameters"]["headerParameters"]["parameters"]
+    }
+    assert "X-Tenant-Id" in headers
+    assert "tenant_id" in headers["X-Tenant-Id"]
+
+    # Lock release must be a single atomic Redis Lua eval (no separate GET -> IF -> DEL chain)
+    assert release_node["type"] == "n8n-nodes-base.redis"
+    assert release_node["parameters"]["operation"] == "eval"
+    assert "redis.call('get', KEYS[1]) == ARGV[1]" in release_node["parameters"]["script"]
+    assert "redis.call('del', KEYS[1])" in release_node["parameters"]["script"]
+    assert all(
+        n.get("parameters", {}).get("operation") != "delete"
+        for n in wf["nodes"]
+        if n.get("type") == "n8n-nodes-base.redis"
+    )
+
+    # Valid allowlisted target_url passes with lock_ttl > worker_window_sec
+    [ok_state] = _run_code_node(
+        init_js,
+        [
+            {
+                "tenant_id": "tenant-alpha",
+                "job_id": "MAT-20261227-001",
+                "target_url": "http://host.docker.internal:8726/api/jobs/compile",
+            }
+        ],
+    )
+    assert ok_state["lock_ttl"] > worker_window_sec
+    assert ok_state["target_url_valid"] is True
+    assert ok_state["target_url"] == "http://host.docker.internal:8726/api/jobs/compile"
+
+    # Disallowed / SSRF target_url values are rejected
+    for bad_url in (
+        "http://169.254.169.254/latest/meta-data/",
+        "https://evil.example.com/steal",
+        "file:///etc/passwd",
+        "http://user:pass@host.docker.internal:8726/api/jobs/compile",
+        "",
+    ):
+        with pytest.raises(RuntimeError, match="target_url"):
+            _run_code_node(
+                init_js,
+                [
+                    {
+                        "tenant_id": "tenant-alpha",
+                        "job_id": "MAT-20261227-002",
+                        "target_url": bad_url,
+                    }
+                ],
+            )
+
+
+def test_downstream_callbacks_propagate_tenant_id_classification_and_x_tenant_id() -> None:
+    # 1. WF_02c & Auto_Draft have no 'internal' fallback and send X-Tenant-Id
+    for fname, node_name in (
+        ("WF_02c_Verified_Docs.json", "HTTP Request (POST /api/stage02c/compile)"),
+        ("FlightDeck_Deterministic_Doc_Auto_Draft.json", "Draft Strict JSON (FlightDeck + Ollama)"),
+    ):
+        node = _get_node(_load_wf(fname), node_name)
+        headers = {h["name"]: h["value"] for h in node["parameters"]["headerParameters"]["parameters"]}
+        assert "X-Tenant-Id" in headers
+        assert "'internal'" not in headers["X-Tenant-Id"]
+        assert '"internal"' not in headers["X-Tenant-Id"]
+        assert "'internal'" not in node["parameters"]["jsonBody"]
+        assert '"internal"' not in node["parameters"]["jsonBody"]
+
+    # 2. Typst Print Batch propagates tenant_id, classification, and X-Tenant-Id
+    pb_wf = _load_wf("SpatialOps_FlightDeck_Typst_Print_Batch.json")
+    pb_http = _get_node(pb_wf, "POST Host Print Runner")
+    pb_headers = {h["name"]: h["value"] for h in pb_http["parameters"]["headerParameters"]["parameters"]}
+    assert "X-Tenant-Id" in pb_headers
+    assert "tenant_id" in pb_http["parameters"]["jsonBody"]
+    assert "classification" in pb_http["parameters"]["jsonBody"]
+
+    # 3. Intake propagates tenant_id, classification, and X-Tenant-Id
+    intake_wf = _load_wf("SpatialOps_FlightDeck_Intake.json")
+    intake_http = _get_node(intake_wf, "Create FlightDeck Matter")
+    intake_headers = {h["name"]: h["value"] for h in intake_http["parameters"]["headerParameters"]["parameters"]}
+    assert "X-Tenant-Id" in intake_headers
+    assert "tenant_id" in intake_http["parameters"]["jsonBody"]
+    assert "classification" in intake_http["parameters"]["jsonBody"]
+
+    # 4. Assistant propagates tenant_id, classification, and X-Tenant-Id
+    asst_wf = _load_wf("SpatialOps_FlightDeck_Assistant.json")
+    norm_js = _get_node(asst_wf, "Normalize Intake Payload")["parameters"]["jsCode"]
+    [norm_out] = _run_code_node(
+        norm_js,
+        [{"tenant_id": "tenant-acme", "matter_id": "MAT-20261227-010", "isolation": "CLIENT-ISOLATED"}],
+        named_nodes={"FlightDeck Webhook Trigger": [{"body": {"message": "hello"}}]},
+    )
+    assert norm_out["tenant_id"] == "tenant-acme"
+    assert norm_out["classification"] == "CLIENT-ISOLATED"
+    for node_name in ("Get_Matter_Status", "Reinject_Inference", "Ollama Fallback Proxy", "Isolated Ollama Proxy"):
+        http_node = _get_node(asst_wf, node_name)
+        hdrs = {h["name"]: h["value"] for h in http_node["parameters"]["headerParameters"]["parameters"]}
+        assert "X-Tenant-Id" in hdrs, f"Missing X-Tenant-Id in Assistant node {node_name}"
+
+    # 5. WF_04_Drive_Catalog includes tenant_id and X-Tenant-Id on Ollama & Qdrant upsert
+    wf04 = _load_wf("WF_04_Drive_Catalog.json")
+    embed_node = _get_node(wf04, "Embed (Ollama 768-D)")
+    embed_hdrs = {h["name"]: h["value"] for h in embed_node["parameters"]["headerParameters"]["parameters"]}
+    assert "X-Tenant-Id" in embed_hdrs
+    assert "tenant_id" in embed_node["parameters"]["jsonBody"]
+
+    qdrant_node = _get_node(wf04, "Upsert Qdrant drive_knowledge_768d")
+    qdrant_hdrs = {h["name"]: h["value"] for h in qdrant_node["parameters"]["headerParameters"]["parameters"]}
+    assert "X-Tenant-Id" in qdrant_hdrs
+    assert "tenant_id:" in qdrant_node["parameters"]["jsonBody"]
+    assert "classification:" in qdrant_node["parameters"]["jsonBody"]
+
