@@ -26,6 +26,7 @@ for _p in (REPO_ROOT, BACKEND_DIR):
 import db  # noqa: E402
 import doc_helpers  # noqa: E402
 import print_pack  # noqa: E402
+import typst_runner  # noqa: E402
 from backend import app as flightdeck_app  # noqa: E402
 
 TYPST_AVAILABLE = shutil.which("typst") is not None
@@ -425,14 +426,17 @@ def test_batch_compile_api_route_generates_all_pdfs_and_sidecars(
 
 
 def _stub_typst_compile(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]] | None = None) -> None:
-    """Stub print_pack.subprocess.run so compile/batch API tests run without typst binary."""
+    """Stub typst_runner.subprocess.run so compile/batch API tests run without typst binary."""
 
     def _fake_run(
         cmd: list[str],
         capture_output: bool = True,
         text: bool = True,
         check: bool = False,
+        **kwargs: Any,
     ) -> subprocess.CompletedProcess[str]:
+        if len(cmd) >= 2 and cmd[1] == "--version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (test)\n", stderr="")
         if calls is not None:
             calls.append(list(cmd))
         out_pdf = Path(cmd[-1])
@@ -442,7 +446,7 @@ def _stub_typst_compile(monkeypatch: pytest.MonkeyPatch, calls: list[list[str]] 
         out_pdf.write_bytes(f"%PDF-1.4\n% tenant={marker} file={out_pdf.name}\n%%EOF\n".encode("utf-8"))
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(print_pack.subprocess, "run", _fake_run)
+    monkeypatch.setattr(typst_runner.subprocess, "run", _fake_run)
 
 
 def _init_rbac_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -568,7 +572,7 @@ def test_print_pack_standalone_isolates_tenants_redacts_paths_and_fails_closed_m
     )
     assert h_alpha.status_code == 200
     assert h_alpha.payload["pdf_file"] == "shared_canary.pdf"
-    assert h_alpha.payload["meta_file"] == "shared_canary.pdf.meta.json"
+    assert h_alpha.payload["meta_file"] == "shared_canary.meta.json"
     _assert_no_server_paths(h_alpha.payload, data_dir)
 
     h_beta = _FakeHandler(tenant_id="beta", principal=beta_op)
@@ -585,7 +589,7 @@ def test_print_pack_standalone_isolates_tenants_redacts_paths_and_fails_closed_m
     )
     assert h_beta.status_code == 200
     assert h_beta.payload["pdf_file"] == "shared_canary.pdf"
-    assert h_beta.payload["meta_file"] == "shared_canary.pdf.meta.json"
+    assert h_beta.payload["meta_file"] == "shared_canary.meta.json"
     _assert_no_server_paths(h_beta.payload, data_dir)
 
     alpha_pdf = data_dir / "tenants" / "alpha" / "print_pack" / "shared_canary.pdf"

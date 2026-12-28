@@ -123,11 +123,11 @@ def test_branding_studio_guided_flow_svg_fallbacks_auth_drawer_and_unsaved_guard
                 assert info["complete"] is True and info["width"] > 0, f"{img_id} failed to render: {info}"
             assert page.inner_text("#preview-mode-label").strip() == "Local SVG Mode"
 
-            # 3. Guided 3-step wizard navigation & completion indicators
-            assert page.inner_text("#brand-step-indicator").strip() == "Step 1 of 3"
-            assert page.is_disabled("#btn-step-prev") is True
-            page.click("#btn-step-next")
-            assert page.inner_text("#brand-step-indicator").strip() == "Step 2 of 3"
+            # 3. Guided 5-step wizard navigation & completion indicators
+            assert page.inner_text("#brand-step-indicator").strip() == "Step 1 of 5"
+            assert page.is_disabled("#btn-wizard-back") is True
+            page.click("#btn-wizard-next")
+            assert page.inner_text("#brand-step-indicator").strip() == "Step 2 of 5"
             assert "is-completed" in (page.get_attribute("#tab-identity", "class") or "")
             assert "is-active" in (page.get_attribute("#tab-visuals", "class") or "")
             assert page.is_visible("#panel-visuals") is True
@@ -144,13 +144,19 @@ def test_branding_studio_guided_flow_svg_fallbacks_auth_drawer_and_unsaved_guard
             assert "Using generated geometric SVG emblem" in page.inner_text("#asset-status-mark")
             assert page.eval_on_selector("#pv-emblem-img", "el => el.src").startswith("data:image/svg+xml")
 
-            # Next to Step 3 and back to Step 1
-            page.click("#btn-step-next")
-            assert page.inner_text("#brand-step-indicator").strip() == "Step 3 of 3"
-            assert page.is_disabled("#btn-step-next") is True
-            page.click("#btn-step-prev")
-            page.click("#btn-step-prev")
-            assert page.inner_text("#brand-step-indicator").strip() == "Step 1 of 3"
+            # Advance through Steps 3, 4, 5 and back to Step 1
+            page.click("#btn-wizard-next")
+            assert page.inner_text("#brand-step-indicator").strip() == "Step 3 of 5"
+            page.click("#btn-wizard-next")
+            assert page.inner_text("#brand-step-indicator").strip() == "Step 4 of 5"
+            page.click("#btn-wizard-next")
+            assert page.inner_text("#brand-step-indicator").strip() == "Step 5 of 5"
+            assert page.is_disabled("#btn-wizard-next") is True
+            page.click("#btn-wizard-back")
+            page.click("#btn-wizard-back")
+            page.click("#btn-wizard-back")
+            page.click("#btn-wizard-back")
+            assert page.inner_text("#brand-step-indicator").strip() == "Step 1 of 5"
 
             # 5. Unsaved Changes badge & inline auth drawer recovery without losing form edits
             page.fill("#input-brand-name", "Helios Telemetry Corp")
