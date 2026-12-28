@@ -242,6 +242,45 @@ function mountStage03QuoteCalculator() {
   let persistTimer = null;
   let dragSrcIdx = null;
   let lastHydratedSignature = '';
+  let quoteRequestSeq = 0;
+  let lastConfirmedState = null;
+  let isOptimisticRefresh = false;
+
+  function cloneQuoteState(state) {
+    if (!state || typeof state !== 'object') return null;
+    try {
+      return JSON.parse(JSON.stringify(state));
+    } catch (_) {
+      return Object.assign({}, state);
+    }
+  }
+
+  function ensureConfirmedSnapshot() {
+    const cur = loadState();
+    if (!lastConfirmedState || (cur && lastConfirmedState.matter_id !== cur.matter_id)) {
+      lastConfirmedState = cloneQuoteState(cur);
+    }
+  }
+
+  function restoreConfirmedQuoteState() {
+    const snap = cloneQuoteState(lastConfirmedState);
+    if (!snap) return null;
+    const totals = computeQuoteTotalsClient(snap);
+    const restored = saveLocalOnly(
+      Object.assign({}, snap, {
+        full_value_usd: snap.full_value_usd != null ? snap.full_value_usd : totals.subtotal,
+        overhead_floor_usd: snap.overhead_floor_usd != null ? snap.overhead_floor_usd : totals.floor,
+        quote_usd: snap.quote_usd != null ? snap.quote_usd : totals.net_total,
+        quote_totals: snap.quote_totals || totals
+      })
+    );
+    workingItems = resolveInitialItems(restored);
+    lastHydratedSignature = JSON.stringify(restored.quote_line_items || []);
+    syncCommercialInputsFromState(restored);
+    renderTable();
+    refreshStage03PricingUI(restored);
+    return restored;
+  }
 
   function parseLegacyBreakdown(raw) {
     if (!raw) return null;
@@ -363,8 +402,8 @@ function mountStage03QuoteCalculator() {
     return { payload: payload, draftState: draftState, totals: totals };
   }
 
-  function commitQuoteToServer(immediate, eventMsg) {
-    const built = buildPayload(eventMsg);
+  function submitQuoteBuilt(built, immediate, eventMsg) {
+    ensureConfirmedSnapshot();
     const nextLocal = saveLocalOnly(
       Object.assign({}, built.draftState, {
         full_value_usd: built.totals.subtotal,
@@ -376,24 +415,54 @@ function mountStage03QuoteCalculator() {
     lastHydratedSignature = JSON.stringify(nextLocal.quote_line_items || []);
     const draftEl = document.getElementById('gmail-draft-preview');
     if (draftEl) delete draftEl.dataset.fdStagedDraft;
-    refreshStage03PricingUI(nextLocal);
+    isOptimisticRefresh = true;
+    try {
+      refreshStage03PricingUI(nextLocal);
+    } finally {
+      isOptimisticRefresh = false;
+    }
+
+    const seq = ++quoteRequestSeq;
+    const handleFailure = function (errMsg) {
+      if (seq !== quoteRequestSeq) return;
+      restoreConfirmedQuoteState();
+      showToast('Quote save failed: ' + (errMsg || 'Request failed'), 'error', {
+        actionLabel: 'Retry',
+        onAction: function () {
+          workingItems = resolveInitialItems(built.draftState);
+          syncCommercialInputsFromState(built.draftState);
+          renderTable();
+          submitQuoteBuilt(built, true, eventMsg);
+        }
+      });
+    };
 
     const doFetch = function () {
       persistTimer = null;
-      authFetch('/api/stage03m1/quote', {
+      apiFetch('/api/stage03m1/quote', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(built.payload),
         keepalive: true
       })
-        .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (res) {
-          if (!res || !res.state) return;
-          const merged = saveLocalOnly(res.state);
+          if (seq !== quoteRequestSeq) return;
+          if (res && res.queued === true) {
+            showToast(res.errorMessage || 'Offline · quote changes queued for sync', 'hold');
+            return;
+          }
+          if (!res || !res.ok || !res.data || !res.data.state) {
+            handleFailure(res && res.errorMessage);
+            return;
+          }
+          const merged = saveLocalOnly(res.data.state);
+          lastConfirmedState = cloneQuoteState(merged);
           lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
           refreshStage03PricingUI(merged);
         })
-        .catch(function (err) { console.warn('[flightdeck]', err); });
+        .catch(function (err) {
+          handleFailure(err && err.message);
+        });
     };
 
     if (persistTimer) {
@@ -405,6 +474,11 @@ function mountStage03QuoteCalculator() {
     } else {
       persistTimer = setTimeout(doFetch, 260);
     }
+  }
+
+  function commitQuoteToServer(immediate, eventMsg) {
+    ensureConfirmedSnapshot();
+    submitQuoteBuilt(buildPayload(eventMsg), immediate, eventMsg);
   }
 
   function moveRow(fromIdx, toIdx) {
@@ -674,6 +748,9 @@ function mountStage03QuoteCalculator() {
   // Expose sync hook for hydration after /api/state or entity change
   window.__fdSyncStage03Builder = function (state) {
     if (!state) return;
+    if (!isOptimisticRefresh) {
+      lastConfirmedState = cloneQuoteState(state);
+    }
     syncCommercialInputsFromState(state);
     const sig = JSON.stringify(state.quote_line_items || []);
     if (sig !== lastHydratedSignature) {
@@ -725,29 +802,71 @@ function mountStage03QuoteCalculator() {
         triggerEl: resetBtn
       }).then(function (confirmed) {
         if (!confirmed) return;
-        resetBtn.disabled = true;
-        authFetch('/api/stage03m1/quote', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
-        })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (res) {
-            resetBtn.disabled = false;
-            if (!res || !res.state) return;
-            const merged = saveLocalOnly(res.state);
-            workingItems = resolveInitialItems(merged);
-            lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
-            renderTable();
-            refreshStage03PricingUI(merged);
-            showToast('Reset line items to ' + ent + ' defaults', 'ok');
+        function runResetDefaults() {
+          if (persistTimer) {
+            clearTimeout(persistTimer);
+            persistTimer = null;
+          }
+          ensureConfirmedSnapshot();
+          const seq = ++quoteRequestSeq;
+          resetBtn.disabled = true;
+          apiFetch('/api/stage03m1/quote', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: activeMatterId(), entity: ent, reset_defaults: true })
           })
-          .catch(function () {
-            resetBtn.disabled = false;
-            workingItems = buildEntityDefaultLineItems(ent);
-            renderTable();
-            commitQuoteToServer(true);
-          });
+            .then(function (res) {
+              resetBtn.disabled = false;
+              if (seq !== quoteRequestSeq) return;
+              if (res && res.queued === true) {
+                workingItems = buildEntityDefaultLineItems(ent);
+                const built = buildPayload('Reset line items to ' + ent + ' defaults');
+                const nextLocal = saveLocalOnly(
+                  Object.assign({}, built.draftState, {
+                    full_value_usd: built.totals.subtotal,
+                    overhead_floor_usd: built.totals.floor,
+                    quote_usd: built.totals.net_total,
+                    quote_totals: built.totals
+                  })
+                );
+                lastHydratedSignature = JSON.stringify(nextLocal.quote_line_items || []);
+                renderTable();
+                isOptimisticRefresh = true;
+                try {
+                  refreshStage03PricingUI(nextLocal);
+                } finally {
+                  isOptimisticRefresh = false;
+                }
+                showToast(res.errorMessage || ('Offline · reset to ' + ent + ' defaults queued for sync'), 'hold');
+                return;
+              }
+              if (!res || !res.ok || !res.data || !res.data.state) {
+                restoreConfirmedQuoteState();
+                showToast('Failed to reset defaults: ' + ((res && res.errorMessage) || 'Request failed'), 'error', {
+                  actionLabel: 'Retry',
+                  onAction: runResetDefaults
+                });
+                return;
+              }
+              const merged = saveLocalOnly(res.data.state);
+              lastConfirmedState = cloneQuoteState(merged);
+              workingItems = resolveInitialItems(merged);
+              lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
+              renderTable();
+              refreshStage03PricingUI(merged);
+              showToast('Reset line items to ' + ent + ' defaults', 'ok');
+            })
+            .catch(function (err) {
+              resetBtn.disabled = false;
+              if (seq !== quoteRequestSeq) return;
+              restoreConfirmedQuoteState();
+              showToast('Failed to reset defaults: ' + ((err && err.message) || 'Request failed'), 'error', {
+                actionLabel: 'Retry',
+                onAction: runResetDefaults
+              });
+            });
+        }
+        runResetDefaults();
       });
     });
   }
@@ -785,6 +904,7 @@ function mountStage03QuoteCalculator() {
               quote_line_items: res.line_items || buildEntityDefaultLineItems(s.entity || 'SpatialOps', res.inputs)
             });
             workingItems = resolveInitialItems(nextState);
+            lastConfirmedState = cloneQuoteState(nextState);
             lastHydratedSignature = JSON.stringify(nextState.quote_line_items || []);
             renderTable();
             refreshStage03PricingUI(nextState);
@@ -844,6 +964,7 @@ function mountStage03QuoteCalculator() {
 
   // Initial render from current state
   const initState = loadState();
+  lastConfirmedState = cloneQuoteState(initState);
   syncCommercialInputsFromState(initState);
   workingItems = resolveInitialItems(initState);
   lastHydratedSignature = JSON.stringify(initState.quote_line_items || []);
