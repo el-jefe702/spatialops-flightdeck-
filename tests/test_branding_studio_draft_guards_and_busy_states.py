@@ -592,13 +592,18 @@ def test_apply_launchpad_fail_closed_on_missing_slug_422_and_network_error() -> 
   await env.flushMicrotasks();
   const initialHref = env.locationObj.href;
 
+  const getStoredActiveTenant = () => {
+    const k = Object.keys(env.storage).find(key => key.startsWith('flightdeck_active_tenant_v1'));
+    return k ? (env.storage[k] || '') : '';
+  };
+
   // 1. Missing slug
   env.byId['input-slug'].value = '';
   env.byId['btn-apply-launchpad'].click();
   await env.flushMicrotasks();
   const missingSlug = {
     hrefUnchanged: env.locationObj.href === initialHref,
-    activeTenant: env.storage['flightdeck_active_tenant_v1'] || '',
+    activeTenant: getStoredActiveTenant(),
     bannerHidden: env.byId['brand-status-banner'].hidden,
     bannerText: env.byId['brand-status-banner'].textContent
   };
@@ -610,7 +615,7 @@ def test_apply_launchpad_fail_closed_on_missing_slug_422_and_network_error() -> 
   await env.flushMicrotasks();
   const err422 = {
     hrefUnchanged: env.locationObj.href === initialHref,
-    activeTenant: env.storage['flightdeck_active_tenant_v1'] || '',
+    activeTenant: getStoredActiveTenant(),
     bannerHidden: env.byId['brand-status-banner'].hidden,
     bannerText: env.byId['brand-status-banner'].textContent
   };
@@ -621,7 +626,7 @@ def test_apply_launchpad_fail_closed_on_missing_slug_422_and_network_error() -> 
   await env.flushMicrotasks();
   const errNet = {
     hrefUnchanged: env.locationObj.href === initialHref,
-    activeTenant: env.storage['flightdeck_active_tenant_v1'] || '',
+    activeTenant: getStoredActiveTenant(),
     bannerHidden: env.byId['brand-status-banner'].hidden,
     bannerText: env.byId['brand-status-banner'].textContent
   };
@@ -633,7 +638,7 @@ def test_apply_launchpad_fail_closed_on_missing_slug_422_and_network_error() -> 
   await env.flushMicrotasks();
   const success = {
     href: env.locationObj.href,
-    activeTenant: env.storage['flightdeck_active_tenant_v1'] || ''
+    activeTenant: getStoredActiveTenant()
   };
 
   console.log(JSON.stringify({ missingSlug, err422, errNet, success }));

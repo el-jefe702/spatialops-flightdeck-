@@ -166,7 +166,7 @@ def test_stage02c_default_omits_static_site_and_skips_zola(
     assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
 
 
-def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_build(
+def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -200,7 +200,7 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     )
     assert h.status_code == 200
     assert h.payload["status"] == "PASS"
-    assert gate_when_zola_started == ["PENDING"]
+    assert gate_when_zola_started == ["PASS"]
     assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
     assert len(zola_calls) == 2  # --version + build
 
@@ -286,7 +286,7 @@ def test_stage02c_white_label_scrubbing_applies_identically_to_typst_and_zola(
     assert "<script" not in captured_stage["templates/index.html"].lower()
 
 
-def test_stage02c_zola_failure_sets_gate_hold_and_returns_500_with_site_build_error(
+def test_stage02c_zola_failure_is_non_blocking_and_preserves_gate_pass(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -301,9 +301,9 @@ def test_stage02c_zola_failure_sets_gate_hold_and_returns_500_with_site_build_er
         "/api/stage02c/compile",
         {"matter_id": mid, "include_static_site": True},
     )
-    assert h.status_code == 500
-    assert h.payload["status"] == "ERROR"
-    assert h.payload["state"]["gates"]["02c"] == "HOLD"
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["state"]["gates"]["02c"] == "PASS"
 
     site_build = h.payload["site_build"]
     assert site_build["status"] == "ERROR"
@@ -312,12 +312,12 @@ def test_stage02c_zola_failure_sets_gate_hold_and_returns_500_with_site_build_er
     assert site_build["brand"] == "spatialops"
 
     persisted = db.get_state("internal", mid)
-    assert persisted["gates"]["02c"] == "HOLD"
-    assert any("Stage 02c HOLD: static site build failed" in ev["msg"] for ev in persisted["events"])
+    assert persisted["gates"]["02c"] == "PASS"
+    assert any("static site build failed (non-blocking" in ev["msg"] for ev in persisted["events"])
     assert "Zola static site build failed" in capsys.readouterr().err
 
 
-def test_stage02c_async_mode_runs_zola_before_state_update_and_fails_closed(
+def test_stage02c_async_mode_runs_zola_after_state_update_and_is_non_blocking(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -346,7 +346,7 @@ def test_stage02c_async_mode_runs_zola_before_state_update_and_fails_closed(
     assert h.status_code == 202
     job_id = h.payload["job_id"]
     step_ids = [s["id"] for s in h.payload["steps"]]
-    assert step_ids == ["prepare_typst", "qa_scan", "typst_compile", "zola_site_build", "state_update"]
+    assert step_ids == ["prepare_typst", "qa_scan", "typst_compile", "state_update", "zola_site_build"]
 
     deadline = time.monotonic() + 5.0
     final_job: dict[str, Any] = {}
@@ -357,11 +357,12 @@ def test_stage02c_async_mode_runs_zola_before_state_update_and_fails_closed(
             break
         time.sleep(0.02)
 
-    assert final_job["status"] == "failed"
-    assert final_job["result"]["status"] == "ERROR"
+    assert final_job["status"] == "succeeded"
+    assert final_job["result"]["status"] == "PASS"
+    assert final_job["result"]["state"]["gates"]["02c"] == "PASS"
     assert final_job["result"]["site_build"]["status"] == "ERROR"
     assert final_job["result"]["site_build"]["exit_code"] == 127
-    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
 
 
 def test_stage02c_async_mode_preserves_job_canceled_error_during_zola(
@@ -403,7 +404,7 @@ def test_stage02c_async_mode_preserves_job_canceled_error_during_zola(
         time.sleep(0.02)
 
     assert final_job["status"] == "canceled"
-    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
 
 
 def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -530,9 +531,9 @@ def test_stage02c_rejects_zero_js_canary_and_does_not_archive_violating_zip(
         "/api/stage02c/compile",
         {"matter_id": mid, "include_static_site": True},
     )
-    assert h.status_code == 500
-    assert h.payload["status"] == "ERROR"
-    assert db.get_state("internal", mid)["gates"]["02c"] == "HOLD"
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
     assert h.payload["site_build"]["status"] == "ERROR"
     assert "zero_js_canary.js" in h.payload["site_build"]["stderr"]
     assert doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal") is None
@@ -621,7 +622,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
         assert "deliverables/site/v1.1/bom/index.html" in names
 
 
-def test_stage02c_store_matter_site_tree_failure_fails_closed_and_persists_log(
+def test_stage02c_store_matter_site_tree_failure_is_non_blocking_and_persists_log(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _setup_db(monkeypatch, tmp_path)
@@ -641,9 +642,9 @@ def test_stage02c_store_matter_site_tree_failure_fails_closed_and_persists_log(
         "/api/stage02c/compile",
         {"matter_id": mid, "include_static_site": True},
     )
-    assert h.status_code == 500
-    assert h.payload["status"] == "ERROR"
-    assert h.payload["state"]["gates"]["02c"] == "HOLD"
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["state"]["gates"]["02c"] == "PASS"
     assert h.payload["site_build"]["status"] == "ERROR"
     assert "simulated disk full" in h.payload["site_build"]["error"]
     assert h.payload["site_build"]["build_log"] == f"{mid}_Site_v1.1_build_log.json"
@@ -664,9 +665,9 @@ def test_stage02c_zola_failure_still_persists_build_log(
         "/api/stage02c/compile",
         {"matter_id": mid, "include_static_site": True},
     )
-    assert h.status_code == 500
-    assert h.payload["status"] == "ERROR"
-    assert h.payload["state"]["gates"]["02c"] == "HOLD"
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert h.payload["state"]["gates"]["02c"] == "PASS"
     assert h.payload["site_build"]["status"] == "ERROR"
     assert h.payload["site_build"]["build_log"] == f"{mid}_Site_v1.1_build_log.json"
     saved_log = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
@@ -1038,4 +1039,253 @@ function buildStage02cEnv(fetchImpl) {{
     assert "Stage 05 Tree Synced" in r["details"]
     assert r["dlHidden"] is False
     assert r["logHidden"] is False
+
+
+def test_compile_site_sync_succeeds_without_typst_or_gate_mutation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    zola_calls: list[list[str]] = []
+    _mock_typst_and_zola(monkeypatch, zola_calls=zola_calls)
+
+    def _forbid_typst(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("Typst must not be invoked by POST /api/stage02c/compile-site")
+
+    monkeypatch.setattr(routes_stage02c_04.typst_runner, "compile_typst", _forbid_typst)
+
+    mid = "MAT-20261226-201"
+    _seed_ready_matter(mid)
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile-site", {"matter_id": mid})
+    assert h.status_code == 200
+    assert h.payload["status"] == "PASS"
+    assert len(zola_calls) == 2
+
+    site_build = h.payload["site_build"]
+    assert site_build["status"] == "PASS"
+    assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
+    assert len(site_build["site_sha256"]) == 64
+    assert len(site_build["manifest_sha256"]) == 64
+    assert site_build["site_manifest"] == f"{mid}_StaticSite_v1.1.site_manifest.json"
+    assert site_build["build_log"] == f"{mid}_Site_v1.1_build_log.json"
+
+    persisted = db.get_state("internal", mid)
+    assert persisted["gates"]["02c"] == "PENDING"
+    assert any("compiled static site" in ev["msg"] for ev in persisted["events"])
+
+    # Verify Gate 02c PASS is also preserved on retry
+    db.update_state("internal", {"matter_id": mid, "gates": {"02c": "PASS"}}, allow_protected_gates=True)
+    h2 = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h2, "/api/stage02c/compile-site", {"matter_id": mid})
+    assert h2.status_code == 200
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
+
+
+def test_compile_site_async_succeeds_and_preserves_gate_02c(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    def _fake_run_cancellable(self_ctx: Any, cmd: list[str], **kwargs: Any) -> tuple[int, str, str]:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    monkeypatch.setattr(job_runner.JobContext, "run_subprocess_cancellable", _fake_run_cancellable)
+
+    mid = "MAT-20261226-202"
+    _seed_ready_matter(mid)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile-site",
+        {"matter_id": mid, "async": True},
+    )
+    assert h.status_code == 202
+    job_id = h.payload["job_id"]
+    step_ids = [s["id"] for s in h.payload["steps"]]
+    assert step_ids == ["prepare_site_payload", "zola_site_build"]
+
+    deadline = time.monotonic() + 5.0
+    final_job: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        cur = job_runner.get_job(job_id)
+        if cur and cur["status"] in job_runner.TERMINAL_STATUSES:
+            final_job = cur
+            break
+        time.sleep(0.02)
+
+    assert final_job["status"] == "succeeded"
+    assert final_job["result"]["status"] == "PASS"
+    site_build = final_job["result"]["site_build"]
+    assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
+    assert len(site_build["site_sha256"]) == 64
+    assert len(site_build["manifest_sha256"]) == 64
+    assert site_build["site_manifest"] == f"{mid}_StaticSite_v1.1.site_manifest.json"
+    assert site_build["build_log"] == f"{mid}_Site_v1.1_build_log.json"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+
+
+def test_compile_site_failure_returns_structured_error_without_mutating_gate_02c(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch, zola_should_fail=True)
+
+    mid = "MAT-20261226-203"
+    _seed_ready_matter(mid)
+    db.update_state("internal", {"matter_id": mid, "gates": {"02c": "PASS"}}, allow_protected_gates=True)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile-site", {"matter_id": mid})
+    assert h.status_code == 500
+    assert h.payload["status"] == "ERROR"
+    assert h.payload["site_build"]["status"] == "ERROR"
+    assert h.payload["site_build"]["exit_code"] == 1
+    assert "simulated zola template failure" in h.payload["site_build"]["stderr"]
+    assert h.payload["site_build"]["build_log"] == f"{mid}_Site_v1.1_build_log.json"
+
+    persisted = db.get_state("internal", mid)
+    assert persisted["gates"]["02c"] == "PASS"
+    assert any("static site build failed" in ev["msg"] for ev in persisted["events"])
+
+    # Async failure also leaves Gate 02c unchanged
+    def _fake_run_cancellable(self_ctx: Any, cmd: list[str], **kwargs: Any) -> tuple[int, str, str]:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+    monkeypatch.setattr(job_runner.JobContext, "run_subprocess_cancellable", _fake_run_cancellable)
+    h_async = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_async,
+        "/api/stage02c/compile-site",
+        {"matter_id": mid, "async": True},
+    )
+    assert h_async.status_code == 202
+    job_id = h_async.payload["job_id"]
+    deadline = time.monotonic() + 5.0
+    final_job: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        cur = job_runner.get_job(job_id)
+        if cur and cur["status"] in job_runner.TERMINAL_STATUSES:
+            final_job = cur
+            break
+        time.sleep(0.02)
+
+    assert final_job["status"] == "failed"
+    assert final_job["result"]["status"] == "ERROR"
+    assert final_job["result"]["site_build"]["status"] == "ERROR"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
+
+
+def test_compile_site_async_preserves_job_canceled_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    mid = "MAT-20261226-204"
+    _seed_ready_matter(mid)
+
+    def _canceled(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        raise job_runner.JobCanceledError("Canceled during compile-site")
+
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _canceled)
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile-site",
+        {"matter_id": mid, "async": True},
+    )
+    assert h.status_code == 202
+    job_id = h.payload["job_id"]
+
+    deadline = time.monotonic() + 5.0
+    final_job: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        cur = job_runner.get_job(job_id)
+        if cur and cur["status"] in job_runner.TERMINAL_STATUSES:
+            final_job = cur
+            break
+        time.sleep(0.02)
+
+    assert final_job["status"] == "canceled"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+
+
+def test_compile_site_enforces_route_preconditions_and_billing_registration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import app as backend_app
+    import billing
+    import stage_guards
+
+    _setup_db(monkeypatch, tmp_path)
+    _mock_typst_and_zola(monkeypatch)
+
+    assert "POST /api/stage02c/compile-site" in stage_guards.STAGE_ROUTE_PRECONDITIONS
+    spec = stage_guards.STAGE_ROUTE_PRECONDITIONS["POST /api/stage02c/compile-site"]
+    assert spec.block_frozen is True
+    assert spec.require_quote is True
+    assert spec.required_predecessors == ("02",)
+    assert "/api/stage02c/compile-site" in billing.BILLABLE_STAGE_ROUTES
+    assert "/api/stage02c/compile-site" in backend_app._BILLABLE_STAGE_ROUTES
+
+    # 1. Missing quote approval -> 409
+    mid_no_quote = "MAT-20261226-205"
+    db.create_matter("internal", mid_no_quote, entity="SpatialOps", nickname="No Quote")
+    h1 = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h1, "/api/stage02c/compile-site", {"matter_id": mid_no_quote})
+    assert h1.status_code == 409
+
+    # 2. Quote approved but Stage 02 not complete -> 409
+    db.update_state("internal", {"matter_id": mid_no_quote, "gates": {"03-m1": "APPROVED"}}, allow_quote_approval=True)
+    h2 = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h2, "/api/stage02c/compile-site", {"matter_id": mid_no_quote})
+    assert h2.status_code == 409
+
+    # 3. Frozen matter -> 409 MATTER_FROZEN
+    mid_frozen = "MAT-20261226-206"
+    _seed_ready_matter(mid_frozen)
+    db.update_state("internal", {"matter_id": mid_frozen, "frozenRelease": True})
+    h3 = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h3, "/api/stage02c/compile-site", {"matter_id": mid_frozen})
+    assert h3.status_code == 409
+    assert h3.payload.get("code") == "MATTER_FROZEN" or h3.payload.get("error") == "MATTER_FROZEN"
+
+
+def test_compile_site_white_label_scrubbing_and_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    mid = "MAT-20261226-207"
+    _seed_ready_matter(
+        mid,
+        entity="IT WhiteLabel",
+        nickname="SpatialOps Edge Switch",
+        intake_summary="Delivered by SpatialOps, LLC and SLCreations for Defiant Fungi",
+        spec_md="# Build Spec\n\nSpatialOps, LLC approved kit.",
+    )
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage02c/compile-site", {"matter_id": mid})
+    assert h.status_code == 200
+    assert h.payload["brand"] == "it_whitelabel"
+    assert h.payload["site_build"]["status"] == "PASS"
+    assert db.get_state("internal", mid)["gates"]["02c"] == "PENDING"
+    for rel_name, file_text in captured_stage.items():
+        assert not branding.contains_parent_brand(file_text), f"Parent brand leaked into {rel_name}"
+
+    # Unknown tenant slug fails closed with 404
+    h_bad = _FakeHandler(headers={"X-Tenant-Id": "internal", "X-Tenant-Slug": "ghost-tenant"})
+    routes_stage02c_04.handle_post_stage02c_04(h_bad, "/api/stage02c/compile-site", {"matter_id": mid})
+    assert h_bad.status_code == 404
+
 

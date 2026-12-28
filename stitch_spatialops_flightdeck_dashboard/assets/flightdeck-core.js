@@ -7,6 +7,7 @@ const STORAGE_KEY_PREFIX = 'flightdeck_state_v2:';
 const DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1:';
 const FD_DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1::';
 const BRAND_ACTIVE_TENANT_KEY = 'flightdeck_active_tenant_v1';
+const BRAND_ACTIVE_TENANT_PREFIX = 'flightdeck_active_tenant_';
 const BRAND_DRAFT_KEY = 'flightdeck_brand_draft_v1';
 const BRAND_DRAFT_PREFIX = 'flightdeck_brand_draft_';
 const OFFLINE_DB_PREFIX = 'flightdeck_offline_v1:';
@@ -494,13 +495,13 @@ function clearTenantState(tenantId) {
       if (typeof ls.length === 'number' && typeof ls.key === 'function') {
         for (let i = 0; i < ls.length; i++) {
           const k = ls.key(i);
-          if (k && (k.indexOf(DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(FD_DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(BRAND_DRAFT_PREFIX) === 0)) {
+          if (k && (k.indexOf(DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(FD_DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(BRAND_DRAFT_PREFIX) === 0 || k.indexOf(BRAND_ACTIVE_TENANT_PREFIX) === 0)) {
             draftKeys.push(k);
           }
         }
       } else {
         Object.keys(ls).forEach(function (k) {
-          if (k.indexOf(DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(FD_DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(BRAND_DRAFT_PREFIX) === 0) {
+          if (k.indexOf(DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(FD_DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(BRAND_DRAFT_PREFIX) === 0 || k.indexOf(BRAND_ACTIVE_TENANT_PREFIX) === 0) {
             draftKeys.push(k);
           }
         });
