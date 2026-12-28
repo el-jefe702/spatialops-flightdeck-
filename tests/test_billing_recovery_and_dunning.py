@@ -518,12 +518,12 @@ def test_launchpad_index_html_uses_auth_fetch_x_tenant_id_and_bounded_polling() 
 
     # Zero raw fetch('/api/billing/...') calls remain in Launchpad
     assert not re.search(r"\bfetch\(\s*['\"]/api/billing/", html), (
-        "Launchpad must use authFetch instead of raw fetch for /api/billing/* endpoints"
+        "Launchpad must use apiFetch instead of raw fetch for /api/billing/* endpoints"
     )
-    assert "authFetch('/api/billing/checkout', buildBillingFetchOptions(" in html
-    assert "authFetch('/api/billing/portal', buildBillingFetchOptions(" in html
-    assert "authFetch('/api/billing/plans', buildBillingFetchOptions())" in html
-    assert "authFetch('/api/billing/status', buildBillingFetchOptions())" in html
+    assert "apiFetch('/api/billing/checkout', buildBillingFetchOptions(" in html
+    assert "apiFetch('/api/billing/portal', buildBillingFetchOptions(" in html
+    assert "apiFetch('/api/billing/plans', buildBillingFetchOptions())" in html
+    assert "apiFetch('/api/billing/status', buildBillingFetchOptions())" in html
     assert "'X-Tenant-Id': getBillingTenantId()" in html
     assert "BILLING_CHECKOUT_POLL_DELAYS_MS = [1000, 1500, 2000, 2500, 3500, 4500]" in html
     assert 'id="billing-refresh-btn"' in html

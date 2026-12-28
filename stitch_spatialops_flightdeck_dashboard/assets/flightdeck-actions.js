@@ -386,10 +386,10 @@ function hydrateExistingStaticSite(files, mid, rev) {
   };
   renderStaticSiteOutput(basePayload, mid);
 
-  if (logMatch && logMatch.name && typeof fetch === 'function') {
+  if (logMatch && logMatch.name && typeof apiFetch === 'function') {
     const logUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(logMatch.name);
-    authFetch(logUrl)
-      .then(function (r) { return r && r.ok && typeof r.json === 'function' ? r.json() : null; })
+    apiFetch(logUrl)
+      .then(function (res) { return res && res.ok ? res.data : null; })
       .then(function (logData) {
         if (!logData || activeMatterId() !== mid) return;
         const enriched = Object.assign({}, basePayload);
@@ -404,9 +404,9 @@ function hydrateExistingStaticSite(files, mid, rev) {
 
 function hydrateExistingPdfPreview(kind, ids, onFound) {
   const mid = activeMatterId();
-  if (!mid || typeof fetch !== 'function') return;
-  authFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
-    .then(function (r) { return r && r.ok ? r.json() : null; })
+  if (!mid || typeof apiFetch !== 'function') return;
+  apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
+    .then(function (res) { return res && res.ok ? res.data : null; })
     .then(function (data) {
       if (!data || !Array.isArray(data.files) || (data.matter_id && data.matter_id !== activeMatterId())) return;
       const rev = String(loadState().revision || 'v1.1');
@@ -825,15 +825,18 @@ function wireStageFooters() {
             window.__fdStage01VoiceTracker.cancelTimers();
             window.__fdStage01VoiceTracker.setStatus('saving');
           }
-          authFetch('/api/stage01/voice', {
+          apiFetch('/api/stage01/voice', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: activeMatterId(), transcript: finalTranscript })
           })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (res) {
+            .then(function (resp) {
+              const res = resp && resp.ok ? resp.data : null;
               if (!res) {
                 if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
+                if (resp && resp.errorMessage && !resp.queued && typeof showToast === 'function') {
+                  showToast(resp.errorMessage, 'hold');
+                }
                 return;
               }
               if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
@@ -1695,6 +1698,7 @@ function wireStageFooters() {
       }
       if (dlBtn) {
         dlBtn.href = withTenantUrl('/api/stage05/bundle?matter_id=' + encodeURIComponent(activeMatterId()));
+        if (typeof bindBundleDownloadButton === 'function') bindBundleDownloadButton(dlBtn);
       }
       return dlBtn;
     }
@@ -1956,15 +1960,15 @@ function wireMatterSwitcher() {
           pendingLabel: 'Generating…',
           toastMessage: 'Generating callsign via local Ollama…'
         }, function () {
-          return authFetch('/api/matter/nickname', {
+          return apiFetch('/api/matter/nickname', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: activeMatterId(), content: brief })
           })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (res) {
+            .then(function (resp) {
+              const res = resp && resp.ok ? resp.data : null;
               if (!res || !res.nickname) {
-                showToast('Ollama callsign generation failed', 'hold');
+                showToast((resp && resp.errorMessage) || 'Ollama callsign generation failed', 'hold');
                 return false;
               }
               const next = saveLocalOnly({ nickname: res.nickname, intake_summary: brief });
@@ -2425,15 +2429,15 @@ function wireMatterSwitcher() {
     loading.textContent = 'Querying /api/matters…';
     listContainer.appendChild(loading);
 
-    authFetch('/api/matters?' + params.toString())
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
+    apiFetch('/api/matters?' + params.toString())
+      .then(function (res) {
         if (seq !== fetchSeq) return;
+        const data = res && res.ok ? res.data : null;
         if (!data) {
           listContainer.textContent = '';
           const err = document.createElement('div');
           err.className = 'fd-portfolio-empty';
-          err.textContent = 'Failed to load /api/matters';
+          err.textContent = (res && res.errorMessage) || 'Failed to load /api/matters';
           listContainer.appendChild(err);
           return;
         }
@@ -2505,15 +2509,15 @@ function wireMatterSwitcher() {
         toastMessage: 'Removing matter ' + currentId + '…',
         toastTone: 'hold'
       }, function () {
-        return authFetch('/api/matter/remove', {
+        return apiFetch('/api/matter/remove', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: currentId })
         })
-          .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
           .then(function (res) {
-            if (!res.ok) {
-              showToast(res.data.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : (res.data.error || 'Failed to remove matter'), 'hold');
+            if (!res || !res.ok) {
+              const errData = (res && res.data) || {};
+              showToast(errData.error === 'cannot_delete_last_matter' ? 'Cannot remove the last remaining matter' : ((res && res.errorMessage) || errData.error || 'Failed to remove matter'), 'hold');
               return;
             }
             if (!res.data.active_matter || !res.data.active_matter.matter_id) {
@@ -2714,6 +2718,7 @@ function wireMatterSwitcher() {
               '<input id="fd-new-matter-isolated" type="checkbox" checked class="rounded border-outline-variant bg-surface text-secondary focus:ring-secondary">' +
               '<span class="font-mono text-mono-sm text-on-secondary-container">[CLIENT-ISOLATED] · Block 768-D Qdrant RAG</span>' +
             '</label>' +
+            '<div id="fd-new-matter-error" role="alert" aria-live="assertive" hidden class="px-md py-sm rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm"></div>' +
           '</div>' +
           '<div class="flex items-center justify-end gap-sm pt-sm border-t border-outline-variant">' +
             '<button type="button" id="fd-modal-cancel" class="px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer">Cancel</button>' +
@@ -2737,44 +2742,73 @@ function wireMatterSwitcher() {
       document.getElementById('fd-new-matter-entity').addEventListener('change', syncModalTemplates);
       document.getElementById('fd-modal-create').addEventListener('click', function () {
         const createBtn = document.getElementById('fd-modal-create');
+        const errEl = document.getElementById('fd-new-matter-error');
         const brief = (document.getElementById('fd-new-matter-brief').value || '').trim();
         const entity = document.getElementById('fd-new-matter-entity').value;
         const isolated = entity === 'FieldIT-WhiteLabel' ? true : document.getElementById('fd-new-matter-isolated').checked;
+        if (errEl) {
+          errEl.textContent = '';
+          errEl.hidden = true;
+        }
         createBtn.disabled = true;
         createBtn.textContent = brief ? 'Nicknaming via Ollama…' : 'Creating…';
-        authFetch('/api/matters', {
+        apiFetch('/api/matters', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ entity: entity, isolated: isolated, selectedStage: '00', intake_summary: brief })
         })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (created) {
+          .then(function (res) {
             createBtn.disabled = false;
             createBtn.textContent = 'Create & Enter Stage 00';
-            dialog.close({ restoreFocus: !created });
-            if (created) {
-              try {
-                const obKey = 'spatialops_flightdeck_onboarding_v1';
-                const obRaw = window.localStorage.getItem(obKey);
-                const ob = obRaw ? JSON.parse(obRaw) : {};
-                ob.firstRealMatterCreated = true;
-                window.localStorage.setItem(obKey, JSON.stringify(ob));
-              } catch (err) {
-                if (typeof console !== 'undefined' && console.warn) {
-                  console.warn('[flightdeck-actions] Unable to persist onboarding state:', err);
-                }
+            if (!res || !res.ok || !res.data) {
+              const status = Number(res && res.status) || 0;
+              const errMsg = (res && (res.errorMessage || (res.data && (res.data.message || res.data.error))))
+                || (status ? ('Failed to create matter (HTTP ' + status + ')') : 'Failed to create matter');
+              if (errEl) {
+                errEl.textContent = errMsg;
+                errEl.hidden = false;
               }
-              switchMatter(created, true);
+              if (status === 402 && !res._billingModalHandled && typeof window !== 'undefined' && typeof window.openBillingRecoveryModal === 'function') {
+                window.openBillingRecoveryModal(res);
+              }
+              if (typeof showToast === 'function' && status !== 402) {
+                showToast(errMsg, 'error');
+              }
+              return;
             }
+            const created = res.data;
+            dialog.close({ restoreFocus: false });
+            try {
+              const obKey = 'spatialops_flightdeck_onboarding_v1';
+              const obRaw = window.localStorage.getItem(obKey);
+              const ob = obRaw ? JSON.parse(obRaw) : {};
+              ob.firstRealMatterCreated = true;
+              window.localStorage.setItem(obKey, JSON.stringify(ob));
+            } catch (err) {
+              if (typeof console !== 'undefined' && console.warn) {
+                console.warn('[flightdeck-actions] Unable to persist onboarding state:', err);
+              }
+            }
+            switchMatter(created, true);
           })
-          .catch(function () {
+          .catch(function (err) {
             createBtn.disabled = false;
             createBtn.textContent = 'Create & Enter Stage 00';
-            showToast('Failed to create matter', 'hold');
+            const errMsg = (err && err.message) ? ('Failed to create matter: ' + err.message) : 'Failed to create matter';
+            if (errEl) {
+              errEl.textContent = errMsg;
+              errEl.hidden = false;
+            }
+            if (typeof showToast === 'function') showToast(errMsg, 'error');
           });
       });
     }
     syncModalTemplates();
+    const errEl = document.getElementById('fd-new-matter-error');
+    if (errEl) {
+      errEl.textContent = '';
+      errEl.hidden = true;
+    }
     const briefEl = document.getElementById('fd-new-matter-brief');
     if (briefEl) {
       briefEl.value = '';
@@ -3124,8 +3158,8 @@ function wireCommandPalette() {
   function fetchPaletteMatters() {
     const seq = ++cmdkState.fetchSeq;
     cmdkState.mattersOffline = false;
-    authFetch('/api/matters?limit=50')
-      .then(function (r) { return r && r.ok ? r.json() : null; })
+    apiFetch('/api/matters?limit=50')
+      .then(function (res) { return res && res.ok ? res.data : null; })
       .then(function (data) {
         if (seq !== cmdkState.fetchSeq) return;
         if (!data || !Array.isArray(data.matters)) {

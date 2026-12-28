@@ -885,7 +885,7 @@ function mountStage03QuoteCalculator() {
         pendingLabel: 'Estimating…',
         toastMessage: 'Estimating line items from scope via local Ollama…'
       }, function () {
-        return authFetch('/api/stage03m1/estimate', {
+        return apiFetch('/api/stage03m1/estimate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -895,10 +895,10 @@ function mountStage03QuoteCalculator() {
             content: s.intake_summary || s.nickname || ''
           })
         })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (res) {
+          .then(function (resp) {
+            const res = resp && resp.ok ? resp.data : null;
             if (!res) {
-              showToast('Estimator returned no data', 'hold');
+              showToast((resp && resp.errorMessage) || 'Estimator returned no data', 'hold');
               return;
             }
             const nextState = res.state ? saveLocalOnly(res.state) : saveLocalOnly({
@@ -1495,8 +1495,8 @@ function mountStage01DiscoveryWorkbench() {
     if (!mid) return Promise.resolve();
     const statePromise = typeof fetchMatterState === 'function'
       ? fetchMatterState(mid)
-      : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
-        .then(function (r) { return r.ok ? r.json() : null; });
+      : apiFetch('/api/state?matter_id=' + encodeURIComponent(mid))
+        .then(function (res) { return res && res.ok ? res.data : null; });
     return statePromise
       .then(function (remote) {
         if (!remote || (remote.matter_id && remote.matter_id !== activeMatterId())) return;
@@ -1573,15 +1573,15 @@ function mountStage01DiscoveryWorkbench() {
       pendingLabel: 'Generating Specs…',
       toastMessage: 'Generating tailored discovery questions via local Ollama…'
     }, function () {
-      return authFetch('/api/stage01/discover', {
+      return apiFetch('/api/stage01/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: genMatter, brief: s.intake_summary || s.nickname || '' })
       })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
+        .then(function (resp) {
+          const res = resp && resp.ok ? resp.data : null;
           if (!res || !res.questions) {
-            showToast('Discovery generation failed', 'hold');
+            showToast((resp && resp.errorMessage) || 'Discovery generation failed', 'hold');
             return;
           }
           const payload = { questions: res.questions, voice_prompt: res.voice_prompt || '', notes: currentVoiceNotesValue() };
@@ -1629,16 +1629,15 @@ function mountStage01DiscoveryWorkbench() {
         discTracker.cancelTimers();
         discTracker.setStatus('saving');
       }
-      return authFetch('/api/stage01/lock_specs', {
+      return apiFetch('/api/stage01/lock_specs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ matter_id: lockingMatter, questions: qs, voice_prompt: vp, notes: notes })
       })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(function (res) {
-          if (!res) {
+        .then(function (resp) {
+          if (!resp || !resp.ok) {
             if (discTracker) discTracker.setStatus('offline');
-            showToast('Failed to lock specs', 'hold');
+            showToast((resp && resp.errorMessage) || 'Failed to lock specs', 'hold');
             return;
           }
           const lockedPayload = { questions: qs, voice_prompt: vp, notes: notes };
