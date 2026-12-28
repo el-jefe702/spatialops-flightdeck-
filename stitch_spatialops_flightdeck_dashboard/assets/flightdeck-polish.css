@@ -3031,9 +3031,15 @@ pre {
   gap: 0.5rem 1rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
+#fd-pipeline-stepper { row-gap: 0.25rem; }
+#fd-pipeline-stepper:has(#fd-stepper-right #fd-lifecycle-status-bar) #fd-stepper-right { flex: 1 0 100%; justify-content: flex-end; flex-wrap: wrap; padding-top: 0.25rem; border-top: 1px solid rgba(51, 65, 85, 0.45); }
 .fd-lifecycle-bar.fd-lifecycle-inline { background: transparent; border-bottom: 0; padding: 0; gap: 0.4rem; flex-wrap: nowrap; }
 .fd-lifecycle-bar.fd-lifecycle-inline .fd-lifecycle-group { flex-wrap: nowrap; gap: 0.4rem; }
 #fd-stepper-right .fd-lifecycle-bar.fd-lifecycle-inline #fd-lifecycle-matter-id, #fd-stepper-right .fd-lifecycle-bar.fd-lifecycle-inline #fd-lifecycle-boundary-pill { display: none; }
+@media (min-width: 768px) and (max-width: 1279px) {
+  #fd-stepper-right { flex-wrap: wrap; }
+  #fd-stepper-right .fd-lifecycle-bar.fd-lifecycle-inline #fd-lifecycle-readiness { display: none; }
+}
 #fd-header-actions-popover .fd-lifecycle-bar.fd-lifecycle-inline { flex-wrap: wrap; padding-top: 0.5rem; margin-top: 0.25rem; border-top: 1px solid var(--fd-border-hairline); }
 #fd-header-actions-popover .fd-lifecycle-bar.fd-lifecycle-inline .fd-lifecycle-group { flex-wrap: wrap; }
 @media (max-width: 767px) {

@@ -42,7 +42,7 @@ function mountPipelineStepper() {
  const nav = document.createElement('nav');
  nav.id = 'fd-pipeline-stepper';
  nav.setAttribute('aria-label', 'Global Pipeline Stepper');
- nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 flex flex-nowrap items-center justify-between gap-sm z-20';
+ nav.className = 'bg-surface-container-low border-b border-outline-variant px-3 md:px-2xl py-1 flex flex-wrap items-center justify-between gap-sm z-20';
  const left = document.createElement('div');
  left.id = 'fd-pipeline-stepper-track';
  left.className = 'flex items-center gap-xs overflow-x-auto no-scrollbar py-0.5 min-w-0 flex-1';
@@ -108,6 +108,7 @@ function mountPipelineStepper() {
  nav.appendChild(left);
  nav.appendChild(right);
  header.insertAdjacentElement('afterend', nav);
+ let didInitialScroll = false;
  function syncStepperFade() {
   const hasOverflow = left.scrollWidth > left.clientWidth + 2;
   const atEnd = (left.scrollLeft + left.clientWidth) >= (left.scrollWidth - 2);
@@ -117,16 +118,45 @@ function mountPipelineStepper() {
    left.classList.remove('fd-stepper-scroll-fade');
   }
  }
+ function scrollActiveStepperPillIntoView(opts) {
+  if (!left.clientWidth || left.scrollWidth <= left.clientWidth + 2) {
+   syncStepperFade();
+   return;
+  }
+  const active = left.querySelector('.fd-step-pill[aria-current="page"], .fd-step-pill[aria-current="step"]');
+  if (!active) {
+   syncStepperFade();
+   return;
+  }
+  const reduced = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const instant = !didInitialScroll || Boolean(opts && opts.instant) || reduced;
+  didInitialScroll = true;
+  const lr = left.getBoundingClientRect();
+  const pr = active.getBoundingClientRect();
+  const maxScroll = Math.max(0, left.scrollWidth - left.clientWidth);
+  const target = Math.max(0, Math.min(maxScroll, left.scrollLeft + (pr.left - lr.left) - (left.clientWidth - pr.width) / 2));
+  if (!instant && typeof left.scrollTo === 'function') {
+   left.scrollTo({ left: target, behavior: 'smooth' });
+  } else {
+   left.scrollLeft = target;
+  }
+  syncStepperFade();
+ }
+ nav._syncStepperFade = syncStepperFade;
+ nav._scrollActiveStepperPillIntoView = scrollActiveStepperPillIntoView;
+ function syncStepperOnLayout() {
+  scrollActiveStepperPillIntoView({ instant: true });
+ }
  left.addEventListener('scroll', syncStepperFade, { passive: true });
- window.addEventListener('resize', syncStepperFade, { passive: true });
+ window.addEventListener('resize', syncStepperOnLayout, { passive: true });
  syncStepperFade();
  if (typeof window.requestAnimationFrame === 'function') {
-  window.requestAnimationFrame(syncStepperFade);
+  window.requestAnimationFrame(syncStepperOnLayout);
  }
  if (typeof window.setTimeout === 'function') {
-  window.setTimeout(syncStepperFade, 180);
+  window.setTimeout(syncStepperOnLayout, 180);
  } else if (typeof setTimeout === 'function') {
-  setTimeout(syncStepperFade, 180);
+  setTimeout(syncStepperOnLayout, 180);
  }
  if (typeof mountStageFlowNav === 'function') mountStageFlowNav();
  refreshStepperVisuals(loadState());
@@ -206,6 +236,9 @@ function refreshStepperVisuals(state) {
    pill.title = stepTitle(key, verdict);
   }
  });
+ if (typeof stepper._scrollActiveStepperPillIntoView === 'function') {
+  stepper._scrollActiveStepperPillIntoView();
+ }
  refreshBillingDunningStrip(state);
 }
 function stepTitle(key, verdict) {
@@ -1184,6 +1217,11 @@ function wireResponsiveHeader() {
      stepperRight.appendChild(lifecycleBar);
     }
    }
+  }
+  const stepperNav = document.getElementById('fd-pipeline-stepper');
+  if (stepperNav) {
+   if (typeof stepperNav._syncStepperFade === 'function') stepperNav._syncStepperFade();
+   if (typeof stepperNav._scrollActiveStepperPillIntoView === 'function') stepperNav._scrollActiveStepperPillIntoView({ instant: true });
   }
  }
  syncHeaderSlotPlacement(mobileMq.matches);
@@ -2736,6 +2774,11 @@ function mountLifecycleStatusBar() {
   anchor.insertAdjacentElement('afterend', bar);
  }
  refreshLifecycleStatusBar(loadState());
+ const stepperNav = document.getElementById('fd-pipeline-stepper');
+ if (stepperNav) {
+  if (typeof stepperNav._syncStepperFade === 'function') stepperNav._syncStepperFade();
+  if (typeof stepperNav._scrollActiveStepperPillIntoView === 'function') stepperNav._scrollActiveStepperPillIntoView({ instant: true });
+ }
 }
 function refreshLifecycleStatusBar(state) {
  const bar = document.getElementById('fd-lifecycle-status-bar');
