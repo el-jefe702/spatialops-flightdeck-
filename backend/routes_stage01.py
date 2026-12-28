@@ -770,8 +770,11 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 current_gates = current.get("gates") if isinstance(current.get("gates"), dict) else {}
                 clearing_parity_hold = (
                     str(current_gates.get("02") or "").strip().upper() == "PARITY_HOLD"
-                    and str(incoming_gates.get("02") or "").strip().upper() == "FILES_PRODUCED"
-                    and db.is_quote_gate_cleared(current)
+                    and str(current_gates.get("03-m1") or "").strip().upper() in stage_guards.APPROVED_QUOTE_VERDICTS
+                    and any(
+                        str(k).strip().lower() == "02" and str(v or "").strip().upper() == "FILES_PRODUCED"
+                        for k, v in incoming_gates.items()
+                    )
                 )
                 state = db.update_state(
                     tenant_id,

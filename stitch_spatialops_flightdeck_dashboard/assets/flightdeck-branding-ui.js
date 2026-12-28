@@ -58,6 +58,13 @@
       description: '',
       contact_email: ''
     },
+    sharedDefaults: {
+      issuer_line: '',
+      signatory_name: '',
+      signatory_title: '',
+      payment_terms: '',
+      default_classification: 'CLIENT-ISOLATED'
+    },
     site: {
       enabled: false,
       title: 'Apex Field Systems — Field Services',
@@ -165,6 +172,8 @@
         backdrop_style: DEFAULT_STUDIO_STATE.visuals.backdrop_style,
         custom_assets: {}
       },
+      enabledTemplates: [],
+      sharedDefaults: Object.assign({}, DEFAULT_STUDIO_STATE.sharedDefaults),
       website: Object.assign({}, DEFAULT_STUDIO_STATE.website),
       site: cloneDefaultSiteState(),
       document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
@@ -603,6 +612,8 @@
     state.identity = fresh.identity;
     state.theme = fresh.theme;
     state.visuals = fresh.visuals;
+    state.enabledTemplates = fresh.enabledTemplates;
+    state.sharedDefaults = fresh.sharedDefaults;
     state.website = fresh.website;
     state.site = fresh.site;
     state.document_schemas = fresh.document_schemas;
@@ -626,6 +637,8 @@
     });
 
     writeStateIntoForm();
+    writeTemplateDefaultsIntoForm();
+    renderTemplateSwitches();
     syncAssetStatusLabels(null);
     setDirty(false);
     renderGenerativePanel();
@@ -634,6 +647,7 @@
     renderLivePreview(buildLocalBrandKit(buildRequestPayload()));
     state.latestKit = null;
     fetchPreview();
+    loadTemplateDefaults(state.slug);
     loadGenerativeStatus(state.slug);
   }
 
@@ -1896,6 +1910,7 @@
             state.lastSelectedTenant = kit.slug || state.slug;
             showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
             loadSavedTenantsList(kit.slug);
+            saveTemplateDefaults(true);
             return kit;
           })
           .catch(function () {
@@ -2774,6 +2789,7 @@
         setPreviewMode(true);
         renderLivePreview(kit);
         syncAssetStatusLabels(kit);
+        loadTemplateDefaults(kit.slug);
         setDirty(false);
         renderPublishStatus(kit.publish || kit, kit.slug);
         loadSavedTemplateDefaults();
@@ -2895,11 +2911,12 @@
 
   function loadTemplatesCatalog() {
     const sel = $('template-select');
-    if (!sel) return Promise.resolve();
     return apiFetch('/api/templates')
       .then(function (res) {
         if (!res || !res.ok || !res.data || !Array.isArray(res.data.templates)) return;
         state.templatesCatalog = res.data.templates;
+        renderTemplateSwitches();
+        if (!sel) return;
         sel.textContent = '';
         state.templatesCatalog.forEach(function (tpl) {
           const opt = document.createElement('option');
@@ -2916,6 +2933,7 @@
         });
       })
       .catch(function (err) {
+        console.warn('[branding] load templates catalog failed:', err);
         showStatus('Failed to load template catalog: ' + (err && err.message ? err.message : 'error'), true);
       });
   }
@@ -3152,7 +3170,7 @@
     return { values: values, errors: errors };
   }
 
-  function saveTemplateDefaults() {
+  function savePerTemplateDefaults() {
     const tname = state.selectedTemplate;
     if (!tname) return Promise.resolve();
     const collected = collectAndValidateTemplateForm();
@@ -3476,14 +3494,33 @@
       }
     });
 
+    const toggleAll = $('toggle-enable-all-templates');
+    if (toggleAll) {
+      toggleAll.addEventListener('change', function () {
+        if (toggleAll.checked) {
+          state.enabledTemplates = state.templatesCatalog.map(function (t) { return t.name; });
+        } else {
+          state.enabledTemplates = [];
+        }
+        renderTemplateSwitches();
+      });
+    }
+
+    const btnSaveDefaults = $('btn-save-template-defaults');
+    if (btnSaveDefaults) {
+      btnSaveDefaults.addEventListener('click', function () {
+        saveTemplateDefaults(false);
+      });
+    }
+
     const tplSelect = $('template-select');
     if (tplSelect) {
       tplSelect.addEventListener('change', function (e) {
         selectTemplate(e.target.value);
       });
     }
-    const btnSaveTpl = $('btn-save-template-defaults');
-    if (btnSaveTpl) btnSaveTpl.addEventListener('click', saveTemplateDefaults);
+    const btnSavePerTpl = $('btn-save-per-template-defaults');
+    if (btnSavePerTpl) btnSavePerTpl.addEventListener('click', savePerTemplateDefaults);
     const btnPreviewTpl = $('btn-preview-template-pdf');
     if (btnPreviewTpl) btnPreviewTpl.addEventListener('click', previewTemplatePdf);
     const btnResetTpl = $('btn-reset-template-defaults');
@@ -3509,6 +3546,7 @@
         loadSavedTenantsList(state.slug);
         loadGenerativeStatus(state.slug);
         loadTemplatesCatalog();
+        loadTemplateDefaults(state.slug);
       });
     }
 
@@ -3549,6 +3587,200 @@
     if (genRejectBtn) {
       genRejectBtn.addEventListener('click', rejectStagedDraft);
     }
+  }
+
+  function readTemplateDefaultsIntoState() {
+    const issuerEl = $('input-default-issuer-line');
+    const sigNameEl = $('input-default-signatory-name');
+    const sigTitleEl = $('input-default-signatory-title');
+    const termsEl = $('input-default-payment-terms');
+    const clsEl = $('select-default-classification');
+    state.sharedDefaults = {
+      issuer_line: issuerEl ? issuerEl.value.trim() : '',
+      signatory_name: sigNameEl ? sigNameEl.value.trim() : '',
+      signatory_title: sigTitleEl ? sigTitleEl.value.trim() : '',
+      payment_terms: termsEl ? termsEl.value.trim() : '',
+      default_classification: clsEl ? (clsEl.value || 'CLIENT-ISOLATED') : 'CLIENT-ISOLATED'
+    };
+  }
+
+  function writeTemplateDefaultsIntoForm() {
+    const d = state.sharedDefaults || {};
+    const issuerEl = $('input-default-issuer-line');
+    const sigNameEl = $('input-default-signatory-name');
+    const sigTitleEl = $('input-default-signatory-title');
+    const termsEl = $('input-default-payment-terms');
+    const clsEl = $('select-default-classification');
+    if (issuerEl) issuerEl.value = d.issuer_line || '';
+    if (sigNameEl) sigNameEl.value = d.signatory_name || '';
+    if (sigTitleEl) sigTitleEl.value = d.signatory_title || '';
+    if (termsEl) termsEl.value = d.payment_terms || '';
+    if (clsEl) clsEl.value = d.default_classification || 'CLIENT-ISOLATED';
+  }
+
+  function updateEnableAllState() {
+    const total = state.templatesCatalog.length;
+    const enabledCount = state.enabledTemplates.length;
+    const badge = $('templates-enabled-count');
+    if (badge) {
+      badge.textContent = enabledCount + ' / ' + total + ' enabled';
+    }
+    const toggleAll = $('toggle-enable-all-templates');
+    if (toggleAll) {
+      toggleAll.checked = total > 0 && enabledCount === total;
+      toggleAll.indeterminate = enabledCount > 0 && enabledCount < total;
+    }
+  }
+
+  function renderTemplateSwitches() {
+    const wrap = $('template-switches-list');
+    if (!wrap) return;
+    wrap.textContent = '';
+    if (!state.templatesCatalog.length) {
+      const empty = document.createElement('p');
+      empty.className = 'font-mono text-xs text-[#94A3B8]';
+      empty.textContent = 'No Typst templates discovered.';
+      wrap.appendChild(empty);
+      updateEnableAllState();
+      return;
+    }
+    const enabledSet = new Set(state.enabledTemplates);
+    state.templatesCatalog.forEach(function (tpl) {
+      const isEnabled = enabledSet.has(tpl.name);
+      const row = document.createElement('label');
+      row.className = 'fd-template-row' + (isEnabled ? ' is-enabled' : '');
+
+      const left = document.createElement('div');
+      left.className = 'flex items-start gap-2.5 min-w-0';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'fd-template-checkbox fd-template-switch';
+      cb.dataset.templateName = tpl.name;
+      cb.checked = isEnabled;
+      cb.addEventListener('change', function () {
+        const next = new Set(state.enabledTemplates);
+        if (cb.checked) {
+          next.add(tpl.name);
+        } else {
+          next.delete(tpl.name);
+        }
+        state.enabledTemplates = state.templatesCatalog
+          .map(function (item) { return item.name; })
+          .filter(function (name) { return next.has(name); });
+        row.classList.toggle('is-enabled', cb.checked);
+        updateEnableAllState();
+      });
+
+      const info = document.createElement('div');
+      info.className = 'flex flex-col gap-0.5 min-w-0';
+
+      const title = document.createElement('span');
+      title.className = 'font-display text-xs font-semibold text-[#F8FAFC] truncate';
+      title.textContent = tpl.title || tpl.name;
+
+      const desc = document.createElement('span');
+      desc.className = 'font-mono text-[10px] text-[#94A3B8]';
+      desc.textContent = (tpl.filename || tpl.name) + (tpl.description ? ' — ' + tpl.description : '');
+
+      info.appendChild(title);
+      info.appendChild(desc);
+      left.appendChild(cb);
+      left.appendChild(info);
+
+      const stage = document.createElement('span');
+      stage.className = 'fd-template-stage';
+      stage.textContent = tpl.stage || tpl.category || 'general';
+
+      row.appendChild(left);
+      row.appendChild(stage);
+      wrap.appendChild(row);
+    });
+    updateEnableAllState();
+  }
+
+  function resolveTemplateDefaultsTenantId(explicitSlug) {
+    const slugVal = (explicitSlug || ($('input-slug') && $('input-slug').value) || state.slug || '').trim().toLowerCase();
+    return slugVal;
+  }
+
+  function loadTemplateDefaults(explicitSlug) {
+    const tid = resolveTemplateDefaultsTenantId(explicitSlug);
+    const url = '/api/tenant/template-defaults' + (tid ? ('?tenant_id=' + encodeURIComponent(tid)) : '');
+    const opts = tid ? { headers: { 'X-Tenant-Id': tid } } : {};
+    return apiFetch(url, opts)
+      .then(function (res) { return res && res.ok ? res.data : null; })
+      .then(function (data) {
+        if (!data) return;
+        state.enabledTemplates = Array.isArray(data.enabled_templates) ? data.enabled_templates.slice() : [];
+        state.sharedDefaults = Object.assign(
+          {
+            issuer_line: '',
+            signatory_name: '',
+            signatory_title: '',
+            payment_terms: '',
+            default_classification: 'CLIENT-ISOLATED'
+          },
+          data.shared_defaults || {}
+        );
+        writeTemplateDefaultsIntoForm();
+        renderTemplateSwitches();
+      })
+      .catch(function (err) {
+        console.warn('[branding] load template defaults failed:', err);
+      });
+  }
+
+  function saveTemplateDefaults(silent) {
+    readFormIntoState();
+    readTemplateDefaultsIntoState();
+    const tid = resolveTemplateDefaultsTenantId();
+    if (FB.containsParentBrand(JSON.stringify(state.sharedDefaults))) {
+      if (!silent) {
+        showStatus('Restricted parent-brand name detected in document defaults. White-label defaults must use independent brand values.', true);
+      }
+      return Promise.resolve(null);
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (tid) headers['X-Tenant-Id'] = tid;
+    const payload = {
+      enabled_templates: state.enabledTemplates.slice(),
+      shared_defaults: Object.assign({}, state.sharedDefaults)
+    };
+    if (tid) payload.tenant_id = tid;
+
+    return apiFetch('/api/tenant/template-defaults', {
+      method: 'PUT',
+      headers: headers,
+      body: JSON.stringify(payload)
+    })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          if (!silent) {
+            showStatus(
+              (res && res.data && (res.data.detail || res.data.message)) || (res && res.errorMessage) || 'Failed to save template defaults.',
+              true
+            );
+          }
+          return null;
+        }
+        if (res.data) {
+          state.enabledTemplates = Array.isArray(res.data.enabled_templates) ? res.data.enabled_templates.slice() : state.enabledTemplates;
+          state.sharedDefaults = Object.assign({}, state.sharedDefaults, res.data.shared_defaults || {});
+          writeTemplateDefaultsIntoForm();
+          renderTemplateSwitches();
+        }
+        if (!silent) {
+          showStatus('Saved Typst template defaults (' + state.enabledTemplates.length + ' / ' + state.templatesCatalog.length + ' templates enabled).', false);
+        }
+        return res.data;
+      })
+      .catch(function () {
+        if (!silent) {
+          showStatus('Unable to reach backend API while saving template defaults.', true);
+        }
+        return null;
+      });
   }
 
   function init() {
@@ -3599,10 +3831,12 @@
               renderLivePreview(draft);
               showStatus('Restored local draft for "' + draftSlug + '" (saved tenant unavailable).', false);
               fetchPreview({ preserveStatus: true });
+              loadTemplateDefaults(state.slug);
               loadGenerativeStatus(state.slug);
             } else {
               goToStep(1, true);
               fetchPreview();
+              loadTemplateDefaults(state.slug);
               loadGenerativeStatus(state.slug);
             }
           });
@@ -3614,10 +3848,12 @@
             renderLivePreview(draft);
             showStatus('Restored saved local draft' + (state.slug ? ' for "' + state.slug + '"' : '') + '.', false);
             fetchPreview({ preserveStatus: true });
+            loadTemplateDefaults(state.slug);
             loadGenerativeStatus(state.slug);
           } else {
             goToStep(1, true);
             fetchPreview();
+            loadTemplateDefaults();
             loadGenerativeStatus(state.slug);
           }
         }

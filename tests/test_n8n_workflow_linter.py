@@ -178,6 +178,214 @@ def test_repo_n8n_workflows_pass_linter() -> None:
     assert proc.returncode == 0, proc.stderr
 
 
+def _make_guard_caller_workflow(
+    *,
+    workflow_name: str = "Test Guard Caller",
+    if_conditions: list[dict[str, Any]] | None = None,
+    include_if_gate: bool = True,
+    false_targets: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    nodes: list[dict[str, Any]] = [
+        {
+            "id": "guard-1",
+            "name": "Invoke Isolation Guard",
+            "type": "n8n-nodes-base.executeWorkflow",
+            "typeVersion": 1.2,
+            "position": [200, 200],
+            "parameters": {
+                "source": "database",
+                "workflowId": {"__rl": True, "value": "HHsaJGvWPIAg0JIU", "mode": "id"},
+            },
+        },
+        {
+            "id": "down-1",
+            "name": "Downstream Work",
+            "type": "n8n-nodes-base.noOp",
+            "typeVersion": 1,
+            "position": [600, 200],
+            "parameters": {},
+        },
+    ]
+    if include_if_gate:
+        conds = if_conditions if if_conditions is not None else [
+            {
+                "id": "c1",
+                "leftValue": "={{ $json.rejected !== true }}",
+                "rightValue": True,
+                "operator": {"type": "boolean", "operation": "equals"},
+            },
+            {
+                "id": "c2",
+                "leftValue": "={{ $json.tenant_valid !== false }}",
+                "rightValue": True,
+                "operator": {"type": "boolean", "operation": "equals"},
+            },
+        ]
+        nodes.extend(
+            [
+                {
+                    "id": "if-1",
+                    "name": "Isolation Guard Accepted?",
+                    "type": "n8n-nodes-base.if",
+                    "typeVersion": 2.2,
+                    "position": [400, 200],
+                    "parameters": {"conditions": {"combinator": "and", "conditions": conds}},
+                },
+                {
+                    "id": "rej-1",
+                    "name": "Respond Invalid Tenant (400)",
+                    "type": "n8n-nodes-base.respondToWebhook",
+                    "typeVersion": 1.5,
+                    "position": [600, 400],
+                    "parameters": {"respondWith": "json", "options": {"responseCode": 400}},
+                },
+            ]
+        )
+        connections: dict[str, Any] = {
+            "Invoke Isolation Guard": {
+                "main": [[{"node": "Isolation Guard Accepted?", "type": "main", "index": 0}]]
+            },
+            "Isolation Guard Accepted?": {
+                "main": [
+                    [{"node": "Downstream Work", "type": "main", "index": 0}],
+                    false_targets
+                    if false_targets is not None
+                    else [{"node": "Respond Invalid Tenant (400)", "type": "main", "index": 0}],
+                ]
+            },
+        }
+    else:
+        connections = {
+            "Invoke Isolation Guard": {
+                "main": [[{"node": "Downstream Work", "type": "main", "index": 0}]]
+            }
+        }
+    return {"name": workflow_name, "nodes": nodes, "connections": connections}
+
+
+def test_flags_guard_caller_without_if_gate_or_incomplete_conditions(tmp_path: Path) -> None:
+    # 1. Direct connection skipping IF gate
+    no_gate_path = _write_workflow(
+        tmp_path, "no_gate.json", _make_guard_caller_workflow(include_if_gate=False)
+    )
+    findings = lint_n8n_workflows.lint_file(no_gate_path)
+    assert {f["rule"] for f in findings} == {
+        "isolation-guard-missing-branch",
+        "isolation-guard-missing-if-gate",
+    }
+
+    # 2. IF gate checks rejected but omits tenant_valid
+    partial_path = _write_workflow(
+        tmp_path,
+        "partial_gate.json",
+        _make_guard_caller_workflow(
+            if_conditions=[
+                {
+                    "id": "c1",
+                    "leftValue": "={{ $json.rejected !== true }}",
+                    "rightValue": True,
+                    "operator": {"type": "boolean", "operation": "equals"},
+                }
+            ]
+        ),
+    )
+    findings = lint_n8n_workflows.lint_file(partial_path)
+    assert {f["rule"] for f in findings} == {
+        "isolation-guard-missing-branch",
+        "isolation-guard-missing-if-gate",
+    }
+
+    # 3. IF gate has empty False branch
+    empty_false_path = _write_workflow(
+        tmp_path, "empty_false.json", _make_guard_caller_workflow(false_targets=[])
+    )
+    findings = lint_n8n_workflows.lint_file(empty_false_path)
+    assert [f["rule"] for f in findings] == ["isolation-guard-missing-branch"]
+
+    # 4. Clean guard caller passes
+    good_path = _write_workflow(tmp_path, "good_gate.json", _make_guard_caller_workflow())
+    assert lint_n8n_workflows.lint_file(good_path) == []
+
+
+def test_flags_intake_workflow_missing_isolation_guard(tmp_path: Path) -> None:
+    bad_intake = {
+        "name": "Custom Intake Pipeline",
+        "nodes": [
+            {
+                "id": "n1",
+                "name": "Normalize Intake",
+                "type": "n8n-nodes-base.noOp",
+                "typeVersion": 1,
+                "position": [200, 200],
+                "parameters": {},
+            }
+        ],
+        "connections": {},
+    }
+    bad_path = _write_workflow(tmp_path, "Custom_Intake.json", bad_intake)
+    findings = lint_n8n_workflows.lint_file(bad_path)
+    assert [f["rule"] for f in findings] == ["intake-workflow-missing-isolation-guard"]
+
+    bad_triage = {
+        "name": "Gmail Important Email Triage",
+        "nodes": bad_intake["nodes"],
+        "connections": {},
+    }
+    triage_path = _write_workflow(tmp_path, "Gmail_Important_Email_Triage.json", bad_triage)
+    findings = lint_n8n_workflows.lint_file(triage_path)
+    assert [f["rule"] for f in findings] == ["intake-workflow-missing-isolation-guard"]
+
+    good_intake_path = _write_workflow(
+        tmp_path,
+        "Good_Intake.json",
+        _make_guard_caller_workflow(workflow_name="Custom Intake Pipeline"),
+    )
+    assert lint_n8n_workflows.lint_file(good_intake_path) == []
+
+
+def test_flags_qdrant_scroll_or_search_without_internal_must_filter(tmp_path: Path) -> None:
+    bad_scroll = {
+        "name": "Assistant Test",
+        "nodes": [
+            {
+                "id": "q1",
+                "name": "Query_Qdrant_Knowledge",
+                "type": "n8n-nodes-base.httpRequestTool",
+                "typeVersion": 4.2,
+                "position": [200, 200],
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/drive_knowledge_768d/points/scroll",
+                    "jsonBody": "={{ JSON.stringify({ limit: 5, filter: { should: [{ key: 'summary', match: { text: 'foo' } }] } }) }}",
+                },
+            }
+        ],
+        "connections": {},
+    }
+    bad_path = _write_workflow(tmp_path, "bad_qdrant.json", bad_scroll)
+    findings = lint_n8n_workflows.lint_file(bad_path)
+    assert [f["rule"] for f in findings] == ["qdrant-query-missing-internal-filter"]
+
+    good_scroll = {
+        "name": "Assistant Test",
+        "nodes": [
+            {
+                "id": "q1",
+                "name": "Query_Qdrant_Knowledge",
+                "type": "n8n-nodes-base.httpRequestTool",
+                "typeVersion": 4.2,
+                "position": [200, 200],
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/drive_knowledge_768d/points/scroll",
+                    "jsonBody": "={{ JSON.stringify({ limit: 5, filter: { must: [{ key: 'isolation', match: { value: 'INTERNAL' } }], should: [{ key: 'summary', match: { text: 'foo' } }] } }) }}",
+                },
+            }
+        ],
+        "connections": {},
+    }
+    good_path = _write_workflow(tmp_path, "good_qdrant.json", good_scroll)
+    assert lint_n8n_workflows.lint_file(good_path) == []
+
+
 def test_cli_repo_root_catches_root_level_workflow_lint_violations(tmp_path: Path) -> None:
     n8n_dir = tmp_path / "n8n"
     n8n_dir.mkdir()
@@ -247,11 +455,29 @@ def test_flags_missing_if_gate_after_isolation_guard(tmp_path: Path) -> None:
                     }
                 },
             },
+            {
+                "id": "work-1",
+                "name": "Do Work",
+                "type": "n8n-nodes-base.noOp",
+                "parameters": {},
+            },
+            {
+                "id": "halt-1",
+                "name": "Halt on Isolation Guard Rejection",
+                "type": "n8n-nodes-base.noOp",
+                "parameters": {},
+            },
         ],
         "connections": {
             "Invoke Isolation Guard": {
                 "main": [[{"node": "Isolation Guard Passed?", "type": "main", "index": 0}]]
-            }
+            },
+            "Isolation Guard Passed?": {
+                "main": [
+                    [{"node": "Do Work", "type": "main", "index": 0}],
+                    [{"node": "Halt on Isolation Guard Rejection", "type": "main", "index": 0}],
+                ]
+            },
         },
     }
     assert lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "gated.json", good_wf)) == []
@@ -364,5 +590,3 @@ def test_flags_fail_open_error_alert_and_non_atomic_redis_release(tmp_path: Path
     }
     redis_findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "bad_redis.json", bad_redis_wf))
     assert any(f["rule"] == "redis-non-atomic-lock-release" for f in redis_findings)
-
-

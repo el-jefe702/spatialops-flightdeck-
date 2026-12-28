@@ -3,6 +3,7 @@
   'use strict';
 
   const ACTIVE_TENANT_PREFIX = 'flightdeck_active_tenant_v1:';
+  const DRAFT_BRAND_KEY = 'flightdeck_brand_draft_v1';
   const DRAFT_BRAND_PREFIX = 'flightdeck_brand_draft_v1:';
   const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT/i;
   const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/i;
@@ -517,20 +518,23 @@
     }
   }
 
+  function getDraftBrandKey(slugOrDraft) {
+    let rawSlug = '';
+    if (typeof slugOrDraft === 'string') {
+      rawSlug = slugOrDraft;
+    } else if (slugOrDraft && typeof slugOrDraft === 'object' && typeof slugOrDraft.slug === 'string') {
+      rawSlug = slugOrDraft.slug;
+    }
+    const resolved = String(rawSlug || getActiveTenantSlug() || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+    return resolved ? (DRAFT_BRAND_PREFIX + resolved) : '';
+  }
+
   function loadLocalDraft(slug) {
     try {
-      const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
-      const raw = localStorage.getItem(draftStorageKey(targetSlug));
-      if (raw) return JSON.parse(raw);
-      const legacyRaw = localStorage.getItem('flightdeck_brand_draft_v1');
-      if (legacyRaw) {
-        const parsed = JSON.parse(legacyRaw);
-        const parsedSlug = parsed && typeof parsed.slug === 'string' ? parsed.slug.trim().toLowerCase() : '';
-        if (!targetSlug || parsedSlug === targetSlug) {
-          return parsed;
-        }
-      }
-      return null;
+      const key = getDraftBrandKey(slug);
+      if (!key) return null;
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
     } catch (_) {
       return null;
     }
@@ -538,14 +542,13 @@
 
   function saveLocalDraft(draft, slug) {
     try {
-      const targetSlug = String(
-        slug !== undefined && slug !== null
-          ? slug
-          : ((draft && draft.slug) || getActiveTenantSlug())
-      ).trim().toLowerCase();
-      localStorage.setItem(draftStorageKey(targetSlug), JSON.stringify(draft));
+      const key = getDraftBrandKey(slug || draft);
+      if (!key) return false;
+      localStorage.setItem(key, JSON.stringify(draft));
+      return true;
     } catch (err) {
       console.warn('[flightdeck-branding] unable to save local brand draft:', err);
+      return false;
     }
   }
 
@@ -678,6 +681,7 @@
 
   window.FlightDeckBranding = {
     ACTIVE_TENANT_PREFIX: ACTIVE_TENANT_PREFIX,
+    DRAFT_BRAND_KEY: DRAFT_BRAND_KEY,
     DRAFT_BRAND_PREFIX: DRAFT_BRAND_PREFIX,
     activeTenantStorageKey: activeTenantStorageKey,
     draftStorageKey: draftStorageKey,
@@ -693,6 +697,7 @@
     hydrateBrandingStudioChrome: hydrateBrandingStudioChrome,
     getActiveTenantSlug: getActiveTenantSlug,
     setActiveTenantSlug: setActiveTenantSlug,
+    getDraftBrandKey: getDraftBrandKey,
     loadLocalDraft: loadLocalDraft,
     saveLocalDraft: saveLocalDraft,
     clearLocalDraft: clearLocalDraft,

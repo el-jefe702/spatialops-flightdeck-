@@ -50,6 +50,7 @@ def _setup_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def _seed_ready_matter(
     mid: str,
     *,
+    tenant_id: str = "internal",
     entity: str = "SpatialOps",
     nickname: str = "Telemetry Console",
     intake_summary: str = "Desktop telemetry enclosure with laser faceplate",
@@ -59,7 +60,7 @@ def _seed_ready_matter(
     svg_bytes: bytes | None = b'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"></svg>',
 ) -> None:
     db.create_matter(
-        "internal",
+        tenant_id,
         mid,
         entity=entity,
         nickname=nickname,
@@ -71,14 +72,14 @@ def _seed_ready_matter(
     }
     if discovery is not None:
         patch["discovery_json"] = json.dumps(discovery)
-    db.update_state("internal", patch, allow_quote_approval=True)
+    db.update_state(tenant_id, patch, allow_quote_approval=True)
 
     if spec_md:
-        doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", spec_md, tenant_id="internal")
+        doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", spec_md, tenant_id=tenant_id)
     if bom_csv:
-        doc_helpers.put_matter_text(mid, f"{mid}_BOM_Pricing_v1.1.csv", bom_csv, tenant_id="internal")
+        doc_helpers.put_matter_text(mid, f"{mid}_BOM_Pricing_v1.1.csv", bom_csv, tenant_id=tenant_id)
     if svg_bytes is not None:
-        doc_helpers.put_matter_bytes(mid, f"{mid}_LaserLayout_v1.1.svg", svg_bytes, tenant_id="internal")
+        doc_helpers.put_matter_bytes(mid, f"{mid}_LaserLayout_v1.1.svg", svg_bytes, tenant_id=tenant_id)
 
 
 def _mock_typst_and_zola(
@@ -93,6 +94,8 @@ def _mock_typst_and_zola(
         if "typst" in exe:
             if len(cmd) >= 2 and cmd[1] == "--version":
                 return subprocess.CompletedProcess(cmd, 0, stdout="typst 0.15.1 (mock)\n", stderr="")
+            if captured_stage_files is not None and len(cmd) >= 2 and Path(cmd[-2]).is_file():
+                captured_stage_files["deliverable.typ"] = Path(cmd[-2]).read_text(encoding="utf-8")
             Path(cmd[-1]).write_bytes(b"%PDF-1.4\n%mock\n")
             return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
         if "zola" in exe:
@@ -1289,3 +1292,169 @@ def test_compile_site_white_label_scrubbing_and_tenant_isolation(
     assert h_bad.status_code == 404
 
 
+def test_stage02c_non_default_tenant_header_isolates_artifacts_and_applies_db_brand(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    mid = "MAT-20261227-201"
+    tenant_id = "acme-ops"
+
+    # Seed distinct default-tenant artifacts under the same matter_id to catch any fallback bleed
+    _seed_ready_matter(
+        mid,
+        tenant_id="internal",
+        entity="IT WhiteLabel",
+        nickname="Default Tenant Matter",
+        spec_md="# Default Spec\n\nINTERNAL-ONLY-SPEC-MARKER",
+        bom_csv="Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\nINTERNAL-ONLY-BOM-ITEM,Fab,1,99.00,99.00\n",
+        svg_bytes=b'<svg xmlns="http://www.w3.org/2000/svg"><text>INTERNAL-ONLY-SVG</text></svg>',
+    )
+
+    # Seed isolated non-default tenant artifacts and a DB-backed tenant brand
+    tenant_svg = b'<svg xmlns="http://www.w3.org/2000/svg"><text>ACME-TENANT-SVG-MARKER</text></svg>'
+    _seed_ready_matter(
+        mid,
+        tenant_id=tenant_id,
+        entity="IT WhiteLabel",
+        nickname="Acme Rack Deployment",
+        spec_md="# Acme Spec\n\nACME-TENANT-SPEC-MARKER",
+        bom_csv="Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\nACME-TENANT-BOM-ITEM,Hardware,2,150.00,300.00\n",
+        svg_bytes=tenant_svg,
+    )
+    db.upsert_tenant_brand(
+        tenant_id,
+        {
+            "entity": "it_whitelabel",
+            "display_name": "Acme Field Systems",
+            "tagline": "Precision Field Engineering",
+            "issuer_line": "Acme Field Systems LLC",
+            "logo_path": "",
+            "primary": "#1A5F7A",
+            "background": "#FFFFFF",
+            "accent": "#57C5B6",
+            "panel": "#F8FAFC",
+            "masthead_text": "#0F172A",
+            "rule": "#1E293B",
+            "muted": "#64748B",
+            "text": "#0F172A",
+            "font_heading": "Inter",
+            "font_body": "Inter",
+            "font_mono": "JetBrains Mono",
+            "font_caption": "Inter",
+        },
+    )
+
+    seen_zola_tenant_ids: list[str | None] = []
+    orig_build_zola = zola_runner.build_zola_site
+
+    def _spy_build_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        seen_zola_tenant_ids.append(kwargs.get("tenant_id"))
+        return orig_build_zola(*args, **kwargs)
+
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _spy_build_zola)
+
+    # Authenticate via header only — intentionally omit tenant_id from request body
+    h = _FakeHandler(headers={"X-Tenant-Id": tenant_id})
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200, f"Unexpected error: {h.payload}"
+    assert h.payload["status"] == "PASS"
+    assert h.payload["site_build"]["status"] == "PASS"
+    assert seen_zola_tenant_ids == [tenant_id]
+
+    # Typst deliverable must use tenant-scoped Spec/BOM and never read default tenant files
+    typ_content = captured_stage["deliverable.typ"]
+    assert "ACME-TENANT-SPEC-MARKER" in typ_content
+    assert "ACME-TENANT-BOM-ITEM" in typ_content
+    assert "INTERNAL-ONLY-SPEC-MARKER" not in typ_content
+    assert "INTERNAL-ONLY-BOM-ITEM" not in typ_content
+
+    # Zola staged files must reflect DB-backed tenant brand tokens and tenant-scoped Spec
+    assert "#1A5F7A" in captured_stage["static/brand.css"]
+    assert "Acme Field Systems" in captured_stage["config.toml"]
+    assert "ACME-TENANT-SPEC-MARKER" in captured_stage["content/_index.md"]
+    assert "INTERNAL-ONLY-SPEC-MARKER" not in captured_stage["content/_index.md"]
+
+    # Compiled site ZIP must contain tenant-scoped BOM and SVG, with zero default-tenant leakage
+    zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id=tenant_id)
+    assert zip_bytes is not None
+    zip_path = tmp_path / "acme_site.zip"
+    zip_path.write_bytes(zip_bytes)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        bom_html = zf.read("bom/index.html").decode("utf-8")
+        svg_out = zf.read(f"{mid}_LaserLayout_v1.1.svg")
+    assert "ACME-TENANT-BOM-ITEM" in bom_html
+    assert "INTERNAL-ONLY-BOM-ITEM" not in bom_html
+    assert svg_out == tenant_svg
+    assert b"INTERNAL-ONLY-SVG" not in svg_out
+
+
+def test_stage02c_non_default_tenant_empty_namespace_does_not_bleed_and_falls_back_to_static_brand(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    mid = "MAT-20261227-202"
+    tenant_id = "beta-ops"
+
+    # Seed default tenant with Spec, BOM, and SVG under the same matter_id
+    _seed_ready_matter(
+        mid,
+        tenant_id="internal",
+        entity="IT WhiteLabel",
+        spec_md="# Default Spec\n\nINTERNAL-SECRET-SPEC",
+        bom_csv="Line Item,Category,Qty/Hrs,Unit Rate ($),Line Total ($)\nINTERNAL-SECRET-BOM,Fab,1,50.00,50.00\n",
+        svg_bytes=b'<svg xmlns="http://www.w3.org/2000/svg"><text>INTERNAL-SECRET-SVG</text></svg>',
+    )
+
+    # Seed non-default tenant with NO Spec, BOM, SVG, and NO tenant_brands DB row
+    _seed_ready_matter(
+        mid,
+        tenant_id=tenant_id,
+        entity="IT WhiteLabel",
+        nickname="Beta Clean Matter",
+        spec_md="",
+        bom_csv="",
+        svg_bytes=None,
+    )
+
+    h = _FakeHandler(headers={"X-Tenant-Id": tenant_id})
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200, f"Unexpected error: {h.payload}"
+    assert h.payload["status"] == "PASS"
+    assert h.payload["brand"] == "it_whitelabel"
+    assert h.payload["site_build"]["status"] == "PASS"
+    assert h.payload["site_build"]["brand"] == "it_whitelabel"
+
+    # Default tenant artifacts must NOT leak into Typst or Zola outputs
+    typ_content = captured_stage["deliverable.typ"]
+    assert "INTERNAL-SECRET-SPEC" not in typ_content
+    assert "INTERNAL-SECRET-BOM" not in typ_content
+    assert "INTERNAL-SECRET-SVG" not in typ_content
+
+    assert "INTERNAL-SECRET-SPEC" not in captured_stage["content/_index.md"]
+
+    # Static it_whitelabel brand JSON fallback should be applied cleanly
+    static_brand = branding.load_static_brand_defaults("it_whitelabel")
+    assert static_brand["primary"] in captured_stage["static/brand.css"]
+
+    zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id=tenant_id)
+    assert zip_bytes is not None
+    zip_path = tmp_path / "beta_site.zip"
+    zip_path.write_bytes(zip_bytes)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        names = set(zf.namelist())
+    assert "bom/index.html" not in names
+    assert f"{mid}_LaserLayout_v1.1.svg" not in names
