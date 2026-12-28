@@ -3854,7 +3854,22 @@ def update_state(
                     and verdict_norm not in _ALLOWED_CLIENT_HOLD_VERDICTS
                     and not (allow_protected_gates or allow_quote_approval)
                 ):
-                    continue
+                    clearing_stage02_parity_hold = False
+                    if code_norm == "02" and verdict_norm == "FILES_PRODUCED":
+                        gate_rows = conn.execute(
+                            f"SELECT stage_code, verdict FROM stage_gates WHERE tenant_id = {ph} AND matter_id = {ph} AND stage_code IN ('02', '03-m1')",
+                            (tid, mid),
+                        ).fetchall()
+                        cur_gates = {
+                            str(r["stage_code"]).strip().lower(): str(r["verdict"] or "").strip().upper()
+                            for r in gate_rows
+                        }
+                        clearing_stage02_parity_hold = (
+                            cur_gates.get("02") == "PARITY_HOLD"
+                            and cur_gates.get("03-m1") in _QUOTE_APPROVAL_VERDICTS
+                        )
+                    if not clearing_stage02_parity_hold:
+                        continue
                 if is_pg:
                     conn.execute(
                         """

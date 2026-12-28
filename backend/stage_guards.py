@@ -398,26 +398,33 @@ def check_route_preconditions(
                 )
             if gate_code in PROTECTED_DOWNSTREAM_GATES and requested_verdict not in ALLOWED_CLIENT_HOLD_VERDICTS:
                 actual_verdict = str(gates.get(gate_code) or "PENDING").strip() or "PENDING"
-                return (
-                    False,
-                    409,
-                    {
-                        "error": "STAGE_PRECONDITION_FAILED",
-                        "message": (
-                            f"Gate {gate_code} cannot be advanced to '{str(raw_verdict or '').strip()}' via POST /api/state; "
-                            f"only server-owned stage handlers may record advancing verdicts for Stage {gate_code}."
-                        ),
-                        "matter_id": mid,
-                        "target_stage": target_stage or gate_code,
-                        "blocking_gate": {
-                            "stage": gate_code,
-                            "verdict": actual_verdict,
-                            "requested": str(raw_verdict or "").strip(),
-                            "allowed_client_verdicts": sorted(ALLOWED_CLIENT_HOLD_VERDICTS),
-                        },
-                        "gates": gates,
-                    },
+                clearing_stage02_parity_hold = (
+                    gate_code == "02"
+                    and requested_verdict == "FILES_PRODUCED"
+                    and actual_verdict.upper() == "PARITY_HOLD"
+                    and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS
                 )
+                if not clearing_stage02_parity_hold:
+                    return (
+                        False,
+                        409,
+                        {
+                            "error": "STAGE_PRECONDITION_FAILED",
+                            "message": (
+                                f"Gate {gate_code} cannot be advanced to '{str(raw_verdict or '').strip()}' via POST /api/state; "
+                                f"only server-owned stage handlers may record advancing verdicts for Stage {gate_code}."
+                            ),
+                            "matter_id": mid,
+                            "target_stage": target_stage or gate_code,
+                            "blocking_gate": {
+                                "stage": gate_code,
+                                "verdict": actual_verdict,
+                                "requested": str(raw_verdict or "").strip(),
+                                "allowed_client_verdicts": sorted(ALLOWED_CLIENT_HOLD_VERDICTS),
+                            },
+                            "gates": gates,
+                        },
+                    )
         if incoming_pricing_tier is not None and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS:
             req_tier = str(incoming_pricing_tier).strip().upper()
             if req_tier != persisted_tier.upper():
