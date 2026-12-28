@@ -155,6 +155,9 @@ NEUTRAL_WHITELABEL_DEFAULT: dict[str, Any] = {
         "domain": "ops.partner.example",
         "footer_label": "Field Operations Partner · Private White-Label Workspace",
         "support_label": "support@partner.example",
+        "industry": "",
+        "address": "",
+        "phone": "",
     },
     "theme": {
         "preset_id": "arctic-telemetry",
@@ -1060,10 +1063,16 @@ def build_brand_kit_payload(
         raw_id.get("legal_entity") or raw_payload.get("legal_entity") or "",
         "legal_entity",
     )[:120]
-    street_address = assert_no_parent_brands(
+    raw_street_address = assert_no_parent_brands(
         raw_id.get("street_address") or raw_payload.get("street_address") or "",
         "street_address",
-    )[:200]
+    )
+    raw_address = assert_no_parent_brands(
+        raw_id.get("address") or raw_payload.get("address") or "",
+        "address",
+    )
+    address = (raw_address or raw_street_address)[:160]
+    street_address = (raw_street_address or raw_address)[:200]
     phone = assert_no_parent_brands(
         raw_id.get("phone") or raw_payload.get("phone") or "",
         "phone",
@@ -1089,6 +1098,7 @@ def build_brand_kit_payload(
         "footer_label": footer_label,
         "support_label": support_label,
         "legal_entity": legal_entity,
+        "address": address,
         "street_address": street_address,
         "phone": phone,
         "industry": industry,
@@ -1172,17 +1182,17 @@ def build_brand_kit_payload(
             "legal_entity",
         )[:120],
         "industry": assert_no_parent_brands(
-            raw_dossier.get("industry") or raw_payload.get("industry") or "",
+            raw_dossier.get("industry") or raw_payload.get("industry") or industry,
             "industry",
         )[:80],
         "phone": assert_no_parent_brands(
-            raw_dossier.get("phone") or raw_payload.get("phone") or "",
+            raw_dossier.get("phone") or raw_payload.get("phone") or phone,
             "phone",
         )[:40],
         "address": assert_no_parent_brands(
-            raw_dossier.get("address") or raw_payload.get("address") or "",
+            raw_dossier.get("address") or raw_payload.get("address") or address,
             "address",
-        )[:200],
+        )[:160],
         "services": assert_no_parent_brands(
             raw_dossier.get("services") or raw_payload.get("services") or "",
             "services",
@@ -1425,6 +1435,15 @@ def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
         try:
             parsed = json.loads(raw_kit)
             if isinstance(parsed, dict):
+                ident_obj = parsed.get("identity")
+                if isinstance(ident_obj, dict):
+                    dossier_obj = parsed.get("dossier") if isinstance(parsed.get("dossier"), dict) else {}
+                    ident_obj.setdefault("industry", str(dossier_obj.get("industry") or "")[:80])
+                    ident_obj.setdefault(
+                        "address",
+                        str(ident_obj.get("street_address") or dossier_obj.get("address") or "")[:160],
+                    )
+                    ident_obj.setdefault("phone", str(dossier_obj.get("phone") or "")[:40])
                 if row_site_cfg:
                     parsed["site"] = row_site_cfg
                 elif "site" not in parsed or not isinstance(parsed.get("site"), dict):
@@ -1830,6 +1849,100 @@ def sanitize_onboarding_suggestions(
             cleaned["recommended_schemas"] = valid_schemas
 
     return cleaned, rejected_fields
+
+
+def validate_brand_dossier_draft(
+    raw_obj: dict[str, Any],
+    slug: str,
+) -> tuple[dict[str, Any], list[str]]:
+    """Validate and scrub an Ollama brand dossier JSON object against a deterministic schema.
+
+    Returns (draft_dict, scrubbed_fields). Every string is checked via assert_no_parent_brands;
+    any field containing a parent-brand term is dropped and recorded in scrubbed_fields.
+    """
+    if not isinstance(raw_obj, dict):
+        raise ValueError("Dossier response must be a JSON object.")
+
+    clean_slug = validate_tenant_slug(slug)
+    raw_ident = raw_obj.get("identity") if isinstance(raw_obj.get("identity"), dict) else {}
+    raw_theme = raw_obj.get("theme") if isinstance(raw_obj.get("theme"), dict) else {}
+
+    def _pick_ident(key: str, *aliases: str) -> Any:
+        for k in (key, *aliases):
+            if k in raw_ident and raw_ident[k] is not None:
+                return raw_ident[k]
+            if k in raw_obj and raw_obj[k] is not None:
+                return raw_obj[k]
+        return None
+
+    def _pick_theme(key: str, *aliases: str) -> Any:
+        for k in (key, *aliases):
+            if k in raw_theme and raw_theme[k] is not None:
+                return raw_theme[k]
+            if k in raw_obj and raw_obj[k] is not None:
+                return raw_obj[k]
+        return None
+
+    identity_limits: tuple[tuple[str, int, tuple[str, ...]], ...] = (
+        ("brand_name", 80, ()),
+        ("workspace_title", 64, ()),
+        ("tagline", 140, ()),
+        ("footer_label", 120, ()),
+        ("support_label", 120, ()),
+        ("industry", 80, ()),
+        ("address", 160, ("street_address",)),
+        ("phone", 40, ()),
+    )
+
+    scrubbed_fields: list[str] = []
+    identity: dict[str, str] = {}
+
+    for field_name, max_len, aliases in identity_limits:
+        raw_val = _pick_ident(field_name, *aliases)
+        if not isinstance(raw_val, str):
+            continue
+        candidate = raw_val.strip()[:max_len]
+        if not candidate:
+            continue
+        try:
+            identity[field_name] = assert_no_parent_brands(candidate, field_name)
+        except ValueError:
+            scrubbed_fields.append(field_name)
+
+    raw_domain = _pick_ident("domain")
+    if isinstance(raw_domain, str) and raw_domain.strip():
+        cand_domain = raw_domain.strip().lower()[:100]
+        try:
+            clean_domain = assert_no_parent_brands(cand_domain, "domain")
+            if DOMAIN_RE.fullmatch(clean_domain):
+                identity["domain"] = clean_domain
+        except ValueError:
+            scrubbed_fields.append("domain")
+
+    preset_ids = {p["id"] for p in CURATED_PRESETS}
+    theme: dict[str, str] = {}
+
+    raw_preset = _pick_theme("preset_id", "recommended_preset")
+    if isinstance(raw_preset, str) and raw_preset.strip() in preset_ids:
+        theme["preset_id"] = raw_preset.strip()
+
+    for font_key, role in (
+        ("font_display", "display"),
+        ("font_body", "body"),
+        ("font_mono", "mono"),
+    ):
+        raw_font = _pick_theme(font_key)
+        if isinstance(raw_font, str) and raw_font.strip() in ALLOWED_FONTS[role]:
+            theme[font_key] = raw_font.strip()
+
+    draft: dict[str, Any] = {
+        "slug": clean_slug,
+        "identity": identity,
+        "theme": theme,
+    }
+    # Fail-closed belt-and-suspenders verification across the full serialized draft.
+    assert_no_parent_brands(json.dumps(draft), "draft")
+    return draft, scrubbed_fields
 
 
 def build_export_manifest(slug: str) -> dict[str, Any]:
