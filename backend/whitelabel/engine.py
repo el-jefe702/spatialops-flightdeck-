@@ -305,6 +305,8 @@ def default_site_config(
         "enabled": False,
         "title": f"{clean_name} — Field Services",
         "description": clean_tagline,
+        "base_url": "",
+        "contact_email": "",
         "index_body": (
             f"## {clean_name}\n\n"
             f"{clean_tagline}.\n\n"
@@ -364,7 +366,7 @@ def validate_site_config(
     defaults = default_site_config(brand_name, clean_slug, tagline=tagline, support_label=support_label)
     base = dict(defaults)
     if isinstance(existing_site, dict):
-        for k in ("enabled", "title", "description", "index_body", "extra_pages", "last_build"):
+        for k in ("enabled", "title", "description", "base_url", "contact_email", "index_body", "extra_pages", "last_build"):
             if k in existing_site and existing_site[k] is not None:
                 base[k] = existing_site[k]
 
@@ -396,6 +398,19 @@ def validate_site_config(
         ),
         "site.description",
     )[:240]
+
+    base_url = validate_website_base_url(
+        incoming.get("base_url", base.get("base_url", "")),
+        required=False,
+    )
+
+    contact_email = assert_no_script_tags(
+        assert_no_parent_brands(
+            incoming.get("contact_email", base.get("contact_email", "")),
+            "site.contact_email",
+        ),
+        "site.contact_email",
+    )[:120]
 
     index_body = assert_no_script_tags(
         assert_no_parent_brands(
@@ -456,6 +471,8 @@ def validate_site_config(
         "enabled": enabled,
         "title": title,
         "description": description,
+        "base_url": base_url,
+        "contact_email": contact_email,
         "index_body": index_body,
         "extra_pages": clean_pages,
         "preview_path": "/site/",
@@ -1213,7 +1230,15 @@ def build_brand_kit_payload(
     if not raw_site and ("site_enabled" in raw_payload or "extra_pages" in raw_payload):
         raw_site = {
             k: raw_payload[k]
-            for k in ("site_enabled", "site_title", "site_description", "index_body", "extra_pages")
+            for k in (
+                "site_enabled",
+                "site_title",
+                "site_description",
+                "base_url",
+                "contact_email",
+                "index_body",
+                "extra_pages",
+            )
             if k in raw_payload
         }
     if has_explicit_website and not has_explicit_site:
@@ -1222,6 +1247,10 @@ def build_brand_kit_payload(
             raw_site.setdefault("title", website["site_title"])
         if website["site_description"]:
             raw_site.setdefault("description", website["site_description"])
+        if website["base_url"]:
+            raw_site.setdefault("base_url", website["base_url"])
+        if website["contact_email"]:
+            raw_site.setdefault("contact_email", website["contact_email"])
         if website["index_body"]:
             raw_site.setdefault("index_body", website["index_body"])
     site_cfg = validate_site_config(
@@ -1232,16 +1261,26 @@ def build_brand_kit_payload(
         support_label=support_label,
         existing_site=existing_site,
     )
-    if has_explicit_site and not has_explicit_website:
+    if has_explicit_site:
+        # Canonical `site` is authoritative whenever provided, including when both
+        # `site` and legacy `website` keys arrive in the same brand kit payload.
         website["website_enabled"] = bool(site_cfg.get("enabled", False))
         website["enabled"] = website["website_enabled"]
-        if not website["site_title"] and site_cfg.get("title"):
+        if site_cfg.get("title"):
             website["site_title"] = str(site_cfg["title"])
-        if not website["site_description"] and site_cfg.get("description"):
-            website["site_description"] = str(site_cfg["description"])
+        if "description" in raw_site or "site_description" in raw_site or not website["site_description"]:
+            website["site_description"] = str(site_cfg.get("description") or "")
             website["description"] = website["site_description"]
-        if not website["index_body"] and site_cfg.get("index_body"):
-            website["index_body"] = str(site_cfg["index_body"])
+        if "base_url" in raw_site or not website["base_url"]:
+            website["base_url"] = str(site_cfg.get("base_url") or "")
+        elif website["base_url"] and not site_cfg.get("base_url"):
+            site_cfg["base_url"] = website["base_url"]
+        if "contact_email" in raw_site or not website["contact_email"]:
+            website["contact_email"] = str(site_cfg.get("contact_email") or "")
+        elif website["contact_email"] and not site_cfg.get("contact_email"):
+            site_cfg["contact_email"] = website["contact_email"]
+        if "index_body" in raw_site or not website["index_body"]:
+            website["index_body"] = str(site_cfg.get("index_body") or "")[:4000]
 
     now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
