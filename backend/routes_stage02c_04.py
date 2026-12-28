@@ -218,14 +218,18 @@ def _assemble_stage02c_payload(
         )
 
     # Read produced Spec & BOM from tenant-scoped object storage if present (exact rev first, else highest rev)
-    spec_name_opt, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "Spec", ".md", rev=rev)
+    spec_name_opt, spec_raw_opt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "Spec", ".md", rev=rev, tenant_id=tenant_id
+    )
     spec_name_found = spec_name_opt or ""
     spec_raw = spec_raw_opt or ""
     spec_text = strip_forbidden_markers(spec_raw).strip()
     if white_label and spec_text:
         spec_text = branding.scrub_parent_brands(spec_text).strip()
 
-    bom_name_opt, bom_raw_opt = doc_helpers.resolve_and_get_matter_text(mid, slug, "BOM_Pricing", ".csv", rev=rev)
+    bom_name_opt, bom_raw_opt = doc_helpers.resolve_and_get_matter_text(
+        mid, slug, "BOM_Pricing", ".csv", rev=rev, tenant_id=tenant_id
+    )
     bom_name_found = bom_name_opt or ""
     bom_raw_text = bom_raw_opt or ""
     bom_lines = strip_forbidden_markers(bom_raw_text).strip()
@@ -233,7 +237,9 @@ def _assemble_stage02c_payload(
         bom_lines = branding.scrub_parent_brands(bom_lines).strip()
 
     # Check for latest schematic SVG in tenant-scoped object storage (exact rev first, else highest rev)
-    svg_name_opt, svg_bytes = doc_helpers.resolve_and_get_matter_bytes(mid, slug, "LaserLayout", ".svg", rev=rev)
+    svg_name_opt, svg_bytes = doc_helpers.resolve_and_get_matter_bytes(
+        mid, slug, "LaserLayout", ".svg", rev=rev, tenant_id=tenant_id
+    )
     svg_name_found = svg_name_opt or ""
     svg_rel_typst = f"/assets/{svg_name_found}" if svg_bytes else ""
 
@@ -374,7 +380,7 @@ def _run_stage02c_zola_site_build(
                     build_log_path=tmp_log_path,
                     expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
                     source_date_epoch=build_ts_epoch,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
+                    tenant_id=tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                     run_cmd=_run_zola_cancellable if is_async else None,
                 )
