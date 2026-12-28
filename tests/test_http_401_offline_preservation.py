@@ -384,10 +384,12 @@ def test_http_401_pauses_sync_preserves_drafts_outbox_idb_and_strips_stale_heade
         assert "stale-idb-token" not in json.dumps(call["headers"])
         assert "stale-init-data" not in json.dumps(call["headers"])
 
-    # HTTP 403 remains distinct from 401 and drops blocked entries instead of looping forever
-    assert out["replay403Res"]["droppedAuth"] == 1
-    assert out["replay403Res"]["remaining"] == 0
-    assert out["flush403Res"]["remaining"] == 0
+    # HTTP 403 pauses replay non-destructively (auth_paused) and preserves queued items
+    assert out["replay403Res"]["pausedAuth"] is True
+    assert out["replay403Res"]["droppedAuth"] == 0
+    assert out["replay403Res"]["remaining"] == 1
+    assert out["flush403Res"]["status"] == "auth_required"
+    assert out["flush403Res"]["remaining"] == 1
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
