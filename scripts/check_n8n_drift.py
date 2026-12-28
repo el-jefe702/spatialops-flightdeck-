@@ -70,6 +70,7 @@ EXPECTED_ERROR_WORKFLOW_ID = ERROR_WORKFLOW_ID
 BILLING_CHECKOUT_PORTAL_ID = "bChK9pQ2mN7vX4rL"
 BILLING_DUNNING_ID = "bDuN6tW8kP3zY5qM"
 BILLING_STRIPE_WEBHOOK_ID = "bStR4wJ9hC2fV8nK"
+CANONICAL_TENANT_ID_REGEX_LITERAL = "/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/"
 
 # The error alert workflow itself cannot recurse.
 ERROR_WORKFLOW_EXEMPT_IDS: frozenset[str] = frozenset({ERROR_WORKFLOW_ID})
@@ -166,6 +167,41 @@ def _check_billing_http_node(
                 "rule": "billing-http-missing-accept-header",
                 "source": source,
                 "message": f"HTTP Request node '{node_name}' must send Accept: application/json header.",
+            }
+        )
+
+
+def _check_billing_tenant_validation(
+    wf: dict[str, Any],
+    code_node_name: str,
+    source: str,
+    findings: list[dict[str, str]],
+) -> None:
+    wf_name = str(wf.get("name") or source)
+    if "fieldit-default" in json.dumps(wf).lower():
+        findings.append(
+            {
+                "rule": "billing-forbidden-default-tenant-fallback",
+                "source": source,
+                "message": f"{wf_name} must not contain default-tenant fallback 'fieldit-default'.",
+            }
+        )
+    code_node = _node_by_name(wf, code_node_name)
+    raw_js = str((code_node or {}).get("parameters", {}).get("jsCode") or "")
+    cleaned_js = lint_n8n_workflows.strip_js_comments(raw_js)
+    if (
+        "TENANT_ID_RE" not in cleaned_js
+        or CANONICAL_TENANT_ID_REGEX_LITERAL not in cleaned_js
+        or "TENANT_ID_RE.test(" not in cleaned_js
+    ):
+        findings.append(
+            {
+                "rule": "billing-missing-tenant-id-regex",
+                "source": source,
+                "message": (
+                    f"{wf_name} '{code_node_name}' must validate tenant_id against canonical "
+                    f"TENANT_ID_RE ({CANONICAL_TENANT_ID_REGEX_LITERAL})."
+                ),
             }
         )
 
@@ -929,6 +965,7 @@ def check_n8n_directory(
             )
         _check_billing_http_node(billing_cp, "Stripe Create Checkout Session", cp_src, findings)
         _check_billing_http_node(billing_cp, "Stripe Create Billing Portal Session", cp_src, findings)
+        _check_billing_tenant_validation(billing_cp, "Validate & Build Stripe Session Request", cp_src, findings)
 
     billing_wh = by_id.get(BILLING_STRIPE_WEBHOOK_ID)
     if billing_wh:
@@ -942,6 +979,81 @@ def check_n8n_directory(
                 }
             )
         _check_billing_http_node(billing_wh, "Sync Entitlement to FlightDeck", wh_src, findings)
+        _check_billing_tenant_validation(
+            billing_wh,
+            "Verify Stripe-Signature & Sign Sync Payload",
+            wh_src,
+            findings,
+        )
+        wh_conns = billing_wh.get("connections") or {}
+        supported_targets = [
+            edge.get("node")
+            for branch in (wh_conns.get("Supported Billing Event?") or {}).get("main", [])
+            for edge in branch
+            if isinstance(edge, dict)
+        ]
+        tenant_gate = _node_by_name(billing_wh, "Valid Tenant ID?")
+        tenant_gate_main = (wh_conns.get("Valid Tenant ID?") or {}).get("main") or []
+        tenant_true_targets = [
+            edge.get("node")
+            for edge in (tenant_gate_main[0] if len(tenant_gate_main) > 0 and isinstance(tenant_gate_main[0], list) else [])
+            if isinstance(edge, dict)
+        ]
+        tenant_false_targets = [
+            edge.get("node")
+            for edge in (tenant_gate_main[1] if len(tenant_gate_main) > 1 and isinstance(tenant_gate_main[1], list) else [])
+            if isinstance(edge, dict)
+        ]
+        if (
+            "Sync Entitlement to FlightDeck" in supported_targets
+            or tenant_gate is None
+            or tenant_gate.get("type") != "n8n-nodes-base.if"
+            or "tenant_valid" not in json.dumps(tenant_gate.get("parameters") or {})
+            or "Valid Tenant ID?" not in supported_targets
+            or "Sync Entitlement to FlightDeck" not in tenant_true_targets
+        ):
+            findings.append(
+                {
+                    "rule": "billing-webhook-missing-tenant-gate",
+                    "source": wh_src,
+                    "message": (
+                        "WF_Billing_Stripe_Webhook must gate 'Sync Entitlement to FlightDeck' "
+                        "behind 'Valid Tenant ID?' checking tenant_valid."
+                    ),
+                }
+            )
+        wh_verify_node = _node_by_name(billing_wh, "Verify Stripe-Signature & Sign Sync Payload")
+        wh_verify_js = lint_n8n_workflows.strip_js_comments(
+            str((wh_verify_node or {}).get("parameters", {}).get("jsCode") or "")
+        )
+        false_respond_nodes = [
+            _node_by_name(billing_wh, str(t))
+            for t in tenant_false_targets
+            if isinstance(t, str)
+        ]
+        has_valid_400_respond = any(
+            n is not None
+            and n.get("type") == "n8n-nodes-base.respondToWebhook"
+            and "400" in str((n.get("parameters") or {}).get("options", {}).get("responseCode", ""))
+            and "$json.error" in str((n.get("parameters") or {}).get("responseBody", ""))
+            for n in false_respond_nodes
+        )
+        if (
+            not has_valid_400_respond
+            or "missing_tenant_id" not in wh_verify_js
+            or "invalid_tenant_id" not in wh_verify_js
+            or "http_code: 400" not in wh_verify_js
+        ):
+            findings.append(
+                {
+                    "rule": "billing-webhook-missing-400-rejection-path",
+                    "source": wh_src,
+                    "message": (
+                        "WF_Billing_Stripe_Webhook must route missing/invalid tenant_id events "
+                        "to an HTTP 400 respondToWebhook node with structured error payloads."
+                    ),
+                }
+            )
         inv_dunning = _node_by_name(billing_wh, "Invoke WF_Billing_Dunning")
         dun_ref = (inv_dunning or {}).get("parameters", {}).get("workflowId") or {}
         if (
@@ -994,6 +1106,7 @@ def check_n8n_directory(
             )
         _check_billing_http_node(billing_dun, "Dispatch Transactional Billing Notice", dun_src, findings)
         _check_billing_http_node(billing_dun, "Sync Dunning Status to FlightDeck", dun_src, findings)
+        _check_billing_tenant_validation(billing_dun, "Evaluate Dunning Stage & Build Reminder", dun_src, findings)
 
     # Root-level workflow export drift check
     effective_root = repo_root

@@ -1111,3 +1111,198 @@ def test_n8n_checkout_portal_and_dunning_fail_closed() -> None:
     assert dun_no_mailer["error"] == "billing_mailer_not_configured"
     assert dun_no_mailer["send_notification"] is False
     assert dun_no_mailer["sync_to_flightdeck"] is False
+
+
+def test_n8n_billing_workflows_fail_closed_tenant_validation_and_normalization() -> None:
+    now_epoch = int(time.time())
+    stripe_secret = "whsec_tenant_validation_test_secret"
+    fd_secret = "whsec_fd_tenant_validation_test_secret"
+
+    # 1. Zero hardcoded 'fieldit-default' fallbacks in any billing workflow export
+    for fname in (
+        "WF_Billing_Stripe_Webhook.json",
+        "WF_Billing_Checkout_Portal.json",
+        "WF_Billing_Dunning.json",
+    ):
+        raw_text = (N8N_DIR / fname).read_text(encoding="utf-8")
+        assert "fieldit-default" not in raw_text.lower(), f"{fname} must not contain 'fieldit-default'"
+
+    # 2. WF_Billing_Stripe_Webhook graph wiring: Supported Billing Event? -> Valid Tenant ID? -> Sync / 400
+    wf_wh = _load_wf("WF_Billing_Stripe_Webhook.json")
+    wh_js = _get_node(wf_wh, "Verify Stripe-Signature & Sign Sync Payload")["parameters"]["jsCode"]
+    supported_main = wf_wh["connections"]["Supported Billing Event?"]["main"]
+    assert [e["node"] for e in supported_main[0]] == ["Valid Tenant ID?"]
+    assert [e["node"] for e in supported_main[1]] == ["Respond Webhook OK (200)"]
+
+    tenant_if_node = _get_node(wf_wh, "Valid Tenant ID?")
+    tenant_if_main = wf_wh["connections"]["Valid Tenant ID?"]["main"]
+    assert [e["node"] for e in tenant_if_main[0]] == ["Sync Entitlement to FlightDeck"]
+    assert [e["node"] for e in tenant_if_main[1]] == ["Respond Invalid Tenant (400)"]
+
+    respond_400 = _get_node(wf_wh, "Respond Invalid Tenant (400)")
+    assert respond_400["type"] == "n8n-nodes-base.respondToWebhook"
+    assert "400" in str(respond_400["parameters"]["options"]["responseCode"])
+    assert "$json.error" in str(respond_400["parameters"]["responseBody"])
+
+    def _sign_stripe(evt: dict[str, Any], *, sig_override: str | None = None) -> dict[str, Any]:
+        raw_body = json.dumps(evt, separators=(",", ":"))
+        sig_hex = hmac.new(
+            stripe_secret.encode("utf-8"),
+            f"{now_epoch}.{raw_body}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        sig_hdr = sig_override if sig_override is not None else f"t={now_epoch},v1={sig_hex}"
+        [res] = _run_code_node(
+            wh_js,
+            [
+                {
+                    "headers": {"Stripe-Signature": sig_hdr},
+                    "rawBody": raw_body,
+                    "body": evt,
+                    "_stripe_webhook_secret": stripe_secret,
+                    "_billing_hmac_secret": fd_secret,
+                    "_now_epoch": now_epoch,
+                }
+            ],
+        )
+        return res
+
+    # 2a. Bad Stripe-Signature still returns 401 even when tenant_id is missing
+    bad_sig_out = _sign_stripe(
+        {"id": "evt_bad_sig", "type": "checkout.session.completed", "data": {"object": {}}},
+        sig_override=f"t={now_epoch},v1={'0' * 64}",
+    )
+    assert bad_sig_out["signature_valid"] is False
+    assert bad_sig_out["http_code"] == 401
+    assert bad_sig_out["error"] == "invalid_stripe_signature"
+
+    # 2b. Unsupported Stripe event without tenant_id is still ignored (HTTP 200 path)
+    unsupported_out = _sign_stripe(
+        {"id": "evt_charge_001", "type": "charge.succeeded", "data": {"object": {"id": "ch_123"}}}
+    )
+    assert unsupported_out["ok"] is True
+    assert unsupported_out["signature_valid"] is True
+    assert unsupported_out["ignored"] is True
+    assert unsupported_out["trigger_dunning"] is False
+
+    # 2c. Supported events with missing tenant_id return HTTP 400 missing_tenant_id and fail Valid Tenant ID?
+    for evt_type in ("checkout.session.completed", "invoice.payment_failed"):
+        missing_out = _sign_stripe(
+            {
+                "id": f"evt_missing_{evt_type}",
+                "type": evt_type,
+                "data": {"object": {"customer": "cus_no_tid", "metadata": {"tenant_id": "   "}}},
+            }
+        )
+        assert missing_out["ok"] is False
+        assert missing_out["signature_valid"] is True
+        assert missing_out["ignored"] is False
+        assert missing_out["tenant_valid"] is False
+        assert missing_out["http_code"] == 400
+        assert missing_out["error"] == "missing_tenant_id"
+        assert missing_out["trigger_dunning"] is False
+
+    # 2d. Supported events with malformed tenant_id return HTTP 400 invalid_tenant_id
+    for bad_tid in ("../evil", "-leading-dash", "_leading_underscore", "has space", "a" * 65):
+        invalid_out = _sign_stripe(
+            {
+                "id": "evt_bad_tid",
+                "type": "checkout.session.completed",
+                "data": {"object": {"customer": "cus_bad_tid", "metadata": {"tenant_id": bad_tid}}},
+            }
+        )
+        assert invalid_out["ok"] is False
+        assert invalid_out["signature_valid"] is True
+        assert invalid_out["ignored"] is False
+        assert invalid_out["tenant_valid"] is False
+        assert invalid_out["http_code"] == 400
+        assert invalid_out["error"] == "invalid_tenant_id"
+        assert invalid_out["trigger_dunning"] is False
+
+    # 2e. Mixed-case valid tenant_id is normalized to lowercase and passes Valid Tenant ID?
+    mixed_out = _sign_stripe(
+        {
+            "id": "evt_mixed_tid",
+            "type": "checkout.session.completed",
+            "data": {"object": {"customer": "cus_mixed", "metadata": {"tenant_id": "Acme_Corp-01"}}},
+        }
+    )
+    assert mixed_out["ok"] is True
+    assert mixed_out["signature_valid"] is True
+    assert mixed_out["ignored"] is False
+    assert mixed_out["tenant_valid"] is True
+    assert mixed_out["tenant_id"] == "acme_corp-01"
+    assert mixed_out["sync_payload"]["tenant_id"] == "acme_corp-01"
+    assert "tenant_valid === true" in json.dumps(tenant_if_node["parameters"])
+
+    # 3. WF_Billing_Checkout_Portal enforces TENANT_ID_RE and lowercase normalization
+    wf_cp = _load_wf("WF_Billing_Checkout_Portal.json")
+    cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
+
+    for bad_tid in ("../evil", "-leading-dash", "has space", "a" * 65):
+        [cp_err] = _run_code_node(
+            cp_js,
+            [{"action": "checkout", "tenant_id": bad_tid, "plan_code": "pro"}],
+        )
+        assert cp_err["ok"] is False
+        assert cp_err["http_code"] == 400
+        assert cp_err["error"] == "invalid_tenant_id"
+
+    [cp_mixed_checkout, cp_mixed_portal] = _run_code_node(
+        cp_js,
+        [
+            {"action": "checkout", "tenant_id": "Acme_Corp-01", "plan_code": "pro"},
+            {"action": "portal", "tenant_id": "Acme_Corp-01", "stripe_customer_id": "cus_123"},
+        ],
+    )
+    assert cp_mixed_checkout["ok"] is True
+    assert cp_mixed_checkout["tenant_id"] == "acme_corp-01"
+    assert cp_mixed_checkout["stripe_form"]["client_reference_id"] == "acme_corp-01"
+    assert cp_mixed_checkout["stripe_form"]["metadata[tenant_id]"] == "acme_corp-01"
+    assert cp_mixed_checkout["stripe_form"]["subscription_data[metadata][tenant_id]"] == "acme_corp-01"
+    assert cp_mixed_portal["ok"] is True
+    assert cp_mixed_portal["tenant_id"] == "acme_corp-01"
+
+    # 4. WF_Billing_Dunning enforces TENANT_ID_RE and lowercase normalization
+    wf_dun = _load_wf("WF_Billing_Dunning.json")
+    dun_js = _get_node(wf_dun, "Evaluate Dunning Stage & Build Reminder")["parameters"]["jsCode"]
+
+    for bad_tid in ("../evil", "-leading-dash", "has space", "a" * 65):
+        [dun_err] = _run_code_node(
+            dun_js,
+            [
+                {
+                    "tenant_id": bad_tid,
+                    "plan_code": "pro",
+                    "attempt_count": 3,
+                    "customer_email": "ops@example.com",
+                    "_billing_hmac_secret": fd_secret,
+                    "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
+                    "_now_epoch": now_epoch,
+                }
+            ],
+        )
+        assert dun_err["ok"] is False
+        assert dun_err["http_code"] == 400
+        assert dun_err["error"] == "invalid_tenant_id"
+        assert dun_err["send_notification"] is False
+        assert dun_err["sync_to_flightdeck"] is False
+
+    [dun_mixed] = _run_code_node(
+        dun_js,
+        [
+            {
+                "tenant_id": "Acme_Corp-01",
+                "plan_code": "pro",
+                "attempt_count": 1,
+                "customer_email": "ops@example.com",
+                "_billing_hmac_secret": fd_secret,
+                "_billing_mailer_url": "https://mailer.example.test/v1/dunning",
+                "_now_epoch": now_epoch,
+            }
+        ],
+    )
+    assert dun_mixed["ok"] is True
+    assert dun_mixed["tenant_id"] == "acme_corp-01"
+    assert dun_mixed["sync_payload"]["tenant_id"] == "acme_corp-01"
+    assert dun_mixed["notification_payload"]["tenant_id"] == "acme_corp-01"
