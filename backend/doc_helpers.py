@@ -1879,29 +1879,22 @@ def _resolve_stamp_asset(
         return ""
 
     project_root = branding._typst_root_dir()
-    candidates: list[str] = []
-    if explicit_stamp and str(explicit_stamp).strip():
-        raw = str(explicit_stamp).strip()
-        if os.path.isabs(raw):
-            candidates.append(raw)
-        else:
-            candidates.append(os.path.join(project_root, raw.lstrip("/")))
-    candidates.extend(
-        [
-            os.path.join(project_root, "templates", "assets", "brand", "stamp-verified-cyan.png"),
-            os.path.join(
-                project_root,
-                "stitch_spatialops_flightdeck_dashboard",
-                "assets",
-                "brand",
-                "stamp-verified-cyan.png",
-            ),
-        ]
+    if explicit_stamp is not None:
+        raw_explicit = str(explicit_stamp)
+        has_control = any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_explicit)
+        if raw_explicit.strip() or has_control:
+            return branding.resolve_confined_asset_path(
+                raw_explicit,
+                project_root=project_root,
+                allow_tenant_store=False,
+                white_label=False,
+            )
+    return branding.resolve_confined_asset_path(
+        "stamp-verified-cyan.png",
+        project_root=project_root,
+        allow_tenant_store=False,
+        white_label=False,
     )
-    for cand in candidates:
-        if os.path.isfile(cand):
-            return os.path.realpath(cand)
-    return ""
 
 
 def _parse_bom_csv_for_quote(
@@ -2350,18 +2343,15 @@ def compile_lifecycle_template(
         resolved_stamp = _resolve_stamp_asset(
             status_val,
             white_label=effective_white_label,
-            explicit_stamp=str(explicit_stamp or ""),
+            explicit_stamp=str(explicit_stamp) if explicit_stamp is not None else None,
         )
-        if effective_white_label:
-            merged_payload["stamp_image"] = ""
-        if resolved_stamp:
-            if branding.is_within_typst_root(resolved_stamp):
-                stamp_typst_path = branding.typst_asset_path(resolved_stamp)
-                compile_assets[stamp_typst_path] = resolved_stamp
-            else:
-                stamp_typst_path = f"/assets/{os.path.basename(resolved_stamp)}"
-                compile_assets[stamp_typst_path] = resolved_stamp
+        if resolved_stamp and branding.is_within_typst_root(resolved_stamp):
+            stamp_typst_path = branding.typst_asset_path(resolved_stamp)
+            compile_assets[stamp_typst_path] = resolved_stamp
             extra_inputs["stamp_image"] = stamp_typst_path
+            merged_payload["stamp_image"] = stamp_typst_path
+        else:
+            merged_payload["stamp_image"] = ""
 
     out_pdf_abs = os.path.abspath(output_pdf)
     os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
