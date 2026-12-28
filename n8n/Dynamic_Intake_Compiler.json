@@ -399,6 +399,7 @@
     {
       "maxTries": 3,
       "retryOnFail": true,
+      "onError": "continueRegularOutput",
       "typeVersion": 4.2,
       "position": [
         760,
@@ -456,6 +457,7 @@
         }
       },
       "retryOnFail": true,
+      "onError": "continueRegularOutput",
       "id": "180f7efb-69d1-4875-9a4f-d013c8e03773",
       "position": [
         960,
@@ -492,6 +494,7 @@
       "waitBetweenTries": 1000,
       "maxTries": 3,
       "retryOnFail": true,
+      "onError": "continueRegularOutput",
       "typeVersion": 4.2
     },
     {

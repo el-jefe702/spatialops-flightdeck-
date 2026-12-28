@@ -923,6 +923,7 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
 
     # 1. Missing Accept header + contradictory retryOnFail: false with maxTries: 3 + missing errorWorkflow
+    #    + missing onError on Google Drive node
     wf04_path = n8n_copy / "WF_04_Drive_Catalog.json"
     wf04 = json.loads(wf04_path.read_text(encoding="utf-8"))
     wf04["settings"].pop("errorWorkflow", None)
@@ -931,6 +932,8 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     embed_node["parameters"]["headerParameters"] = {"parameters": []}
     embed_node["retryOnFail"] = False
     embed_node["maxTries"] = 3
+    drive_node = _get_node(wf04, "Drive Search Matter Folder")
+    drive_node.pop("onError", None)
     wf04_path.write_text(json.dumps(wf04, indent=2), encoding="utf-8")
 
     # 2. Invalid retry bounds on a billing workflow
@@ -948,7 +951,14 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     worker_node["continueOnFail"] = True
     tier3_path.write_text(json.dumps(tier3_wf, indent=2), encoding="utf-8")
 
-    # 4. Forbidden root-level workflow JSON export containing live credential ID aU4jDp80s2oqIVR3
+    # 4. Missing onError on an HTTP node in Dynamic_Intake_Compiler.json
+    compiler_path = n8n_copy / "Dynamic_Intake_Compiler.json"
+    compiler_wf = json.loads(compiler_path.read_text(encoding="utf-8"))
+    embed_query_node = _get_node(compiler_wf, "Generate 768-D Query Embedding")
+    embed_query_node.pop("onError", None)
+    compiler_path.write_text(json.dumps(compiler_wf, indent=2), encoding="utf-8")
+
+    # 5. Forbidden root-level workflow JSON export containing live credential ID aU4jDp80s2oqIVR3
     leaked_root = tmp_path / "n8n-flightdeck-colab-url-sync.json"
     leaked_root.write_text(
         json.dumps(
@@ -974,10 +984,56 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     assert "http-retry-disabled" in rules
     assert "http-invalid-retry-config" in rules
     assert "http-legacy-continue-on-fail" in rules
+    assert "http-missing-on-error" in rules
+    assert "google-drive-missing-on-error" in rules
     assert "missing-error-workflow" in rules
     assert "root-level-workflow-export" in rules
     assert "leaked-credential-id" in rules
     assert "leaked-credentials-block" in rules
+
+
+def test_compiler_and_catalog_io_nodes_set_onerror_and_tier2_parser_falls_back_on_error() -> None:
+    compiler_wf = _load_wf("Dynamic_Intake_Compiler.json")
+    for node_name in (
+        "Generate 768-D Query Embedding",
+        "Qdrant Domain Rules",
+        "Ollama Tier 2 Gap Analysis",
+    ):
+        node = _get_node(compiler_wf, node_name)
+        assert node.get("onError") == "continueRegularOutput"
+        assert node.get("retryOnFail") is True
+        assert node.get("maxTries") == 3
+        assert node.get("waitBetweenTries") == 1000
+        assert node["parameters"]["options"]["timeout"] == 15000
+
+    wf04 = _load_wf("WF_04_Drive_Catalog.json")
+    drive_node = _get_node(wf04, "Drive Search Matter Folder")
+    assert drive_node.get("type") == "n8n-nodes-base.googleDrive"
+    assert drive_node.get("onError") == "continueRegularOutput"
+    assert drive_node.get("retryOnFail") is True
+    assert drive_node.get("maxTries") == 3
+    assert drive_node.get("waitBetweenTries") == 1000
+
+    parse_js = _get_node(compiler_wf, "Parse Tier 2 Form Fields")["parameters"]["jsCode"]
+    [res] = _run_code_node(
+        parse_js,
+        [
+            {
+                "error": {
+                    "message": "The service is receiving too many requests from you",
+                    "name": "NodeApiError",
+                    "httpCode": "503",
+                }
+            }
+        ],
+    )
+    assert res["fieldCount"] == 3
+    fields = json.loads(res["tier2_fields_json"])
+    assert fields == [
+        {"fieldLabel": "Primary Material & Finish", "fieldType": "text", "requiredField": True},
+        {"fieldLabel": "Target Dimensions & Tolerances", "fieldType": "text", "requiredField": True},
+        {"fieldLabel": "Delivery Constraints", "fieldType": "textarea", "requiredField": False},
+    ]
 
 
 def test_error_alert_system_defaults_is_external_tenant_true_when_tenant_absent() -> None:
