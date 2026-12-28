@@ -820,3 +820,118 @@ def test_print_pack_http_end_to_end_rbac_and_tenant_isolation(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_print_pack_enforces_brand_tenant_scope_white_label_lock_and_defaults_precedence(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_rbac_db(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    _stub_typst_compile(monkeypatch, calls)
+
+    alpha_op = db.AuthPrincipal(
+        user_id="op-alpha",
+        tenant_id="alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # 1. Cross-tenant X-Tenant-Slug header -> 403 FORBIDDEN_TENANT_SCOPE before Typst compile
+    h_hdr = _FakeHandler(tenant_id="alpha", principal=alpha_op)
+    h_hdr.headers["X-Tenant-Slug"] = "beta"
+    assert print_pack.handle_post_print_pack(
+        h_hdr,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "entity": "FieldIT"},
+    ) is True
+    assert h_hdr.status_code == 403
+    assert h_hdr.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 2. Cross-tenant body["tenant_slug"] -> 403 FORBIDDEN_TENANT_SCOPE
+    h_body = _FakeHandler(tenant_id="alpha", principal=alpha_op)
+    assert print_pack.handle_post_print_pack(
+        h_body,
+        "/api/print-pack/compile",
+        {"template": "datasheet", "entity": "FieldIT", "tenant_slug": "beta"},
+    ) is True
+    assert h_body.status_code == 403
+    assert h_body.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 3. Cross-tenant batch item tenant_slug -> 403 FORBIDDEN_TENANT_SCOPE before any item compiles
+    h_batch = _FakeHandler(tenant_id="alpha", principal=alpha_op)
+    assert print_pack.handle_post_print_pack(
+        h_batch,
+        "/api/print-pack/batch",
+        {
+            "entity": "FieldIT",
+            "items": [{"template": "datasheet", "tenant_slug": "beta"}],
+        },
+    ) is True
+    assert h_batch.status_code == 403
+    assert h_batch.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+    assert calls == []
+
+    # 4. White-label tenant sending white_label=False still gets white_label=True enforced
+    captured_compile: dict[str, Any] = {}
+
+    def _capture_compile(
+        template_name: str,
+        payload_dict: dict[str, Any],
+        output_pdf: str,
+        *,
+        white_label: bool = False,
+        tenant_id: str | None = None,
+        tenant_slug: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        captured_compile["white_label"] = white_label
+        captured_compile["payload"] = payload_dict
+        captured_compile["tenant_id"] = tenant_id
+        captured_compile["tenant_slug"] = tenant_slug
+        return {
+            "status": "PASS",
+            "pdf_file": Path(output_pdf).name,
+            "meta_file": Path(output_pdf).name + ".meta.json",
+            "white_label": white_label,
+            "warnings": [],
+        }
+
+    monkeypatch.setattr(print_pack, "compile_print_pack", _capture_compile)
+    h_wl = _FakeHandler(tenant_id="alpha", principal=alpha_op)
+    assert print_pack.handle_post_print_pack(
+        h_wl,
+        "/api/print-pack/compile",
+        {
+            "template": "datasheet",
+            "white_label": False,
+            "payload": {"title": "SpatialOps Leak Attempt"},
+        },
+    ) is True
+    assert h_wl.status_code == 200
+    assert captured_compile["white_label"] is True
+
+    # 5. Admin defaults lookup precedence: resolved_slug ("acme-wl") takes precedence over tenant_id ("tenant-wl-1")
+    db.upsert_tenant_template_default(
+        "tenant-wl-1",
+        "print_pack_cards",
+        {"card_mode": "business_card", "title": "Tenant ID Default"},
+        enabled=True,
+    )
+    db.upsert_tenant_template_default(
+        "acme-wl",
+        "print_pack_cards",
+        {"card_mode": "rack_card", "title": "Slug Precedence Default"},
+        enabled=True,
+    )
+    h_prec = _FakeHandler(tenant_id="tenant-wl-1")
+    assert print_pack.handle_post_print_pack(
+        h_prec,
+        "/api/print-pack/compile",
+        {"template": "cards", "tenant_slug": "acme-wl", "payload": {}},
+    ) is True
+    assert h_prec.status_code == 200
+    assert captured_compile["tenant_slug"] == "acme-wl"
+    assert captured_compile["payload"]["card_mode"] == "rack_card"
+    assert captured_compile["payload"]["title"] == "Slug Precedence Default"

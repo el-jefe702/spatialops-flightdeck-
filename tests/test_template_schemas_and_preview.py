@@ -66,9 +66,16 @@ EXAMPLE_FILE_TO_TEMPLATE = {
 class _FakeHandler:
     """Minimal HTTP handler stub for route dispatch tests."""
 
-    def __init__(self, headers: dict[str, str] | None = None, client_ip: str = "127.0.0.1") -> None:
+    def __init__(
+        self,
+        headers: dict[str, str] | None = None,
+        client_ip: str = "127.0.0.1",
+        principal: db.AuthPrincipal | None = None,
+    ) -> None:
         self.headers = headers or {}
         self.client_address = (client_ip, 54321)
+        if principal is not None:
+            self.principal = principal
         self.status_code: int = 0
         self.payload: Any = None
         self.raw_bytes: bytes | None = None
@@ -536,3 +543,453 @@ def test_tenant_id_and_slug_propagate_and_defaults_merge_in_compile_routes(
     )
     assert resolved_wl is True
     assert resolved_brand["display_name"] == "Acme Field IT"
+
+
+def test_template_endpoints_block_cross_tenant_idor_and_preserve_admin_override(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db.upsert_tenant_template_default(
+        "tenant-beta",
+        "letterhead",
+        {"doc_title": "Beta Confidential Default"},
+        enabled=True,
+    )
+
+    alpha_op = db.AuthPrincipal(
+        user_id="op-alpha",
+        tenant_id="tenant-alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    db_calls: list[str] = []
+    orig_list = db.list_tenant_template_defaults
+    orig_get = db.get_tenant_template_default
+    orig_upsert = db.upsert_tenant_template_default
+
+    def _spy_list(tid: str) -> list[dict[str, Any]]:
+        db_calls.append(f"list:{tid}")
+        return orig_list(tid)
+
+    def _spy_get(tid: str, tname: str) -> dict[str, Any] | None:
+        db_calls.append(f"get:{tid}:{tname}")
+        return orig_get(tid, tname)
+
+    def _spy_upsert(tid: str, tname: str, defaults: dict[str, Any], *, enabled: bool = True) -> dict[str, Any]:
+        db_calls.append(f"upsert:{tid}:{tname}")
+        return orig_upsert(tid, tname, defaults, enabled=enabled)
+
+    preview_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(db, "list_tenant_template_defaults", _spy_list)
+    monkeypatch.setattr(db, "get_tenant_template_default", _spy_get)
+    monkeypatch.setattr(db, "upsert_tenant_template_default", _spy_upsert)
+    monkeypatch.setattr(
+        template_schemas,
+        "compile_template_preview",
+        lambda *a, **kw: preview_calls.append(kw) or {"status": "PASS"},
+    )
+
+    # 1. GET /api/templates/defaults cross-tenant via X-Tenant-Slug, qs["tenant_slug"], qs["tenant_id"]
+    for hdrs, qs in (
+        ({"X-Tenant-Id": "tenant-alpha", "X-Tenant-Slug": "tenant-beta"}, {}),
+        ({"X-Tenant-Id": "tenant-alpha"}, {"tenant_slug": ["tenant-beta"]}),
+        ({"X-Tenant-Id": "tenant-alpha"}, {"tenant_id": ["tenant-beta"]}),
+    ):
+        h = _FakeHandler(headers=hdrs, principal=alpha_op)
+        assert template_schemas.handle_get_template_schemas(h, "/api/templates/defaults", qs) is True
+        assert h.status_code == 403
+        assert h.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 2. GET /api/templates/<name>/defaults cross-tenant via header and query
+    for hdrs, qs in (
+        ({"X-Tenant-Id": "tenant-alpha", "X-Tenant-Slug": "tenant-beta"}, {}),
+        ({"X-Tenant-Id": "tenant-alpha"}, {"tenant_slug": ["tenant-beta"]}),
+        ({"X-Tenant-Id": "tenant-alpha"}, {"tenant_id": ["tenant-beta"]}),
+    ):
+        h = _FakeHandler(headers=hdrs, principal=alpha_op)
+        assert (
+            template_schemas.handle_get_template_schemas(h, "/api/templates/letterhead/defaults", qs)
+            is True
+        )
+        assert h.status_code == 403
+        assert h.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 3. PUT /api/templates/<name>/defaults cross-tenant via header and body
+    for hdrs, body in (
+        (
+            {"X-Tenant-Id": "tenant-alpha", "X-Tenant-Slug": "tenant-beta"},
+            {"defaults": {"doc_title": "Poisoned"}},
+        ),
+        (
+            {"X-Tenant-Id": "tenant-alpha"},
+            {"tenant_slug": "tenant-beta", "defaults": {"doc_title": "Poisoned"}},
+        ),
+        (
+            {"X-Tenant-Id": "tenant-alpha"},
+            {"tenant_id": "tenant-beta", "defaults": {"doc_title": "Poisoned"}},
+        ),
+    ):
+        h = _FakeHandler(headers=hdrs, principal=alpha_op)
+        assert (
+            template_schemas.handle_post_put_template_schemas(
+                h, "/api/templates/letterhead/defaults", body, method="PUT"
+            )
+            is True
+        )
+        assert h.status_code == 403
+        assert h.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 4. POST /api/templates/<name>/preview cross-tenant via header and body
+    for hdrs, body in (
+        (
+            {"X-Tenant-Id": "tenant-alpha", "X-Tenant-Slug": "tenant-beta"},
+            {"payload": {"doc_title": "Exfil"}},
+        ),
+        (
+            {"X-Tenant-Id": "tenant-alpha"},
+            {"tenant_slug": "tenant-beta", "payload": {"doc_title": "Exfil"}},
+        ),
+        (
+            {"X-Tenant-Id": "tenant-alpha"},
+            {"tenant_id": "tenant-beta", "payload": {"doc_title": "Exfil"}},
+        ),
+    ):
+        h = _FakeHandler(headers=hdrs, principal=alpha_op)
+        assert (
+            template_schemas.handle_post_put_template_schemas(
+                h, "/api/templates/letterhead/preview", body, method="POST"
+            )
+            is True
+        )
+        assert h.status_code == 403
+        assert h.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Verify fail-closed: zero DB calls and zero Typst preview calls occurred
+    assert db_calls == []
+    assert preview_calls == []
+
+    # 5. Admin principal retains explicit tenant_slug override after syntax validation
+    h_admin_bad = _FakeHandler(headers={"X-Tenant-Id": "internal"})
+    assert (
+        template_schemas.handle_get_template_schemas(
+            h_admin_bad, "/api/templates/defaults", {"tenant_slug": ["../bad-slug"]}
+        )
+        is True
+    )
+    assert h_admin_bad.status_code == 400
+    assert h_admin_bad.payload["error"] == "invalid_tenant_id"
+
+    h_admin_ok = _FakeHandler(headers={"X-Tenant-Id": "internal"})
+    assert (
+        template_schemas.handle_get_template_schemas(
+            h_admin_ok, "/api/templates/letterhead/defaults", {"tenant_slug": ["tenant-beta"]}
+        )
+        is True
+    )
+    assert h_admin_ok.status_code == 200
+    assert h_admin_ok.payload["tenant_id"] == "tenant-beta"
+    assert h_admin_ok.payload["defaults"]["doc_title"] == "Beta Confidential Default"
+
+
+def test_preview_rate_limit_cannot_be_evaded_by_rotating_tenant_slug(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLIGHTDECK_PREVIEW_RATE_LIMIT", "1")
+    monkeypatch.setenv("FLIGHTDECK_PREVIEW_RATE_WINDOW_SECONDS", "60")
+    template_schemas.reset_preview_rate_limits()
+
+    monkeypatch.setattr(
+        template_schemas,
+        "compile_template_preview",
+        lambda *a, **kw: {
+            "status": "PASS",
+            "template": "letterhead",
+            "pdf_sha256": "0" * 64,
+            "pdf_bytes": 10,
+            "pdf_base64": base64.b64encode(b"%PDF-1.7\n").decode("ascii"),
+            "warnings": [],
+            "meta": {"pdf_sha256": "0" * 64},
+        },
+    )
+
+    alpha_op = db.AuthPrincipal(
+        user_id="op-alpha",
+        tenant_id="tenant-alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # First preview succeeds
+    h1 = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h1, "/api/templates/letterhead/preview", {"payload": {"doc_title": "Run 1"}}, method="POST"
+        )
+        is True
+    )
+    assert h1.status_code == 200
+
+    # Rotating to another tenant_slug fails closed with 403 FORBIDDEN_TENANT_SCOPE
+    h_rot = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h_rot,
+            "/api/templates/letterhead/preview",
+            {"tenant_slug": "tenant-beta", "payload": {"doc_title": "Run 2"}},
+            method="POST",
+        )
+        is True
+    )
+    assert h_rot.status_code == 403
+    assert h_rot.payload["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Toggling own tenant_slug/header hits the same verified bucket -> 429
+    h2 = _FakeHandler(
+        headers={"X-Tenant-Id": "tenant-alpha", "X-Tenant-Slug": "TENANT-ALPHA"},
+        principal=alpha_op,
+    )
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h2,
+            "/api/templates/letterhead/preview",
+            {"tenant_slug": "tenant-alpha", "payload": {"doc_title": "Run 3"}},
+            method="POST",
+        )
+        is True
+    )
+    assert h2.status_code == 429
+    assert h2.payload["error"] == "rate_limit_exceeded"
+
+
+def test_template_defaults_and_preview_enforce_avenue_access_and_white_label_lock(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alpha_wl_op = db.AuthPrincipal(
+        user_id="op-alpha-wl",
+        tenant_id="tenant-alpha",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # 1. Defaults write with white_label=False still scrubs parent brand strings
+    h_put = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_wl_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h_put,
+            "/api/templates/letterhead/defaults",
+            {
+                "white_label": False,
+                "defaults": {
+                    "doc_title": "SpatialOps Secret Notice",
+                    "reference": "SLCreations / Defiant Fungi",
+                },
+            },
+            method="PUT",
+        )
+        is True
+    )
+    assert h_put.status_code == 200
+    saved_blob = json.dumps(h_put.payload["defaults"]).lower()
+    assert "spatialops" not in saved_blob
+    assert "slcreations" not in saved_blob
+    assert "defiant fungi" not in saved_blob
+
+    # 2. Defaults write targeting unauthorized avenue entity="SpatialOps" -> 403 FORBIDDEN_AVENUE
+    h_put_av = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_wl_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h_put_av,
+            "/api/templates/letterhead/defaults",
+            {"entity": "SpatialOps", "white_label": False, "defaults": {"doc_title": "Blocked"}},
+            method="PUT",
+        )
+        is True
+    )
+    assert h_put_av.status_code == 403
+    assert h_put_av.payload["error"] == "FORBIDDEN_AVENUE"
+
+    # 3. Preview targeting unauthorized entity or brand_override -> 403 FORBIDDEN_AVENUE before compiler
+    preview_kwargs: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        template_schemas,
+        "compile_template_preview",
+        lambda *a, **kw: preview_kwargs.append(kw) or {"status": "PASS", "white_label": kw["white_label"]},
+    )
+
+    h_prev_av = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_wl_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h_prev_av,
+            "/api/templates/letterhead/preview",
+            {"entity": "SpatialOps", "white_label": False, "payload": {"doc_title": "Blocked"}},
+            method="POST",
+        )
+        is True
+    )
+    assert h_prev_av.status_code == 403
+    assert h_prev_av.payload["error"] == "FORBIDDEN_AVENUE"
+
+    h_prev_ov = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_wl_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h_prev_ov,
+            "/api/templates/letterhead/preview",
+            {"entity": "it_whitelabel", "brand_override": "SpatialOps", "payload": {"doc_title": "Blocked"}},
+            method="POST",
+        )
+        is True
+    )
+    assert h_prev_ov.status_code == 403
+    assert h_prev_ov.payload["error"] == "FORBIDDEN_AVENUE"
+    assert preview_kwargs == []
+
+    # 4. Preview with white_label=False forces white_label=True for white-label tenant
+    h_prev_wl = _FakeHandler(headers={"X-Tenant-Id": "tenant-alpha"}, principal=alpha_wl_op)
+    assert (
+        template_schemas.handle_post_put_template_schemas(
+            h_prev_wl,
+            "/api/templates/letterhead/preview",
+            {"white_label": False, "payload": {"doc_title": "Partner Preview"}},
+            method="POST",
+        )
+        is True
+    )
+    assert h_prev_wl.status_code == 200
+    assert len(preview_kwargs) == 1
+    assert preview_kwargs[0]["white_label"] is True
+    assert preview_kwargs[0]["tenant_id"] == "tenant-alpha"
+
+
+def test_defaults_lookup_precedence_prefers_resolved_slug_over_tenant_id(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_brand, _ = branding.resolve_matter_brand("it_whitelabel")
+    acme_brand = dict(base_brand, display_name="Acme Field IT")
+    db.upsert_tenant_brand("acme-wl", acme_brand)
+
+    # Seed conflicting defaults under tenant_id vs tenant_slug for both dynamic and lifecycle templates
+    db.upsert_tenant_template_default(
+        "tenant-wl-1",
+        "discovery_brief",
+        {"client_name": "Tenant ID Client"},
+        enabled=True,
+    )
+    db.upsert_tenant_template_default(
+        "acme-wl",
+        "discovery_brief",
+        {"client_name": "Slug Precedence Client"},
+        enabled=True,
+    )
+    db.upsert_tenant_template_default(
+        "tenant-wl-1",
+        "field_runsheet",
+        {"site_name": "Tenant ID Site"},
+        enabled=True,
+    )
+    db.upsert_tenant_template_default(
+        "acme-wl",
+        "field_runsheet",
+        {"site_name": "Slug Precedence Site"},
+        enabled=True,
+    )
+
+    matter = db.create_matter("tenant-wl-1", entity="it_whitelabel", nickname="Precedence Check")
+    matter_id = matter["matter_id"]
+
+    lifecycle_captured: dict[str, Any] = {}
+
+    def _fake_lifecycle(
+        template_name: str,
+        output_pdf: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        entity: str = "it_whitelabel",
+        white_label: bool = True,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        lifecycle_captured["payload"] = payload or {}
+        os.makedirs(os.path.dirname(output_pdf), exist_ok=True)
+        Path(output_pdf).write_bytes(b"%PDF-1.7\n")
+        return {
+            "status": "PASS",
+            "template": template_name,
+            "stage": "01",
+            "pdf_path": output_pdf,
+            "pdf_file": os.path.basename(output_pdf),
+            "meta_file": os.path.basename(output_pdf) + ".meta.json",
+            "brand": entity,
+            "white_label": white_label,
+            "pdf_sha256": "a" * 64,
+            "pdf_bytes": 9,
+            "compiled_at": "2026-01-01T00:00:00Z",
+            "build_timestamp": "2026-01-01T00:00:00Z",
+            "creation_timestamp": 0,
+            "warnings": [],
+        }
+
+    dynamic_captured: dict[str, Any] = {}
+
+    def _fake_dynamic(
+        template_name: str,
+        pdf_path: str,
+        entity: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        white_label: bool = True,
+        meta_path: str | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        dynamic_captured["payload"] = payload or {}
+        os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
+        Path(pdf_path).write_bytes(b"%PDF-1.7\n")
+        if meta_path:
+            Path(meta_path).write_text("{}", encoding="utf-8")
+        return {
+            "status": "PASS",
+            "template": f"templates/{template_name}.typ",
+            "brand": entity,
+            "white_label": white_label,
+            "pdf_bytes": 9,
+            "pdf_sha256": "b" * 64,
+            "compiled_at": "2026-01-01T00:00:00Z",
+            "build_timestamp": "2026-01-01T00:00:00Z",
+            "creation_timestamp": 0,
+            "warnings": [],
+        }
+
+    monkeypatch.setattr(doc_helpers, "compile_lifecycle_template", _fake_lifecycle)
+    monkeypatch.setattr(branding, "compile_dynamic_template", _fake_dynamic)
+
+    # Lifecycle compile resolves acme-wl defaults before tenant-wl-1
+    h_lc = _FakeHandler(headers={"X-Tenant-Id": "tenant-wl-1"})
+    assert (
+        routes_stage02c_04.handle_post_stage02c_04(
+            h_lc,
+            "/api/stage01/discovery_brief",
+            {"matter_id": matter_id, "tenant_slug": "acme-wl", "payload": {}},
+        )
+        is True
+    )
+    assert h_lc.status_code == 200
+    assert lifecycle_captured["payload"]["client_name"] == "Slug Precedence Client"
+
+    # Dynamic compile with payload resolves acme-wl defaults before tenant-wl-1
+    h_dyn = _FakeHandler(headers={"X-Tenant-Id": "tenant-wl-1"})
+    assert (
+        routes_stage02c_04.handle_post_stage02c_04(
+            h_dyn,
+            "/api/templates/compile",
+            {
+                "matter_id": matter_id,
+                "template": "field_runsheet",
+                "tenant_slug": "acme-wl",
+                "payload": {},
+            },
+        )
+        is True
+    )
+    assert h_dyn.status_code == 200
+    assert dynamic_captured["payload"]["site_name"] == "Slug Precedence Site"
