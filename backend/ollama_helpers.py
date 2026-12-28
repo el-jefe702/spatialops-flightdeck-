@@ -28,21 +28,86 @@ _BREAKER_STATE.setdefault("state", "closed")
 _BREAKER_STATE.setdefault("probe_in_flight", False)
 
 
-def parse_positive_float_env(name: str, default: float) -> float:
+OUTBOUND_HTTP_MAX_TIMEOUT = 15.0
+
+
+def parse_positive_float_env(
+    name: str,
+    default: float,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+) -> float:
     """Parse a positive finite float from an environment variable, falling back to default."""
     raw = os.environ.get(name)
-    if raw is None:
-        return float(default)
-    cleaned = str(raw).strip()
-    if not cleaned:
-        return float(default)
-    try:
-        val = float(cleaned)
-    except (TypeError, ValueError):
-        return float(default)
-    if not math.isfinite(val) or val <= 0.0:
-        return float(default)
+    val = float(default)
+    if raw is not None:
+        cleaned = str(raw).strip()
+        if cleaned:
+            try:
+                parsed = float(cleaned)
+            except (TypeError, ValueError):
+                parsed = float("nan")
+            if math.isfinite(parsed) and parsed > 0.0:
+                val = parsed
+    if min_value is not None:
+        val = max(float(min_value), val)
+    if max_value is not None:
+        val = min(float(max_value), val)
     return val
+
+
+def parse_non_negative_float_env(
+    name: str,
+    default: float,
+    *,
+    max_value: float | None = None,
+) -> float:
+    """Parse a non-negative finite float from an environment variable, falling back to default."""
+    raw = os.environ.get(name)
+    val = float(default)
+    if raw is not None:
+        cleaned = str(raw).strip()
+        if cleaned:
+            try:
+                parsed = float(cleaned)
+            except (TypeError, ValueError):
+                parsed = float("nan")
+            if math.isfinite(parsed) and parsed >= 0.0:
+                val = parsed
+    if max_value is not None:
+        val = min(float(max_value), val)
+    return val
+
+
+def parse_timeout_env(
+    name: str,
+    default: float,
+    *,
+    min_value: float = 0.5,
+    max_value: float = OUTBOUND_HTTP_MAX_TIMEOUT,
+) -> float:
+    """Parse a positive finite outbound HTTP timeout env var, clamped to [min_value, min(max_value, 15.0)]."""
+    hard_cap = min(float(max_value), OUTBOUND_HTTP_MAX_TIMEOUT)
+    return parse_positive_float_env(name, default, min_value=min_value, max_value=hard_cap)
+
+
+def clamp_timeout_value(
+    value: Any,
+    default: float,
+    *,
+    min_value: float = 0.5,
+    max_value: float = OUTBOUND_HTTP_MAX_TIMEOUT,
+) -> float:
+    """Clamp an explicit timeout value to a finite positive bound capped at 15.0s."""
+    hard_cap = min(float(max_value), OUTBOUND_HTTP_MAX_TIMEOUT)
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        parsed = float(default)
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        parsed = float(default)
+    return max(float(min_value), min(parsed, hard_cap))
 
 
 def reset_ollama_circuit_breaker() -> None:
@@ -155,13 +220,17 @@ def _trip_breaker(exc: Exception, source: str = "ollama generate") -> None:
     trip_ollama_circuit_breaker(exc, source=source)
 
 
-def _resolve_ollama_model(
+def _resolve_ollama_model_with_status(
     base_url: str,
     preferred: str,
     *,
     _probe_held: bool = False,
     deadline: float | None = None,
-) -> str | None:
+) -> tuple[str | None, bool]:
+    """Resolve an Ollama model name and report whether the circuit breaker is open/tripped.
+
+    Returns (resolved_model_or_none, breaker_tripped_or_open).
+    """
     effective_base = (base_url or "").strip().rstrip("/") or _ollama_base_url()
     now = time.monotonic()
     is_probe = False
@@ -170,7 +239,7 @@ def _resolve_ollama_model(
             trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
             state = _BREAKER_STATE.get("state", "closed")
             if now < trip_until or (state == "half_open" and _BREAKER_STATE.get("probe_in_flight")):
-                return None
+                return None, True
         cached_at, cached_names = _BREAKER_STATE["tags_cache"]
         names: list[str] = list(cached_names) if (cached_names and (now - cached_at) < 60.0) else []
         if not names and not _probe_held:
@@ -187,7 +256,7 @@ def _resolve_ollama_model(
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
                 _trip_breaker(TimeoutError("ollama tags deadline exceeded"), source="ollama tags")
-                return None
+                return None, True
             tags_timeout = min(tags_timeout, remaining)
         succeeded = False
         tripped = False
@@ -202,15 +271,31 @@ def _resolve_ollama_model(
         except Exception as _exc:
             _trip_breaker(_exc, source="ollama tags")
             tripped = True
-            return None
+            return None, True
         finally:
             if not _probe_held and is_probe and not succeeded and not tripped:
                 release_ollama_probe_slot(reopen=True, reason="ollama tags probe did not complete")
 
     if names and preferred not in names:
         instruct = [n for n in names if "instruct" in n.lower()]
-        return instruct[0] if instruct else names[0]
-    return preferred
+        return (instruct[0] if instruct else names[0]), False
+    return preferred, False
+
+
+def _resolve_ollama_model(
+    base_url: str,
+    preferred: str,
+    *,
+    _probe_held: bool = False,
+    deadline: float | None = None,
+) -> str | None:
+    resolved, _tripped = _resolve_ollama_model_with_status(
+        base_url,
+        preferred,
+        _probe_held=_probe_held,
+        deadline=deadline,
+    )
+    return resolved
 
 
 def get_ollama_tags(force_refresh: bool = False) -> dict[str, Any]:
@@ -345,17 +430,19 @@ def ollama_chat(
         if resolve_model:
             with _BREAKER_LOCK:
                 tags_cached_at_before = _BREAKER_STATE["tags_cache"][0]
-            resolved = _resolve_ollama_model(base_url, preferred, _probe_held=True, deadline=deadline)
+            resolved, resolve_tripped = _resolve_ollama_model_with_status(
+                base_url, preferred, _probe_held=True, deadline=deadline
+            )
             if not resolved:
-                circuit_open = is_ollama_circuit_open()
-                tripped = circuit_open
-                err_code = "ollama_circuit_open" if circuit_open else "ollama_unavailable"
+                tripped = resolve_tripped
+                circuit_open = resolve_tripped or is_probe
+                err_code = "ollama_circuit_open" if resolve_tripped else "ollama_unavailable"
                 return {
                     "ok": False,
                     "degraded": True,
                     "circuit_open": circuit_open,
                     "error": err_code,
-                    "message": "Ollama circuit breaker open (cooldown active)." if circuit_open else "Ollama model resolution failed.",
+                    "message": "Ollama circuit breaker open (cooldown active)." if resolve_tripped else "Ollama model resolution failed.",
                     "model": preferred,
                     "content": "",
                     "message_obj": {"role": "assistant", "content": ""},
@@ -439,9 +526,11 @@ def _ollama_generate(prompt: str, json_mode: bool = False, num_predict: int = 40
     try:
         with _BREAKER_LOCK:
             tags_cached_at_before = _BREAKER_STATE["tags_cache"][0]
-        model_to_use = _resolve_ollama_model(base_url, preferred, _probe_held=True, deadline=deadline)
+        model_to_use, resolve_tripped = _resolve_ollama_model_with_status(
+            base_url, preferred, _probe_held=True, deadline=deadline
+        )
         if not model_to_use:
-            tripped = is_ollama_circuit_open()
+            tripped = resolve_tripped
             return "", "fallback"
         with _BREAKER_LOCK:
             tags_fetched = _BREAKER_STATE["tags_cache"][0] != tags_cached_at_before

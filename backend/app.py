@@ -799,7 +799,7 @@ def request_n8n_billing_session(
     headers["X-Billing-Signature"] = build_billing_hmac_header(secret, raw_bytes)
 
     req = urllib.request.Request(webhook_url, data=raw_bytes, headers=headers, method="POST")
-    timeout = float(os.environ.get("N8N_BILLING_TIMEOUT", "10.0"))
+    timeout = ollama_helpers.parse_timeout_env("N8N_BILLING_TIMEOUT", 10.0)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp_data = json.loads(resp.read().decode("utf-8"))
@@ -867,7 +867,8 @@ def _fetch_jwks(
     provider_label: str = "OIDC",
 ) -> list[dict[str, Any]]:
     now = time.time()
-    ttl = float(os.environ.get(ttl_env, os.environ.get("CF_ACCESS_JWKS_TTL", "300")))
+    fallback_ttl = ollama_helpers.parse_positive_float_env("CF_ACCESS_JWKS_TTL", 300.0)
+    ttl = ollama_helpers.parse_positive_float_env(ttl_env, fallback_ttl)
     with _JWKS_LOCK:
         cached = _JWKS_CACHE_BY_URL.get(jwks_url)
         if not force_refresh and cached and now < cached["expires_at"] and cached["keys"]:
@@ -878,7 +879,8 @@ def _fetch_jwks(
         headers={"Accept": "application/json", "User-Agent": "SpatialOpsFlightDeck/1.2"},
         method="GET",
     )
-    timeout = float(os.environ.get(timeout_env, os.environ.get("CF_ACCESS_JWKS_TIMEOUT", "5.0")))
+    fallback_timeout = ollama_helpers.parse_timeout_env("CF_ACCESS_JWKS_TIMEOUT", 5.0)
+    timeout = ollama_helpers.parse_timeout_env(timeout_env, fallback_timeout)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     keys = data.get("keys") if isinstance(data, dict) else None
@@ -985,18 +987,14 @@ def verify_cf_access_jwt(
             "Cloudflare Access JWT issuer verification is not configured (set CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_ISSUER).",
             None,
         )
-    leeway = float(os.environ.get("CF_ACCESS_JWT_LEEWAY", "30"))
-    raw_max_life = os.environ.get(
-        "CF_ACCESS_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME))
-    ).strip()
-    try:
-        max_lifetime = (
-            float(raw_max_life) if raw_max_life else auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME
-        )
-    except ValueError:
-        return False, "Invalid CF_ACCESS_MAX_TOKEN_LIFETIME configuration.", None
-    if max_lifetime <= 0:
-        return False, "CF_ACCESS_MAX_TOKEN_LIFETIME must be positive.", None
+    leeway = ollama_helpers.parse_non_negative_float_env("CF_ACCESS_JWT_LEEWAY", 30.0)
+    raw_max_life = os.environ.get("CF_ACCESS_MAX_TOKEN_LIFETIME", "").strip()
+    if raw_max_life:
+        max_lifetime = ollama_helpers.parse_positive_float_env("CF_ACCESS_MAX_TOKEN_LIFETIME", -1.0)
+        if max_lifetime <= 0.0:
+            return False, "Invalid CF_ACCESS_MAX_TOKEN_LIFETIME configuration.", None
+    else:
+        max_lifetime = auth.DEFAULT_MAX_CF_ACCESS_TOKEN_LIFETIME
     valid, payload, reason = auth.verify_rs256_jwt(
         token,
         jwks_url=jwks_url,
@@ -1438,9 +1436,11 @@ def verify_oidc_jwt(
             None,
             "OIDC JWT verification is not configured (set OIDC_ISSUER and OIDC_AUDIENCE).",
         )
-    leeway = float(os.environ.get("OIDC_JWT_LEEWAY", "30"))
-    raw_max_life = os.environ.get("OIDC_MAX_TOKEN_LIFETIME", str(int(auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME))).strip()
-    max_lifetime = float(raw_max_life) if raw_max_life else auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME
+    leeway = ollama_helpers.parse_non_negative_float_env("OIDC_JWT_LEEWAY", 30.0)
+    max_lifetime = ollama_helpers.parse_positive_float_env(
+        "OIDC_MAX_TOKEN_LIFETIME",
+        auth.DEFAULT_MAX_OIDC_TOKEN_LIFETIME,
+    )
 
     valid, payload, reason = auth.verify_rs256_jwt(
         token,
@@ -1448,7 +1448,7 @@ def verify_oidc_jwt(
         expected_auds=expected_auds,
         expected_issuer=issuer,
         leeway=leeway,
-        max_lifetime_seconds=max_lifetime if max_lifetime > 0 else None,
+        max_lifetime_seconds=max_lifetime,
         fetch_jwks_fn=_fetch_oidc_jwks,
         verify_sig_fn=_verify_rs256_jwk,
         now=now,
