@@ -23,6 +23,21 @@ def strip_untrusted_bypass_keys(body: Any) -> dict[str, Any]:
     return {k: v for k, v in body.items() if k not in UNTRUSTED_BYPASS_KEYS}
 
 
+def is_clearing_stage02_parity_hold(
+    gate_code: str,
+    requested_verdict: str,
+    current_gates: dict[str, Any],
+    persisted_m1: str,
+) -> bool:
+    """Return True when clearing an active Stage 02 PARITY_HOLD back to FILES_PRODUCED after 03-M1 approval."""
+    return (
+        gate_code == "02"
+        and requested_verdict == "FILES_PRODUCED"
+        and str(current_gates.get("02") or "").strip().upper() == "PARITY_HOLD"
+        and str(persisted_m1 or "").strip().upper() in APPROVED_QUOTE_VERDICTS
+    )
+
+
 def extract_stage02c_waiver_flags(body: Any) -> list[str]:
     """Return active Stage 02c QA waiver flag tokens requested in a compile payload."""
     if not isinstance(body, dict):
@@ -396,7 +411,11 @@ def check_route_preconditions(
                         "gates": gates,
                     },
                 )
-            if gate_code in PROTECTED_DOWNSTREAM_GATES and requested_verdict not in ALLOWED_CLIENT_HOLD_VERDICTS:
+            if (
+                gate_code in PROTECTED_DOWNSTREAM_GATES
+                and requested_verdict not in ALLOWED_CLIENT_HOLD_VERDICTS
+                and not is_clearing_stage02_parity_hold(gate_code, requested_verdict, gates, persisted_m1)
+            ):
                 actual_verdict = str(gates.get(gate_code) or "PENDING").strip() or "PENDING"
                 return (
                     False,
