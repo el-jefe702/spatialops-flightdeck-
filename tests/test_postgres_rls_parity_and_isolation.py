@@ -951,4 +951,3 @@ def test_init_rls_sql_statements_are_idempotent_and_preserve_dml_only_grants() -
     assert "ALTER TABLE usage_events ADD COLUMN IF NOT EXISTS idempotency_key " in sql_text
     assert "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS tenant_id " in sql_text
     assert "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS studio_kit_json " in sql_text
-
