@@ -1170,3 +1170,103 @@ def test_n8n_drift_check_catches_billing_tenant_fallback_regex_and_gate_regressi
     assert ("billing-missing-tenant-id-regex", "WF_Billing_Checkout_Portal.json") in rules_by_source
     assert ("billing-missing-tenant-id-regex", "WF_Billing_Dunning.json") in rules_by_source
 
+
+def test_all_qdrant_http_nodes_standardize_on_host_docker_internal_and_http_header_auth() -> None:
+    expected_nodes = (
+        (
+            "Automated_Pipeline_Checks.json",
+            "Check Qdrant 768-D Collection",
+            "http://host.docker.internal:6333/collections/drive_knowledge_768d",
+        ),
+        (
+            "Dynamic_Intake_Compiler.json",
+            "Qdrant Domain Rules",
+            "http://host.docker.internal:6333/collections/drive_knowledge_768d/points/search",
+        ),
+        (
+            "WF_04_Drive_Catalog.json",
+            "Upsert Qdrant drive_knowledge_768d",
+            "http://host.docker.internal:6333/collections/drive_knowledge_768d/points?wait=true",
+        ),
+        (
+            "SpatialOps_FlightDeck_Assistant.json",
+            "Query_Qdrant_Knowledge",
+            "http://host.docker.internal:6333/collections/drive_knowledge_768d/points/scroll",
+        ),
+    )
+
+    for fname, node_name, expected_url in expected_nodes:
+        wf = _load_wf(fname)
+        node = _get_node(wf, node_name)
+        params = node["parameters"]
+        assert params["url"] == expected_url
+        assert params.get("authentication") == "genericCredentialType"
+        assert params.get("genericAuthType") == "httpHeaderAuth"
+        assert "credentials" not in node
+        assert params.get("sendHeaders") is True
+        headers = params.get("headerParameters", {}).get("parameters", [])
+        assert any(
+            h.get("name") == "Accept" and "application/json" in str(h.get("value"))
+            for h in headers
+        )
+        assert node.get("retryOnFail") is True
+        assert node.get("maxTries") in (2, 3)
+        assert 1000 <= int(node.get("waitBetweenTries") or 0) <= 2000
+
+    # Pre-flight health report watchdog label must match live host.docker.internal target
+    preflight_wf = _load_wf("Automated_Pipeline_Checks.json")
+    preflight_js = _get_node(preflight_wf, "Execute Pre-Flight Checks")["parameters"]["jsCode"]
+    assert "http://host.docker.internal:6333/collections/drive_knowledge_768d" in preflight_js
+    assert "qdrant:6333" not in preflight_js
+
+    # Zero tracked workflows may still reference qdrant:6333
+    for wf_path in N8N_DIR.glob("*.json"):
+        assert "qdrant:6333" not in wf_path.read_text(encoding="utf-8"), wf_path.name
+
+
+def test_n8n_drift_check_catches_qdrant_host_and_auth_regressions(tmp_path: Path) -> None:
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Baseline copy passes with 0 findings
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    # 1. Reintroduce forbidden qdrant:6333 hostname in Automated_Pipeline_Checks.json
+    preflight_path = n8n_copy / "Automated_Pipeline_Checks.json"
+    preflight_data = json.loads(preflight_path.read_text(encoding="utf-8"))
+    _get_node(preflight_data, "Check Qdrant 768-D Collection")["parameters"]["url"] = (
+        "http://qdrant:6333/collections/drive_knowledge_768d"
+    )
+    preflight_path.write_text(json.dumps(preflight_data, indent=2), encoding="utf-8")
+
+    # 2. Revert authentication to 'none' in WF_04_Drive_Catalog.json
+    wf04_path = n8n_copy / "WF_04_Drive_Catalog.json"
+    wf04_data = json.loads(wf04_path.read_text(encoding="utf-8"))
+    wf04_qdrant = _get_node(wf04_data, "Upsert Qdrant drive_knowledge_768d")
+    wf04_qdrant["parameters"]["authentication"] = "none"
+    wf04_path.write_text(json.dumps(wf04_data, indent=2), encoding="utf-8")
+
+    # 3. Drop genericAuthType in Dynamic_Intake_Compiler.json
+    compiler_path = n8n_copy / "Dynamic_Intake_Compiler.json"
+    compiler_data = json.loads(compiler_path.read_text(encoding="utf-8"))
+    compiler_qdrant = _get_node(compiler_data, "Qdrant Domain Rules")
+    compiler_qdrant["parameters"].pop("genericAuthType", None)
+    compiler_path.write_text(json.dumps(compiler_data, indent=2), encoding="utf-8")
+
+    # 4. Use non-allowlisted Qdrant host in SpatialOps_FlightDeck_Assistant.json
+    asst_path = n8n_copy / "SpatialOps_FlightDeck_Assistant.json"
+    asst_data = json.loads(asst_path.read_text(encoding="utf-8"))
+    _get_node(asst_data, "Query_Qdrant_Knowledge")["parameters"]["url"] = (
+        "http://127.0.0.1:6333/collections/drive_knowledge_768d/points/scroll"
+    )
+    asst_path.write_text(json.dumps(asst_data, indent=2), encoding="utf-8")
+
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    rules_by_source = {(f["rule"], f["source"]) for f in findings}
+    assert ("forbidden-http-host-or-route", "Automated_Pipeline_Checks.json") in rules_by_source
+    assert ("qdrant-invalid-host", "Automated_Pipeline_Checks.json") in rules_by_source
+    assert ("qdrant-missing-http-header-auth", "WF_04_Drive_Catalog.json") in rules_by_source
+    assert ("qdrant-missing-http-header-auth", "Dynamic_Intake_Compiler.json") in rules_by_source
+    assert ("qdrant-invalid-host", "SpatialOps_FlightDeck_Assistant.json") in rules_by_source

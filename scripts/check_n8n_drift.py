@@ -115,9 +115,12 @@ MAX_OLLAMA_TIMEOUT_MS = 15000
 FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
     "flightdeck:8000",
     "0.0.0.0:8000",
+    "qdrant:6333",
     "/v1/publish",
     "/api/docs/draft",
 )
+
+EXPECTED_QDRANT_BASE_URL = "http://host.docker.internal:6333"
 
 MCP_SERVER_ASSIGNMENT_LINE_RE = re.compile(r"\bmcp_server\b\s*[:=].*")
 
@@ -456,6 +459,40 @@ def check_n8n_directory(
                                 "message": (
                                     f"HTTP Request node '{node_name}' targets forbidden host/route "
                                     f"'{forbidden}' in url: {url!r}."
+                                ),
+                            }
+                        )
+                url_lower = url.lower()
+                if ":6333" in url_lower or "/collections/" in url_lower:
+                    if not (
+                        url == EXPECTED_QDRANT_BASE_URL
+                        or url.startswith(f"{EXPECTED_QDRANT_BASE_URL}/")
+                    ):
+                        findings.append(
+                            {
+                                "rule": "qdrant-invalid-host",
+                                "source": path.name,
+                                "message": (
+                                    f"Qdrant HTTP node '{node_name}' must target "
+                                    f"'{EXPECTED_QDRANT_BASE_URL}' (got url={url!r})."
+                                ),
+                            }
+                        )
+                    auth_mode = params.get("authentication")
+                    generic_auth_type = params.get("genericAuthType")
+                    if (
+                        auth_mode != "genericCredentialType"
+                        or generic_auth_type != "httpHeaderAuth"
+                    ):
+                        findings.append(
+                            {
+                                "rule": "qdrant-missing-http-header-auth",
+                                "source": path.name,
+                                "message": (
+                                    f"Qdrant HTTP node '{node_name}' must set "
+                                    "authentication='genericCredentialType' and "
+                                    "genericAuthType='httpHeaderAuth' "
+                                    f"(got authentication={auth_mode!r}, genericAuthType={generic_auth_type!r})."
                                 ),
                             }
                         )

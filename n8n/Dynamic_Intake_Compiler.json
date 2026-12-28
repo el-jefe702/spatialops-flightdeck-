@@ -435,7 +435,9 @@
       "type": "n8n-nodes-base.httpRequest",
       "waitBetweenTries": 1000,
       "parameters": {
-        "url": "http://qdrant:6333/collections/drive_knowledge_768d/points/search",
+        "url": "http://host.docker.internal:6333/collections/drive_knowledge_768d/points/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "method": "POST",
         "options": {
           "timeout": 15000
