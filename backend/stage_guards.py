@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+import sys
 from typing import Any
 from collections.abc import Callable
 
@@ -15,6 +17,14 @@ STAGE02C_WAIVER_KEYS = frozenset(
     {"waive_cad_check", "cad_required", "waive_reference_photo", "reference_photo_required"}
 )
 STAGE02_OUTPUT_VERDICTS = frozenset({"FILES_PRODUCED", "PASS", "COMPLETE"})
+POST_APPROVAL_LOCKED_QUOTE_FIELDS: tuple[str, ...] = (
+    "quote_usd",
+    "full_value_usd",
+    "overhead_floor_usd",
+    "quote_breakdown",
+    "quote_line_items",
+)
+_NUMERIC_QUOTE_FIELDS = frozenset({"quote_usd", "full_value_usd", "overhead_floor_usd"})
 
 
 class PreconditionConflictError(Exception):
@@ -363,6 +373,83 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
 }
 
 
+def _get_db_module() -> Any:
+    """Resolve the active db module consistently across backend.db and db import styles."""
+    mod = sys.modules.get("db") or sys.modules.get("backend.db")
+    if mod is not None:
+        return mod
+    try:
+        import db as _db_mod
+    except ImportError:
+        from backend import db as _db_mod  # type: ignore[no-redef]
+    return _db_mod
+
+
+def _normalize_quote_breakdown(val: Any) -> Any:
+    if isinstance(val, dict):
+        return val
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return ""
+        try:
+            parsed = json.loads(s)
+        except (TypeError, ValueError):
+            return s
+        if isinstance(parsed, dict):
+            return parsed
+        return s
+    return str(val)
+
+
+def _normalize_quote_line_items(items: Any) -> tuple[bool, Any]:
+    if not isinstance(items, list):
+        return False, items
+    normalized: list[tuple[str, str, float, str, float, bool]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            return False, items
+        try:
+            qty = round(float(item.get("quantity") or 0.0), 6)
+            rate = round(float(item.get("unit_rate") or 0.0), 6)
+        except (TypeError, ValueError):
+            return False, items
+        normalized.append(
+            (
+                str(item.get("title") or "").strip(),
+                str(item.get("category") or "").strip(),
+                qty,
+                str(item.get("unit_label") or "").strip(),
+                rate,
+                bool(item.get("taxable", True)),
+            )
+        )
+    return True, normalized
+
+
+def _quote_field_differs(field: str, incoming_val: Any, persisted_state: dict[str, Any]) -> bool:
+    if field in _NUMERIC_QUOTE_FIELDS:
+        try:
+            in_num = float(incoming_val)
+            cur_num = float(persisted_state.get(field) or 0.0)
+        except (TypeError, ValueError):
+            return True
+        return abs(in_num - cur_num) > 1e-6
+    if field == "quote_breakdown":
+        cur_raw = persisted_state.get("quote_breakdown")
+        cur_val = "" if cur_raw is None else cur_raw
+        return _normalize_quote_breakdown(incoming_val) != _normalize_quote_breakdown(cur_val)
+    if field == "quote_line_items":
+        ok_in, norm_in = _normalize_quote_line_items(incoming_val)
+        if not ok_in:
+            return True
+        ok_cur, norm_cur = _normalize_quote_line_items(persisted_state.get("quote_line_items") or [])
+        if not ok_cur:
+            return True
+        return bool(norm_in != norm_cur)
+    return bool(incoming_val != persisted_state.get(field))
+
+
 def check_route_preconditions(
     route_key: str,
     state: dict[str, Any] | None,
@@ -371,6 +458,7 @@ def check_route_preconditions(
     target_stage: str | None = None,
     incoming_gates: dict[str, Any] | None = None,
     incoming_pricing_tier: str | None = None,
+    incoming_body: dict[str, Any] | None = None,
     has_stage02_output: bool = False,
 ) -> tuple[bool, int, dict[str, Any]]:
     """Evaluate declarative stage-gate preconditions for a route.
@@ -461,19 +549,47 @@ def check_route_preconditions(
             },
         )
 
+    # 2b. Normalize & validate target_stage against canonical db.ALLOWED_STAGES
+    norm_target_stage: str | None = (
+        str(target_stage).strip().lower() if target_stage is not None else None
+    )
+    if norm_target_stage is not None:
+        allowed_stages = _get_db_module().ALLOWED_STAGES
+        if norm_target_stage not in allowed_stages:
+            return (
+                False,
+                400,
+                {
+                    "error": "INVALID_STAGE",
+                    "message": (
+                        f"Unknown stage '{norm_target_stage}'; allowed stages are: "
+                        f"{', '.join(sorted(allowed_stages))}."
+                    ),
+                    "matter_id": mid,
+                    "target_stage": norm_target_stage,
+                    "allowed_stages": sorted(allowed_stages),
+                    "blocking_gate": {
+                        "stage": norm_target_stage,
+                        "verdict": "INVALID_STAGE",
+                        "allowed_stages": sorted(allowed_stages),
+                    },
+                    "gates": gates,
+                },
+            )
+
     # 3. 03-M1 Commercial Quote Brake check (evaluated strictly from persisted SQLite state)
     inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
     persisted_m1 = str(gates.get("03-m1", "UNAPPROVED") or "UNAPPROVED").strip()
     persisted_tier = str(current_state.get("pricing_tier") or "PARTNER_25").strip()
 
-    # Block inline 03-M1 self-approval, forged downstream gates, and post-approval pricing_tier mutations
+    # Block inline 03-M1 self-approval, forged downstream gates, and post-approval pricing_tier/quote mutations
     # through generic POST /api/state updates.
     if route_key == "POST /api/state":
         for raw_gate_code, raw_verdict in inc_gates.items():
             gate_code = str(raw_gate_code).strip().lower()
             requested_verdict = str(raw_verdict or "").strip().upper()
             if gate_code == "03-m1" and requested_verdict in APPROVED_QUOTE_VERDICTS:
-                stage_desc = target_stage or "02"
+                stage_desc = norm_target_stage or "02"
                 return (
                     False,
                     409,
@@ -514,7 +630,7 @@ def check_route_preconditions(
                             f"only server-owned stage handlers may record advancing verdicts for Stage {gate_code}."
                         ),
                         "matter_id": mid,
-                        "target_stage": target_stage or gate_code,
+                        "target_stage": norm_target_stage or gate_code,
                         "blocking_gate": {
                             "stage": gate_code,
                             "verdict": actual_verdict,
@@ -524,36 +640,63 @@ def check_route_preconditions(
                         "gates": gates,
                     },
                 )
-        if incoming_pricing_tier is not None and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS:
-            req_tier = str(incoming_pricing_tier).strip().upper()
-            if req_tier != persisted_tier.upper():
-                return (
-                    False,
-                    409,
-                    {
-                        "error": "QUOTE_BRAKE_ENGAGED",
-                        "message": (
-                            "pricing_tier cannot be modified via POST /api/state after 03-M1 Commercial Quote Gate "
-                            "approval; use POST /api/stage03m1/approve."
-                        ),
-                        "matter_id": mid,
-                        "target_stage": target_stage or "03-m1",
-                        "current_03_m1": persisted_m1,
-                        "pricing_tier": persisted_tier,
-                        "blocking_gate": {
-                            "stage": "03-m1",
-                            "verdict": persisted_m1,
+        if persisted_m1.upper() in APPROVED_QUOTE_VERDICTS:
+            if incoming_pricing_tier is not None:
+                req_tier = str(incoming_pricing_tier).strip().upper()
+                if req_tier != persisted_tier.upper():
+                    return (
+                        False,
+                        409,
+                        {
+                            "error": "QUOTE_BRAKE_ENGAGED",
+                            "message": (
+                                "pricing_tier cannot be modified via POST /api/state after 03-M1 Commercial Quote Gate "
+                                "approval; use POST /api/stage03m1/approve."
+                            ),
+                            "matter_id": mid,
+                            "target_stage": norm_target_stage or "03-m1",
+                            "current_03_m1": persisted_m1,
                             "pricing_tier": persisted_tier,
-                            "requested_pricing_tier": req_tier,
+                            "blocking_gate": {
+                                "stage": "03-m1",
+                                "verdict": persisted_m1,
+                                "pricing_tier": persisted_tier,
+                                "requested_pricing_tier": req_tier,
+                            },
+                            "gates": gates,
                         },
-                        "gates": gates,
-                    },
-                )
+                    )
+            if isinstance(incoming_body, dict):
+                for quote_field in POST_APPROVAL_LOCKED_QUOTE_FIELDS:
+                    if quote_field in incoming_body and incoming_body.get(quote_field) is not None:
+                        if _quote_field_differs(quote_field, incoming_body.get(quote_field), current_state):
+                            return (
+                                False,
+                                409,
+                                {
+                                    "error": "QUOTE_BRAKE_ENGAGED",
+                                    "message": (
+                                        f"{quote_field} cannot be modified via POST /api/state after 03-M1 Commercial "
+                                        "Quote Gate approval; use POST /api/stage03m1/approve."
+                                    ),
+                                    "matter_id": mid,
+                                    "target_stage": norm_target_stage or "03-m1",
+                                    "current_03_m1": persisted_m1,
+                                    "pricing_tier": persisted_tier,
+                                    "locked_field": quote_field,
+                                    "blocking_gate": {
+                                        "stage": "03-m1",
+                                        "verdict": persisted_m1,
+                                        "locked_field": quote_field,
+                                    },
+                                    "gates": gates,
+                                },
+                            )
 
     needs_quote = spec.require_quote
-    effective_target = target_stage
+    effective_target = norm_target_stage
     if not needs_quote and spec.require_quote_when_post_quote:
-        if target_stage is not None and target_stage not in PRE_QUOTE_STAGES:
+        if norm_target_stage is not None and norm_target_stage not in PRE_QUOTE_STAGES:
             needs_quote = True
     elif needs_quote and effective_target is None:
         effective_target = spec.stage_label
@@ -585,8 +728,8 @@ def check_route_preconditions(
 
     # 4. Strict predecessor gate ordering checks
     preds_to_check = list(spec.required_predecessors)
-    if spec.check_target_stage_predecessors and target_stage:
-        for extra_pred in STAGE_TARGET_PREDECESSORS.get(target_stage, ()):
+    if spec.check_target_stage_predecessors and norm_target_stage:
+        for extra_pred in STAGE_TARGET_PREDECESSORS.get(norm_target_stage, ()):
             if extra_pred not in preds_to_check:
                 preds_to_check.append(extra_pred)
 
@@ -594,7 +737,7 @@ def check_route_preconditions(
         check = PREDECESSOR_CHECKS[pred_code]
         actual = str(gates.get(pred_code) or "PENDING").strip() or "PENDING"
         if not check.predicate(actual):
-            stage_desc = target_stage or spec.stage_label
+            stage_desc = norm_target_stage or spec.stage_label
             return (
                 False,
                 409,

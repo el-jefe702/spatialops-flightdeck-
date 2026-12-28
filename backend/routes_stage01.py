@@ -840,7 +840,11 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             with STATE_LOCK:
                 current = db.get_state(tenant_id, scoped_mid)
                 raw_target_stage = sanitized_body.get("selectedStage")
-                target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
+                if raw_target_stage is not None:
+                    target_stage: str | None = str(raw_target_stage).strip().lower()
+                    sanitized_body["selectedStage"] = target_stage
+                else:
+                    target_stage = None
                 incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
                 incoming_pricing_tier = (
                     str(sanitized_body.get("pricing_tier")).strip()
@@ -870,11 +874,114 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     target_stage=target_stage,
                     incoming_gates=incoming_gates,
                     incoming_pricing_tier=incoming_pricing_tier,
+                    incoming_body=sanitized_body,
                     has_stage02_output=has_stage02_output,
                 )
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
                     return True
+
+                # Enforce white-label isolation lock on effective entity
+                effective_entity = (
+                    sanitized_body.get("entity") if "entity" in sanitized_body else current.get("entity")
+                )
+                try:
+                    effective_entity_key = branding.resolve_entity_key(effective_entity)
+                except ValueError:
+                    effective_entity_key = ""
+                if effective_entity_key == "it_whitelabel":
+                    wants_unisolated = "isolated" in sanitized_body and not bool(sanitized_body.get("isolated"))
+                    wants_internal_cls = canonical_cls == integrations.IsolationClassification.INTERNAL.value
+                    if wants_unisolated or wants_internal_cls:
+                        self._send_json(
+                            409,
+                            {
+                                "error": "WHITELABEL_ISOLATION_LOCKED",
+                                "message": (
+                                    "White-label matters (it_whitelabel) are permanently client-isolated; "
+                                    "isolated=false and INTERNAL classification are not permitted."
+                                ),
+                                "matter_id": active_mid,
+                                "entity": str(effective_entity or ""),
+                                "entity_key": effective_entity_key,
+                                "isolated": True,
+                                "blocking_gate": {
+                                    "stage": "isolation",
+                                    "verdict": "WHITELABEL_ISOLATION_LOCKED",
+                                    "required": "CLIENT_ISOLATED (isolated=true)",
+                                },
+                                "gates": current_gates,
+                            },
+                        )
+                        return True
+                    sanitized_body["isolated"] = True
+
+                # Enforce CAD archetype RBAC (match POST /api/stage02c/compile waiver restriction)
+                if not principal.is_admin():
+                    persisted_top_arch = str(current.get("cad_archetype") or "").strip().lower()
+                    persisted_disc_raw = current.get("discovery_json")
+                    persisted_disc_dict: dict[str, Any] = {}
+                    if isinstance(persisted_disc_raw, dict):
+                        persisted_disc_dict = persisted_disc_raw
+                    elif isinstance(persisted_disc_raw, str) and persisted_disc_raw.strip():
+                        try:
+                            parsed_persisted_disc = json.loads(persisted_disc_raw)
+                        except (TypeError, ValueError):
+                            parsed_persisted_disc = None
+                        if isinstance(parsed_persisted_disc, dict):
+                            persisted_disc_dict = parsed_persisted_disc
+                    persisted_disc_arch = str(persisted_disc_dict.get("cad_archetype") or "").strip().lower()
+                    existing_arch = persisted_top_arch or persisted_disc_arch
+
+                    cad_rbac_blocked = False
+                    if "cad_archetype" in sanitized_body:
+                        inc_top_arch = str(sanitized_body.get("cad_archetype") or "").strip().lower()
+                        if inc_top_arch == "none" or (inc_top_arch == "" and bool(existing_arch)):
+                            cad_rbac_blocked = True
+
+                    if not cad_rbac_blocked and "discovery_json" in sanitized_body:
+                        inc_disc_raw = sanitized_body.get("discovery_json")
+                        inc_disc_dict: dict[str, Any] | None = None
+                        if isinstance(inc_disc_raw, dict):
+                            inc_disc_dict = inc_disc_raw
+                        elif isinstance(inc_disc_raw, str) and inc_disc_raw.strip():
+                            try:
+                                parsed_inc_disc = json.loads(inc_disc_raw)
+                            except (TypeError, ValueError):
+                                parsed_inc_disc = None
+                            if isinstance(parsed_inc_disc, dict):
+                                inc_disc_dict = parsed_inc_disc
+                        if isinstance(inc_disc_dict, dict) and "cad_archetype" in inc_disc_dict:
+                            inc_disc_arch = str(inc_disc_dict.get("cad_archetype") or "").strip().lower()
+                            if inc_disc_arch == "none" or (inc_disc_arch == "" and bool(existing_arch)):
+                                cad_rbac_blocked = True
+                        elif not persisted_top_arch and bool(persisted_disc_arch):
+                            new_top_arch = str(sanitized_body.get("cad_archetype") or "").strip().lower()
+                            if not new_top_arch or new_top_arch == "none":
+                                cad_rbac_blocked = True
+
+                    if cad_rbac_blocked:
+                        self._send_json(
+                            403,
+                            {
+                                "error": "FORBIDDEN_ADMIN_ONLY",
+                                "message": (
+                                    "Setting cad_archetype to 'none' or clearing an existing cad_archetype "
+                                    "requires internal_admin role."
+                                ),
+                                "matter_id": active_mid,
+                                "role": principal.role,
+                                "tenant_id": principal.tenant_id,
+                                "blocking_gate": {
+                                    "stage": "02c",
+                                    "verdict": "FORBIDDEN_ADMIN_ONLY",
+                                    "required": "internal_admin",
+                                },
+                                "gates": current_gates,
+                            },
+                        )
+                        return True
+
                 allowed_protected = stage_guards.allowed_state_protected_gates(
                     current,
                     incoming_gates,
