@@ -758,36 +758,6 @@ function wireHeaderShell() {
   }
   return;
  }
- function parseRemoteStateResponse(r) {
-  if (r.ok) {
-   if (typeof setMatterNotFound === 'function') setMatterNotFound(activeMid, false);
-   return r.json();
-  }
-  if (r.status === 404) {
-   const finishNotFound = function (errData) {
-    const missingId = (errData && errData.matter_id) || activeMid;
-    if (typeof setMatterNotFound === 'function') setMatterNotFound(missingId, true);
-    renderMatterStatusBanner('not_found', missingId);
-    return null;
-   };
-   if (typeof r.json === 'function') {
-    return r.json().catch(function () { return null; }).then(finishNotFound);
-   }
-   return finishNotFound(null);
-  }
-  if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
-   return r.json().catch(function () { return null; }).then(function (errData) {
-    if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
-     showToast(errData.message || 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.', 'error');
-    }
-    return null;
-   });
-  }
-  if (typeof r.text === 'function') {
-   return r.text().catch(function () { return null; }).then(function () { return null; });
-  }
-  return null;
- }
  function applyRemoteStateIfSafe(remote, allowMismatch) {
   if (!remote || (!allowMismatch && remote.matter_id !== activeMatterId())) return;
   const syncMeta = typeof getMatterSyncMeta === 'function'
@@ -884,8 +854,14 @@ function wireHeaderShell() {
    });
   }
   const q = '?matter_id=' + encodeURIComponent(midVal);
-  const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-  return fetcher('/api/state' + q).then(parseRemoteStateResponse);
+  return apiFetch('/api/state' + q).then(function (res) {
+   if (res && res.status === 404) {
+    if (typeof setMatterNotFound === 'function') setMatterNotFound((res.data && res.data.matter_id) || midVal, true);
+    renderMatterStatusBanner('not_found', midVal);
+    return null;
+   }
+   return res && res.ok ? res.data : null;
+  });
  }
  function hydrateFromRemote() {
   if (!activeMid) return Promise.resolve();
@@ -1453,21 +1429,24 @@ function mountStage00LiveIntake() {
   }
   btn.disabled = true;
   showToast('Querying local Ollama for matter callsign…', 'ok');
-  authFetch('/api/matter/nickname', {
+  apiFetch('/api/matter/nickname', {
    method: 'POST',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify({ matter_id: activeMatterId(), content: content })
   })
-   .then(function (r) { return r.ok ? r.json() : null; })
    .then(function (res) {
     btn.disabled = false;
-    if (!res || !res.nickname) return;
+    const d = res && res.ok ? res.data : null;
+    if (!d || !d.nickname) {
+     if (res && !res.ok) showToast(res.errorMessage || 'Nickname generation failed', 'hold');
+     return;
+    }
     serverScopeValue = content;
     if (scopeTracker) scopeTracker.markClean();
     fdClearDraftRecoveryBanner(box);
-    const next = saveLocalOnly({ nickname: res.nickname, intake_summary: content });
+    const next = saveLocalOnly({ nickname: d.nickname, intake_summary: content });
     hydrateDynamicMatterDOM(next);
-    showToast('Callsign locked: “' + res.nickname + '” (' + res.source + ')', 'ok');
+    showToast('Callsign locked: “' + d.nickname + '” (' + d.source + ')', 'ok');
    })
    .catch(function () {
     btn.disabled = false;
@@ -1524,7 +1503,8 @@ function renderTriageStatusFromRemote(remote) {
  }
  const dlBtn = document.getElementById('fd-download-bundle-btn');
  if (dlBtn && remote.matter_id) {
-  dlBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(remote.matter_id);
+  dlBtn.href = withTenantUrl('/api/stage05/bundle?matter_id=' + encodeURIComponent(remote.matter_id));
+  if (typeof bindBundleDownloadButton === 'function') bindBundleDownloadButton(dlBtn);
  }
  const queue = document.getElementById('stage05-triage-queue-list') || document.querySelector('section[aria-label="Triage Queue"] > div.flex.flex-col');
  if (!queue) return;
@@ -2987,22 +2967,16 @@ function openMatterCloseoutModal(options) {
   busy = true;
   errorMsg = '';
   renderModal();
-  const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
   const reqBody = Object.assign({ matter_id: targetMid }, payload);
-  fetcher('/api/state', {
+  apiFetch('/api/state', {
    method: 'POST',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify(reqBody)
   })
-   .then(function (r) {
-    return r.json().catch(function () { return {}; }).then(function (data) {
-     return { ok: r.ok, status: r.status, data: data };
-    });
-   })
    .then(function (res) {
     busy = false;
-    if (!res.ok) {
-     errorMsg = 'Lifecycle update failed: ' + ((res.data && (res.data.message || res.data.error)) || ('HTTP ' + res.status));
+    if (!res || !res.ok) {
+     errorMsg = 'Lifecycle update failed: ' + ((res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || ('HTTP ' + (res ? res.status : 0)));
      showToast(errorMsg, 'error');
      renderModal();
      return;
@@ -3024,21 +2998,15 @@ function openMatterCloseoutModal(options) {
   busy = true;
   errorMsg = '';
   renderModal();
-  const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
-  fetcher('/api/matter/fail_hard', {
+  apiFetch('/api/matter/fail_hard', {
    method: 'POST',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify({ matter_id: targetMid, reason: reason })
   })
-   .then(function (r) {
-    return r.json().catch(function () { return {}; }).then(function (data) {
-     return { ok: r.ok, status: r.status, data: data };
-    });
-   })
    .then(function (res) {
     busy = false;
-    if (!res.ok || !res.data || res.data.status !== 'failed_hard') {
-     errorMsg = 'Fail Hard failed: ' + ((res.data && (res.data.message || res.data.error)) || ('HTTP ' + res.status));
+    if (!res || !res.ok || !res.data || res.data.status !== 'failed_hard') {
+     errorMsg = 'Fail Hard failed: ' + ((res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || ('HTTP ' + (res ? res.status : 0)));
      showToast(errorMsg, 'error');
      renderModal();
      return;
@@ -3290,9 +3258,8 @@ function openMatterCloseoutModal(options) {
  backdrop._fdDialog.open(opts.triggerEl || document.activeElement);
  if (!targetMid) return;
  const seq = ++fetchSeq;
- const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
- fetcher('/api/state?matter_id=' + encodeURIComponent(targetMid))
-  .then(function (r) { return r.ok ? r.json() : null; })
+ apiFetch('/api/state?matter_id=' + encodeURIComponent(targetMid))
+  .then(function (res) { return res && res.ok ? res.data : null; })
   .then(function (remote) {
    if (seq !== fetchSeq || backdrop.hidden || !remote || remote.matter_id !== targetMid) return;
    if (Array.isArray(remote.triage)) {

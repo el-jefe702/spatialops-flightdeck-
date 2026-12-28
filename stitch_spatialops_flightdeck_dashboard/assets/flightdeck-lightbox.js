@@ -377,6 +377,19 @@
           lbState.files.length + ' DELIVERABLE' + (lbState.files.length === 1 ? '' : 'S') +
           '</span>' +
           '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + escapeHtml(zipUrl) + '">Download Release .zip</a>';
+        const lbZipLink = els.bundleBanner.querySelector ? els.bundleBanner.querySelector('a') : null;
+        if (lbZipLink) {
+          if (typeof bindBundleDownloadButton === 'function') {
+            bindBundleDownloadButton(lbZipLink);
+          } else if (typeof lbZipLink.addEventListener === 'function') {
+            lbZipLink.addEventListener('click', function (e) {
+              if (e && e.preventDefault) e.preventDefault();
+              if (typeof downloadAuthenticatedBundle === 'function') {
+                downloadAuthenticatedBundle(zipUrl);
+              }
+            });
+          }
+        }
       } else {
         els.bundleBanner.hidden = true;
         els.bundleBanner.textContent = '';

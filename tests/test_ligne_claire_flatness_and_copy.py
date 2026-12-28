@@ -162,7 +162,7 @@ def test_actions_moves_remove_and_hud_into_overflow_menu() -> None:
     assert "moreMenu.appendChild(removeBtn);" in actions_js
     assert "wrap.appendChild(removeBtn);" not in actions_js
     assert "hudLink.href = '/api/esp32/hud';" in actions_js
-    assert "authFetch('/api/matter/remove'" in actions_js
+    assert "apiFetch('/api/matter/remove'" in actions_js
 
 
 def test_stage02_and_stage02c_use_plain_copy_without_script_or_windows_paths() -> None:

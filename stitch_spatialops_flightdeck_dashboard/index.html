@@ -989,7 +989,7 @@
   setBillingFeedback('', '');
   const origin = window.location.origin || '';
   const basePath = window.location.pathname || '/';
-  authFetch('/api/billing/checkout', buildBillingFetchOptions({
+  apiFetch('/api/billing/checkout', buildBillingFetchOptions({
    method: 'POST',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify({
@@ -999,12 +999,9 @@
     cancel_url: origin + basePath + '?checkout=canceled'
    })
   }))
-   .then(function (r) {
-    return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-   })
    .then(function (res) {
-    if (!res.ok || !res.data || !res.data.url) {
-     const msg = (res.data && (res.data.message || res.data.error)) || 'Unable to start Stripe Checkout.';
+    if (!res || !res.ok || !res.data || !res.data.url) {
+     const msg = (res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || 'Unable to start Stripe Checkout.';
      setBillingFeedback(msg, 'error');
      if (triggerBtn) {
       triggerBtn.disabled = false;
@@ -1047,17 +1044,14 @@
   if (options && options.flowType) {
    payload.flow_type = String(options.flowType);
   }
-  authFetch('/api/billing/portal', buildBillingFetchOptions({
+  apiFetch('/api/billing/portal', buildBillingFetchOptions({
    method: 'POST',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify(payload)
   }))
-   .then(function (r) {
-    return r.json().then(function (data) { return { ok: r.ok, data: data }; });
-   })
    .then(function (res) {
-    if (!res.ok || !res.data || !res.data.url) {
-     const msg = (res.data && (res.data.message || res.data.error)) || 'Unable to open Stripe Customer Portal.';
+    if (!res || !res.ok || !res.data || !res.data.url) {
+     const msg = (res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || 'Unable to open Stripe Customer Portal.';
      setBillingFeedback(msg, 'error');
      if (activeBtn) {
       activeBtn.disabled = false;
@@ -1282,8 +1276,8 @@
   renderBillingPlans(billingPlansCache, statusData);
  }
  function fetchBillingStatusAuthed() {
-  return authFetch('/api/billing/status', buildBillingFetchOptions())
-   .then(function (r) { return r.ok ? r.json() : null; })
+  return apiFetch('/api/billing/status', buildBillingFetchOptions())
+   .then(function (res) { return res && res.ok ? res.data : null; })
    .catch(function (err) {
     console.warn('[flightdeck] billing status fetch failed:', err);
     return null;
@@ -1341,8 +1335,8 @@
    setBillingPanelHidden(false, 'billing');
   }
   Promise.all([
-   authFetch('/api/billing/plans', buildBillingFetchOptions())
-    .then(function (r) { return r.ok ? r.json() : null; })
+   apiFetch('/api/billing/plans', buildBillingFetchOptions())
+    .then(function (res) { return res && res.ok ? res.data : null; })
     .catch(function (err) {
      console.warn('[flightdeck] billing plans fetch failed:', err);
      return null;
@@ -1497,42 +1491,23 @@
    btn.title = REMOVE_SAMPLE_ENABLED_TIP;
   });
  }
- function authFetch(url, options) {
-  const opts = options ? Object.assign({}, options) : {};
-  try {
-   const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
-   const initData = typeof raw === 'string' ? raw.trim() : '';
-   if (initData) {
-    const hdrs = Object.assign({}, opts.headers || {});
-    hdrs['X-Telegram-Init-Data'] = initData;
-    opts.headers = hdrs;
-   }
-  } catch (err) {
-   console.warn('[flightdeck] Telegram initData unavailable:', err);
-  }
-  return fetch(url, opts);
- }
  function removeSampleMatter(triggerBtn, targetId) {
   const matterIdToRemove = targetId || (selectedMatter && selectedMatter.matter_id) || '';
   if (!matterIdToRemove) return;
   const buttons = [resumeRemoveSampleBtn].concat(Array.from(listEl.querySelectorAll('button[data-remove-sample]'))).filter(Boolean);
   buttons.forEach(function (b) { b.disabled = true; });
   if (triggerBtn) triggerBtn.textContent = 'Removing…';
-  const activeTenant = (typeof window.getRequestTenantId === 'function')
-   ? window.getRequestTenantId()
-   : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
-  authFetch('/api/matter/remove', {
+  apiFetch('/api/matter/remove', {
    method: 'POST',
-   headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': activeTenant },
+   headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify({ matter_id: matterIdToRemove })
   })
-   .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
    .then(function (res) {
-    if (!res.ok) {
+    if (!res || !res.ok) {
      if (triggerBtn) triggerBtn.textContent = 'Remove Sample';
      syncRemoveSampleControls();
      if (resumeSampleNote) {
-      resumeSampleNote.textContent = 'Unable to remove sample matter.';
+      resumeSampleNote.textContent = (res && res.errorMessage) || 'Unable to remove sample matter.';
      }
      return;
     }
@@ -1628,13 +1603,8 @@
   params.set('archived', lpState.archivedMode || '0');
   params.set('sort', lpState.sort || 'updated_desc');
   if (!lpState.showAll) params.set('limit', String(lpState.limit));
-  const activeTenant = (typeof window.getRequestTenantId === 'function')
-   ? window.getRequestTenantId()
-   : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
-  authFetch('/api/matters?' + params.toString(), {
-   headers: { 'X-Tenant-Id': activeTenant }
-  })
-   .then(function (r) { return r.ok ? r.json() : null; })
+  apiFetch('/api/matters?' + params.toString())
+   .then(function (res) { return res && res.ok ? res.data : null; })
    .then(function (data) {
     if (seq !== lpFetchSeq) return;
     const matters = (data && data.matters) || [];
@@ -1893,30 +1863,14 @@
    }
   });
  }
- function parseResponseSafely(r) {
-  return r.text().then(function (raw) {
-   let data = null;
-   if (raw) {
-    try {
-     data = JSON.parse(raw);
-    } catch (err) {
-     data = { message: raw.trim() };
-    }
-   }
-   return { ok: r.ok, status: r.status, data: data };
-  });
- }
  function handleSeedDemo() {
   setDemoActionError('', null);
   loadDemoBtn.disabled = true;
-  fetch('/api/matters/demo/seed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-   .then(parseResponseSafely)
+  apiFetch('/api/matters/demo/seed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
    .then(function (res) {
     loadDemoBtn.disabled = false;
-    if (!res.ok) {
-     const errMsg = (res.data && (res.data.message || res.data.error))
-      || ('Unable to load sample matter (HTTP ' + res.status + ').');
-     setDemoActionError(errMsg, handleSeedDemo);
+    if (!res || !res.ok) {
+     setDemoActionError((res && res.errorMessage) || 'Unable to load sample matter.', handleSeedDemo);
      return;
     }
     loadLaunchpadMatters();
@@ -1929,14 +1883,11 @@
  function handleClearDemo() {
   setDemoActionError('', null);
   clearDemoBtn.disabled = true;
-  fetch('/api/matters/demo/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
-   .then(parseResponseSafely)
+  apiFetch('/api/matters/demo/clear', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
    .then(function (res) {
     clearDemoBtn.disabled = false;
-    if (!res.ok) {
-     const errMsg = (res.data && (res.data.message || res.data.error))
-      || ('Unable to clear sample matter (HTTP ' + res.status + ').');
-     setDemoActionError(errMsg, handleClearDemo);
+    if (!res || !res.ok) {
+     setDemoActionError((res && res.errorMessage) || 'Unable to clear sample matter.', handleClearDemo);
      return;
     }
     if (res.data && Array.isArray(res.data.cleared_matter_ids)) {
@@ -2303,23 +2254,22 @@
   const payload = importState.format === 'csv'
    ? { format: 'csv', csv: importState.rawText, column_map: importState.columnMap }
    : { format: 'json', rows: importState.rawRows, column_map: importState.columnMap };
-  fetch('/api/matters/import', {
+  apiFetch('/api/matters/import', {
    method: 'POST',
    headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify(payload)
   })
-   .then(function (r) { return r.json().then(function (data) { return { ok: r.ok, status: r.status, data: data }; }); })
    .then(function (res) {
     importSubmitBtn.disabled = false;
     importSubmitBtn.textContent = 'Import Valid Matters';
     importSummaryEl.hidden = false;
     importSummaryEl.textContent = '';
-    const d = res.data || {};
+    const d = (res && res.data) || {};
     const headline = document.createElement('div');
-    headline.className = (d.imported_count > 0) ? 'text-[#86EFAC] font-bold' : 'text-[#FCA5A5] font-bold';
+    headline.className = (res && res.ok && d.imported_count > 0) ? 'text-[#86EFAC] font-bold' : 'text-[#FCA5A5] font-bold';
     headline.textContent = d.imported_count != null
      ? ('Imported ' + d.imported_count + ' of ' + (d.total_rows || 0) + ' rows (' + (d.error_count || 0) + ' errors).')
-     : (d.error || 'Import failed');
+     : ((res && res.errorMessage) || d.error || 'Import failed');
     importSummaryEl.appendChild(headline);
     if (Array.isArray(d.created) && d.created.length) {
      const idsLine = document.createElement('div');
@@ -2367,12 +2317,9 @@
   const isolated = entity === 'FieldIT-WhiteLabel' ? true : (isoBtn.dataset.isolated === 'true');
   newBtn.disabled = true;
   newBtnLabel.textContent = brief ? 'Creating matter & generating callsign…' : 'Initializing matter…';
-  const activeTenant = (typeof window.getRequestTenantId === 'function')
-   ? window.getRequestTenantId()
-   : ((typeof window.getActiveTenantId === 'function' && window.getActiveTenantId()) || 'internal');
-  authFetch('/api/matters', {
+  apiFetch('/api/matters', {
    method: 'POST',
-   headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': activeTenant },
+   headers: { 'Content-Type': 'application/json' },
    body: JSON.stringify({
     entity: entity,
     isolated: isolated,
@@ -2380,17 +2327,12 @@
     intake_summary: brief
    })
   })
-   .then(function (r) {
-    return r.json().catch(function () { return null; }).then(function (data) {
-     return { ok: r.ok, status: r.status, data: data };
-    });
-   })
    .then(function (res) {
-    if (!res.ok && (res.status === 402 || res.status === 403)) {
+    if (!res || (!res.ok && (res.status === 402 || res.status === 403))) {
      newBtn.disabled = false;
      newBtnLabel.textContent = 'Initialize Matter & Enter Stage 00';
      setBillingPanelHidden(false, 'billing');
-     const errMsg = (res.data && (res.data.message || res.data.error)) || 'Active workspace subscription required to create matters.';
+     const errMsg = (res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || 'Active workspace subscription required to create matters.';
      setBillingFeedback(errMsg, 'error');
      loadBillingOnboarding();
      return;
@@ -2567,17 +2509,16 @@
    el.hidden = true;
   });
  }
- fetch('/api/tenant/brand')
-  .then(function (r) { return r.ok ? r.json() : null; })
-  .then(function (brand) {
-   applyTenantBrandToLaunchpad(brand);
+ apiFetch('/api/tenant/brand')
+  .then(function (res) {
+   applyTenantBrandToLaunchpad(res && res.ok ? res.data : null);
   })
   .catch(function () {
    applyDefaultLaunchpadIdentity();
   });
- fetch('/api/health')
-  .then(function (r) { return r.json(); })
-  .then(function (d) {
+ apiFetch('/api/health')
+  .then(function (res) {
+   const d = res && res.ok ? res.data : null;
    const pill = document.getElementById('health-pill');
    if (pill && d && d.status === 'ok') {
     pill.textContent = 'System Online · Gen ' + d.rsi_generation + ' · Fitness ' + d.fitness_score;

@@ -235,13 +235,17 @@
       if (typeof globalScope.withTenantHeaders === 'function') {
         rawHeaders = globalScope.withTenantHeaders(rawHeaders);
       }
+      var rawToken = typeof globalScope.getAuthToken === 'function' ? globalScope.getAuthToken() : '';
+      if (rawToken && !rawHeaders['Authorization'] && !rawHeaders['authorization'] && !rawHeaders['X-FlightDeck-Token']) {
+        rawHeaders['Authorization'] = 'Bearer ' + rawToken;
+      }
       var rawTg = getTg();
       if (rawTg && typeof rawTg.initData === 'string' && rawTg.initData.length > 0 && !rawHeaders['X-Telegram-Init-Data']) {
         rawHeaders['X-Telegram-Init-Data'] = rawTg.initData;
       }
       rawOpts.headers = rawHeaders;
-      if (typeof globalScope.authFetch === 'function') {
-        return globalScope.authFetch(url, rawOpts);
+      if (!rawOpts.credentials) {
+        rawOpts.credentials = 'same-origin';
       }
       return fetch(url, rawOpts);
     }

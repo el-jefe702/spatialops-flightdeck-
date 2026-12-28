@@ -540,29 +540,6 @@ function _extractOfflineMutationMatterId(item, parsedData) {
  }
  return '';
 }
-function _readResponsePayloadSafe(r) {
- if (!r) return Promise.resolve(null);
- if (typeof r.text === 'function') {
-  return Promise.resolve()
-   .then(function () { return r.text(); })
-   .then(function (txt) {
-    return _parseJsonStringSafe(txt);
-   })
-   .catch(function (err) {
-    console.warn('[flightdeck] reading 409 response text failed:', err);
-    return null;
-   });
- }
- if (typeof r.json === 'function') {
-  return Promise.resolve()
-   .then(function () { return r.json(); })
-   .catch(function (err) {
-    console.warn('[flightdeck] reading 409 response json failed:', err);
-    return null;
-   });
- }
- return Promise.resolve(null);
-}
 function _clearOfflineMutationsForMatter(matterId, linkedMutationId, tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
  if (!tid || !getIndexedDBRef()) {
@@ -633,59 +610,59 @@ function _retryOfflineMutationForce(matterId, conflict) {
    delete cloned.base_updated_at;
    nextBody = JSON.stringify(cloned);
   }
-  const reqOpts = _buildAuthFetchOptions({
+  const reqOpts = {
    method: mut.method || 'POST',
-   headers: headers
-  });
+   headers: headers,
+   skipOfflineQueue: true
+  };
   if (nextBody !== undefined) {
    reqOpts.body = nextBody;
   }
-  return authFetch(mut.url, reqOpts).then(function (r) {
-   const status = Number(r && r.status) || 0;
-   return _readResponsePayloadSafe(r).then(function (data) {
-    if (r && r.ok) {
-     const delPromise = (mut.id !== undefined && mut.id !== null && tid && getIndexedDBRef())
-      ? deleteOfflineMutation(mut.id, tid)
-      : Promise.resolve();
-     return delPromise.then(function () {
-      setMatterConflict(mid, null);
-      const srvTs = data && (data.updated_at || (data.state && data.state.updated_at));
-      if (srvTs) {
-       setMatterUpdatedAt(mid, srvTs);
-       if (mid === activeMatterId()) {
-        saveLocalOnly({ updated_at: srvTs });
-       }
+  return apiFetch(mut.url, reqOpts).then(function (res) {
+   const status = Number(res && res.status) || 0;
+   const data = res ? res.data : null;
+   if (res && res.ok) {
+    const delPromise = (mut.id !== undefined && mut.id !== null && tid && getIndexedDBRef())
+     ? deleteOfflineMutation(mut.id, tid)
+     : Promise.resolve();
+    return delPromise.then(function () {
+     setMatterConflict(mid, null);
+     const srvTs = data && (data.updated_at || (data.state && data.state.updated_at));
+     if (srvTs) {
+      setMatterUpdatedAt(mid, srvTs);
+      if (mid === activeMatterId()) {
+       saveLocalOnly({ updated_at: srvTs });
       }
-      emitSyncStatusChange();
-      return getPendingMutationCount(tid).then(function (remaining) {
-       emitQueueUpdatedEvent(tid, remaining);
-       return { status: 'synced', remaining: remaining, lastResponse: { ok: true, status: status, data: data } };
-      });
-     });
-    }
-    if (status === 409) {
-     const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
-     setMatterConflict(mid, {
-      message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.',
-      serverState: serverState,
-      baseUpdatedAt: (data && data.base_updated_at) || (c && c.baseUpdatedAt) || getMatterSyncMeta(mid).updated_at || null,
-      serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
-      source: 'indexeddb',
-      offlineMutationId: mut.id !== undefined ? mut.id : linkedId,
-      offlineTenantId: tid,
-      offlineMutation: Object.assign({}, mut, { patch: bodyObj || (fallbackMut && fallbackMut.patch) || null })
-     });
+     }
      emitSyncStatusChange();
-     return {
-      status: 'conflict',
-      lastResponse: { ok: false, status: 409, data: data, errorMessage: (data && (data.message || data.error)) || 'HTTP 409' }
-     };
-    }
+     return getPendingMutationCount(tid).then(function (remaining) {
+      emitQueueUpdatedEvent(tid, remaining);
+      return { status: 'synced', remaining: remaining, lastResponse: { ok: true, status: status, data: data } };
+     });
+    });
+   }
+   if (status === 409) {
+    const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+    setMatterConflict(mid, {
+     message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.',
+     serverState: serverState,
+     baseUpdatedAt: (data && data.base_updated_at) || (c && c.baseUpdatedAt) || getMatterSyncMeta(mid).updated_at || null,
+     serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+     source: 'indexeddb',
+     offlineMutationId: mut.id !== undefined ? mut.id : linkedId,
+     offlineTenantId: tid,
+     offlineMutation: Object.assign({}, mut, { patch: bodyObj || (fallbackMut && fallbackMut.patch) || null })
+    });
+    emitSyncStatusChange();
     return {
-     status: 'error',
-     lastResponse: { ok: false, status: status, data: data, errorMessage: (data && (data.message || data.error)) || ('HTTP ' + status) }
+     status: 'conflict',
+     lastResponse: { ok: false, status: 409, data: data, errorMessage: (res && res.errorMessage) || 'HTTP 409' }
     };
-   });
+   }
+   return {
+    status: 'error',
+    lastResponse: { ok: false, status: status, data: data, errorMessage: (res && res.errorMessage) || ('HTTP ' + status) }
+   };
   });
  });
 }
@@ -707,12 +684,13 @@ function replayOfflineQueue(tenantId) {
      if (stopped || !item || item.status === 'failed') return undefined;
      const itemMatterKey = _extractOfflineMutationMatterId(item, null);
      if (itemMatterKey && haltedMatters[itemMatterKey]) return undefined;
-     const reqOpts = _buildAuthFetchOptions({ method: item.method || 'POST', headers: _stripStaleAuthHeaders(item.headers || {}) });
+     const reqOpts = { method: item.method || 'POST', headers: _stripStaleAuthHeaders(item.headers || {}), skipOfflineQueue: true };
      if (item.body !== undefined) reqOpts.body = item.body;
-     return authFetch(item.url, reqOpts)
-      .then(function (r) {
-       const status = Number(r && r.status) || 0;
-       if (r && r.ok) {
+     return apiFetch(item.url, reqOpts)
+      .then(function (res) {
+       const status = Number(res && res.status) || 0;
+       const data = res ? res.data : null;
+       if (res && res.ok) {
         replayed += 1;
         delete _authPausedByTenant[tid];
         return deleteOfflineMutation(item.id, tid);
@@ -723,57 +701,52 @@ function replayOfflineQueue(tenantId) {
         const wasPaused = Boolean(_authPausedByTenant[tid]);
         _authPausedByTenant[tid] = true;
         if (status === 401) clearAuthCredentials();
-        return _readResponsePayloadSafe(r).then((data) => {
-         const fallback = status === 401
-          ? (isTelegramAuthError(401, data) ? _TMA_401_MSG : _AUTH_401_MSG)
-          : 'Permission denied (HTTP 403) — sign in with an authorized account. Queued edits are preserved.';
-         const rawMsg = extractApiErrorMessage(data, status, fallback);
-         if (typeof showAuthNotification === 'function') showAuthNotification(status, rawMsg, data);
-         if (!authPrompted && !wasPaused) { authPrompted = true; emitAuthRequiredEvent(status, item.url); }
-         return updateOfflineMutation(Object.assign({}, item, { status: 'auth_paused', errorStatus: status, errorMessage: rawMsg }), tid);
-        });
+        const fallback = status === 401
+         ? (isTelegramAuthError(401, data) ? _TMA_401_MSG : _AUTH_401_MSG)
+         : 'Permission denied (HTTP 403) — sign in with an authorized account. Queued edits are preserved.';
+        const rawMsg = (res && res.errorMessage) || extractApiErrorMessage(data, status, fallback);
+        if (typeof showAuthNotification === 'function') showAuthNotification(status, rawMsg, data);
+        if (!authPrompted && !wasPaused) { authPrompted = true; emitAuthRequiredEvent(status, item.url); }
+        return updateOfflineMutation(Object.assign({}, item, { status: 'auth_paused', errorStatus: status, errorMessage: rawMsg }), tid);
        }
        if (status === 409) {
-        return _readResponsePayloadSafe(r).then(function (data) {
-         const itemBodyObj = typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
-         const resolvedMid = _extractOfflineMutationMatterId(item, data) || activeMatterId();
-         const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
-         conflicts += 1;
-         if (!conflictMatterId && resolvedMid) conflictMatterId = resolvedMid;
-         if (resolvedMid) haltedMatters[resolvedMid] = true;
-         if (itemMatterKey) haltedMatters[itemMatterKey] = true;
-         setMatterConflict(resolvedMid, {
-          message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.',
-          serverState: serverState,
-          baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
-          serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
-          source: 'indexeddb',
-          offlineMutationId: item.id,
-          offlineTenantId: tid,
-          offlineMutation: { id: item.id, url: item.url, method: item.method || 'POST', headers: item.headers || {}, body: item.body, patch: itemBodyObj }
-         });
-         emitSyncStatusChange();
-         if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
-          showToast('Sync conflict · click Review Conflict to compare changes', 'error');
-         }
+        const itemBodyObj = typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
+        const resolvedMid = _extractOfflineMutationMatterId(item, data) || activeMatterId();
+        const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+        conflicts += 1;
+        if (!conflictMatterId && resolvedMid) conflictMatterId = resolvedMid;
+        if (resolvedMid) haltedMatters[resolvedMid] = true;
+        if (itemMatterKey) haltedMatters[itemMatterKey] = true;
+        setMatterConflict(resolvedMid, {
+         message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.',
+         serverState: serverState,
+         baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
+         serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+         source: 'indexeddb',
+         offlineMutationId: item.id,
+         offlineTenantId: tid,
+         offlineMutation: { id: item.id, url: item.url, method: item.method || 'POST', headers: item.headers || {}, body: item.body, patch: itemBodyObj }
         });
+        emitSyncStatusChange();
+        if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
+         showToast('Sync conflict · click Review Conflict to compare changes', 'error');
+        }
+        return undefined;
        }
        if (status >= 400 && status < 500) {
         failedClientError += 1;
-        return _readResponsePayloadSafe(r).then(function (data) {
-         const errMsg = extractApiErrorMessage(data, status, 'HTTP ' + status);
-         return updateOfflineMutation(Object.assign({}, item, {
-          status: 'failed',
-          errorStatus: status,
-          errorMessage: errMsg,
-          failedAt: Date.now()
-         }), tid).then(function () {
-          const actionLabel = (item && item.method ? item.method + ' ' : '') + ((item && item.url) || 'offline action');
-          if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
-           showToast('Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — open Sync Queue to retry or discard.', 'error', { persist: true });
-          }
-          emitQueueDropEvent(tid, status, item);
-         });
+        const errMsg = (res && res.errorMessage) || extractApiErrorMessage(data, status, 'HTTP ' + status);
+        return updateOfflineMutation(Object.assign({}, item, {
+         status: 'failed',
+         errorStatus: status,
+         errorMessage: errMsg,
+         failedAt: Date.now()
+        }), tid).then(function () {
+         const actionLabel = (item && item.method ? item.method + ' ' : '') + ((item && item.url) || 'offline action');
+         if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
+          showToast('Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — open Sync Queue to retry or discard.', 'error', { persist: true });
+         }
+         emitQueueDropEvent(tid, status, item);
         });
        }
        stopped = true;
@@ -2156,6 +2129,7 @@ function _handleBillingEntitlementStatus(res, opts) {
  if (!isBillingPaywallResponse(res.status, res.data)) return res;
  if (typeof window !== 'undefined' && typeof window.openBillingRecoveryModal === 'function') {
   _lastBillingRecoveryModalAt = Date.now();
+  res._billingModalHandled = true;
   try {
    window.openBillingRecoveryModal(res);
   } catch (err) {
@@ -2353,6 +2327,10 @@ function _handleNonOidcAuthStatus(res) {
   clearAuthCredentials();
   if (!data || (!data.message && !data.error)) errorMessage = isTelegramAuthError(status, data) ? _TMA_401_MSG : _AUTH_401_MSG;
   errorMessage = showAuthNotification(401, errorMessage, data);
+ } else if (status === 402) {
+  if (!data || (!data.message && !data.error)) {
+   errorMessage = 'Active workspace subscription or quota required (HTTP 402).';
+  }
  } else if (status === 403) {
   if (!data || (!data.message && !data.error)) {
    errorMessage = isTelegramAuthError(status, data)
@@ -2989,6 +2967,62 @@ function apiFetch(url, options) {
   return trackedPromise;
  }
  return requestPromise;
+}
+function downloadAuthenticatedBundle(url, options) {
+ if (!url || url === '#') return Promise.resolve({ ok: false, status: 0, data: null, errorMessage: 'No active matter bundle URL' });
+ const reqUrl = withTenantUrl(url);
+ const baseOpts = _buildAuthFetchOptions(Object.assign({ method: 'GET' }, options || {}));
+ baseOpts.headers = withTenantHeaders(baseOpts.headers);
+ const oidcCfg = !getTelegramInitData() && _isProtectedApiUrl(reqUrl) ? getOidcConfig() : null;
+ const toastErr = (m) => { if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) showToast(m, 'error'); };
+ const run = () => !oidcCfg ? Promise.resolve().then(() => authFetch(reqUrl, baseOpts)) : getValidOidcAccessToken(oidcCfg, false).then((tok) => {
+  if (!tok && !_hasAuthorizationHeader(baseOpts.headers)) { startOidcLogin(oidcCfg); return null; }
+  return fetch(reqUrl, _withBearerHeader(baseOpts, tok)).then((r) => (r && r.status === 401 && !_hasAuthorizationHeader(baseOpts.headers))
+   ? getValidOidcAccessToken(oidcCfg, true).then((t2) => t2 ? fetch(reqUrl, _withBearerHeader(baseOpts, t2)) : (startOidcLogin(oidcCfg), r))
+   : r);
+ });
+ return run().then((r) => {
+  if (!r) return { ok: false, status: 401, data: { error: 'OIDC_LOGIN_REQUIRED' }, errorMessage: 'Session expired · redirecting to OIDC login' };
+  if (!r.ok) {
+   return _parseFetchResponse(r).then(_handleNonOidcAuthStatus).then((res) => _handleBillingEntitlementStatus(res, baseOpts)).then((res) => {
+    toastErr((res && res.errorMessage) || ('Bundle download failed (HTTP ' + ((res && res.status) || 0) + ')'));
+    return res;
+   });
+  }
+  const cd = r.headers && (typeof r.headers.get === 'function' ? r.headers.get('content-disposition') : r.headers['content-disposition']);
+  const m = typeof cd === 'string' && cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
+  let fname = (activeMatterId() || 'flightdeck') + '_release_bundle.zip';
+  if (m) { try { fname = decodeURIComponent((m[1] || m[2] || '').trim()) || fname; } catch (_) { fname = (m[1] || m[2] || fname).trim(); } }
+  return Promise.resolve(typeof r.blob === 'function' ? r.blob() : new Blob([])).then((blob) => {
+   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined' && document.createElement) {
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl; a.download = fname; a.style.display = 'none';
+    if (document.body && document.body.appendChild) document.body.appendChild(a);
+    try { if (typeof a.click === 'function') a.click(); } finally {
+     if (a.parentNode) a.parentNode.removeChild(a);
+     setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (_) {} }, 0);
+    }
+   }
+   return { ok: true, status: Number(r.status) || 200, filename: fname };
+  });
+ }).catch((err) => {
+  const msg = err && err.message ? ('Bundle download error: ' + err.message) : 'Bundle download failed';
+  toastErr(msg);
+  return { ok: false, status: 0, data: null, errorMessage: msg };
+ });
+}
+function bindBundleDownloadButton(el) {
+ if (!el || (el.dataset && el.dataset.fdBundleBound === '1')) return el;
+ if (el.dataset) el.dataset.fdBundleBound = '1';
+ if (typeof el.addEventListener === 'function') {
+  el.addEventListener('click', (e) => {
+   const href = el.getAttribute ? el.getAttribute('href') : el.href;
+   if (e && e.preventDefault) e.preventDefault();
+   if (href && href !== '#' && (!el.getAttribute || el.getAttribute('aria-disabled') !== 'true')) downloadAuthenticatedBundle(href);
+  });
+ }
+ return el;
 }
 function parseIsoTimestamp(ts) {
  if (!ts || typeof ts !== 'string') return NaN;
@@ -4837,12 +4871,12 @@ function openConflictResolutionModal(options) {
     const linkedIdbTid = (currentConflict && currentConflict.offlineTenantId) || getActiveTenantId();
     const snapshotPromise = (currentConflict && currentConflict.serverState && currentConflict.serverState.matter_id === mid)
      ? Promise.resolve(currentConflict.serverState)
-     : (typeof authFetch === 'function' ? authFetch : fetch)('/api/state?matter_id=' + encodeURIComponent(mid))
-       .then(function (r) {
-        if (!r || !r.ok) {
-         throw new Error('HTTP ' + (r ? r.status : 'network'));
+     : apiFetch('/api/state?matter_id=' + encodeURIComponent(mid))
+       .then(function (res) {
+        if (!res || !res.ok) {
+         throw new Error((res && res.errorMessage) || ('HTTP ' + (res ? res.status : 'network')));
         }
-        return r.json();
+        return res.data;
        });
     snapshotPromise
      .then(function (remote) {
@@ -5113,8 +5147,9 @@ function hydrateDynamicMatterDOM(state) {
  const stage05BundleBtn = document.getElementById('fd-download-bundle-btn');
  if (stage05BundleBtn) {
   if (mid) {
-   stage05BundleBtn.href = '/api/stage05/bundle?matter_id=' + encodeURIComponent(mid);
+   stage05BundleBtn.href = withTenantUrl('/api/stage05/bundle?matter_id=' + encodeURIComponent(mid));
    stage05BundleBtn.removeAttribute('aria-disabled');
+   bindBundleDownloadButton(stage05BundleBtn);
   } else {
    stage05BundleBtn.href = '#';
    stage05BundleBtn.setAttribute('aria-disabled', 'true');
@@ -6726,6 +6761,8 @@ if (typeof window !== 'undefined' && window) {
  window.switchTenant = switchTenant;
  window.authFetch = authFetch;
  window.apiFetch = apiFetch;
+ window.downloadAuthenticatedBundle = downloadAuthenticatedBundle;
+ window.bindBundleDownloadButton = bindBundleDownloadButton;
  window.generateIdempotencyKey = generateIdempotencyKey;
  window.getPendingMutationCount = getPendingMutationCount;
  window.replayOfflineQueue = replayOfflineQueue;
