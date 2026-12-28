@@ -1199,5 +1199,3 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
     assert "2 print pack templates" in res["afterSuccess"]["status"]
 
     assert res["fetchCountAfterCacheHit"] == 3
-
-

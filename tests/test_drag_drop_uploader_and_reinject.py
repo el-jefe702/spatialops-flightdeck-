@@ -483,4 +483,3 @@ console.log(JSON.stringify({{
     assert "min-width: 44px;" in polish_css
     assert "width: 100%;" in polish_css
     assert ".fd-dropzone-browse-btn" not in polish_css
-

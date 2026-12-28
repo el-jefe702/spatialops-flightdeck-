@@ -413,4 +413,3 @@ def test_filter_manifest_artifacts_case_insensitive_and_preserves_list_matter_fi
         f"{mid}_Deliverable_{rev}.meta.json",
         f"INV-{mid}_{rev}_gmail_draft.json",
     }.issubset(raw_names)
-

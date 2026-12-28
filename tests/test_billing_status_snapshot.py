@@ -434,4 +434,3 @@ def test_billing_status_snapshot_isolates_active_fieldit_matters_by_tenant_sqlit
     assert pg_snap_b["usage_summary"]["active_fieldit_matters"] == 3
     assert recorded_tenants == ["tenant-a", "tenant-b"]
     assert any("FROM matters" in sql and "tenant_id = %s" in sql for sql in executed_sql)
-

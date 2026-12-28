@@ -437,4 +437,3 @@ def test_put_tenant_brand_and_logo_resolution_block_cross_tenant_traversal(
             branding.validate_tenant_brand_config("tenant-a", stored_row)
         with pytest.raises(ValueError):
             brand_publisher.publish_tenant_brand("tenant-a", output_dir=str(tmp_path / "tenants_out"))
-

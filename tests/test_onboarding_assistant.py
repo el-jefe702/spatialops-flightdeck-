@@ -888,4 +888,3 @@ def test_partial_brand_save_preserves_isolation_and_requires_admin_to_downgrade(
     )
     assert h_iadmin.status_code == 200
     assert h_iadmin.json_body["brand_kit"]["isolated"] is False
-

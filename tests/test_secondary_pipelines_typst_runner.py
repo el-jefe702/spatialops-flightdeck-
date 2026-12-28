@@ -685,4 +685,3 @@ def test_template_preview_routes_through_typst_runner_guards_logs_and_timeout(
     assert inputs["brand_primary"] == "#123456"
     assert inputs["payload_file"] == "/payload.json"
     assert inputs["white_label"] == "true"
-

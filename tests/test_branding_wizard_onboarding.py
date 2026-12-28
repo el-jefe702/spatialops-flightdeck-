@@ -1248,5 +1248,3 @@ def test_backend_reconciles_conflicting_site_and_website_keys(
     assert kit2["website"]["enabled"] is False
     assert kit2["website"]["website_enabled"] is False
     assert kit2["website_enabled"] is False
-
-

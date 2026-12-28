@@ -642,4 +642,3 @@ def test_postgres_bootstrap_fail_fast_and_billing_apikey_tx_scoping(
 
     db.record_stripe_webhook_event("evt_wh_1", "invoice.paid", target, "sha123")
     assert recorded_tx[-1][0] == target
-

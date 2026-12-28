@@ -2017,5 +2017,3 @@ def test_invoice_checkout_webhook_reconciles_matter_without_mutating_subscriptio
     assert st_full["paid_at"].endswith("Z")
     assert st_full["deposit_paid_at"] == st_full["paid_at"]
     assert db.get_subscription("acme-it") == sub_before
-
-

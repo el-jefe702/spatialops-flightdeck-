@@ -521,4 +521,3 @@ def test_compile_zola_site_enforces_validate_compiled_site(
     assert log_data["error_code"] == "zola_security_violation"
     assert log_data["status"] == "ERROR"
     assert log_data["violations"]
-

@@ -987,4 +987,3 @@ def test_tma_conflict_banner_status_row_and_sync_queue_opens_modal() -> None:
     assert out["bannerHiddenAfterResolve"] is True
     assert out["conflictRowHiddenAfterResolve"] is True
     assert out["activeStageAfterResolve"] == "01"
-

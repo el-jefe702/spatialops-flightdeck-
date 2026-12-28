@@ -160,6 +160,9 @@ jobs:
       - name: Run mypy static type checks
         run: mypy backend/ scripts/smoke_test.py
 
+      - name: Run pre-commit hooks and YAML validation
+        run: pre-commit run --all-files --show-diff-on-failure
+
   n8n-drift-check:
     name: n8n Workflow Drift & Guard Check
     runs-on: ubuntu-latest

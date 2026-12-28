@@ -815,4 +815,3 @@ def test_stage05_bundle_deduplicates_site_manifest_closes_spool_on_409_and_match
     assert h_409.json_body["error"] == "site_integrity_error"
     assert len(created_spools) == 2
     assert created_spools[1].closed
-

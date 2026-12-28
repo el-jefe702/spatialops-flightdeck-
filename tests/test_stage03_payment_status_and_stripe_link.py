@@ -530,4 +530,3 @@ def test_stage03m2_invoice_state_aware_balance_link_and_paid_skip(
     assert h_paid.payload["payment_link"]["status"] == "SKIPPED_ALREADY_PAID"
     assert "Pay Online" not in h_paid.payload["draft"]["body"]
     assert len(captured) == 2
-

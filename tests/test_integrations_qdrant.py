@@ -576,7 +576,7 @@ def test_stage04_commit_fieldit_whitelabel_never_routes_to_spatialops(
         isolated=False,
         intake_summary="White-label FieldIT rack layout marker WL-KB-LEAK",
     )
-    backend_db.update_state("internal", 
+    backend_db.update_state("internal",
         {"matter_id": "MAT-20261226-001", "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
         allow_quote_approval=True,
     )
