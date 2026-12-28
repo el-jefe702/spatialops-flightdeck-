@@ -155,7 +155,7 @@ def _resolve_matter_brand(
         brand = branding.load_brand(
             effective_base_key,
             white_label=locked_white_label,
-            tenant_id=brand_tenant_id,
+            tenant_id=brand_tenant_id or tenant_id,
             tenant_slug=tenant_slug,
         )
     except LookupError as exc:
@@ -952,7 +952,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
                     assets=compile_assets,
-                    tenant_id=compile_brand_tenant_id,
+                    tenant_id=compile_brand_tenant_id or tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                     run_cmd=ctx.run_subprocess_cancellable if is_async else None,
                 )
@@ -1445,7 +1445,22 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         inv_meta_name = f"{inv_name}.meta.json"
         inv_draft_name = f"{inv_name}_gmail_draft.json"
 
-        issuer = strip_forbidden_markers(brand["issuer_line"])
+        tenant_defaults = doc_helpers.get_tenant_shared_defaults(tenant_id)
+        if tenant_defaults.get("issuer_line") and not str(body.get("issuer_line") or "").strip():
+            raw_issuer = tenant_defaults["issuer_line"]
+        else:
+            raw_issuer = str(body.get("issuer_line") or brand["issuer_line"])
+        issuer = strip_forbidden_markers(raw_issuer)
+        if white_label:
+            issuer = branding.scrub_parent_brands(issuer)
+        if tenant_defaults.get("payment_terms") and not str(body.get("payment_terms") or "").strip() and not str(state.get("payment_terms") or "").strip():
+            payment_terms = strip_forbidden_markers(tenant_defaults["payment_terms"])
+            if white_label:
+                payment_terms = branding.scrub_parent_brands(payment_terms)
+        if tenant_defaults.get("default_classification") and not str(body.get("classification") or "").strip() and not state.get("isolated"):
+            classification = strip_forbidden_markers(tenant_defaults["default_classification"])
+            if white_label:
+                classification = branding.scrub_parent_brands(classification)
         display_name = strip_forbidden_markers(brand["display_name"])
         project_line = strip_forbidden_markers(f"{display_nick} ({mid})" if display_nick else mid)
         staged_at_now = db.utc_now()
@@ -1627,7 +1642,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     build_log_path=tmp_build_log,
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
-                    tenant_id=inv_brand_tenant_id,
+                    tenant_id=inv_brand_tenant_id or tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                 )
                 with open(tmp_pdf, "rb") as pf:
@@ -2339,8 +2354,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
-            explicit_wl = bool(body.get("white_label", False))
-            req_tenant_slug = request_tenant_slug(self, body)
+            ok_scope, req_tenant_slug, brand_tid = resolve_brand_tenant_scope(self, body)
+            if not ok_scope:
+                return True
+            explicit_wl = bool(body.get("white_label", False)) or bool(req_tenant_slug)
             raw_entity = body.get("entity")
             if (raw_entity is None or not str(raw_entity).strip()) and (explicit_wl or req_tenant_slug):
                 raw_entity = "it_whitelabel"
@@ -2351,7 +2368,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     str(raw_entity or ""),
                     brand_override=body.get("brand_override"),
                     white_label=explicit_wl,
-                    tenant_id=tenant_id,
+                    tenant_id=brand_tid or tenant_id,
                     tenant_slug=req_tenant_slug,
                 )
             except LookupError as exc:
@@ -2373,11 +2390,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         import template_schemas
 
-        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self, body)
         raw_payload = template_schemas.load_merged_tenant_payload(
             tenant_id or resolved_slug,
             "letterhead",
             raw_payload,
+        )
+        raw_payload = doc_helpers.merge_tenant_template_defaults(
+            raw_payload,
+            tenant_id,
+            template_name="letterhead",
         )
         lh_errors = template_schemas.validate_template_payload("letterhead", raw_payload)
         if lh_errors:
@@ -2854,6 +2876,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             tenant_id or resolved_slug,
             template_name,
             payload_overrides if isinstance(payload_overrides, dict) else {},
+        )
+        merged_overrides = doc_helpers.merge_tenant_template_defaults(
+            merged_overrides,
+            tenant_id,
+            template_name=template_name,
         )
         if template_name == "discovery_brief":
             built_payload = doc_helpers.build_discovery_brief_payload(

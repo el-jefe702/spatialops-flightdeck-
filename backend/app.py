@@ -2012,6 +2012,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             body = self._read_json_body()
             if body is None:
                 return
+            if routes_get.handle_put_tenant_template_defaults(self, path, qs, body):
+                return
             if template_schemas.handle_post_put_template_schemas(self, path, body, method="PUT"):
                 return
             if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:

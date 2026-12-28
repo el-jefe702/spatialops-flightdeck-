@@ -223,6 +223,19 @@ CREATE TABLE IF NOT EXISTS tenant_brands (
     updated_at TEXT NOT NULL
 );
 
+-- 8c2. Tenant-scoped Typst template onboarding defaults
+CREATE TABLE IF NOT EXISTS tenant_template_defaults (
+    tenant_id TEXT NOT NULL,
+    template_name TEXT NOT NULL DEFAULT '__shared__',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    defaults_json TEXT NOT NULL DEFAULT '{}',
+    enabled_templates_json TEXT NOT NULL DEFAULT '[]',
+    shared_defaults_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, template_name)
+);
+
 -- 8d. Scoped tenant API keys (SHA-256 hashes only)
 CREATE TABLE IF NOT EXISTS tenant_api_keys (
     id BIGSERIAL PRIMARY KEY,
@@ -236,15 +249,6 @@ CREATE TABLE IF NOT EXISTS tenant_api_keys (
     revoked INTEGER NOT NULL DEFAULT 0,
     revoked_at TEXT,
     created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS tenant_template_defaults (
-    tenant_id TEXT NOT NULL,
-    template_name TEXT NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1,
-    defaults_json TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (tenant_id, template_name)
 );
 
 -- 9. Tenant-prefixed secondary indexes
@@ -265,6 +269,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_tenant_idempotency
     WHERE idempotency_key <> '';
 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_updated_at ON tenant_template_defaults (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults (tenant_id, template_name);
 
 -- 10. Enforce Row-Level Security (RLS) with FORCE ROW LEVEL SECURITY on all tenant tables.

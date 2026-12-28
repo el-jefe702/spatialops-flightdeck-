@@ -1230,13 +1230,26 @@ def compile_dynamic_template(
         override=creation_timestamp,
     )
 
-    loaded_payload: dict[str, Any] | None = None
+    raw_loaded: dict[str, Any] | None = None
     if payload is not None:
-        loaded_payload = sanitize_template_payload(payload, white_label=effective_white_label)
+        raw_loaded = copy.deepcopy(payload)
     elif payload_file:
         with open(payload_file, "r", encoding="utf-8") as fh:
             raw_obj = json.load(fh)
-        loaded_payload = sanitize_template_payload(raw_obj, white_label=effective_white_label)
+        if not isinstance(raw_obj, dict):
+            raise ValueError("Template payload must be a JSON object")
+        raw_loaded = raw_obj
+
+    if tenant_id and _doc_helpers.get_tenant_shared_defaults(tenant_id):
+        raw_loaded = _doc_helpers.merge_tenant_template_defaults(
+            raw_loaded,
+            tenant_id,
+            template_name=template_name,
+        )
+
+    loaded_payload: dict[str, Any] | None = None
+    if raw_loaded is not None:
+        loaded_payload = sanitize_template_payload(raw_loaded, white_label=effective_white_label)
 
     extra_assets = dict(assets or {})
     if loaded_payload is not None:

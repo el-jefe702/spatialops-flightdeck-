@@ -1,6 +1,6 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
-import csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, tempfile, threading
+import copy, csv, datetime as dt, hashlib, io, json, mimetypes, os, re, shutil, stat, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -1479,14 +1479,211 @@ def strip_forbidden_markers(text: str) -> str:
 _TEMPLATE_PARTIALS = set(_template_catalog.TEMPLATE_PARTIALS)
 _LETTERHEAD_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg"}
 
+SHARED_DEFAULT_KEYS: tuple[str, ...] = (
+    "issuer_line",
+    "signatory_name",
+    "signatory_title",
+    "payment_terms",
+    "default_classification",
+)
+
 TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = _template_catalog.build_template_registry()
 
 
+def _load_print_pack_templates() -> dict[str, dict[str, Any]]:
+    """Lazily load PRINT_PACK_TEMPLATES to avoid circular import with print_pack."""
+    try:
+        import print_pack as pp_mod  # type: ignore[import-not-found]
+    except ImportError:
+        from backend import print_pack as pp_mod  # type: ignore[no-redef]
+    return dict(getattr(pp_mod, "PRINT_PACK_TEMPLATES", {}))
+
+
+def build_unified_template_catalog() -> dict[str, dict[str, Any]]:
+    """Merge TEMPLATE_REGISTRY, DYNAMIC_TEMPLATES, LIFECYCLE_TEMPLATES, and PRINT_PACK_TEMPLATES."""
+    catalog: dict[str, dict[str, Any]] = {}
+
+    for name, entry in TEMPLATE_REGISTRY.items():
+        catalog[name] = dict(entry)
+
+    for name, dyn in branding.DYNAMIC_TEMPLATES.items():
+        entry = dict(catalog.get(name, {}))
+        entry.setdefault("name", name)
+        entry.setdefault("filename", dyn.get("filename", f"{name}.typ"))
+        entry["title"] = dyn.get("title") or entry.get("title") or name
+        entry["output_stem"] = dyn.get("output_stem", "")
+        entry.setdefault("category", "dynamic")
+        entry.setdefault("stage", "general")
+        entry.setdefault("example_payload", dyn.get("example", ""))
+        entry.setdefault("supports_payload_file", True)
+        entry.setdefault("supports_inline_payload", True)
+        entry.setdefault("supported_modes", ["digital"])
+        entry.setdefault("compile_endpoint", "/api/templates/compile")
+        catalog[name] = entry
+
+    for name, lc in LIFECYCLE_TEMPLATES.items():
+        entry = dict(catalog.get(name, {}))
+        entry.setdefault("name", name)
+        entry.setdefault("filename", os.path.basename(lc.get("template_rel", f"{name}.typ")))
+        entry["stage"] = lc.get("stage") or entry.get("stage") or "general"
+        entry["filename_prefix"] = lc.get("filename_prefix", "")
+        entry.setdefault("category", "lifecycle")
+        entry.setdefault("example_payload", lc.get("sample_rel", ""))
+        entry.setdefault("supports_payload_file", True)
+        entry.setdefault("supports_inline_payload", True)
+        entry.setdefault("supported_modes", ["digital"])
+        catalog[name] = entry
+
+    for key, pp in _load_print_pack_templates().items():
+        tpl_file = str(pp.get("template_file") or f"templates/print_pack_{key}.typ")
+        fname = os.path.basename(tpl_file)
+        stem = os.path.splitext(fname)[0]
+        examples = list(pp.get("example_payloads") or [])
+        entry = dict(catalog.get(stem, {}))
+        entry.update(
+            {
+                "name": stem,
+                "key": key,
+                "title": str(pp.get("title") or stem),
+                "filename": fname,
+                "category": "print_pack",
+                "stage": "print-pack",
+                "description": str(pp.get("description") or ""),
+                "example_payload": examples[0] if examples else "",
+                "example_payloads": examples,
+                "supports_payload_file": True,
+                "supports_inline_payload": True,
+                "supported_modes": list(pp.get("supported_modes") or ["digital", "print"]),
+                "supported_page_sizes": list(pp.get("supported_page_sizes") or ["us-letter", "a4"]),
+                "compile_endpoint": "/api/print-pack/compile",
+            }
+        )
+        if "supported_card_modes" in pp:
+            entry["supported_card_modes"] = list(pp["supported_card_modes"])
+        catalog[stem] = entry
+
+    return catalog
+
+
 def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
-    """Discover available dynamic Typst templates under templates/ (excluding shared partials)."""
+    """Discover available renderable Typst templates under templates/ (excluding shared partials)."""
     import template_schemas
 
-    return template_schemas.list_canonical_templates(templates_dir=templates_dir)
+    canonical_list = template_schemas.list_canonical_templates(templates_dir=templates_dir)
+    unified_catalog = build_unified_template_catalog()
+    discovered: list[dict[str, Any]] = []
+    for item in canonical_list:
+        stem = str(item.get("name") or "")
+        merged = dict(unified_catalog.get(stem, {}))
+        merged.update(item)
+        # Preserve print_pack metadata and stage/modes when present in unified catalog
+        if stem in unified_catalog:
+            for key in (
+                "stage",
+                "supported_modes",
+                "supported_page_sizes",
+                "supported_card_modes",
+                "compile_endpoint",
+            ):
+                if key in unified_catalog[stem] and key not in item:
+                    merged[key] = unified_catalog[stem][key]
+        discovered.append(merged)
+    return discovered
+
+
+def get_tenant_shared_defaults(tenant_id: str | None) -> dict[str, str]:
+    """Return saved shared_defaults strings for tenant_id, or empty dict if unconfigured."""
+    if not tenant_id or not str(tenant_id).strip():
+        return {}
+    rec = db.get_tenant_template_defaults(str(tenant_id).strip())
+    if not rec:
+        return {}
+    raw_defaults = rec.get("shared_defaults")
+    if not isinstance(raw_defaults, dict):
+        return {}
+    out: dict[str, str] = {}
+    for key in SHARED_DEFAULT_KEYS:
+        val = raw_defaults.get(key)
+        if isinstance(val, str) and val.strip():
+            out[key] = val.strip()
+    return out
+
+
+def merge_tenant_template_defaults(
+    payload: dict[str, Any] | None,
+    tenant_id: str | None,
+    *,
+    template_name: str = "",
+) -> dict[str, Any]:
+    """Merge saved tenant_template_defaults as base defaults under explicit payload overrides."""
+    merged: dict[str, Any] = copy.deepcopy(payload) if isinstance(payload, dict) else {}
+    defaults = get_tenant_shared_defaults(tenant_id)
+    if not defaults:
+        return merged
+
+    def _is_blank(val: Any) -> bool:
+        return val is None or (isinstance(val, str) and not val.strip())
+
+    tname = str(template_name or "").strip().lower()
+    issuer_line = defaults.get("issuer_line", "")
+    sig_name = defaults.get("signatory_name", "")
+    sig_title = defaults.get("signatory_title", "")
+    payment_terms = defaults.get("payment_terms", "")
+    default_cls = defaults.get("default_classification", "")
+
+    if default_cls and _is_blank(merged.get("classification")):
+        merged["classification"] = default_cls
+
+    if payment_terms and _is_blank(merged.get("payment_terms")):
+        merged["payment_terms"] = payment_terms
+
+    if issuer_line:
+        if tname == "whitelabel_brand_kit" and _is_blank(merged.get("tenant_issuer")):
+            merged["tenant_issuer"] = issuer_line
+        elif tname == "letterhead":
+            sender = merged.get("sender")
+            if not isinstance(sender, dict):
+                sender = {}
+                merged["sender"] = sender
+            if _is_blank(sender.get("organization")):
+                sender["organization"] = issuer_line
+        if _is_blank(merged.get("issuer_line")):
+            merged["issuer_line"] = issuer_line
+
+    if sig_name or sig_title:
+        combined_rep = f"{sig_name}, {sig_title}" if (sig_name and sig_title) else (sig_name or sig_title)
+        if tname == "letterhead":
+            sender = merged.get("sender")
+            if not isinstance(sender, dict):
+                sender = {}
+                merged["sender"] = sender
+            if sig_name and _is_blank(sender.get("name")):
+                sender["name"] = sig_name
+            if sig_title and _is_blank(sender.get("title")):
+                sender["title"] = sig_title
+        elif tname in ("discovery_brief", "quote_sow", "handoff_signoff"):
+            if _is_blank(merged.get("provider_rep")):
+                merged["provider_rep"] = combined_rep
+        elif tname == "qa_audit_certificate":
+            auditor = merged.get("auditor")
+            if not isinstance(auditor, dict):
+                auditor = {}
+                merged["auditor"] = auditor
+            if sig_name and _is_blank(auditor.get("name")):
+                auditor["name"] = sig_name
+            if sig_title and _is_blank(auditor.get("role")):
+                auditor["role"] = sig_title
+        elif tname in ("cards", "print_pack_cards"):
+            if sig_name and _is_blank(merged.get("person_name")):
+                merged["person_name"] = sig_name
+            if sig_title and _is_blank(merged.get("person_title")):
+                merged["person_title"] = sig_title
+        if sig_name and _is_blank(merged.get("signatory_name")):
+            merged["signatory_name"] = sig_name
+        if sig_title and _is_blank(merged.get("signatory_title")):
+            merged["signatory_title"] = sig_title
+
+    return merged
 
 
 def _sanitize_letterhead_value(value: Any, white_label: bool = False) -> Any:
@@ -1744,7 +1941,7 @@ def build_discovery_brief_payload(
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-001")
     rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
     isolated = bool(state.get("isolated", True))
-    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    classification = str(overrides.get("classification") or ("CLIENT-ISOLATED" if isolated else "INTERNAL"))
     entity = str(state.get("entity") or "SpatialOps")
     nick = str(state.get("nickname") or "").strip()
     brief = str(overrides.get("scope_brief") or state.get("intake_summary") or nick or "Custom engineering build").strip()
@@ -1813,7 +2010,7 @@ def build_quote_sow_payload(
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-002")
     rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
     isolated = bool(state.get("isolated", True))
-    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    classification = str(overrides.get("classification") or ("CLIENT-ISOLATED" if isolated else "INTERNAL"))
     nick = str(state.get("nickname") or "").strip()
     brief = str(overrides.get("scope_summary") or state.get("intake_summary") or nick or "Commercial execution scope").strip()
 
@@ -1947,7 +2144,7 @@ def build_handoff_signoff_payload(
     mid = str(state.get("matter_id") or overrides.get("matter_id") or "MAT-20261225-003")
     rev = str(overrides.get("rev") or state.get("revision") or "v1.1")
     isolated = bool(state.get("isolated", True))
-    classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
+    classification = str(overrides.get("classification") or ("CLIENT-ISOLATED" if isolated else "INTERNAL"))
     nick = str(state.get("nickname") or "").strip()
 
     ts_override = overrides.get("creation_timestamp") or overrides.get("build_timestamp")
@@ -2126,6 +2323,14 @@ def compile_lifecycle_template(
         merged_payload.update(loaded)
     if payload:
         merged_payload.update(payload)
+
+    has_tenant_defaults = bool(get_tenant_shared_defaults(tenant_id))
+    if has_tenant_defaults:
+        merged_payload = merge_tenant_template_defaults(
+            merged_payload,
+            tenant_id,
+            template_name=template_name,
+        )
 
     merged_payload = sanitize_payload(merged_payload, white_label=effective_white_label)
     if merged_payload and not merged_payload.get("timestamp"):
