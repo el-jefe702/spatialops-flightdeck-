@@ -873,3 +873,431 @@ def test_outbound_n8n_webhook_uses_oauth2_client_credentials_jwt(
     result = integrations._post_n8n_webhook({"matter_id": "MAT-20261225-001"})
     assert result.get("status") == 200
     assert seen_headers["Authorization"] == "Bearer n8n-m2m-jwt"
+
+
+# ---------------------------------------------------------------------------
+# 8. OIDC discovery, Keycloak fallback defaults, token proxy, boot wiring
+# ---------------------------------------------------------------------------
+
+
+def test_oidc_discovery_caching_env_overrides_and_keycloak_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import auth as auth_mod
+
+    make_jwk, sign = _make_rs256_signer(seed_offset=3)
+    jwk = make_jwk("kid-disc")
+    kc_issuer = "https://sso.spatialops.test/realms/spatialops-flightdeck"
+
+    flightdeck_app.reset_jwks_cache()
+    monkeypatch.setenv("OIDC_ISSUER", kc_issuer)
+    monkeypatch.setenv("OIDC_AUDIENCE", "flightdeck-api")
+    monkeypatch.setenv("OIDC_CLIENT_ID", "flightdeck-spa")
+    for var in ("OIDC_AUTHORIZE_URL", "OIDC_TOKEN_URL", "OIDC_JWKS_URL", "OIDC_REDIRECT_URI"):
+        monkeypatch.delenv(var, raising=False)
+
+    discovery_calls: List[str] = []
+
+    class _FakeResp:
+        def __init__(self, payload: Dict[str, Any]) -> None:
+            self._raw = json.dumps(payload).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def _fake_discovery_urlopen(req: urllib.request.Request, timeout: float = 5.0) -> _FakeResp:
+        discovery_calls.append(req.full_url)
+        return _FakeResp(
+            {
+                "issuer": kc_issuer,
+                "authorization_endpoint": f"{kc_issuer}/custom/auth",
+                "token_endpoint": f"{kc_issuer}/custom/token",
+                "jwks_uri": f"{kc_issuer}/custom/certs",
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_discovery_urlopen)
+
+    assert auth_mod.resolve_oidc_authorize_url() == f"{kc_issuer}/custom/auth"
+    assert auth_mod.resolve_oidc_token_url() == f"{kc_issuer}/custom/token"
+    assert auth_mod.resolve_oidc_jwks_url() == f"{kc_issuer}/custom/certs"
+    # Discovery metadata was cached across all three endpoint resolutions
+    assert discovery_calls == [f"{kc_issuer}/.well-known/openid-configuration"]
+
+    # Explicit env overrides take precedence without extra discovery calls
+    monkeypatch.setenv("OIDC_AUTHORIZE_URL", "https://override.test/auth")
+    monkeypatch.setenv("OIDC_TOKEN_URL", "https://override.test/token")
+    monkeypatch.setenv("OIDC_JWKS_URL", "https://override.test/jwks")
+    assert auth_mod.resolve_oidc_authorize_url() == "https://override.test/auth"
+    assert auth_mod.resolve_oidc_token_url() == "https://override.test/token"
+    assert auth_mod.resolve_oidc_jwks_url() == "https://override.test/jwks"
+    assert len(discovery_calls) == 1
+
+    # Discovery failure -> Keycloak /realms/ fallback defaults + verify_oidc_jwt uses Keycloak certs URL
+    for var in ("OIDC_AUTHORIZE_URL", "OIDC_TOKEN_URL", "OIDC_JWKS_URL"):
+        monkeypatch.delenv(var, raising=False)
+    flightdeck_app.reset_jwks_cache()
+
+    def _failing_urlopen(req: urllib.request.Request, timeout: float = 5.0) -> Any:
+        raise urllib.error.URLError("dns unavailable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _failing_urlopen)
+    assert auth_mod.resolve_oidc_authorize_url() == f"{kc_issuer}/protocol/openid-connect/auth"
+    assert auth_mod.resolve_oidc_token_url() == f"{kc_issuer}/protocol/openid-connect/token"
+    assert auth_mod.resolve_oidc_jwks_url() == f"{kc_issuer}/protocol/openid-connect/certs"
+
+    seen_jwks_urls: List[str] = []
+
+    def _capture_jwks(url: str, force_refresh: bool = False) -> List[Dict[str, Any]]:
+        seen_jwks_urls.append(url)
+        return [jwk]
+
+    monkeypatch.setattr(flightdeck_app, "_fetch_oidc_jwks", _capture_jwks)
+    now = int(time.time())
+    kc_jwt = sign(
+        {"alg": "RS256", "kid": "kid-disc"},
+        {
+            "iss": kc_issuer,
+            "aud": "flightdeck-api",
+            "sub": "kc-user-1",
+            "tenant_id": "tenant-acme",
+            "role": "tenant_operator",
+            "allowed_avenues": ["FieldIT"],
+            "iat": now - 5,
+            "exp": now + 600,
+        },
+    )
+    ok, principal, err = flightdeck_app.verify_oidc_jwt(kc_jwt)
+    assert ok is True, err
+    assert principal is not None and principal.user_id == "kc-user-1"
+    assert seen_jwks_urls == [f"{kc_issuer}/protocol/openid-connect/certs"]
+
+    # Non-Keycloak issuer falls back to generic Auth0-style paths when discovery fails
+    flightdeck_app.reset_jwks_cache()
+    generic_issuer = "https://tenant.auth0.test"
+    monkeypatch.setenv("OIDC_ISSUER", generic_issuer)
+    assert auth_mod.resolve_oidc_authorize_url() == f"{generic_issuer}/authorize"
+    assert auth_mod.resolve_oidc_token_url() == f"{generic_issuer}/oauth/token"
+    assert auth_mod.resolve_oidc_jwks_url() == f"{generic_issuer}/.well-known/jwks.json"
+
+
+def test_same_origin_token_proxy_and_multitenant_auth_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    make_jwk, _ = _make_rs256_signer()
+    server, base_url = _start_test_server(monkeypatch, tmp_path, [make_jwk("kid-1")])
+    try:
+        upstream_token_url = "https://sso.spatialops.test/realms/flightdeck/protocol/openid-connect/token"
+        monkeypatch.setenv("OIDC_CLIENT_ID", "flightdeck-spa")
+        monkeypatch.setenv("OIDC_TOKEN_URL", upstream_token_url)
+        monkeypatch.setenv("OIDC_AUTHORIZE_URL", "https://sso.spatialops.test/realms/flightdeck/protocol/openid-connect/auth")
+        monkeypatch.setenv("OIDC_REDIRECT_URI", "https://fd.defiantfungi.com/")
+
+        # 1) /api/auth/config returns same-origin /api/auth/oidc/token and derives tenant redirect_uri
+        status, primary_cfg = _http_json(
+            f"{base_url}/api/auth/config",
+            headers={"X-Forwarded-Host": "fd.defiantfungi.com", "X-Forwarded-Proto": "https"},
+        )
+        assert status == 200
+        assert primary_cfg["enabled"] is True
+        assert primary_cfg["token_url"] == "/api/auth/oidc/token"
+        assert primary_cfg["redirect_uri"] == "https://fd.defiantfungi.com/"
+
+        status, tenant_cfg = _http_json(
+            f"{base_url}/api/auth/config",
+            headers={"X-Forwarded-Host": "acme.fieldit.app", "X-Forwarded-Proto": "https"},
+        )
+        assert status == 200
+        assert tenant_cfg["token_url"] == "/api/auth/oidc/token"
+        assert tenant_cfg["redirect_uri"] == "https://acme.fieldit.app/"
+
+        monkeypatch.delenv("OIDC_REDIRECT_URI", raising=False)
+        status, unset_cfg = _http_json(
+            f"{base_url}/api/auth/config",
+            headers={"X-Forwarded-Host": "bravo.fieldit.app", "X-Forwarded-Proto": "https"},
+        )
+        assert status == 200
+        assert unset_cfg["redirect_uri"] == "https://bravo.fieldit.app/"
+
+        # 2) POST /api/auth/oidc/token forwards authorization_code and refresh_token strictly to upstream_token_url
+        proxied_calls: List[Tuple[str, Dict[str, List[str]]]] = []
+        real_urlopen = urllib.request.urlopen
+
+        class _FakeUpstreamResp:
+            status = 200
+
+            def __init__(self, payload: Dict[str, Any]) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeUpstreamResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+        def _intercept_urlopen(req: Any, *args: Any, **kwargs: Any) -> Any:
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            if url.startswith(base_url):
+                return real_urlopen(req, *args, **kwargs)
+            body_text = req.data.decode("utf-8") if getattr(req, "data", None) else ""
+            proxied_calls.append((url, urllib.parse.parse_qs(body_text)))
+            form = urllib.parse.parse_qs(body_text)
+            gt = form.get("grant_type", [""])[0]
+            if gt == "authorization_code":
+                return _FakeUpstreamResp({"access_token": "proxied-jwt-1", "refresh_token": "proxied-rt-1", "expires_in": 900})
+            return _FakeUpstreamResp({"access_token": "proxied-jwt-2", "refresh_token": "proxied-rt-2", "expires_in": 900})
+
+        monkeypatch.setattr(urllib.request, "urlopen", _intercept_urlopen)
+
+        def _post_form(form_dict: Dict[str, str]) -> Tuple[int, Dict[str, Any]]:
+            encoded = urllib.parse.urlencode(form_dict).encode("utf-8")
+            req = urllib.request.Request(
+                f"{base_url}/api/auth/oidc/token",
+                data=encoded,
+                headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+                method="POST",
+            )
+            try:
+                with real_urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        # authorization_code grant (even with injected SSRF target_url param -> stripped and ignored)
+        code, tok_resp = _post_form(
+            {
+                "grant_type": "authorization_code",
+                "client_id": "flightdeck-spa",
+                "code": "auth-code-99",
+                "code_verifier": "pkce-verifier-99",
+                "redirect_uri": "https://acme.fieldit.app/",
+                "token_url": "https://evil.attacker.test/steal",
+            }
+        )
+        assert code == 200
+        assert tok_resp["access_token"] == "proxied-jwt-1"
+        assert len(proxied_calls) == 1
+        assert proxied_calls[0][0] == upstream_token_url
+        assert "token_url" not in proxied_calls[0][1]
+        assert proxied_calls[0][1]["code"] == ["auth-code-99"]
+
+        # refresh_token grant
+        code, ref_resp = _post_form(
+            {
+                "grant_type": "refresh_token",
+                "client_id": "flightdeck-spa",
+                "refresh_token": "proxied-rt-1",
+                "scope": "openid profile email",
+            }
+        )
+        assert code == 200
+        assert ref_resp["access_token"] == "proxied-jwt-2"
+        assert len(proxied_calls) == 2
+        assert proxied_calls[1][0] == upstream_token_url
+        assert proxied_calls[1][1]["refresh_token"] == ["proxied-rt-1"]
+
+        # Fail-closed rejections (must NOT hit upstream)
+        for bad_form, expected_code, expected_err in [
+            ({"grant_type": "client_credentials", "client_id": "flightdeck-spa"}, 400, "unsupported_grant_type"),
+            ({"grant_type": "password", "client_id": "flightdeck-spa"}, 400, "unsupported_grant_type"),
+            ({"grant_type": "refresh_token", "client_id": "wrong-client", "refresh_token": "rt"}, 400, "invalid_client"),
+            ({"grant_type": "authorization_code", "client_id": "flightdeck-spa", "code": "c"}, 400, "invalid_request"),
+            ({"grant_type": "refresh_token", "client_id": "flightdeck-spa"}, 400, "invalid_request"),
+        ]:
+            st, err_body = _post_form(bad_form)
+            assert st == expected_code, f"Expected {expected_code} for {bad_form}, got {st}: {err_body}"
+            assert err_body.get("error") == expected_err
+        assert len(proxied_calls) == 2
+
+        # Unconfigured OIDC -> fail closed 503
+        monkeypatch.delenv("OIDC_ISSUER", raising=False)
+        monkeypatch.delenv("OIDC_AUDIENCE", raising=False)
+        st, err_body = _post_form({"grant_type": "refresh_token", "client_id": "flightdeck-spa", "refresh_token": "rt"})
+        assert st == 503
+        assert err_body.get("error") == "OIDC_NOT_CONFIGURED"
+        assert len(proxied_calls) == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_frontend_boot_wiring_awaits_callback_and_derives_same_origin_redirect() -> None:
+    core_js = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-core.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const crypto = require('crypto');
+
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const storage = new Map();
+storage.set('spatialops_flightdeck_oidc_pkce_v1', JSON.stringify({
+  state: 'boot-state-42',
+  code_verifier: 'boot-verifier-42',
+  return_to: '/dashboard/#stage-01',
+}));
+
+const calls = [];
+const historyUpdates = [];
+
+function jsonResp(status, obj) {
+  const raw = JSON.stringify(obj);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => raw,
+    json: async () => obj,
+  };
+}
+
+const sandbox = {
+  console,
+  Date,
+  Math,
+  URL,
+  URLSearchParams,
+  Promise,
+  Uint8Array,
+  TextEncoder,
+  btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+  setTimeout,
+  clearTimeout,
+  sessionStorage: {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: (k) => storage.delete(k),
+  },
+  crypto: {
+    getRandomValues: (arr) => {
+      const buf = crypto.randomBytes(arr.length);
+      for (let i = 0; i < arr.length; i++) arr[i] = buf[i];
+      return arr;
+    },
+    subtle: {
+      digest: async (_alg, data) => {
+        const h = crypto.createHash('sha256').update(Buffer.from(data)).digest();
+        return h.buffer.slice(h.byteOffset, h.byteOffset + h.byteLength);
+      },
+    },
+  },
+  location: {
+    origin: 'https://acme.fieldit.app',
+    pathname: '/dashboard/',
+    search: '?code=boot-code-42&state=boot-state-42',
+    href: 'https://acme.fieldit.app/dashboard/?code=boot-code-42&state=boot-state-42',
+    assign: () => {},
+  },
+  history: {
+    replaceState: (_s, _t, url) => {
+      historyUpdates.push(url);
+      sandbox.location.pathname = url;
+      sandbox.location.search = '';
+    },
+  },
+  window: {},
+  fetch: async (url, init) => {
+    calls.push({ url, init: init || {} });
+    if (url === '/api/auth/config') {
+      await new Promise((r) => setTimeout(r, 10));
+      return jsonResp(200, {
+        enabled: true,
+        issuer: 'https://sso.spatialops.test/realms/spatialops-flightdeck',
+        client_id: 'flightdeck-spa',
+        authorize_url: 'https://sso.spatialops.test/realms/spatialops-flightdeck/protocol/openid-connect/auth',
+        token_url: '/api/auth/oidc/token',
+        redirect_uri: 'https://fd.defiantfungi.com/',
+        scopes: 'openid profile email offline_access',
+      });
+    }
+    if (url === '/api/auth/oidc/token') {
+      await new Promise((r) => setTimeout(r, 10));
+      const params = new URLSearchParams(init.body || '');
+      if (params.get('grant_type') !== 'authorization_code') throw new Error('wrong grant_type: ' + params.get('grant_type'));
+      if (params.get('code') !== 'boot-code-42') throw new Error('wrong code');
+      if (params.get('code_verifier') !== 'boot-verifier-42') throw new Error('wrong verifier');
+      if (params.get('redirect_uri') !== 'https://acme.fieldit.app/dashboard/') {
+        throw new Error('expected same-origin redirect_uri, got ' + params.get('redirect_uri'));
+      }
+      return jsonResp(200, {
+        access_token: 'boot-jwt-verified',
+        refresh_token: 'boot-rt-verified',
+        expires_in: 900,
+      });
+    }
+    if (url === '/api/matters') {
+      const authHdr = (init.headers || {}).Authorization;
+      if (authHdr !== 'Bearer boot-jwt-verified') {
+        throw new Error('apiFetch ran before boot OIDC exchange finished; Authorization=' + authHdr);
+      }
+      return jsonResp(200, { matters: [{ matter_id: 'MAT-20261228-001' }] });
+    }
+    throw new Error('unexpected fetch url: ' + url);
+  },
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+
+(async () => {
+  // Loading flightdeck-core.js triggers single-flight initOidcAuth() on boot
+  vm.runInContext(src, sandbox);
+
+  // Concurrently call init() again and apiFetch('/api/matters') while boot init is in-flight
+  const [initRes, mattersRes] = await Promise.all([
+    sandbox.FlightDeckAuth.init(),
+    sandbox.apiFetch('/api/matters'),
+  ]);
+
+  if (!initRes || !initRes.config || !initRes.callback || !initRes.callback.ok) {
+    throw new Error('boot init failed: ' + JSON.stringify(initRes));
+  }
+  if (initRes.config.redirect_uri !== 'https://acme.fieldit.app/dashboard/') {
+    throw new Error('cross-origin redirect_uri was not overridden: ' + initRes.config.redirect_uri);
+  }
+  if (!mattersRes || !mattersRes.ok || mattersRes.status !== 200) {
+    throw new Error('concurrent apiFetch failed: ' + JSON.stringify(mattersRes));
+  }
+  const configCalls = calls.filter((c) => c.url === '/api/auth/config');
+  if (configCalls.length !== 1) {
+    throw new Error('expected single-flight /api/auth/config call, got ' + configCalls.length);
+  }
+  const tokenCalls = calls.filter((c) => c.url === '/api/auth/oidc/token');
+  if (tokenCalls.length !== 1) {
+    throw new Error('expected 1 same-origin token proxy call, got ' + tokenCalls.length);
+  }
+  if (historyUpdates.length !== 1 || historyUpdates[0] !== '/dashboard/#stage-01') {
+    throw new Error('expected history.replaceState to strip callback params, got ' + JSON.stringify(historyUpdates));
+  }
+  console.log('BOOT_OIDC_WIRING_PASSED');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(core_js)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node harness failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "BOOT_OIDC_WIRING_PASSED" in proc.stdout
+
+
+def test_keycloak_realm_includes_wildcard_fieldit_tenant_origins() -> None:
+    realm_path = REPO_ROOT / "deploy" / "oidc" / "keycloak-realm-flightdeck.json"
+    realm = json.loads(realm_path.read_text(encoding="utf-8"))
+    spa_clients = [c for c in realm.get("clients", []) if c.get("clientId") == "flightdeck-spa"]
+    assert len(spa_clients) == 1
+    spa = spa_clients[0]
+    assert "https://*.fieldit.app/*" in spa.get("redirectUris", [])
+    assert "https://*.fieldit.app" in spa.get("webOrigins", [])
+

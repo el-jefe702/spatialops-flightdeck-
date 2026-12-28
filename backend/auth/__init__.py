@@ -8,7 +8,11 @@ import base64
 import json
 import logging
 import os
+import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import branding
@@ -112,6 +116,156 @@ def _extract_claim(payload: Dict[str, Any], name: str, namespace: str = "") -> A
 AuthPrincipal = db.AuthPrincipal
 
 
+OIDC_TOKEN_PROXY_PATH = "/api/auth/oidc/token"
+_OIDC_DISCOVERY_LOCK = threading.Lock()
+_OIDC_DISCOVERY_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def reset_oidc_discovery_cache() -> None:
+    """Clear all cached OIDC discovery metadata."""
+    with _OIDC_DISCOVERY_LOCK:
+        _OIDC_DISCOVERY_CACHE.clear()
+
+
+def _parse_positive_float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        logger.debug("Invalid float for %s=%r; using default %s", name, raw, default)
+        return default
+
+
+def _is_http_url(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    s = value.strip()
+    if not s:
+        return False
+    parsed = urllib.parse.urlsplit(s)
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
+
+
+def discover_oidc_metadata(
+    issuer: str,
+    *,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Fetch and cache OIDC provider metadata from {issuer}/.well-known/openid-configuration."""
+    norm_issuer = str(issuer or "").strip().rstrip("/")
+    if not _is_http_url(norm_issuer):
+        return {}
+    now = time.time()
+    ttl = _parse_positive_float_env("OIDC_DISCOVERY_TTL", 300.0)
+    with _OIDC_DISCOVERY_LOCK:
+        cached = _OIDC_DISCOVERY_CACHE.get(norm_issuer)
+        if not force_refresh and cached and now < float(cached.get("expires_at", 0.0)):
+            return dict(cached.get("metadata") or {})
+
+    discovery_url = f"{norm_issuer}/.well-known/openid-configuration"
+    timeout = _parse_positive_float_env("OIDC_DISCOVERY_TIMEOUT", 5.0)
+    req = urllib.request.Request(
+        discovery_url,
+        headers={"Accept": "application/json", "User-Agent": "SpatialOpsFlightDeck/1.2"},
+        method="GET",
+    )
+    metadata: Dict[str, Any] = {}
+    cache_ttl = min(ttl, 30.0)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+        if isinstance(parsed, dict):
+            metadata = parsed
+            cache_ttl = max(10.0, ttl)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        logger.debug("OIDC discovery failed for %s: %s: %s", discovery_url, type(exc).__name__, exc)
+
+    with _OIDC_DISCOVERY_LOCK:
+        _OIDC_DISCOVERY_CACHE[norm_issuer] = {
+            "expires_at": time.time() + cache_ttl,
+            "metadata": dict(metadata),
+        }
+    return metadata
+
+
+def _fallback_oidc_endpoint(issuer: str, kind: str) -> str:
+    norm_issuer = str(issuer or "").strip().rstrip("/")
+    if not norm_issuer:
+        return ""
+    is_keycloak = "/realms/" in norm_issuer
+    if kind == "authorize":
+        return f"{norm_issuer}/protocol/openid-connect/auth" if is_keycloak else f"{norm_issuer}/authorize"
+    if kind == "token":
+        return f"{norm_issuer}/protocol/openid-connect/token" if is_keycloak else f"{norm_issuer}/oauth/token"
+    if kind == "jwks":
+        return f"{norm_issuer}/protocol/openid-connect/certs" if is_keycloak else f"{norm_issuer}/.well-known/jwks.json"
+    return ""
+
+
+def _resolve_single_oidc_endpoint(
+    env_var: str,
+    discovery_key: str,
+    fallback_kind: str,
+    issuer: Optional[str] = None,
+) -> str:
+    explicit = os.environ.get(env_var, "").strip()
+    if explicit:
+        return explicit
+    norm_issuer = (
+        str(issuer).strip().rstrip("/")
+        if issuer is not None
+        else os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
+    )
+    if not norm_issuer:
+        return ""
+    meta = discover_oidc_metadata(norm_issuer)
+    discovered = meta.get(discovery_key)
+    if _is_http_url(discovered):
+        return str(discovered).strip()
+    return _fallback_oidc_endpoint(norm_issuer, fallback_kind)
+
+
+def resolve_oidc_authorize_url(issuer: Optional[str] = None) -> str:
+    """Resolve OIDC authorization endpoint from env override, discovery, or IdP fallback."""
+    return _resolve_single_oidc_endpoint("OIDC_AUTHORIZE_URL", "authorization_endpoint", "authorize", issuer=issuer)
+
+
+def resolve_oidc_token_url(issuer: Optional[str] = None) -> str:
+    """Resolve upstream OIDC token endpoint from env override, discovery, or IdP fallback."""
+    return _resolve_single_oidc_endpoint("OIDC_TOKEN_URL", "token_endpoint", "token", issuer=issuer)
+
+
+def resolve_oidc_jwks_url(issuer: Optional[str] = None) -> str:
+    """Resolve OIDC JWKS endpoint from env override, discovery, or IdP fallback."""
+    return _resolve_single_oidc_endpoint("OIDC_JWKS_URL", "jwks_uri", "jwks", issuer=issuer)
+
+
+def resolve_same_origin_redirect_uri(configured_redirect_uri: str, request_origin: str = "") -> str:
+    """Return a same-origin redirect_uri when unset or when configured URI belongs to another origin."""
+    configured = str(configured_redirect_uri or "").strip()
+    req_orig = str(request_origin or "").strip().rstrip("/")
+    req_parts = urllib.parse.urlsplit(req_orig) if req_orig else None
+    has_req_origin = bool(req_parts and req_parts.scheme in ("http", "https") and req_parts.netloc)
+    if configured:
+        cfg_parts = urllib.parse.urlsplit(configured)
+        if not has_req_origin:
+            return configured
+        assert req_parts is not None
+        if (
+            cfg_parts.scheme.lower() == req_parts.scheme.lower()
+            and cfg_parts.netloc.lower() == req_parts.netloc.lower()
+        ):
+            return configured
+        path = cfg_parts.path or "/"
+        return f"{req_parts.scheme}://{req_parts.netloc}{path}"
+    if has_req_origin and req_parts is not None:
+        return f"{req_parts.scheme}://{req_parts.netloc}/"
+    return ""
+
+
 def is_oidc_configured() -> bool:
     """Return True when OIDC verification env vars are configured."""
     issuer = os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
@@ -119,27 +273,26 @@ def is_oidc_configured() -> bool:
     return bool(issuer and audience)
 
 
-def get_public_oidc_config() -> Dict[str, Any]:
+def get_public_oidc_config(request_origin: str = "") -> Dict[str, Any]:
     """Return non-secret OIDC client configuration for browser PKCE login."""
     issuer = os.environ.get("OIDC_ISSUER", "").strip().rstrip("/")
     client_id = os.environ.get("OIDC_CLIENT_ID", "").strip()
     audience = os.environ.get("OIDC_AUDIENCE", "").strip()
-    authorize_url = os.environ.get("OIDC_AUTHORIZE_URL", "").strip()
-    token_url = os.environ.get("OIDC_TOKEN_URL", "").strip()
-    redirect_uri = os.environ.get("OIDC_REDIRECT_URI", "").strip()
+    authorize_url = resolve_oidc_authorize_url(issuer)
+    upstream_token_url = resolve_oidc_token_url(issuer)
+    redirect_uri = resolve_same_origin_redirect_uri(
+        os.environ.get("OIDC_REDIRECT_URI", "").strip(),
+        request_origin=request_origin,
+    )
     scopes = os.environ.get("OIDC_SCOPES", "openid profile email offline_access").strip()
-    if issuer and not authorize_url:
-        authorize_url = f"{issuer}/authorize"
-    if issuer and not token_url:
-        token_url = f"{issuer}/oauth/token"
-    enabled = bool(is_oidc_configured() and client_id and authorize_url and token_url)
+    enabled = bool(is_oidc_configured() and client_id and authorize_url and upstream_token_url)
     return {
         "enabled": enabled,
         "issuer": issuer,
         "client_id": client_id,
         "audience": audience,
         "authorize_url": authorize_url,
-        "token_url": token_url,
+        "token_url": OIDC_TOKEN_PROXY_PATH if upstream_token_url else "",
         "redirect_uri": redirect_uri,
         "scopes": scopes,
     }
