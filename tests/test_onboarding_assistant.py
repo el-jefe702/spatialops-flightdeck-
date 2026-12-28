@@ -19,6 +19,7 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
 
 import db  # noqa: E402
 import ollama_helpers  # noqa: E402
+from backend.whitelabel import asset_generator as ag  # noqa: E402
 from backend.whitelabel import engine as tb  # noqa: E402
 from backend.whitelabel import onboarding_assist as oa  # noqa: E402
 from backend.whitelabel import routes as routes_branding  # noqa: E402
@@ -218,6 +219,19 @@ def test_client_isolated_tenant_routes_exclusively_to_local_ollama(
     _assert_no_parent_brands(json.dumps(body), "CLIENT-ISOLATED ollama assist response")
 
 
+def _seed_standard_consented_tenant(slug: str, brand_name: str = "Acme Field Ops") -> None:
+    tb.save_tenant_brand(
+        slug,
+        {
+            "slug": slug,
+            "isolation_mode": "STANDARD",
+            "isolated": False,
+            "identity": {"brand_name": brand_name},
+        },
+    )
+    ag.set_tenant_egress_consent(slug, True, updated_by="admin-1")
+
+
 @pytest.mark.parametrize(
     "bad_url",
     [
@@ -241,11 +255,13 @@ def test_ssrf_blocks_non_public_or_non_https_urls_before_connecting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, bad_url: str
 ) -> None:
     _init_temp_data(monkeypatch, tmp_path)
+    _seed_standard_consented_tenant("acme-ops")
 
-    def _forbid_opener(*args: Any, **kwargs: Any) -> Any:
+    def _forbid_fetch(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError(f"HTTP connection must not be opened for blocked URL: {bad_url}")
 
-    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _forbid_opener)
+    monkeypatch.setattr(oa, "_fetch_pinned_https", _forbid_fetch)
+    monkeypatch.setattr(routes_branding.onboarding_assist, "_fetch_pinned_https", _forbid_fetch)
 
     h = _DummyHandler("/api/tenants/acme-ops/onboarding/scrape")
     assert routes_branding.handle_post_branding(
@@ -279,18 +295,19 @@ def test_ssrf_blocks_dns_rebinding_and_redirect_to_private_ip(
 
     monkeypatch.setattr(socket, "getaddrinfo", _fake_dns)
 
-    def _fake_open(self: Any, req: urllib.request.Request, timeout: float = 8.0) -> Any:
-        if "public.partner.example" in req.full_url:
-            raise urllib.error.HTTPError(
-                req.full_url,
-                302,
-                "Found",
-                hdrs={"Location": "https://169.254.169.254/latest/meta-data/"},  # type: ignore[arg-type]
-                fp=None,
-            )
+    def _fake_fetch(
+        validated_url: str,
+        hostname: str,
+        resolved_ips: list[str],
+        *,
+        timeout: float = 8.0,
+    ) -> tuple[int, dict[str, str], bytes]:
+        if hostname == "public.partner.example":
+            assert resolved_ips == ["93.184.216.34"]
+            return 302, {"Location": "https://169.254.169.254/latest/meta-data/"}, b""
         raise AssertionError("Should never open redirect to metadata IP")
 
-    monkeypatch.setattr(urllib.request.OpenerDirector, "open", _fake_open)
+    monkeypatch.setattr(oa, "_fetch_pinned_https", _fake_fetch)
     with pytest.raises(oa.SSRFBlockedError):
         oa.scrape_public_website("https://public.partner.example/")
 
@@ -299,6 +316,7 @@ def test_non_isolated_scrape_with_opt_in_gemini_returns_sanitized_diff(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_data(monkeypatch, tmp_path)
+    _seed_standard_consented_tenant("helios-grid", brand_name="Apex Field Systems")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
 
     monkeypatch.setattr(
@@ -320,11 +338,17 @@ def test_non_isolated_scrape_with_opt_in_gemini_returns_sanitized_diff(
         '</body></html>'
     ).encode("utf-8")
 
-    monkeypatch.setattr(
-        urllib.request.OpenerDirector,
-        "open",
-        lambda self, req, timeout=8.0: _FakeHTTPResponse(sample_html),
-    )
+    def _fake_scrape_fetch(
+        validated_url: str,
+        hostname: str,
+        resolved_ips: list[str],
+        *,
+        timeout: float = 8.0,
+    ) -> tuple[int, dict[str, str], bytes]:
+        return 200, {"Content-Type": "text/html; charset=utf-8"}, sample_html
+
+    monkeypatch.setattr(oa, "_fetch_pinned_https", _fake_scrape_fetch)
+    monkeypatch.setattr(routes_branding.onboarding_assist, "_fetch_pinned_https", _fake_scrape_fetch)
 
     gemini_requests: list[tuple[str, dict[str, Any]]] = []
 
@@ -448,3 +472,420 @@ def test_frontend_wizard_assistant_and_isolation_contracts() -> None:
         index_html[modal_start:modal_end],
     )
     _assert_no_parent_brands(modal_slice, "index.html onboarding & import modals")
+
+
+def test_resolve_tenant_isolation_fail_closed_and_variants(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+
+    # Missing tenant brand record must fail closed -> True
+    assert oa.resolve_tenant_isolation("nonexistent-tenant", {}) is True
+
+    # Unreadable tenant brand record must fail closed -> True
+    monkeypatch.setattr(oa.tb, "load_tenant_brand", lambda _slug: (_ for _ in ()).throw(OSError("disk error")))
+    assert oa.resolve_tenant_isolation("broken-tenant", {}) is True
+    monkeypatch.undo()
+    _init_temp_data(monkeypatch, tmp_path)
+
+    # STANDARD tenant resolves to False when body does not signal isolation
+    tb.save_tenant_brand(
+        "std-ops",
+        {"slug": "std-ops", "isolated": False, "isolation_mode": "STANDARD", "identity": {"brand_name": "Std Ops"}},
+    )
+    assert oa.resolve_tenant_isolation("std-ops", {}) is False
+
+    # Underscore CLIENT_ISOLATED and string booleans resolve to True
+    assert oa.resolve_tenant_isolation("std-ops", {"isolation_mode": "CLIENT_ISOLATED"}) is True
+    assert oa.resolve_tenant_isolation("std-ops", {"isolated": "true"}) is True
+    assert oa.resolve_tenant_isolation("std-ops", {"client_isolated": "1"}) is True
+    assert oa.resolve_tenant_isolation("std-ops", {"classification": "CLIENT_ISOLATED"}) is True
+
+    # Persisted CLIENT_ISOLATED and string boolean isolated="true" resolve to True
+    monkeypatch.setattr(oa.tb, "load_tenant_brand", lambda _slug: {"isolation_mode": "CLIENT_ISOLATED", "isolated": False})
+    assert oa.resolve_tenant_isolation("std-ops", {"isolation_mode": "STANDARD", "isolated": False}) is True
+
+    monkeypatch.setattr(oa.tb, "load_tenant_brand", lambda _slug: {"isolation_mode": "STANDARD", "isolated": "true"})
+    assert oa.resolve_tenant_isolation("std-ops", {"isolation_mode": "STANDARD", "isolated": False}) is True
+
+
+def test_missing_persisted_consent_blocks_gemini_and_scrape_with_zero_egress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+    tb.save_tenant_brand(
+        "std-no-consent",
+        {
+            "slug": "std-no-consent",
+            "isolation_mode": "STANDARD",
+            "isolated": False,
+            "identity": {"brand_name": "Standard Unconsented"},
+        },
+    )
+
+    outbound_calls: list[str] = []
+
+    def _forbid_network(*args: Any, **kwargs: Any) -> Any:
+        outbound_calls.append(str(args))
+        raise AssertionError("Outbound network call must NEVER happen without persisted consent")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _forbid_network)
+    monkeypatch.setattr(oa, "_fetch_pinned_https", _forbid_network)
+    monkeypatch.setattr(routes_branding.onboarding_assist, "_fetch_pinned_https", _forbid_network)
+
+    # 1. Gemini assist without persisted consent -> 403, zero outbound calls
+    h_gem = _DummyHandler("/api/tenants/std-no-consent/onboarding/assist")
+    assert routes_branding.handle_post_branding(
+        h_gem,
+        "/api/tenants/std-no-consent/onboarding/assist",
+        {"prompt": "Refine copy", "use_gemini": True},
+    )
+    assert h_gem.status_code == 403
+    assert h_gem.json_body["error"] == "cloud_egress_consent_required"
+    assert outbound_calls == []
+
+    # 2. Scrape without persisted consent -> 403, zero outbound calls
+    h_scrape = _DummyHandler("/api/tenants/std-no-consent/onboarding/scrape")
+    assert routes_branding.handle_post_branding(
+        h_scrape,
+        "/api/tenants/std-no-consent/onboarding/scrape",
+        {"url": "https://example.com"},
+    )
+    assert h_scrape.status_code == 403
+    assert h_scrape.json_body["error"] == "cloud_egress_consent_required"
+    assert outbound_calls == []
+
+    # 3. Local-only Ollama assist still works without cloud egress consent
+    monkeypatch.setattr(
+        ollama_helpers,
+        "ollama_chat",
+        lambda messages, **kw: {
+            "ok": True,
+            "model": "qwen2.5:3b-instruct",
+            "content": json.dumps({"reply": "Local suggestion ready.", "proposed_fields": {"tagline": "Local Ops"}}),
+        },
+    )
+    h_local = _DummyHandler("/api/tenants/std-no-consent/onboarding/assist")
+    assert routes_branding.handle_post_branding(
+        h_local,
+        "/api/tenants/std-no-consent/onboarding/assist",
+        {"prompt": "Suggest tagline"},
+    )
+    assert h_local.status_code == 200
+    assert h_local.json_body["provider"] == "ollama"
+
+
+def test_gemini_scrubs_pii_and_blocks_http_redirects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSySecretKeyForTest1234567890")
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def _fake_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _FakeHTTPResponse:
+        captured_payloads.append(json.loads(req.data.decode("utf-8")))  # type: ignore[union-attr]
+        resp_body = {"candidates": [{"content": {"parts": [{"text": '{"reply":"ok","proposed_fields":{}}'}]}}]}
+        return _FakeHTTPResponse(json.dumps(resp_body).encode("utf-8"), headers={"Content-Type": "application/json"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+
+    res = oa._call_gemini_json(
+        "System contact alice@client.example for MAT-20260415-007",
+        [
+            {"role": "user", "content": "History phone 555-867-5309 and SSN 123-45-6789"},
+            {"role": "assistant", "content": "Noted IP 198.51.100.42"},
+            {"role": "user", "content": "Scraped excerpt card 4111-1111-1111-1234 email bob@corp.example"},
+        ],
+    )
+    assert res["ok"] is True
+    assert len(captured_payloads) == 1
+    serialized = json.dumps(captured_payloads[0])
+    for secret_pii in (
+        "alice@client.example",
+        "bob@corp.example",
+        "555-867-5309",
+        "123-45-6789",
+        "198.51.100.42",
+        "4111-1111-1111-1234",
+        "MAT-20260415-007",
+    ):
+        assert secret_pii not in serialized, f"PII token leaked to Gemini: {secret_pii}"
+    assert "[REDACTED]" in serialized
+
+    # Verify HTTP 3xx redirect is blocked via colab_cad_client.open_no_redirects
+    def _fake_redirect_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(b"", status=302, headers={"Location": "https://evil.example/steal"})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_redirect_urlopen)
+    redir_res = oa._call_gemini_json("System prompt", [{"role": "user", "content": "Hello"}])
+    assert redir_res["ok"] is False
+    assert redir_res["error"] == "gemini_request_failed"
+    assert "302" in redir_res["message"]
+    assert "AIzaSySecretKeyForTest1234567890" not in redir_res["message"]
+
+
+@pytest.mark.parametrize(
+    ("resolved_ip", "expected_family", "expected_sockaddr", "url", "expected_host_header", "expected_sni"),
+    [
+        (
+            "93.184.216.34",
+            socket.AF_INET,
+            ("93.184.216.34", 443),
+            "https://heliosgrid.example/about?ref=1",
+            "heliosgrid.example",
+            "heliosgrid.example",
+        ),
+        (
+            "2606:2800:220:1:248:1893:25c8:1946",
+            socket.AF_INET6,
+            ("2606:2800:220:1:248:1893:25c8:1946", 443, 0, 0),
+            "https://[2606:2800:220:1:248:1893:25c8:1946]/",
+            "[2606:2800:220:1:248:1893:25c8:1946]",
+            "2606:2800:220:1:248:1893:25c8:1946",
+        ),
+    ],
+)
+def test_scrape_public_website_pins_ip_with_sni_and_zero_second_dns_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+    resolved_ip: str,
+    expected_family: int,
+    expected_sockaddr: tuple[Any, ...],
+    url: str,
+    expected_host_header: str,
+    expected_sni: str,
+) -> None:
+    dns_calls: list[tuple[str, int]] = []
+
+    def _fake_dns(host: str, port: int, **kw: Any) -> list[Any]:
+        dns_calls.append((host, port))
+        return [(expected_family, socket.SOCK_STREAM, 6, "", expected_sockaddr)]
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fake_dns)
+
+    socket_events: dict[str, Any] = {}
+    raw_http_response = (
+        b"HTTP/1.1 200 OK\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n"
+        b"Content-Length: 56\r\n"
+        b"\r\n"
+        b"<html><head><title>Pinned Site</title></head><body>Hi</body></html>"
+    )
+
+    class _FakeRawSocket:
+        def __init__(self, family: int, sock_type: int) -> None:
+            socket_events["family"] = family
+            socket_events["sock_type"] = sock_type
+            self.sent = bytearray()
+
+        def settimeout(self, t: float | None) -> None:
+            socket_events["timeout"] = t
+
+        def connect(self, addr: Any) -> None:
+            socket_events["connect_addr"] = addr
+
+        def sendall(self, data: bytes) -> None:
+            self.sent.extend(data)
+            socket_events["sent"] = bytes(self.sent)
+
+        def makefile(self, mode: str = "rb", *args: Any, **kwargs: Any) -> io.BytesIO:
+            return io.BytesIO(raw_http_response)
+
+        def close(self) -> None:
+            socket_events["closed"] = True
+
+    class _FakeSSLContext:
+        def wrap_socket(self, sock: _FakeRawSocket, *, server_hostname: str | None = None) -> _FakeRawSocket:
+            socket_events["server_hostname"] = server_hostname
+            return sock
+
+    monkeypatch.setattr(socket, "socket", lambda fam, stype: _FakeRawSocket(fam, stype))
+    monkeypatch.setattr(oa.ssl, "create_default_context", lambda: _FakeSSLContext())
+
+    scraped = oa.scrape_public_website(url)
+    # Exactly ONE DNS lookup (inside validate_public_https_url); zero second lookup on connect
+    assert len(dns_calls) == 1
+    assert socket_events["family"] == expected_family
+    assert socket_events["connect_addr"] == expected_sockaddr
+    assert socket_events["server_hostname"] == expected_sni
+    sent_text = socket_events["sent"].decode("latin-1")
+    assert f"Host: {expected_host_header}\r\n" in sent_text
+    assert scraped["title"] == "Pinned Site"
+
+
+def test_scrape_public_website_rejects_excessive_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    hops = 0
+
+    def _always_redirect(
+        validated_url: str,
+        hostname: str,
+        resolved_ips: list[str],
+        *,
+        timeout: float = 8.0,
+    ) -> tuple[int, dict[str, str], bytes]:
+        nonlocal hops
+        hops += 1
+        return 302, {"Location": f"https://heliosgrid.example/hop-{hops}"}, b""
+
+    monkeypatch.setattr(oa, "_fetch_pinned_https", _always_redirect)
+    with pytest.raises(oa.SSRFBlockedError, match="Too many redirects"):
+        oa.scrape_public_website("https://heliosgrid.example/")
+    assert hops == oa.MAX_SCRAPE_REDIRECTS + 1
+
+
+def test_onboarding_routes_enforce_tenant_scope_cross_tenant_and_headers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    op = db.AuthPrincipal(
+        user_id="op-acme",
+        tenant_id="acme-ops",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+
+    # Cross-tenant path on /onboarding/scrape -> 403
+    h_scrape = _DummyHandler("/api/tenants/other-co/onboarding/scrape", principal=op)
+    assert routes_branding.handle_post_branding(
+        h_scrape,
+        "/api/tenants/other-co/onboarding/scrape",
+        {"url": "https://example.com"},
+    )
+    assert h_scrape.status_code == 403
+    assert h_scrape.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Cross-tenant header on matching path -> caught by _enforce_tenant_scope -> 403
+    h_hdr = _DummyHandler("/api/tenants/acme-ops/onboarding/assist", principal=op)
+    h_hdr.headers["X-FlightDeck-Tenant"] = "other-co"
+    assert routes_branding.handle_post_branding(
+        h_hdr,
+        "/api/tenants/acme-ops/onboarding/assist",
+        {"prompt": "hi"},
+    )
+    assert h_hdr.status_code == 403
+    assert h_hdr.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # Cross-tenant body tenant_id on matching path -> caught by _enforce_tenant_scope -> 403
+    h_body = _DummyHandler("/api/tenants/acme-ops/onboarding/scrape", principal=op)
+    assert routes_branding.handle_post_branding(
+        h_body,
+        "/api/tenants/acme-ops/onboarding/scrape",
+        {"url": "https://example.com", "tenant_id": "other-co"},
+    )
+    assert h_body.status_code == 403
+    assert h_body.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+
+def test_partial_brand_save_preserves_isolation_and_requires_admin_to_downgrade(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+
+    # Initial isolated save
+    saved = tb.save_tenant_brand(
+        "vault-ops",
+        {
+            "slug": "vault-ops",
+            "isolated": True,
+            "isolation_mode": "CLIENT-ISOLATED",
+            "identity": {"brand_name": "Vault Ops"},
+        },
+    )
+    assert saved["isolated"] is True
+    assert saved["isolation_mode"] == "CLIENT-ISOLATED"
+
+    # Partial update via engine.save_tenant_brand omitting isolated/isolation_mode preserves isolation
+    updated = tb.save_tenant_brand(
+        "vault-ops",
+        {
+            "identity": {"brand_name": "Vault Ops Updated"},
+            "theme": {"primary": "#10B981"},
+        },
+    )
+    assert updated["isolated"] is True
+    assert updated["isolation_mode"] == "CLIENT-ISOLATED"
+
+    # Non-admin tenant writer saving partial update via POST /api/tenants/<slug>/brand preserves isolation
+    writer = db.AuthPrincipal(
+        user_id="writer-1",
+        tenant_id="vault-ops",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    h_partial = _DummyHandler("/api/tenants/vault-ops/brand", principal=writer)
+    assert routes_branding.handle_post_branding(
+        h_partial,
+        "/api/tenants/vault-ops/brand",
+        {"identity": {"brand_name": "Vault Ops Colors"}, "theme": {"primary": "#22C55E"}},
+    )
+    assert h_partial.status_code == 200
+    assert h_partial.json_body["brand_kit"]["isolated"] is True
+    assert h_partial.json_body["brand_kit"]["isolation_mode"] == "CLIENT-ISOLATED"
+
+    # Non-admin attempting to downgrade isolated=False -> 403 FORBIDDEN_ADMIN_ONLY
+    h_downgrade = _DummyHandler("/api/tenants/vault-ops/brand", principal=writer)
+    assert routes_branding.handle_post_branding(
+        h_downgrade,
+        "/api/tenants/vault-ops/brand",
+        {"identity": {"brand_name": "Vault Ops"}, "isolated": False},
+    )
+    assert h_downgrade.status_code == 403
+    assert h_downgrade.json_body["error"] == "FORBIDDEN_ADMIN_ONLY"
+    assert tb.load_tenant_brand("vault-ops")["isolated"] is True
+
+    # Non-admin attempting to downgrade via isolation_mode=STANDARD -> 403 FORBIDDEN_ADMIN_ONLY
+    h_downgrade_mode = _DummyHandler("/api/tenants/vault-ops/brand", principal=writer)
+    assert routes_branding.handle_post_branding(
+        h_downgrade_mode,
+        "/api/tenants/vault-ops/brand",
+        {"identity": {"brand_name": "Vault Ops"}, "isolation_mode": "STANDARD"},
+    )
+    assert h_downgrade_mode.status_code == 403
+    assert h_downgrade_mode.json_body["error"] == "FORBIDDEN_ADMIN_ONLY"
+    assert tb.load_tenant_brand("vault-ops")["isolated"] is True
+
+    # Tenant admin CAN downgrade isolated from True to False -> 200
+    t_admin = db.AuthPrincipal(
+        user_id="tadmin-1",
+        tenant_id="vault-ops",
+        role=db.ROLE_TENANT_ADMIN,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    h_tadmin = _DummyHandler("/api/tenants/vault-ops/brand", principal=t_admin)
+    assert routes_branding.handle_post_branding(
+        h_tadmin,
+        "/api/tenants/vault-ops/brand",
+        {"identity": {"brand_name": "Vault Ops"}, "isolated": False, "isolation_mode": "STANDARD"},
+    )
+    assert h_tadmin.status_code == 200
+    assert h_tadmin.json_body["brand_kit"]["isolated"] is False
+    assert h_tadmin.json_body["brand_kit"]["isolation_mode"] == "STANDARD"
+
+    # Re-isolate and verify internal_admin can also downgrade -> 200
+    tb.save_tenant_brand("vault-ops", {"identity": {"brand_name": "Vault Ops"}, "isolated": True})
+    i_admin = db.AuthPrincipal(
+        user_id="iadmin-1",
+        tenant_id=None,
+        role=db.ROLE_INTERNAL_ADMIN,
+        allowed_avenues=("it_whitelabel",),
+        auth_method="api_key",
+    )
+    h_iadmin = _DummyHandler("/api/tenants/vault-ops/brand", principal=i_admin)
+    assert routes_branding.handle_post_branding(
+        h_iadmin,
+        "/api/tenants/vault-ops/brand",
+        {"identity": {"brand_name": "Vault Ops"}, "isolated": False},
+    )
+    assert h_iadmin.status_code == 200
+    assert h_iadmin.json_body["brand_kit"]["isolated"] is False
+

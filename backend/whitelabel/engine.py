@@ -945,11 +945,63 @@ def _tenant_dir(slug: str) -> str:
     return safe_join(_tenants_root(), clean)
 
 
+def _parse_isolation_mode_value(raw_mode: Any) -> bool | None:
+    """Return True if mode signals isolated, False if explicitly STANDARD/INTERNAL, None if omitted/blank."""
+    if raw_mode is None:
+        return None
+    text = str(raw_mode).strip()
+    if not text:
+        return None
+    norm = re.sub(r"^\[+|\]+$", "", text).strip().upper()
+    norm = re.sub(r"[\s_-]+", "-", norm)
+    if norm in ("STANDARD", "INTERNAL"):
+        return False
+    return True
+
+
+def _parse_isolated_flag_value(raw_flag: Any) -> bool | None:
+    """Return True/False if explicitly provided, or None if omitted/None/blank string."""
+    if raw_flag is None:
+        return None
+    if isinstance(raw_flag, bool):
+        return raw_flag
+    if isinstance(raw_flag, int):
+        return raw_flag != 0
+    if isinstance(raw_flag, str):
+        s = raw_flag.strip().lower()
+        if not s:
+            return None
+        if s in ("false", "0", "no", "n"):
+            return False
+        return True
+    return bool(raw_flag)
+
+
+def _resolve_brand_isolation(
+    raw_payload: dict[str, Any],
+    existing_isolated: bool = False,
+) -> tuple[bool, str]:
+    """Resolve (isolated, isolation_mode) preserving existing_isolated when omitted from partial updates."""
+    flag_val = _parse_isolated_flag_value(raw_payload.get("isolated"))
+    mode_val = _parse_isolation_mode_value(raw_payload.get("isolation_mode"))
+    class_val = _parse_isolation_mode_value(raw_payload.get("classification"))
+
+    explicit_values = [v for v in (flag_val, mode_val, class_val) if v is not None]
+    if not explicit_values:
+        is_iso = bool(existing_isolated)
+    elif any(explicit_values):
+        is_iso = True
+    else:
+        is_iso = False
+    return is_iso, ("CLIENT-ISOLATED" if is_iso else "STANDARD")
+
+
 def build_brand_kit_payload(
     slug: str,
     raw_payload: dict[str, Any],
     existing_custom_assets: dict[str, Any] | None = None,
     existing_site: dict[str, Any] | None = None,
+    existing_isolated: bool = False,
 ) -> dict[str, Any]:
     """Validate inputs, derive WCAG-checked tokens, and assemble a complete white-label brand kit."""
     clean_slug = validate_tenant_slug(slug)
@@ -1149,13 +1201,10 @@ def build_brand_kit_payload(
         )[:80],
     }
 
-    raw_iso_mode = str(raw_payload.get("isolation_mode") or "").strip().upper()
-    if raw_iso_mode == "CLIENT-ISOLATED" or raw_payload.get("isolated") is True:
-        isolation_mode = "CLIENT-ISOLATED"
-        isolated_flag = True
-    else:
-        isolation_mode = "STANDARD"
-        isolated_flag = False
+    isolated_flag, isolation_mode = _resolve_brand_isolation(
+        raw_payload,
+        existing_isolated=existing_isolated,
+    )
 
     website = validate_website_config(raw_payload)
     has_explicit_website = isinstance(raw_payload.get("website"), dict) or "website_enabled" in raw_payload
@@ -1391,6 +1440,7 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
     existing_row = db.get_tenant_brand(clean_slug)
     existing_assets: dict[str, Any] = {}
     existing_site: dict[str, Any] | None = None
+    existing_isolated = False
     existing_logo_path = ""
     existing_logo_mime: str | None = None
     if existing_row is not None:
@@ -1406,6 +1456,7 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
             try:
                 prev = json.loads(raw_prev_kit)
                 if isinstance(prev, dict):
+                    existing_isolated, _ = _resolve_brand_isolation(prev, existing_isolated=False)
                     if isinstance(prev.get("visuals"), dict):
                         prev_assets = prev["visuals"].get("custom_assets")
                         if isinstance(prev_assets, dict):
@@ -1413,6 +1464,7 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
                     if existing_site is None and isinstance(prev.get("site"), dict):
                         existing_site = dict(prev["site"])
             except json.JSONDecodeError as exc:
+                existing_isolated = True
                 print(f"[tenant-branding] failed parsing existing studio_kit_json for {clean_slug}: {exc}", flush=True)
 
     kit = build_brand_kit_payload(
@@ -1420,6 +1472,7 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
         raw_payload,
         existing_custom_assets=existing_assets,
         existing_site=existing_site,
+        existing_isolated=existing_isolated,
     )
     brand_cfg = _kit_to_brand_config(clean_slug, kit, existing_logo_path=existing_logo_path)
     validated = branding.validate_tenant_brand_config(

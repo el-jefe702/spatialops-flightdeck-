@@ -458,21 +458,13 @@ def handle_post_branding(
         if not db.require_write(handler):
             return True
         raw_slug = parts[2]
+        ok, _ = _enforce_tenant_scope(handler, target_slug=raw_slug, qs=qs, body=req_body)
+        if not ok:
+            return True
         try:
             clean_slug = tb.validate_tenant_slug(raw_slug)
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)})
-            return True
-
-        principal = db.get_handler_principal(handler)
-        if not principal.is_admin() and not principal.can_access_tenant(clean_slug):
-            handler._send_json(
-                403,
-                {
-                    "error": "FORBIDDEN_TENANT_SCOPE",
-                    "message": f"Principal is not authorized for tenant '{clean_slug}'.",
-                },
-            )
             return True
 
         if parts[4] == "scrape" and not str(req_body.get("url") or req_body.get("scrape_url") or "").strip():
@@ -547,11 +539,37 @@ def handle_post_branding(
     if resource == "brand" and len(parts) == 4:
         if not db.require_write(handler):
             return True
-        ok, _ = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
+        ok, principal = _enforce_tenant_scope(handler, target_slug=slug, qs=qs, body=body)
         if not ok:
             return True
         try:
             with STATE_LOCK:
+                clean_slug = tb.validate_tenant_slug(slug)
+                existing_isolated = False
+                try:
+                    existing_kit = tb.load_tenant_brand(clean_slug)
+                    existing_isolated, _ = tb._resolve_brand_isolation(existing_kit, existing_isolated=False)
+                except LookupError:
+                    existing_isolated = False
+                requested_isolated, _ = tb._resolve_brand_isolation(
+                    body if isinstance(body, dict) else {},
+                    existing_isolated=existing_isolated,
+                )
+                if existing_isolated and not requested_isolated:
+                    if principal.role not in {db.ROLE_INTERNAL_ADMIN, db.ROLE_TENANT_ADMIN}:
+                        handler._send_json(
+                            403,
+                            {
+                                "error": "FORBIDDEN_ADMIN_ONLY",
+                                "message": (
+                                    "Downgrading tenant isolation from CLIENT-ISOLATED to STANDARD "
+                                    "requires tenant_admin or internal_admin role."
+                                ),
+                                "role": principal.role,
+                                "tenant_id": principal.tenant_id,
+                            },
+                        )
+                        return True
                 kit = tb.save_tenant_brand(slug, body)
                 pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
         except ValueError as exc:
