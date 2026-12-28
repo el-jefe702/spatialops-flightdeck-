@@ -209,6 +209,7 @@ def test_checkout_and_portal_sessions_via_stdlib_urllib(
     secret_key = "sk_test_super_secret_do_not_leak"
     monkeypatch.setenv("STRIPE_SECRET_KEY", secret_key)
     monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1TestProMonthly")
 
     captured_requests: List[Tuple[str, Dict[str, str], Dict[str, List[str]]]] = []
 
@@ -242,7 +243,7 @@ def test_checkout_and_portal_sessions_via_stdlib_urllib(
     assert url == "https://api.stripe.test/v1/checkout/sessions"
     assert hdrs["authorization"] == f"Bearer {secret_key}"
     assert form["mode"] == ["subscription"]
-    assert form["line_items[0][price]"] == ["price_fieldit_pro_monthly"]
+    assert form["line_items[0][price]"] == ["price_1TestProMonthly"]
     assert form["line_items[0][quantity]"] == ["3"]
     assert form["metadata[tenant_id]"] == ["tenant_acme"]
     assert form["metadata[plan_id]"] == ["fieldit_pro"]
@@ -318,7 +319,8 @@ def test_webhook_state_transitions_and_replay_rejection(
     assert res["subscription"]["plan_id"] == "fieldit_starter"
     assert res["subscription"]["seat_count"] == 2
 
-    # Replay of evt_001 MUST be rejected with 409
+    # Replay of evt_001 MUST return idempotent HTTP 200 without mutating subscription state
+    sub_before_replay = db.get_subscription("tenant_alpha")
     code_rep, res_rep = _send(
         {
             "id": "evt_001",
@@ -326,8 +328,13 @@ def test_webhook_state_transitions_and_replay_rejection(
             "data": {"object": {"customer": "cus_100", "metadata": {"tenant_id": "tenant_alpha"}}},
         }
     )
-    assert code_rep == 409
-    assert res_rep["error"] == "replayed_stripe_event"
+    assert code_rep == 200
+    assert res_rep["ok"] is True
+    assert res_rep["duplicate"] is True
+    assert res_rep["handled"] is False
+    assert res_rep["event_id"] == "evt_001"
+    assert res_rep["first_seen_at"]
+    assert db.get_subscription("tenant_alpha") == sub_before_replay
 
     # 2) customer.subscription.created
     code2, res2 = _send(
@@ -590,6 +597,7 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
     _init_temp_db(monkeypatch, tmp_path)
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_e2e_mock")
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_e2e_mock")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1E2eProMonthly")
 
     def _mock_stripe_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
         if req.full_url.endswith("/v1/checkout/sessions"):
@@ -716,6 +724,7 @@ def test_checkout_blocked_with_409_for_active_and_trialing_subscribers(
     _init_temp_db(monkeypatch, tmp_path)
     monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_guard")
     monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1GuardProMonthly")
 
     stripe_calls: List[str] = []
 
@@ -1217,11 +1226,16 @@ def test_webhook_atomic_rollback_on_write_failure_allows_retry_and_rejects_repla
         assert res_retry["subscription"]["status"] == "active"
         assert res_retry["subscription"]["plan_id"] == "fieldit_pro"
 
-        # Re-sending the already-committed event -> HTTP 409 replayed_stripe_event
+        # Re-sending the already-committed event -> idempotent HTTP 200 duplicate
+        sub_after_commit = db.get_subscription(f"tenant_atomic_{mode}")
         code_replay, res_replay = billing.handle_webhook(raw, sig, now=now)
-        assert code_replay == 409
-        assert res_replay["ok"] is False
-        assert res_replay["error"] == "replayed_stripe_event"
+        assert code_replay == 200
+        assert res_replay["ok"] is True
+        assert res_replay["duplicate"] is True
+        assert res_replay["handled"] is False
+        assert res_replay["event_id"] == event["id"]
+        assert res_replay["first_seen_at"]
+        assert db.get_subscription(f"tenant_atomic_{mode}") == sub_after_commit
 
 
 def test_get_usage_summary_isolates_active_fieldit_matters_by_tenant(
@@ -1876,10 +1890,14 @@ def test_invoice_checkout_webhook_reconciles_matter_without_mutating_subscriptio
     sub_after_dep = db.get_subscription("acme-it")
     assert sub_after_dep == sub_before
 
-    # 2. Replay same event_id -> 409, no DB mutation
+    # 2. Replay same event_id -> idempotent HTTP 200 duplicate, no DB mutation
     code_rep, res_rep = _send_evt(deposit_evt, now + 5)
-    assert code_rep == 409
-    assert res_rep["error"] == "replayed_stripe_event"
+    assert code_rep == 200
+    assert res_rep["ok"] is True
+    assert res_rep["duplicate"] is True
+    assert res_rep["handled"] is False
+    assert res_rep["event_id"] == deposit_evt["id"]
+    assert res_rep["first_seen_at"]
     assert db.get_state("acme-it", mid_main)["payment_status"] == "DEPOSIT_PAID"
     assert db.get_subscription("acme-it") == sub_before
 
@@ -2017,3 +2035,259 @@ def test_invoice_checkout_webhook_reconciles_matter_without_mutating_subscriptio
     assert st_full["paid_at"].endswith("Z")
     assert st_full["deposit_paid_at"] == st_full["paid_at"]
     assert db.get_subscription("acme-it") == sub_before
+
+
+def test_checkout_rejects_placeholder_stripe_price_ids_locally(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_placeholder_guard")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+
+    stripe_calls: List[str] = []
+
+    def _forbid_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> _MockHTTPResponse:
+        stripe_calls.append(req.full_url)
+        raise AssertionError("Stripe API must not be called for placeholder price IDs")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    expected_envs = {
+        "fieldit_starter": "STRIPE_PRICE_FIELDIT_STARTER",
+        "fieldit_pro": "STRIPE_PRICE_FIELDIT_PRO",
+        "fieldit_enterprise": "STRIPE_PRICE_FIELDIT_ENTERPRISE",
+    }
+
+    for plan_id, env_var in expected_envs.items():
+        monkeypatch.delenv(env_var, raising=False)
+        plan = db.get_plan(plan_id)
+        assert plan is not None
+        assert billing._resolve_plan_stripe_price(plan) == ""
+
+        code, res = billing.create_checkout_session(
+            tenant_id="tenant_placeholder_check",
+            plan_id=plan_id,
+            success_url="https://flightdeck.local/?checkout=success",
+            cancel_url="https://flightdeck.local/?checkout=canceled",
+            seats=1,
+        )
+        assert code == 503
+        assert res["ok"] is False
+        assert res["error"] == "plan_stripe_price_not_configured"
+        assert res["plan_id"] == plan_id
+        assert res["required_env"] == env_var
+        assert env_var in res["message"]
+        assert stripe_calls == []
+
+        # Explicitly configuring a placeholder value in env must also be rejected locally
+        monkeypatch.setenv(env_var, f"price_{plan_id}_monthly")
+        assert billing._resolve_plan_stripe_price(plan) == ""
+        code_env, res_env = billing.create_checkout_session(
+            tenant_id="tenant_placeholder_check",
+            plan_id=plan_id,
+            success_url="https://flightdeck.local/?checkout=success",
+            cancel_url="https://flightdeck.local/?checkout=canceled",
+            seats=1,
+        )
+        assert code_env == 503
+        assert res_env["ok"] is False
+        assert res_env["required_env"] == env_var
+        assert env_var in res_env["message"]
+        assert stripe_calls == []
+
+
+def test_admin_default_billing_tenant_id_unified_across_status_checkout_and_portal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    admin_token = "tok_admin_unified_billing_routing"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "whsec_n8n_unified_routing")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1UnifiedProMonthly")
+
+    captured_n8n: List[Dict[str, Any]] = []
+    captured_stripe: List[Tuple[str, Dict[str, List[str]]]] = []
+
+    class _N8nEchoHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            payload = json.loads(raw.decode("utf-8"))
+            captured_n8n.append(payload)
+            resp = json.dumps(
+                {
+                    "ok": True,
+                    "url": f"https://billing.n8n.test/{payload.get('action')}/{payload.get('tenant_id')}",
+                    "session_id": f"n8n_{payload.get('action')}",
+                    "tenant_id": payload.get("tenant_id"),
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    n8n_server = ThreadingHTTPServer(("127.0.0.1", 0), _N8nEchoHandler)
+    n8n_port = n8n_server.server_address[1]
+    n8n_thread = threading.Thread(target=n8n_server.serve_forever, daemon=True)
+    n8n_thread.start()
+
+    real_urlopen = urllib.request.urlopen
+
+    def _hybrid_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> Any:
+        if req.full_url.startswith("https://api.stripe.test/"):
+            form = urllib.parse.parse_qs((req.data or b"").decode("utf-8"))
+            captured_stripe.append((req.full_url, form))
+            if req.full_url.endswith("/v1/checkout/sessions"):
+                return _MockHTTPResponse({"id": "cs_direct_1", "url": "https://checkout.stripe.test/cs_direct_1"})
+            if req.full_url.endswith("/v1/billing_portal/sessions"):
+                return _MockHTTPResponse({"id": "bps_direct_1", "url": "https://billing.stripe.test/bps_direct_1"})
+            raise AssertionError(f"Unexpected Stripe URL: {req.full_url}")
+        return real_urlopen(req, timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _hybrid_urlopen)
+
+    class _QuietAPIHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    api_server = ThreadingHTTPServer(("127.0.0.1", 0), _QuietAPIHandler)
+    api_port = api_server.server_address[1]
+    api_base = f"http://127.0.0.1:{api_port}"
+    api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
+    api_thread.start()
+
+    def _call_api(
+        method: str,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        token: str = admin_token,
+    ) -> Tuple[int, Dict[str, Any]]:
+        headers = {"Authorization": f"Bearer {token}"}
+        raw: Optional[bytes] = None
+        if payload is not None:
+            raw = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(f"{api_base}{path}", data=raw, headers=headers, method=method)
+        try:
+            with real_urlopen(req, timeout=10.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    # Seed non-admin tenant key to verify tenant scope remains fail-closed
+    tenant_key = db.create_tenant_api_key("tenant-scoped", role="tenant_operator", label="scoped-op")["api_key"]
+
+    try:
+        # 1) n8n billing mode: N8N_BILLING_CHECKOUT_PORTAL_URL set and STRIPE_SECRET_KEY empty
+        monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", f"http://127.0.0.1:{n8n_port}/webhook/billing")
+        monkeypatch.delenv("STRIPE_SECRET_KEY", raising=False)
+
+        assert flightdeck_app._resolve_billing_routing_mode() == (True, flightdeck_app.DEFAULT_BILLING_TENANT_ID)
+
+        st_code, st_body = _call_api("GET", "/api/billing/status")
+        assert st_code == 200
+        assert st_body["tenant_id"] == "fieldit-default"
+
+        co_code, co_body = _call_api(
+            "POST",
+            "/api/billing/checkout",
+            {
+                "plan_id": "fieldit_pro",
+                "success_url": "https://flightdeck.local/?checkout=success",
+                "cancel_url": "https://flightdeck.local/?checkout=canceled",
+            },
+        )
+        assert co_code == 200
+        assert co_body["ok"] is True
+        assert captured_n8n[-1]["tenant_id"] == "fieldit-default"
+
+        db.upsert_subscription(
+            "fieldit-default",
+            "fieldit_pro",
+            stripe_customer_id="cus_n8n_fieldit_default",
+            stripe_subscription_id="sub_n8n_fieldit_default",
+            status="active",
+            provisioned=True,
+        )
+        po_code, po_body = _call_api(
+            "POST",
+            "/api/billing/portal",
+            {"return_url": "https://flightdeck.local/"},
+        )
+        assert po_code == 200
+        assert po_body["ok"] is True
+        assert captured_n8n[-1]["tenant_id"] == "fieldit-default"
+        assert captured_n8n[-1]["stripe_customer_id"] == "cus_n8n_fieldit_default"
+
+        # Non-admin status check still fails closed on cross-tenant query
+        na_code, na_body = _call_api("GET", "/api/billing/status?tenant_id=fieldit-default", token=tenant_key)
+        assert na_code == 403
+        assert na_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+        # 2) Direct Stripe billing mode: STRIPE_SECRET_KEY set (even with N8N_BILLING_CHECKOUT_PORTAL_URL present)
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_unified_direct")
+        assert flightdeck_app._resolve_billing_routing_mode() == (False, "default")
+
+        st_direct_code, st_direct_body = _call_api("GET", "/api/billing/status")
+        assert st_direct_code == 200
+        assert st_direct_body["tenant_id"] == "default"
+
+        co_direct_code, co_direct_body = _call_api(
+            "POST",
+            "/api/billing/checkout",
+            {
+                "plan_id": "fieldit_pro",
+                "success_url": "https://flightdeck.local/?checkout=success",
+                "cancel_url": "https://flightdeck.local/?checkout=canceled",
+            },
+        )
+        assert co_direct_code == 200
+        assert co_direct_body["tenant_id"] == "default"
+        assert captured_stripe[-1][1]["client_reference_id"] == ["default"]
+        assert captured_stripe[-1][1]["metadata[tenant_id]"] == ["default"]
+
+        db.upsert_subscription(
+            "default",
+            "fieldit_pro",
+            stripe_customer_id="cus_default_admin",
+            stripe_subscription_id="sub_default_admin",
+            status="active",
+            provisioned=True,
+        )
+        po_direct_code, po_direct_body = _call_api(
+            "POST",
+            "/api/billing/portal",
+            {"return_url": "https://flightdeck.local/"},
+        )
+        assert po_direct_code == 200
+        assert po_direct_body["tenant_id"] == "default"
+        assert captured_stripe[-1][1]["customer"] == ["cus_default_admin"]
+    finally:
+        api_server.shutdown()
+        api_server.server_close()
+        n8n_server.shutdown()
+        n8n_server.server_close()
+
+
+def test_cloudflare_access_webhook_bypass_manifest_is_valid_and_scoped() -> None:
+    manifest_path = REPO_ROOT / "deploy" / "cloudflare" / "access-stripe-webhook-bypass.json"
+    readme_path = REPO_ROOT / "deploy" / "cloudflare" / "README.md"
+    assert manifest_path.is_file()
+    assert readme_path.is_file()
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["tunnel_service"] == "flightdeck-tunnel"
+    assert manifest["target_path"] == "/api/billing/webhook"
+    assert manifest["allowed_methods"] == ["POST"]
+    assert manifest["cloudflare_access_application"]["domain"].endswith("/api/billing/webhook")
+    assert manifest["cloudflare_access_policy"]["decision"] == "bypass"
+    waf_expr = manifest["recommended_waf_custom_rule"]["expression"]
+    assert "/api/billing/webhook" in waf_expr
+    assert 'http.request.method ne "POST"' in waf_expr

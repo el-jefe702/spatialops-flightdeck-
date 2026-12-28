@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "description": "Path-scoped Cloudflare Access bypass application and policy for Stripe billing webhooks behind flightdeck-tunnel. Keeps Cloudflare Access active on all other /api/* and UI routes.",
+  "tunnel_service": "flightdeck-tunnel",
+  "target_path": "/api/billing/webhook",
+  "allowed_methods": [
+    "POST"
+  ],
+  "cloudflare_access_application": {
+    "name": "FlightDeck Stripe Billing Webhook (Bypass)",
+    "domain": "<FLIGHTDECK_HOSTNAME>/api/billing/webhook",
+    "type": "self_hosted",
+    "session_duration": "24h",
+    "app_launcher_visible": false,
+    "auto_redirect_to_identity": false,
+    "http_only_cookie_attribute": true,
+    "same_site_cookie_attribute": "lax"
+  },
+  "cloudflare_access_policy": {
+    "name": "Allow Stripe Billing Webhooks (HMAC-SHA256 verified at origin)",
+    "decision": "bypass",
+    "precedence": 1,
+    "include": [
+      {
+        "everyone": {}
+      }
+    ],
+    "exclude": [],
+    "require": []
+  },
+  "recommended_waf_custom_rule": {
+    "description": "Block non-POST requests to the Cloudflare Access-bypassed Stripe webhook path at the edge",
+    "expression": "(http.host eq \"<FLIGHTDECK_HOSTNAME>\" and http.request.uri.path eq \"/api/billing/webhook\" and http.request.method ne \"POST\")",
+    "action": "block",
+    "enabled": true
+  },
+  "security_controls": {
+    "origin_verification": "HMAC-SHA256 Stripe-Signature verification on raw request bytes in backend/billing.py:verify_stripe_signature",
+    "required_env_vars": [
+      "STRIPE_WEBHOOK_SECRET",
+      "STRIPE_SECRET_KEY",
+      "STRIPE_PRICE_FIELDIT_STARTER",
+      "STRIPE_PRICE_FIELDIT_PRO",
+      "STRIPE_PRICE_FIELDIT_ENTERPRISE"
+    ],
+    "protected_routes_unchanged": [
+      "/",
+      "/api/billing/status",
+      "/api/billing/checkout",
+      "/api/billing/portal",
+      "/api/*"
+    ]
+  }
+}
