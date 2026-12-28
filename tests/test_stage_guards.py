@@ -1175,3 +1175,386 @@ def test_db_update_state_scoped_allowed_protected_gates_blocks_piggybacked_gates
     assert st["gates"]["02c"] == "PENDING"
     assert st["gates"]["03-m2"] == "PENDING"
     assert st["gates"]["04"] == "PENDING"
+
+
+# ---------------------------------------------------------------------------
+# 10. Frozen Matter Lifecycle Allowlist & Stage 05 Unfreeze Confirmation
+# ---------------------------------------------------------------------------
+
+
+def _seed_frozen_shipped_matter(mid: str, *, archived: bool = False) -> dict[str, Any]:
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Shipped Rig", intake_summary="Bracket")
+    return db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "selectedStage": "05",
+            "frozenRelease": True,
+            "archived": archived,
+            "gates": {
+                "03-m1": "APPROVED",
+                "02": "FILES_PRODUCED",
+                "02c": "PASS",
+                "03-m2": "DRAFT_STAGED",
+                "04": "COMMITTED_V1_1",
+                "05": "SHIPPED_V1_1",
+            },
+        },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+
+def test_frozen_archived_matter_can_reopen_with_and_without_unfreeze(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-001"
+    _seed_frozen_shipped_matter(mid, archived=True)
+
+    # 1. Reopen from archive while keeping frozenRelease=True
+    h_reopen_only = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_reopen_only,
+        "/api/state",
+        {
+            "matter_id": mid,
+            "archived": False,
+            "event": "Matter restored from archive",
+        },
+    )
+    assert h_reopen_only.status_code == 200
+    st1 = db.get_state("internal", mid)
+    assert st1["archived"] is False
+    assert st1["frozenRelease"] is True
+
+    # Re-archive, then reopen + unfreeze in a single payload
+    h_rearchive = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_rearchive,
+        "/api/state",
+        {
+            "matter_id": mid,
+            "frozenRelease": True,
+            "archived": True,
+            "gates": {"05": "SHIPPED_V1_1"},
+            "event": "Matter frozen & archived via Closeout Modal",
+        },
+    )
+    assert h_rearchive.status_code == 200
+    assert db.get_state("internal", mid)["archived"] is True
+
+    h_reopen_unfreeze = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_reopen_unfreeze,
+        "/api/state",
+        {
+            "matter_id": mid,
+            "archived": False,
+            "frozenRelease": False,
+            "event": "Matter reopened and release unfrozen",
+        },
+    )
+    assert h_reopen_unfreeze.status_code == 200
+    st2 = db.get_state("internal", mid)
+    assert st2["archived"] is False
+    assert st2["frozenRelease"] is False
+
+
+def test_already_frozen_matter_can_archive_and_unfreeze_with_metadata_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-002"
+    seeded = _seed_frozen_shipped_matter(mid, archived=False)
+
+    # Archive an already-frozen matter (Closeout Modal "Freeze & Archive Matter")
+    h_archive = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_archive,
+        "/api/state",
+        {
+            "matter_id": mid,
+            "tenant_id": "internal",
+            "revision": "v1.1",
+            "base_updated_at": seeded["updated_at"],
+            "frozenRelease": True,
+            "archived": True,
+            "gates": {"05": "SHIPPED_V1_1"},
+            "event": "Matter frozen & archived via Closeout Modal",
+        },
+    )
+    assert h_archive.status_code == 200
+    st_archived = db.get_state("internal", mid)
+    assert st_archived["archived"] is True
+    assert st_archived["frozenRelease"] is True
+    assert st_archived["gates"]["05"] == "SHIPPED_V1_1"
+
+    # Unfreeze from Stage 05 (#freeze-toggle / Hold Release / Resolve P1)
+    h_unfreeze = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_unfreeze,
+        "/api/state",
+        {
+            "matter_id": mid,
+            "base_updated_at": st_archived["updated_at"],
+            "frozenRelease": False,
+            "event": "Stage 05 release held to resolve P1",
+        },
+    )
+    assert h_unfreeze.status_code == 200
+    assert db.get_state("internal", mid)["frozenRelease"] is False
+
+
+def test_frozen_matter_rejects_mixed_or_non_lifecycle_payloads_with_409(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-003"
+    _seed_frozen_shipped_matter(mid, archived=False)
+
+    rejected_payloads: list[dict[str, Any]] = [
+        {"matter_id": mid, "nickname": "Sneaky Rename"},
+        {"matter_id": mid, "frozenRelease": False, "nickname": "Mixed Rename"},
+        {"matter_id": mid, "frozenRelease": False, "selectedStage": "02"},
+        {"matter_id": mid, "archived": False, "entity": "FieldIT"},
+        {"matter_id": mid, "frozenRelease": True, "gates": {"04": "DRAFT_V1_1"}},
+        {"matter_id": mid, "frozenRelease": True, "gates": {"05": "SHIPPED_V1_1", "04": "DRAFT_V1_1"}},
+        {"matter_id": mid, "frozenRelease": True, "gates": {"05": "CUSTOM_VERDICT"}},
+        {"matter_id": mid, "frozenRelease": False, "gates": {"05": "SHIPPED_V1_1"}},
+        {"matter_id": mid, "event": "Metadata only without lifecycle mutation"},
+    ]
+    for payload in rejected_payloads:
+        h = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(h, "/api/state", payload)
+        assert h.status_code == 409, f"Expected 409 MATTER_FROZEN for payload={payload!r}, got {h.status_code}"
+        _assert_structured_error(h.json_body, "MATTER_FROZEN", mid)
+
+    after = db.get_state("internal", mid)
+    assert after["frozenRelease"] is True
+    assert after["archived"] is False
+    assert after["nickname"] == "Shipped Rig"
+    assert after["selectedStage"] == "05"
+
+
+def test_failed_hard_matter_still_rejects_lifecycle_unfreeze_and_reopen_with_409(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-004"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Hard Failed Rig", intake_summary="Housing")
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
+        allow_quote_approval=True,
+    )
+    h_fail = _DummyHandler("/api/matter/fail_hard")
+    routes_stage01.handle_post_stage01(h_fail, "/api/matter/fail_hard", {"matter_id": mid, "reason": "Structural collision"})
+    assert h_fail.status_code == 200
+
+    for payload in (
+        {"matter_id": mid, "frozenRelease": False},
+        {"matter_id": mid, "archived": False},
+        {"matter_id": mid, "archived": False, "frozenRelease": False, "event": "Attempt reopen"},
+        {"matter_id": mid, "frozenRelease": True, "archived": True, "gates": {"05": "SHIPPED_V1_1"}},
+    ):
+        h = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(h, "/api/state", payload)
+        assert h.status_code == 409, f"Expected 409 MATTER_FROZEN on FAILED_HARD for payload={payload!r}"
+        _assert_structured_error(h.json_body, "MATTER_FROZEN", mid)
+
+    after = db.get_state("internal", mid)
+    assert after["gates"]["02"] == "FAILED_HARD"
+    assert after["frozenRelease"] is True
+
+
+def test_stage05_freeze_toggle_and_hold_release_wait_for_server_and_revert_on_409() -> None:
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available")
+
+    actions_path = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-actions.js"
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const actionsSrc = fs.readFileSync(process.argv[1], 'utf8');
+
+function makeEl(id, text) {
+  const attrs = {};
+  const listeners = {};
+  const el = {
+    id: id || '',
+    textContent: text || '',
+    hidden: false,
+    disabled: false,
+    className: '',
+    children: [],
+    dataset: {},
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    click() { (listeners.click || []).forEach((fn) => fn({ currentTarget: el })); },
+    appendChild(child) { el.children.push(child); return child; },
+    insertBefore(child) { el.children.unshift(child); return child; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+  return el;
+}
+
+function runScenario(serverResponse) {
+  const freezeToggle = makeEl('freeze-toggle', '');
+  freezeToggle.setAttribute('aria-checked', 'false');
+  // Mirror inline script in stage_05_self_improvement_architect/code.html
+  freezeToggle.addEventListener('click', function () {
+    const next = freezeToggle.getAttribute('aria-checked') !== 'true';
+    freezeToggle.setAttribute('aria-checked', String(next));
+  });
+
+  const banner = makeEl('stage05-ship-confirmation', '');
+  banner.hidden = false;
+  const p1Filter = makeEl('p1-filter', 'P1');
+  let p1Clicked = 0;
+  p1Filter.addEventListener('click', function () { p1Clicked += 1; });
+
+  const shipFooter = makeEl('ship-footer', '');
+  const shipSection = makeEl('ship-section', '');
+  shipSection.querySelector = (sel) => (sel === 'footer' ? shipFooter : null);
+  const holdBtn = makeEl('hold-btn', 'Hold Release / Resolve P1');
+  const shipBtn = makeEl('ship-btn', 'Freeze v1.1 & Ship');
+
+  const toasts = [];
+  const syncCalls = [];
+  let localState = { matter_id: 'MAT-20261228-009', frozenRelease: true, gates: { '05': 'SHIPPED_V1_1' } };
+  let resolveSync = null;
+
+  const byId = {
+    'freeze-toggle': freezeToggle,
+    'stage05-ship-confirmation': banner,
+  };
+
+  const sandbox = {
+    console,
+    setTimeout: (fn) => fn(),
+    window: { location: { pathname: '/stage_05_self_improvement_architect/code.html' } },
+    document: {
+      readyState: 'loading',
+      addEventListener: () => {},
+      getElementById: (id) => byId[id] || null,
+      querySelector: (sel) => {
+        if (sel === 'section[aria-label="Freeze and Ship Gate"]') return shipSection;
+        if (sel === '.triage-filter[data-filter="P1"]') return p1Filter;
+        return null;
+      },
+      querySelectorAll: (sel) => (sel === 'button, a' ? [holdBtn, shipBtn] : []),
+      createElement: (tag) => {
+        const el = makeEl('', '');
+        el.tagName = tag.toUpperCase();
+        return el;
+      },
+    },
+    STAGE_ROUTES: { rail: '/' },
+    activeMatterId: () => localState.matter_id,
+    withTenantUrl: (u) => u,
+    loadState: () => Object.assign({}, localState),
+    saveLocalOnly: (patch) => { localState = Object.assign({}, localState, patch); return localState; },
+    applyServerStateLocal: (st) => { localState = Object.assign({}, localState, st); return localState; },
+    saveState: (patch) => { localState = Object.assign({}, localState, patch); return localState; },
+    syncRemoteState: (patch, eventMsg) => {
+      syncCalls.push({ patch, eventMsg });
+      return new Promise((resolve) => { resolveSync = () => resolve(serverResponse); });
+    },
+    showToast: (msg, tone) => { toasts.push({ msg, tone }); },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(actionsSrc + '\nwireStageFooters();', sandbox);
+  return { freezeToggle, banner, holdBtn, toasts, syncCalls, getState: () => localState, getP1Clicks: () => p1Clicked, finishSync: () => resolveSync() };
+}
+
+(async () => {
+  // 1. #freeze-toggle unfreeze succeeds (HTTP 200) -> banner hidden & toast only AFTER server confirmation
+  const okToggle = runScenario({
+    ok: true,
+    status: 200,
+    data: { matter_id: 'MAT-20261228-009', frozenRelease: false },
+  });
+  assert.strictEqual(okToggle.freezeToggle.getAttribute('aria-checked'), 'true');
+  assert.strictEqual(okToggle.syncCalls.length, 0, 'Initial hydration must not POST /api/state');
+  okToggle.freezeToggle.click();
+  assert.strictEqual(okToggle.syncCalls.length, 1);
+  assert.strictEqual(okToggle.banner.hidden, false, 'Banner must remain visible until server confirms');
+  assert.strictEqual(okToggle.toasts.length, 0, 'Toast must not show before server confirms');
+  okToggle.finishSync();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(okToggle.freezeToggle.getAttribute('aria-checked'), 'false');
+  assert.strictEqual(okToggle.banner.hidden, true, 'Banner should hide after HTTP 200');
+  assert.strictEqual(okToggle.toasts.length, 1);
+  assert.strictEqual(okToggle.toasts[0].tone, 'hold');
+
+  // 2. #freeze-toggle unfreeze rejected (HTTP 409 MATTER_FROZEN on FAILED_HARD) -> reverts toggle & shows server error
+  const failToggle = runScenario({
+    ok: false,
+    status: 409,
+    data: { error: 'MATTER_FROZEN', message: 'Matter MAT-20261228-009 is frozen (gate 02=FAILED_HARD).' },
+    errorMessage: 'Matter MAT-20261228-009 is frozen (gate 02=FAILED_HARD).',
+  });
+  failToggle.freezeToggle.click();
+  assert.strictEqual(failToggle.syncCalls.length, 1);
+  failToggle.finishSync();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(failToggle.syncCalls.length, 1, 'Reverting toggle must not re-post /api/state');
+  assert.strictEqual(failToggle.freezeToggle.getAttribute('aria-checked'), 'true', 'Toggle must revert on 409');
+  assert.strictEqual(failToggle.banner.hidden, false, 'Banner must not hide on 409');
+  assert.strictEqual(failToggle.toasts.length, 1);
+  assert.strictEqual(failToggle.toasts[0].tone, 'error');
+  assert.ok(failToggle.toasts[0].msg.includes('FAILED_HARD'), 'Error toast must include server error message');
+
+  // 3. Hold Release / Resolve P1 succeeds (HTTP 200) -> waits for server before hiding banner & showing toast
+  const okHold = runScenario({
+    ok: true,
+    status: 200,
+    data: { matter_id: 'MAT-20261228-009', frozenRelease: false },
+  });
+  okHold.holdBtn.click();
+  assert.strictEqual(okHold.syncCalls.length, 1);
+  assert.strictEqual(okHold.banner.hidden, false, 'Banner must not hide before Hold Release confirms');
+  assert.strictEqual(okHold.toasts.length, 0, 'Unfrozen toast must not show before Hold Release confirms');
+  okHold.finishSync();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(okHold.freezeToggle.getAttribute('aria-checked'), 'false');
+  assert.strictEqual(okHold.banner.hidden, true);
+  assert.strictEqual(okHold.getP1Clicks(), 1);
+  assert.strictEqual(okHold.toasts.length, 1);
+  assert.ok(okHold.toasts[0].msg.includes('UNFROZEN'));
+
+  // 4. Hold Release / Resolve P1 rejected (HTTP 409 MATTER_FROZEN) -> stays frozen, no unfrozen toast, shows server error
+  const failHold = runScenario({
+    ok: false,
+    status: 409,
+    data: { error: 'MATTER_FROZEN', message: 'Matter MAT-20261228-009 is frozen (gate 02=FAILED_HARD).' },
+    errorMessage: 'Matter MAT-20261228-009 is frozen (gate 02=FAILED_HARD).',
+  });
+  failHold.holdBtn.click();
+  failHold.finishSync();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(failHold.freezeToggle.getAttribute('aria-checked'), 'true');
+  assert.strictEqual(failHold.banner.hidden, false);
+  assert.strictEqual(failHold.getP1Clicks(), 0);
+  assert.strictEqual(failHold.toasts.length, 1);
+  assert.strictEqual(failHold.toasts[0].tone, 'error');
+  assert.ok(failHold.toasts[0].msg.includes('FAILED_HARD'));
+})();
+"""
+    res = subprocess.run([node_bin, "-e", script, str(actions_path)], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Stage 05 freeze confirmation JS test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+

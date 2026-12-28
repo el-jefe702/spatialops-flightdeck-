@@ -1577,15 +1577,65 @@ function wireStageFooters() {
     }
 
     const freezeSwitch = document.getElementById('freeze-toggle');
+    let suppressFreezeSync = false;
+    function setFreezeVisual(checked) {
+      if (!freezeSwitch) return;
+      const want = checked ? 'true' : 'false';
+      if (freezeSwitch.getAttribute('aria-checked') === want) return;
+      suppressFreezeSync = true;
+      try {
+        freezeSwitch.click();
+      } finally {
+        suppressFreezeSync = false;
+      }
+    }
+    function applyFreezeState(frozen, eventMsg, prevFrozen, onOk) {
+      if (freezeSwitch) freezeSwitch.disabled = true;
+      const revert = function (errMsg) {
+        setFreezeVisual(prevFrozen);
+        showToast(errMsg || 'Failed to update release freeze state', 'error');
+      };
+      return syncRemoteState({ frozenRelease: frozen }, eventMsg)
+        .then(function (res) {
+          if (freezeSwitch) freezeSwitch.disabled = false;
+          if (!res || !res.ok) {
+            const msg = (res && ((res.data && res.data.message) || res.errorMessage)) || 'Failed to update release freeze state';
+            revert(msg);
+            return res;
+          }
+          const next = (res.data && res.data.matter_id)
+            ? applyServerStateLocal(res.data)
+            : saveLocalOnly({ frozenRelease: frozen });
+          setFreezeVisual(Boolean(next.frozenRelease));
+          if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(next);
+          if (typeof window.__fdRefreshLifecycleBar === 'function') window.__fdRefreshLifecycleBar(next);
+          if (typeof onOk === 'function') onOk(next, res);
+          return res;
+        })
+        .catch(function (err) {
+          if (freezeSwitch) freezeSwitch.disabled = false;
+          console.warn('[flightdeck] freeze state update failed:', err);
+          revert(err && err.message ? err.message : 'Failed to update release freeze state');
+        });
+    }
     const saved = loadState();
     if (freezeSwitch && saved.frozenRelease && freezeSwitch.getAttribute('aria-checked') !== 'true') {
-      freezeSwitch.click();
+      setFreezeVisual(true);
     }
     if (freezeSwitch) {
       freezeSwitch.addEventListener('click', function () {
+        if (suppressFreezeSync) return;
         setTimeout(function () {
           const frozen = freezeSwitch.getAttribute('aria-checked') === 'true';
-          saveState({ frozenRelease: frozen }, frozen ? 'Release v1.1 frozen' : 'Release v1.1 unfrozen');
+          applyFreezeState(
+            frozen,
+            frozen ? 'Release v1.1 frozen' : 'Release v1.1 unfrozen',
+            !frozen,
+            function () {
+              setShipConfirmation(frozen);
+              showToast(frozen ? 'Release v1.1 frozen' : 'Release v1.1 unfrozen', frozen ? 'ok' : 'hold');
+            }
+          );
         }, 0);
       });
     }
@@ -1714,20 +1764,19 @@ function wireStageFooters() {
     ensureBundleDownloadButton();
 
     bindButtonByText('Hold Release / Resolve P1', function () {
-      if (freezeSwitch && freezeSwitch.getAttribute('aria-checked') === 'true') {
-        freezeSwitch.click();
-      }
-      const p1Filter = document.querySelector('.triage-filter[data-filter="P1"]');
-      if (p1Filter) p1Filter.click();
-      setShipConfirmation(false);
-      saveState({ frozenRelease: false }, 'Stage 05 release held to resolve P1');
-      showToast('Release UNFROZEN · filtered to P1 blockers', 'hold');
+      const prevFrozen = freezeSwitch
+        ? freezeSwitch.getAttribute('aria-checked') === 'true'
+        : Boolean(loadState().frozenRelease);
+      applyFreezeState(false, 'Stage 05 release held to resolve P1', prevFrozen, function () {
+        const p1Filter = document.querySelector('.triage-filter[data-filter="P1"]');
+        if (p1Filter) p1Filter.click();
+        setShipConfirmation(false);
+        showToast('Release UNFROZEN · filtered to P1 blockers', 'hold');
+      });
     });
 
     bindButtonByText('Freeze v1.1 & Ship', function () {
-      if (freezeSwitch && freezeSwitch.getAttribute('aria-checked') !== 'true') {
-        freezeSwitch.click();
-      }
+      setFreezeVisual(true);
       saveState({ frozenRelease: true, selectedStage: '05', gates: { '05': 'SHIPPED_V1_1' } }, 'Release v1.1 frozen & shipped');
       setShipConfirmation(true);
       showToast('Release v1.1 FROZEN & SHIPPED · Release .zip ready for download', 'ok');
