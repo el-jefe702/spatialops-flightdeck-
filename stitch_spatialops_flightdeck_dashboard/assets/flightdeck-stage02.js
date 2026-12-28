@@ -315,13 +315,17 @@ function mountStage02DeliverableWorkbench() {
           toastMessage: 'Logging FAILED_HARD post-mortem…',
           toastTone: 'hold'
         }, function () {
-          return authFetch('/api/matter/fail_hard', {
+          return apiFetch('/api/matter/fail_hard', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ matter_id: mid, reason: reason })
           })
-            .then(function (r) { return r.json(); })
-            .then(function (d) {
+            .then(function (res) {
+              if (!res || !res.ok) {
+                showToast('Failed to log FAILED_HARD: ' + ((res && res.errorMessage) || 'Request failed'), 'error');
+                return;
+              }
+              const d = res.data;
               if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
                 saveLocalOnly(buildMatterStatePatch(d.state, {
                   selectedStage: '05',
@@ -344,7 +348,7 @@ function mountStage02DeliverableWorkbench() {
               }
             })
             .catch(function (err) {
-              showToast('FAILED_HARD error: ' + err.message, 'error');
+              showToast('FAILED_HARD error: ' + ((err && err.message) || 'Request failed'), 'error');
             });
         });
       });
@@ -413,6 +417,20 @@ function mountStage02DeliverableWorkbench() {
     if (s02Tracker) {
       s02Tracker.cancelTimers();
     }
+    const prev = {
+      activeFileName: activeFileName,
+      activeFileObj: activeFileObj,
+      activeFileEditable: activeFileEditable,
+      isEditorDirty: isEditorDirty,
+      serverFileContent: serverFileContent,
+      editorNameText: editorNameEl ? editorNameEl.textContent : '',
+      dlHref: dlLink ? dlLink.href : '#',
+      dlHidden: dlLink ? dlLink.hidden : true,
+      saveDisabled: saveBtn ? saveBtn.disabled : true,
+      activeSvgName: activeSvgName,
+      svgSrc: svgImg ? svgImg.src : '',
+      svgHidden: svgWrap ? svgWrap.hidden : true
+    };
     const reqId = ++openFileSeq;
     activeFileName = name;
     activeFileObj = fileObj;
@@ -446,11 +464,40 @@ function mountStage02DeliverableWorkbench() {
       return true;
     }
     saveBtn.disabled = true;
-    authFetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (res) {
+    function rollbackOpen(errMsg) {
+      activeFileName = prev.activeFileName;
+      activeFileObj = prev.activeFileObj;
+      activeFileEditable = prev.activeFileEditable;
+      isEditorDirty = prev.isEditorDirty;
+      serverFileContent = prev.serverFileContent;
+      if (editorNameEl) editorNameEl.textContent = prev.editorNameText;
+      if (dlLink) {
+        dlLink.href = prev.dlHref;
+        dlLink.hidden = prev.dlHidden;
+      }
+      if (saveBtn) saveBtn.disabled = prev.saveDisabled;
+      if (name.toLowerCase().endsWith('.svg')) {
+        activeSvgName = prev.activeSvgName;
+        if (svgImg) svgImg.src = prev.svgSrc;
+        if (svgWrap) svgWrap.hidden = prev.svgHidden;
+      }
+      if (latestFiles.length) renderFileList(latestFiles);
+      const detail = errMsg ? (': ' + errMsg) : '';
+      showToast('Failed to open ' + name + detail, 'error', {
+        actionLabel: 'Retry',
+        onAction: function () {
+          if (openFile(fileObj, options)) renderFileList(latestFiles);
+        }
+      });
+    }
+    apiFetch('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1')
+      .then(function (apiRes) {
         if (reqId !== openFileSeq || activeFileName !== name) return;
-        if (!res) return;
+        if (!apiRes || !apiRes.ok || !apiRes.data) {
+          rollbackOpen((apiRes && apiRes.errorMessage) || 'Invalid server response');
+          return;
+        }
+        const res = apiRes.data;
         const remoteContent = res.content || '';
         serverFileContent = remoteContent;
         const draft = typeof readLocalDraft === 'function' ? readLocalDraft(mid, '02', name) : null;
@@ -493,7 +540,10 @@ function mountStage02DeliverableWorkbench() {
           }
         }
       })
-      .catch(function (err) { console.warn("[flightdeck]", err); });
+      .catch(function (err) {
+        if (reqId !== openFileSeq || activeFileName !== name) return;
+        rollbackOpen(err && err.message);
+      });
     return true;
   }
 
@@ -793,19 +843,29 @@ function mountStage02DeliverableWorkbench() {
       const statusItem = statusHelpers && typeof statusHelpers.addStatusItem === 'function'
         ? statusHelpers.addStatusItem('Uploading ' + file.name + '…', 'pending')
         : null;
+      function markUploadError(errMsg) {
+        const msg = errMsg || ('Upload failed for ' + file.name);
+        if (statusItem && statusHelpers && typeof statusHelpers.updateStatusItem === 'function') {
+          statusHelpers.updateStatusItem(statusItem, file.name + ': ' + msg, 'error');
+        }
+        showToast(msg, 'error');
+      }
       const reader = new FileReader();
+      reader.onerror = function () {
+        const reason = reader.error && reader.error.message ? reader.error.message : 'File read error';
+        markUploadError('Failed to read ' + file.name + ': ' + reason);
+      };
+      reader.onabort = function () {
+        markUploadError('Upload read aborted for ' + file.name);
+      };
       reader.onload = function () {
         apiFetch('/api/stage02/save', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ matter_id: activeMatterId(), name: file.name, base64_data: reader.result })
         }).then(function (res) {
-          if (!res.ok) {
-            const errMsg = formatStage02SaveError(res, 'Upload failed for ' + file.name);
-            if (statusItem && statusHelpers && typeof statusHelpers.updateStatusItem === 'function') {
-              statusHelpers.updateStatusItem(statusItem, file.name + ': ' + errMsg, 'error');
-            }
-            showToast(errMsg, 'error');
+          if (!res || !res.ok) {
+            markUploadError(formatStage02SaveError(res, 'Upload failed for ' + file.name));
             return;
           }
           const data = res.data || {};
@@ -815,6 +875,8 @@ function mountStage02DeliverableWorkbench() {
           }
           renderFileList(data.files || []);
           showToast('Uploaded ' + (data.saved || file.name) + ' (' + kbLabel + ')', 'ok');
+        }).catch(function (err) {
+          markUploadError((err && err.message) || ('Upload failed for ' + file.name));
         });
       };
       reader.readAsDataURL(file);
