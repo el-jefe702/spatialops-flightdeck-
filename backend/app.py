@@ -1707,33 +1707,54 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return None, principal
 
     def _extract_billable_entity_hint(self, path: str, body: dict[str, Any]) -> str | None:
-        """Inspect request payload and principal scope for a non-internal entity hint."""
+        """Inspect request payload and principal scope for an authorized non-internal entity hint."""
+        principal = db.get_handler_principal(self)
+        explicit_only = False
         if isinstance(body, dict):
             req_entity = body.get("entity")
             if req_entity is not None and str(req_entity).strip():
                 req_ent_str = str(req_entity).strip()
                 if not billing.is_internal_avenue(req_ent_str):
-                    return req_ent_str
+                    if principal.can_access_avenue(req_ent_str):
+                        return req_ent_str
+                explicit_only = True
             if body.get("white_label"):
-                return "FieldIT-WhiteLabel"
+                if principal.can_access_avenue("FieldIT-WhiteLabel"):
+                    return "FieldIT-WhiteLabel"
             if path == "/api/matters/import":
                 rows = body.get("rows") if isinstance(body.get("rows"), list) else body.get("matters")
-                if isinstance(rows, list):
+                if isinstance(rows, list) and rows:
+                    saw_omitted = False
                     for row in rows:
                         if isinstance(row, dict):
                             row_ent = str(row.get("entity") or "").strip()
-                            if row_ent and not billing.is_internal_avenue(row_ent):
+                            if not row_ent:
+                                saw_omitted = True
+                            elif not billing.is_internal_avenue(row_ent) and principal.can_access_avenue(row_ent):
                                 return row_ent
+                    if not saw_omitted:
+                        explicit_only = True
                 csv_text = body.get("csv")
                 if isinstance(csv_text, str) and csv_text.strip():
                     try:
                         reader = csv.DictReader(io.StringIO(csv_text))
+                        saw_row = False
+                        saw_omitted = False
                         for row in reader:
+                            saw_row = True
+                            cell = ""
                             for k, v in (row or {}).items():
-                                if k and str(k).strip().lower() == "entity":
-                                    cell = str(v or "").strip()
-                                    if cell and not billing.is_internal_avenue(cell):
-                                        return cell
+                                if k and str(k).strip().lower() in ("entity", "brand", "avenue"):
+                                    candidate = str(v or "").strip()
+                                    if candidate:
+                                        cell = candidate
+                                        break
+                            if not cell:
+                                saw_omitted = True
+                            elif not billing.is_internal_avenue(cell) and principal.can_access_avenue(cell):
+                                return cell
+                        if saw_row and not saw_omitted:
+                            explicit_only = True
                     except (csv.Error, ValueError) as exc:
                         print(
                             f"[flightdeck-api] CSV entity hint parse fallback: {type(exc).__name__}",
@@ -1742,15 +1763,21 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         )
             elif path == "/api/print-pack/batch":
                 items = body.get("items")
-                if isinstance(items, list):
+                if isinstance(items, list) and items:
+                    saw_omitted = False
                     for item in items:
                         if isinstance(item, dict):
-                            if item.get("white_label"):
+                            if item.get("white_label") and principal.can_access_avenue("FieldIT-WhiteLabel"):
                                 return "FieldIT-WhiteLabel"
                             item_ent = str(item.get("entity") or "").strip()
-                            if item_ent and not billing.is_internal_avenue(item_ent):
+                            if not item_ent:
+                                saw_omitted = True
+                            elif not billing.is_internal_avenue(item_ent) and principal.can_access_avenue(item_ent):
                                 return item_ent
-        principal = db.get_handler_principal(self)
+                    if not saw_omitted:
+                        explicit_only = True
+        if explicit_only:
+            return None
         if not principal.is_admin() and principal.allowed_avenues:
             allowed = [str(a).strip() for a in principal.allowed_avenues if str(a).strip() and str(a).strip() != "*"]
             if allowed and all(not billing.is_internal_avenue(a) for a in allowed):
@@ -1771,8 +1798,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
 
         req_entity = body.get("entity") if isinstance(body, dict) else None
         hint_entity = self._extract_billable_entity_hint(path, body)
-        if path == "/api/matters":
-            ent = str(req_entity).strip() if req_entity is not None and str(req_entity).strip() else (hint_entity or "SpatialOps")
+        if path in ("/api/matters", "/api/matters/import", "/api/matters/demo/seed"):
+            if hint_entity:
+                return hint_entity, req_mid
+            ent = str(req_entity).strip() if req_entity is not None and str(req_entity).strip() else "SpatialOps"
             return ent, req_mid
         if hint_entity:
             return hint_entity, req_mid
@@ -1829,7 +1858,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             return hint_entity, req_mid
         if req_entity is not None and str(req_entity).strip():
             return str(req_entity).strip(), req_mid
-        if path == "/api/matters":
+        if path in ("/api/matters", "/api/matters/import", "/api/matters/demo/seed"):
             return "SpatialOps", req_mid
         lookup_tid = tenant_id
         if not lookup_tid:
@@ -2333,6 +2362,10 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             usage_ctx: tuple[str, str, str, str] | None = None
 
             use_n8n_sync_gate = bool(is_strict_billing_enforcement_enabled())
+
+            if (use_n8n_sync_gate and billable_route is not None) or billable_action is not None:
+                if not db.require_write(self):
+                    return
 
             if use_n8n_sync_gate and billable_route is not None:
                 action_kind, stage_code, usage_event_type = billable_route

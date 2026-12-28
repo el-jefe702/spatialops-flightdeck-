@@ -705,6 +705,8 @@ def test_print_pack_http_end_to_end_rbac_and_tenant_isolation(
     data_dir = _init_rbac_db(monkeypatch, tmp_path)
     _stub_typst_compile(monkeypatch)
     monkeypatch.setenv("FLIGHTDECK_AUTH_TOKEN", "admin-secret-token")
+    db.upsert_subscription("alpha", "fieldit_pro", status="active", provisioned=True)
+    db.upsert_subscription("beta", "fieldit_pro", status="active", provisioned=True)
 
     alpha_viewer = db.create_tenant_api_key(
         tenant_id="alpha",

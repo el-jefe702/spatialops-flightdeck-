@@ -1721,3 +1721,42 @@ def test_newly_wrapped_creation_and_typst_routes_enforce_quotas_and_exempt_inter
     usage_ok = db.get_monthly_usage("tenant_ok_routes")
     assert usage_ok["matters_used"] == 1
 
+    # 6) RBAC and avenue authorization take precedence over 402 billing gates, and internal imports
+    #    are not blocked by an unrelated active FieldIT matter on the same tenant.
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "billing-rbac-admin-token")
+    viewer_key = db.create_tenant_api_key(
+        tenant_id="tenant_unsub_viewer",
+        role=db.ROLE_TENANT_VIEWER,
+        allowed_avenues=("FieldIT",),
+        label="unsub-viewer",
+    )["api_key"]
+    code_v, _ = _call_post(
+        "/api/print-pack/compile",
+        {"entity": "FieldIT", "template": "datasheet", "payload": {}},
+        headers={"Authorization": f"Bearer {viewer_key}", "X-Tenant-Id": "tenant_unsub_viewer"},
+    )
+    assert code_v == 403
+
+    op_key = db.create_tenant_api_key(
+        tenant_id="tenant_unsub_op",
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        label="unsub-op",
+    )["api_key"]
+    code_forb, body_forb = _call_post(
+        "/api/matters/import",
+        {"rows": [{"entity": "SpatialOps", "intake_summary": "Forbidden avenue"}]},
+        headers={"Authorization": f"Bearer {op_key}", "X-Tenant-Id": "tenant_unsub_op"},
+    )
+    assert code_forb == 403
+    assert body_forb["error"] == "FORBIDDEN_AVENUE"
+
+    # Active FieldIT-WhiteLabel matter on unsubscribed internal tenant does not block internal import
+    db.create_matter("internal", "MAT-20261227-901", entity="FieldIT-WhiteLabel", isolated=True)
+    code_int2, body_int2 = _call_post(
+        "/api/matters/import",
+        {"rows": [{"entity": "Defiant Fungi", "intake_summary": "Internal import after FieldIT active"}]},
+        headers={"Authorization": "Bearer billing-rbac-admin-token", "X-Tenant-Id": "internal"},
+    )
+    assert code_int2 == 201, f"Internal import should ignore unrelated active FieldIT matter: {body_int2}"
+
