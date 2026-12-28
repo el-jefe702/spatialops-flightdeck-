@@ -2961,7 +2961,7 @@ function openMatterCloseoutModal(options) {
     backdrop.className = 'fd-closeout-backdrop fd-modal-backdrop';
     backdrop.hidden = true;
     backdrop.innerHTML =
-      '<div id="fd-closeout-modal" class="fd-closeout-panel fd-modal-panel" role="dialog" aria-modal="true" aria-labelledby="fd-closeout-modal-title">' +
+      '<div id="fd-closeout-modal" class="fd-closeout-panel fd-modal-panel" hidden role="dialog" aria-modal="true" aria-labelledby="fd-closeout-modal-title">' +
         '<div class="fd-closeout-header">' +
           '<div class="fd-closeout-title-wrap">' +
             '<span class="fd-closeout-title-dot" aria-hidden="true"></span>' +
@@ -2974,6 +2974,18 @@ function openMatterCloseoutModal(options) {
       '</div>';
     document.body.appendChild(backdrop);
 
+    const panelEl = backdrop.querySelector('#fd-closeout-modal');
+    backdrop._fdDialog = createAccessibleDialog(panelEl, {
+      labelledBy: 'fd-closeout-modal-title',
+      initialFocus: '#fd-closeout-close-btn',
+      canClose: function () {
+        return typeof backdrop._canClose === 'function' ? backdrop._canClose() : true;
+      },
+      onClose: function () {
+        backdrop.hidden = true;
+      }
+    });
+
     backdrop.addEventListener('click', function (ev) {
       if (ev.target === backdrop && typeof backdrop._close === 'function') {
         backdrop._close();
@@ -2985,27 +2997,17 @@ function openMatterCloseoutModal(options) {
         if (typeof backdrop._close === 'function') backdrop._close();
       });
     }
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && !backdrop.hidden && typeof backdrop._close === 'function') {
-        ev.preventDefault();
-        backdrop._close();
-      }
-    });
   }
 
   const titleEl = backdrop.querySelector('#fd-closeout-modal-title');
   const bodyEl = backdrop.querySelector('#fd-closeout-modal-body');
   const footerEl = backdrop.querySelector('#fd-closeout-modal-footer');
 
+  backdrop._canClose = function () { return !busy; };
   function closeModal() {
-    if (busy) return;
-    backdrop.hidden = true;
-    if (backdrop._returnFocus && typeof backdrop._returnFocus.focus === 'function') {
-      backdrop._returnFocus.focus();
-    }
+    backdrop._fdDialog.close({ restoreFocus: true });
   }
   backdrop._close = closeModal;
-  backdrop._returnFocus = opts.triggerEl || document.activeElement;
 
   function applyPersistedState(serverState, localPatch) {
     const isActive = targetMid === activeMatterId();
@@ -3392,10 +3394,9 @@ function openMatterCloseoutModal(options) {
     footerEl.appendChild(actionsWrap);
   }
 
-  backdrop.hidden = false;
   renderModal();
-  const focusTarget = backdrop.querySelector('#fd-closeout-close-btn');
-  if (focusTarget) focusTarget.focus();
+  backdrop.hidden = false;
+  backdrop._fdDialog.open(opts.triggerEl || document.activeElement);
 
   // Hydrate fresh gates & triage from GET /api/state?matter_id=...
   if (!targetMid) return;
