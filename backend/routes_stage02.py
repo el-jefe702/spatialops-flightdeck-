@@ -682,6 +682,13 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             if cad_used:
                 state_update["cad_archetype"] = cad_used
             with STATE_LOCK:
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/generate", cur, matter_id=mid
+                )
+                if not ok_guard:
+                    ctx.data["error_result"] = guard_err
+                    raise stage_guards.PreconditionConflictError(guard_code, guard_err)
                 updated_state = db.update_state(tenant_id, state_update, allow_protected_gates=True)
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"
@@ -725,6 +732,9 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         for step_id, _label, step_fn in steps:
             try:
                 step_fn(sync_ctx)
+            except stage_guards.PreconditionConflictError as exc:
+                self._send_json(exc.http_status, exc.error_payload)
+                return True
             except LookupError:
                 self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
                 return True
@@ -1074,9 +1084,17 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             rev_state_update["cad_archetype"] = cad_archetype_used
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, rev_state_update, allow_protected_gates=True)
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/revise", cur, matter_id=mid
+                )
+                if ok_guard:
+                    state = db.update_state(tenant_id, rev_state_update, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
             return True
         self._send_json(
             200,
@@ -1208,17 +1226,25 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         size = int(put_info["bytes"])
         try:
             with STATE_LOCK:
-                db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "gates": {"02": "FILES_PRODUCED"},
-                        "event": f"Stage 02 saved {safe_name} ({size} bytes)",
-                    },
-                    allow_protected_gates=True,
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/save", cur, matter_id=mid
                 )
+                if ok_guard:
+                    db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "gates": {"02": "FILES_PRODUCED"},
+                            "event": f"Stage 02 saved {safe_name} ({size} bytes)",
+                        },
+                        allow_protected_gates=True,
+                    )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
             return True
         self._send_json(
             200,
