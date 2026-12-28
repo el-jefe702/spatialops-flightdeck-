@@ -1444,8 +1444,6 @@
             resolve(Boolean(ok));
           });
         });
-      } else if (typeof globalScope.confirm === 'function') {
-        confirmPromise = Promise.resolve(Boolean(globalScope.confirm(confirmMessage)));
       } else {
         confirmPromise = Promise.resolve(false);
       }
