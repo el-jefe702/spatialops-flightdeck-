@@ -9,13 +9,16 @@ from email.parser import BytesParser
 from email.policy import default as email_default_policy
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
 import tempfile
 import urllib.parse
+import xml.etree.ElementTree as ET
 from typing import Any
 
+import brand_publisher
 import branding
 import db
 import doc_helpers
@@ -25,6 +28,7 @@ import quality_gates
 import recursive_self_improve as rsi
 from request_helpers import resolve_tenant_or_400
 import stage_guards
+import svg_sanitizer
 from whitelabel import routes as routes_branding
 from doc_helpers import (
     safe_slug, list_typst_templates,
@@ -32,6 +36,7 @@ from doc_helpers import (
     is_blocked_db_file, sanitize_content_disposition_filename,
 )
 
+_LOGGER = logging.getLogger(__name__)
 STATE_LOCK = db.STATE_LOCK
 MAX_TENANT_LOGO_BYTES = 2 * 1024 * 1024  # 2 MiB
 _ALLOWED_LOGO_MIMES: dict[str, str] = {
@@ -39,13 +44,6 @@ _ALLOWED_LOGO_MIMES: dict[str, str] = {
     "image/svg+xml": ".svg",
 }
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-_SVG_FORBIDDEN_RE = re.compile(
-    r"<\s*(?:script|foreignObject|iframe|object|embed)\b"
-    r"|<!\s*(?:DOCTYPE|ENTITY)\b"
-    r"|\bon[a-z]+\s*="
-    r"|(?:javascript|vbscript)\s*:",
-    re.IGNORECASE,
-)
 MIME_MAP = {
     ".pdf": "application/pdf",
     ".svg": "image/svg+xml",
@@ -1284,6 +1282,20 @@ def _parse_json_logo(
     return None, None, None, (400, {"error": "missing_logo_data"})
 
 
+def _try_publish_tenant_brand(tenant_slug: str) -> dict[str, Any]:
+    """Publish a tenant's static Nginx bundle outside STATE_LOCK, logging and surfacing errors without failing saves."""
+    try:
+        return brand_publisher.publish_tenant_brand(tenant_slug)
+    except (LookupError, ValueError, OSError) as exc:
+        _LOGGER.warning("Failed to publish tenant brand bundle for %r: %s", tenant_slug, exc)
+        return {
+            "status": "publish_failed",
+            "published": False,
+            "subdomain_slug": str(tenant_slug),
+            "error": str(exc),
+        }
+
+
 def _validate_and_store_logo(
     tenant_id: str,
     filename: str,
@@ -1315,12 +1327,21 @@ def _validate_and_store_logo(
             svg_text = data.decode("utf-8")
         except UnicodeDecodeError:
             return 400, {"error": "invalid_svg_encoding"}
-        if "<svg" not in svg_text.lower() or "</svg>" not in svg_text.lower():
-            return 400, {"error": "invalid_svg_structure"}
-        if _SVG_FORBIDDEN_RE.search(svg_text):
-            return 400, {"error": "unsafe_svg_content"}
         if branding.contains_parent_brand(svg_text):
             return 422, {"error": "parent_brand_forbidden_in_logo"}
+        try:
+            clean_svg = svg_sanitizer.sanitize_svg(svg_text)
+        except ValueError as exc:
+            return 400, {"error": "unsafe_svg_content", "detail": str(exc)}
+        clean_root = ET.fromstring(clean_svg)
+        if len(clean_root) == 0 and not (clean_root.text or "").strip():
+            return 400, {
+                "error": "unsafe_svg_content",
+                "detail": "SVG contains no safe renderable elements",
+            }
+        if branding.contains_parent_brand(clean_svg):
+            return 422, {"error": "parent_brand_forbidden_in_logo"}
+        data = clean_svg.encode("utf-8")
 
     assets_root = branding.get_tenant_assets_dir()
     os.makedirs(assets_root, exist_ok=True)
@@ -1350,10 +1371,13 @@ def _validate_and_store_logo(
         else:
             record = db.update_tenant_brand_logo(tenant_id, rel_logo_path, media_type)
 
+    pub_info = _try_publish_tenant_brand(tenant_id)
     payload = _build_brand_payload(tenant_id, record)
     payload["ok"] = True
     payload["bytes"] = len(data)
     payload["content_type"] = media_type
+    payload["publish_status"] = pub_info["status"]
+    payload["publish"] = pub_info
     return 200, payload
 
 
@@ -1503,8 +1527,11 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
     with STATE_LOCK:
         saved = db.upsert_tenant_brand(tenant_id, validated)
 
+    pub_info = _try_publish_tenant_brand(tenant_id)
     payload = _build_brand_payload(tenant_id, saved)
     payload["ok"] = True
+    payload["publish_status"] = pub_info["status"]
+    payload["publish"] = pub_info
     self._send_json(200, payload)
     return True
 

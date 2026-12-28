@@ -321,8 +321,8 @@ def compile_print_pack_batch(
             created_at=created_at,
             typst_bin=typst_bin,
             project_root=project_root,
-            tenant_id=item.get("tenant_id", tenant_id),
-            tenant_slug=item.get("tenant_slug", tenant_slug),
+            tenant_id=item.get("tenant_id") or tenant_id,
+            tenant_slug=item.get("tenant_slug") or tenant_slug,
             matter_id=matter_id if matter_id is not None else item.get("matter_id"),
             strict_warnings=item.get("strict_warnings", strict_warnings),
         )

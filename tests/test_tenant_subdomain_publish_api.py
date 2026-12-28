@@ -125,7 +125,7 @@ def test_publish_lifecycle_unpublished_to_published_to_stale_and_republish(
 ) -> None:
     _, _, tenants_dir = _setup_env(monkeypatch, tmp_path)
 
-    # 1. Save initial brand kit -> status must be unpublished
+    # 1. Save initial brand kit via POST /brand -> automatically publishes atomic bundle
     h_save = _send(
         "POST",
         "/api/tenants/acme-field/brand",
@@ -133,69 +133,64 @@ def test_publish_lifecycle_unpublished_to_published_to_stale_and_republish(
     )
     assert h_save.status_code == 200
     assert h_save.json_body["ok"] is True
-    assert h_save.json_body["publish_status"] == "unpublished"
+    assert h_save.json_body["publish_status"] == "published"
     assert h_save.json_body["subdomain_url"] == "https://acme-field.fieldit.app"
-    assert h_save.json_body["brand_kit"]["publish_status"] == "unpublished"
-    assert not (tenants_dir / "acme-field" / "brand.css").exists()
-
-    # GET /brand also reports unpublished
-    h_get_1 = _send("GET", "/api/tenants/acme-field/brand")
-    assert h_get_1.status_code == 200
-    assert h_get_1.json_body["publish_status"] == "unpublished"
-    assert h_get_1.json_body["subdomain_url"] == "https://acme-field.fieldit.app"
-
-    # 2. Publish subdomain -> HTTP 200, atomic symlink created, metadata returned
-    h_pub = _send("POST", "/api/tenants/acme-field/brand/publish", payload={})
-    assert h_pub.status_code == 200
-    pub_body = h_pub.json_body
-    assert pub_body["ok"] is True
-    assert pub_body["status"] == "published"
-    assert pub_body["published"] is True
-    assert pub_body["subdomain_slug"] == "acme-field"
-    assert pub_body["subdomain_url"] == "https://acme-field.fieldit.app"
-    assert isinstance(pub_body["sha256"], str) and len(pub_body["sha256"]) == 64
-    assert isinstance(pub_body["published_at"], str) and pub_body["published_at"].endswith("Z")
-    assert "brand.css" in pub_body["files"]
-    assert "index.html" in pub_body["files"]
+    assert h_save.json_body["brand_kit"]["publish_status"] == "published"
+    pub_v1 = h_save.json_body["publish"]
+    assert pub_v1["published"] is True
+    assert isinstance(pub_v1["sha256"], str) and len(pub_v1["sha256"]) == 64
+    assert isinstance(pub_v1["published_at"], str) and pub_v1["published_at"].endswith("Z")
+    assert "brand.css" in pub_v1["files"]
+    assert "index.html" in pub_v1["files"]
 
     bundle_link = tenants_dir / "acme-field"
     assert bundle_link.is_symlink()
     css_v1 = (bundle_link / "brand.css").read_text(encoding="utf-8")
     assert "--fd-brand-primary: #38BDF8;" in css_v1
 
-    # GET /brand now reports published with matching sha256
-    h_get_2 = _send("GET", "/api/tenants/acme-field/brand")
-    assert h_get_2.status_code == 200
-    assert h_get_2.json_body["publish_status"] == "published"
-    assert h_get_2.json_body["publish"]["sha256"] == pub_body["sha256"]
-    assert h_get_2.json_body["publish"]["published_at"] == pub_body["published_at"]
+    # GET /brand reports published with matching sha256
+    h_get_1 = _send("GET", "/api/tenants/acme-field/brand")
+    assert h_get_1.status_code == 200
+    assert h_get_1.json_body["publish_status"] == "published"
+    assert h_get_1.json_body["subdomain_url"] == "https://acme-field.fieldit.app"
+    assert h_get_1.json_body["publish"]["sha256"] == pub_v1["sha256"]
+    assert h_get_1.json_body["publish"]["published_at"] == pub_v1["published_at"]
 
-    # 3. Edit brand kit and save without republishing -> status becomes stale, live bundle unchanged
-    h_save_2 = _send(
-        "POST",
-        "/api/tenants/acme-field/brand",
-        payload=_studio_payload(
+    # 2. Direct DB mutation without republishing -> status becomes stale, live bundle unchanged
+    from whitelabel import engine as tb
+
+    with db.STATE_LOCK:
+        tb.save_tenant_brand(
             "acme-field",
-            "Acme Field Systems",
-            primary="#F59E0B",
-            tagline="Updated Tagline Pending Publish",
-        ),
-    )
-    assert h_save_2.status_code == 200
-    assert h_save_2.json_body["publish_status"] == "stale"
-    assert h_save_2.json_body["subdomain_url"] == "https://acme-field.fieldit.app"
+            _studio_payload(
+                "acme-field",
+                "Acme Field Systems",
+                primary="#F59E0B",
+                tagline="Updated Tagline Pending Publish",
+            ),
+        )
     assert "--fd-brand-primary: #38BDF8;" in (bundle_link / "brand.css").read_text(encoding="utf-8")
 
-    h_get_3 = _send("GET", "/api/tenants/acme-field/brand")
-    assert h_get_3.status_code == 200
-    assert h_get_3.json_body["publish_status"] == "stale"
+    h_get_2 = _send("GET", "/api/tenants/acme-field/brand")
+    assert h_get_2.status_code == 200
+    assert h_get_2.json_body["publish_status"] == "stale"
 
-    # 4. Republish -> status returns to published and live bundle updates atomically
+    # 3. Explicit POST /brand/publish -> status returns to published and live bundle updates atomically
     h_pub_2 = _send("POST", "/api/tenants/acme-field/brand/publish", payload={})
     assert h_pub_2.status_code == 200
     assert h_pub_2.json_body["status"] == "published"
-    assert h_pub_2.json_body["sha256"] != pub_body["sha256"]
+    assert h_pub_2.json_body["sha256"] != pub_v1["sha256"]
     assert "--fd-brand-primary: #F59E0B;" in (bundle_link / "brand.css").read_text(encoding="utf-8")
+
+    # 4. Subsequent POST /brand updates live bundle directly
+    h_save_3 = _send(
+        "POST",
+        "/api/tenants/acme-field/brand",
+        payload=_studio_payload("acme-field", "Acme Field Systems", primary="#10B981"),
+    )
+    assert h_save_3.status_code == 200
+    assert h_save_3.json_body["publish_status"] == "published"
+    assert "--fd-brand-primary: #10B981;" in (bundle_link / "brand.css").read_text(encoding="utf-8")
 
     h_get_4 = _send("GET", "/api/tenants/acme-field/brand")
     assert h_get_4.status_code == 200
@@ -206,10 +201,12 @@ def test_publish_enforces_rbac_and_tenant_scope_isolation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _, _, tenants_dir = _setup_env(monkeypatch, tmp_path)
+    from whitelabel import engine as tb
 
-    # Seed two tenants
-    assert _send("POST", "/api/tenants/tenant-alpha/brand", payload=_studio_payload("tenant-alpha", "Alpha Ops")).status_code == 200
-    assert _send("POST", "/api/tenants/tenant-beta/brand", payload=_studio_payload("tenant-beta", "Beta Ops")).status_code == 200
+    # Seed two unpublished tenants directly in DB so RBAC tests verify publish side-effects cleanly
+    with db.STATE_LOCK:
+        tb.save_tenant_brand("tenant-alpha", _studio_payload("tenant-alpha", "Alpha Ops"))
+        tb.save_tenant_brand("tenant-beta", _studio_payload("tenant-beta", "Beta Ops"))
 
     alpha_op_key = db.create_tenant_api_key("tenant-alpha", role="tenant_operator", label="alpha-op")["api_key"]
     alpha_viewer_key = db.create_tenant_api_key("tenant-alpha", role="tenant_viewer", label="alpha-viewer")["api_key"]
