@@ -3720,6 +3720,34 @@ function saveState(patch, eventMessage, options) {
  }
  return next;
 }
+function applyServerStateLocal(serverState) {
+ if (!serverState || typeof serverState !== 'object') return loadState();
+ const next = saveLocalOnly(serverState);
+ const mid = String(serverState.matter_id || next.matter_id || activeMatterId() || '').trim();
+ if (mid && serverState.updated_at) setMatterUpdatedAt(mid, serverState.updated_at);
+ return next;
+}
+function advanceSelectedStage(nextStage, eventMessage, options) {
+ const opts = options && typeof options === 'object' ? options : {};
+ const cur = loadState();
+ const finish = function (res) {
+  const next = saveLocalOnly({ selectedStage: nextStage });
+  if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(next);
+  if (typeof opts.onSuccess === 'function') opts.onSuccess(next, res);
+  if (opts.route) navigateTo(opts.route, opts.toastMessage);
+  return res;
+ };
+ if (!String(cur.matter_id || '').trim()) return Promise.resolve(finish({ ok: true, status: 200, data: null }));
+ return syncRemoteState({ selectedStage: nextStage }, eventMessage, cur.selectedStage, opts).then(function (res) {
+  if (!res || !res.ok) {
+   const handled409 = res && res.status === 409 && res.data && (res.data.error === 'QUOTE_BRAKE_ENGAGED' || res.data.error === 'STATE_CONFLICT');
+   if (!handled409) showToast((res && res.errorMessage) || opts.errorMessage || 'Failed to advance stage', 'error');
+   if (typeof opts.onError === 'function') opts.onError(res);
+   return res;
+  }
+  return finish(res);
+ });
+}
 function wireOutboxWindowListeners() {
  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
  if (window.__fdOutboxListenersWired) return;

@@ -255,6 +255,15 @@ const CLEARED_GATE_VERDICTS = new Set([
  'FROZEN',
  'SHIPPED'
 ]);
+const RAIL_WORKSPACE_GATES = new Set(['01', '01b', '02', '02b', '02c', '03-m2', '04']);
+function isRailStageGateCleared(stageKey, state) {
+ const v = String(((state && state.gates) || {})[stageKey] || '').toUpperCase();
+ if (!v) return false;
+ if (CLEARED_GATE_VERDICTS.has(v) || v === 'CLEARED' || v === 'PILOT_ZERO' || v.startsWith('COMMITTED_') || v.startsWith('SHIPPED_')) return true;
+ if ((stageKey === '02' || stageKey === '02b') && (v === 'FILES_PRODUCED' || v === 'COMPLETED' || v === 'DONE' || v.startsWith('REVISED_'))) return true;
+ if (stageKey === '03-m2' && (v === 'DRAFT_STAGED' || v === 'INVOICED' || v === 'PAID')) return true;
+ return false;
+}
 function refreshRailGateBadges(state) {
  if (!isPipelineRailPath() || !state) return;
  const hasMatter = Boolean(state.matter_id && String(state.matter_id).trim());
@@ -1926,9 +1935,17 @@ function wireMainFlightDeck() {
   if (approveBtn) {
    const nextStg = NEXT_STAGE_MAP[key] || 'rail';
    const labelEl = approveBtn.querySelector('span') || approveBtn;
-   labelEl.textContent = nextStg === 'rail'
-    ? 'Approve Gate'
-    : ('Approve Gate & Advance to ' + nextStg.toUpperCase());
+   if (key === '03-m1') {
+    labelEl.textContent = 'Approve Quote & Advance to ' + nextStg.toUpperCase();
+   } else if (RAIL_WORKSPACE_GATES.has(key)) {
+    labelEl.textContent = isRailStageGateCleared(key, s)
+     ? ('Advance to ' + nextStg.toUpperCase())
+     : ('Open Stage ' + meta.code + ' Workspace');
+   } else {
+    labelEl.textContent = nextStg === 'rail'
+     ? 'Approve Gate'
+     : ('Advance to ' + nextStg.toUpperCase());
+   }
    approveBtn.disabled = !mid;
    approveBtn.setAttribute('aria-disabled', String(!mid));
   }
@@ -2064,22 +2081,65 @@ function wireMainFlightDeck() {
  refreshRailGateBadges(loadState());
  if (approveBtn) {
   approveBtn.addEventListener('click', function () {
-   const gates = loadState().gates || {};
-   gates[activeStage] = 'APPROVED';
+   if (approveBtn.disabled) return;
    const nextStage = NEXT_STAGE_MAP[activeStage] || 'rail';
-   const next = saveState({ gates: gates, selectedStage: nextStage === 'rail' ? '05' : nextStage }, 'Approved gate ' + activeStage);
-   if (statusPill) {
-    statusPill.textContent = 'GATE APPROVED';
-    statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+   const targetStage = nextStage === 'rail' ? '05' : nextStage;
+   const targetRoute = STAGE_ROUTES[nextStage] || STAGE_ROUTES[activeStage];
+   function finishRailAdvance(next, msg) {
+    if (nextStage === 'rail') {
+     refreshRailGateBadges(next);
+     hydrateRailInspector(activeStage, next, { forceRefresh: true });
+     showToast(msg, 'ok');
+     return;
+    }
+    navigateTo(targetRoute, msg);
    }
-   if (nextStage === 'rail') {
-    refreshRailGateBadges(next);
-    hydrateRailInspector(activeStage, next, { forceRefresh: true });
-    showToast('Gate ' + activeStage.toUpperCase() + ' approved · pipeline rail updated', 'ok');
+   if (activeStage === '03-m1') {
+    approveBtn.disabled = true;
+    const p = resolveMatterPricing(loadState());
+    apiFetch('/api/stage03m1/approve', {
+     method: 'POST',
+     headers: { 'Content-Type': 'application/json' },
+     body: JSON.stringify({ matter_id: activeMatterId(), pricing_tier: p.tier, full_value_usd: p.full, overhead_floor_usd: p.floor, quote_usd: p.due })
+    }).then(function (res) {
+     if (!res || !res.ok) {
+      approveBtn.disabled = false;
+      showToast((res && res.errorMessage) || 'Failed to approve 03-M1 quote', 'error');
+      return;
+     }
+     const st = (res.data && res.data.state && typeof res.data.state === 'object') ? res.data.state : {};
+     const g03 = (st.gates && st.gates['03-m1']) || (p.tier === 'PILOT_ZERO' ? 'PILOT_ZERO' : 'APPROVED');
+     applyServerStateLocal(Object.assign({}, st, { gates: Object.assign({}, st.gates || {}, { '03-m1': g03 }) }));
+     return advanceSelectedStage(targetStage, 'Approved gate ' + activeStage, {
+      errorMessage: 'Failed to advance to ' + targetStage.toUpperCase(),
+      onSuccess: function (next) {
+       approveBtn.disabled = false;
+       if (statusPill) {
+        statusPill.textContent = 'GATE APPROVED';
+        statusPill.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+       }
+       finishRailAdvance(next, 'Gate ' + activeStage.toUpperCase() + ' approved · advancing to ' + nextStage.toUpperCase());
+      },
+      onError: function () { approveBtn.disabled = false; }
+     });
+    });
     return;
    }
-   const targetRoute = STAGE_ROUTES[nextStage] || STAGE_ROUTES[activeStage];
-   navigateTo(targetRoute, 'Gate ' + activeStage.toUpperCase() + ' approved · advancing to ' + nextStage.toUpperCase());
+   if (RAIL_WORKSPACE_GATES.has(activeStage) && !isRailStageGateCleared(activeStage, loadState())) {
+    navigateTo(STAGE_ROUTES[activeStage], 'Open Stage ' + activeStage.toUpperCase() + ' workspace to complete gate');
+    return;
+   }
+   approveBtn.disabled = true;
+   advanceSelectedStage(targetStage, 'Advanced stage ' + activeStage, {
+    errorMessage: 'Failed to advance to ' + targetStage.toUpperCase(),
+    onSuccess: function (next) {
+     approveBtn.disabled = false;
+     finishRailAdvance(next, nextStage === 'rail'
+      ? ('Gate ' + activeStage.toUpperCase() + ' synced · pipeline rail updated')
+      : ('Stage ' + activeStage.toUpperCase() + ' cleared · advancing to ' + nextStage.toUpperCase()));
+    },
+    onError: function () { approveBtn.disabled = false; }
+   });
   });
  }
  if (holdBtn) {
