@@ -387,16 +387,46 @@ def _typst_root_dir(typ_path: str = "", root_override: str | None = None) -> str
     return candidate
 
 
+def _has_symlink_component(path: str, base_dir: str) -> bool:
+    """Return True if path or any intermediate component at or below base_dir is a symlink."""
+    if not path or not base_dir:
+        return True
+    abs_base = os.path.abspath(base_dir)
+    abs_path = os.path.abspath(path)
+    try:
+        rel = os.path.relpath(abs_path, abs_base)
+    except ValueError:
+        return True
+    if rel == ".." or rel.startswith(".." + os.sep):
+        return True
+    cur = abs_base
+    for part in rel.replace("\\", "/").split("/"):
+        if not part or part == ".":
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return True
+    return False
+
+
 def _resolve_confined_logo_in_dir(logo: str, target_dir: str, tenant_key: str) -> str:
     """Resolve a logo strictly inside target_dir, rejecting foreign prefixes, traversal, and symlinks."""
-    if not logo or not target_dir or "\x00" in logo or any(ord(ch) < 32 for ch in logo):
+    if (
+        not logo
+        or not target_dir
+        or "\x00" in logo
+        or "\\" in logo
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in logo)
+    ):
+        return ""
+    if ".." in logo.split("/"):
         return ""
 
     candidates: list[str] = []
     if os.path.isabs(logo):
         candidates.append(logo)
     else:
-        if "\\" in logo or logo.startswith("/") or re.match(r"^[A-Za-z]:", logo):
+        if logo.startswith("/") or re.match(r"^[A-Za-z]:", logo):
             return ""
         parts = logo.split("/")
         if any(p in ("", ".", "..") for p in parts):
@@ -410,7 +440,7 @@ def _resolve_confined_logo_in_dir(logo: str, target_dir: str, tenant_key: str) -
             return ""
 
     for cand in candidates:
-        if os.path.islink(cand):
+        if os.path.islink(cand) or _has_symlink_component(cand, target_dir):
             continue
         if os.path.isfile(cand) and _is_within_dir(cand, target_dir):
             return os.path.realpath(cand)
@@ -1082,49 +1112,213 @@ def render_csv_bom_section(csv_text: str, white_label: bool = False) -> str:
     return _doc_helpers.csv_bom_to_typst_table(raw)
 
 
-def _resolve_project_asset(configured_path: str, project_root: str) -> str:
-    """Resolve an optional asset path strictly inside project_root if it exists."""
-    raw = str(configured_path or "").strip()
+def _contains_parent_asset_token(path: str, *, base_dir: str | None = None) -> bool:
+    """Return True if path (relative to base_dir when confined) contains any parent brand asset token."""
+    if not path:
+        return False
+    check_str = path
+    if base_dir and _is_within_dir(path, base_dir):
+        try:
+            check_str = os.path.relpath(os.path.realpath(path), os.path.realpath(base_dir))
+        except ValueError:
+            check_str = path
+    lowered = check_str.lower()
+    return any(tok in lowered for tok in _PARENT_ASSET_TOKENS)
+
+
+def _iter_tenant_asset_dirs(
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+) -> list[tuple[str, tuple[str, ...]]]:
+    """Return ordered (directory_abs, allowed_prefix_keys) for the active tenant's partitioned stores only."""
+    clean_slug = str(tenant_slug or "").strip().lower()
+    clean_tid = str(tenant_id or "").strip()
+    if not clean_slug and not clean_tid:
+        return []
+
+    db_mod = _get_db_module()
+    slug = ""
+    if clean_slug:
+        try:
+            slug = db_mod.validate_tenant_slug(clean_slug)
+        except ValueError:
+            slug = ""
+    tid = ""
+    if clean_tid:
+        try:
+            tid = db_mod.validate_tenant_id(clean_tid)
+        except ValueError:
+            tid = ""
+    if not slug and not tid:
+        return []
+
+    tenants_root = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants"))
+    assets_root = get_tenant_assets_dir()
+    legacy_store = _legacy_tenant_logos_dir()
+
+    id_variants: list[str] = []
+    for candidate_key in (tid, tid.lower() if tid else "", slug):
+        if candidate_key and candidate_key not in id_variants:
+            id_variants.append(candidate_key)
+    keys = tuple(id_variants)
+
+    dirs: list[tuple[str, tuple[str, ...]]] = []
+    seen_dirs: set[str] = set()
+
+    def _add(dir_path: str, parent_root: str) -> None:
+        if not dir_path:
+            return
+        abs_dir = os.path.abspath(dir_path)
+        if abs_dir in seen_dirs:
+            return
+        if _is_within_dir(abs_dir, parent_root):
+            seen_dirs.add(abs_dir)
+            dirs.append((abs_dir, keys))
+
+    # 1. Primary tenant-partitioned logo store: data/tenants/<tenant_id>/logos/
+    for key in keys:
+        try:
+            _add(_tenant_logos_dir(key), tenants_root)
+        except ValueError:
+            continue
+    # 2. External tenant assets directory: FLIGHTDECK_TENANT_ASSETS_DIR/<tenant_id>/
+    for key in keys:
+        _add(os.path.join(assets_root, key), assets_root)
+    # 3. Legacy read fallback: data/tenant_logos/<tenant_id>/
+    for key in keys:
+        _add(os.path.join(legacy_store, key), legacy_store)
+    # 4. White-label tenant assets directory: data/tenants/<slug|tenant_id>/assets/
+    for key in keys:
+        _add(os.path.join(tenants_root, key, "assets"), tenants_root)
+
+    return dirs
+
+
+def resolve_confined_asset_path(
+    configured_path: str,
+    *,
+    project_root: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+    allow_tenant_store: bool = False,
+    white_label: bool = False,
+) -> str:
+    """Resolve an asset path fail-closed inside project_root or the active tenant's partitioned stores.
+
+    Rejects null bytes, control characters, backslashes, Windows drive prefixes, ``..``
+    traversal segments, symlinks (leaf or intermediate), and targets outside allowed roots.
+    Enforces ``_PARENT_ASSET_TOKENS`` scrubbing on both raw and resolved paths when
+    ``white_label`` is True.
+    """
+    if configured_path is None:
+        return ""
+    raw_input = str(configured_path)
+    if (
+        "\x00" in raw_input
+        or "\\" in raw_input
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_input)
+    ):
+        return ""
+    raw = raw_input.strip()
     if not raw:
         return ""
+    if re.match(r"^[A-Za-z]:", raw):
+        return ""
+    if ".." in raw.split("/"):
+        return ""
+
+    if white_label and not os.path.isabs(raw) and _contains_parent_asset_token(raw):
+        return ""
+
+    root = os.path.abspath(project_root or _PROJECT_ROOT)
+
+    # 1. Active tenant's partitioned asset stores (only when explicitly enabled & tenant provided)
+    if allow_tenant_store and (tenant_id or tenant_slug):
+        for tdir, keys in _iter_tenant_asset_dirs(tenant_id=tenant_id, tenant_slug=tenant_slug):
+            for key in keys:
+                resolved = _resolve_confined_logo_in_dir(raw, tdir, key)
+                if not resolved:
+                    continue
+                if os.path.islink(resolved) or _has_symlink_component(resolved, tdir):
+                    continue
+                if not _is_within_dir(resolved, tdir):
+                    continue
+                if white_label:
+                    if _contains_parent_asset_token(raw, base_dir=tdir) or _contains_parent_asset_token(
+                        resolved, base_dir=tdir
+                    ):
+                        return ""
+                return resolved
+
+    # 2. Scoped project_root
     candidates: list[str] = []
     if os.path.isabs(raw):
         candidates.append(raw)
-        candidates.append(os.path.join(project_root, raw.lstrip("/")))
+        if raw.startswith("/") and not os.path.exists(raw):
+            candidates.append(os.path.join(root, raw.lstrip("/")))
     else:
-        candidates.append(os.path.join(project_root, raw))
-    basename = os.path.basename(raw)
-    if basename:
-        candidates.append(os.path.join(project_root, "templates", "assets", "brand", basename))
-        candidates.append(
-            os.path.join(
-                project_root,
-                "stitch_spatialops_flightdeck_dashboard",
-                "assets",
-                "brand",
-                basename,
+        candidates.append(os.path.join(root, raw))
+        if "/" not in raw:
+            candidates.append(os.path.join(root, "templates", "assets", "brand", raw))
+            candidates.append(
+                os.path.join(
+                    root,
+                    "stitch_spatialops_flightdeck_dashboard",
+                    "assets",
+                    "brand",
+                    raw,
+                )
             )
-        )
+
     for cand in candidates:
-        if os.path.isfile(cand) and _is_within_dir(cand, project_root):
-            return os.path.realpath(cand)
+        if os.path.islink(cand) or _has_symlink_component(cand, root):
+            continue
+        if os.path.isfile(cand) and _is_within_dir(cand, root):
+            resolved = os.path.realpath(cand)
+            if not _is_within_dir(resolved, root):
+                continue
+            if white_label:
+                if _contains_parent_asset_token(raw, base_dir=root) or _contains_parent_asset_token(
+                    resolved, base_dir=root
+                ):
+                    return ""
+            return resolved
     return ""
+
+
+def _resolve_project_asset(configured_path: str, project_root: str) -> str:
+    """Resolve an optional asset path strictly inside project_root if it exists."""
+    return resolve_confined_asset_path(
+        configured_path,
+        project_root=project_root,
+        allow_tenant_store=False,
+        white_label=False,
+    )
 
 
 def resolve_verified_stamp_path(
     explicit_path: str = "",
     project_root: str | None = None,
+    *,
+    white_label: bool = False,
 ) -> str:
-    """Locate stamp-verified-cyan.png (or an explicit stamp file) if present on disk."""
+    """Locate stamp-verified-cyan.png (or an explicit stamp file) strictly inside project_root."""
+    if white_label:
+        return ""
     root = os.path.abspath(project_root or _PROJECT_ROOT)
     if explicit_path:
-        resolved = _resolve_project_asset(explicit_path, root)
-        if resolved:
-            return resolved
-        if os.path.isfile(explicit_path):
-            return os.path.realpath(explicit_path)
-        return ""
-    return _resolve_project_asset("stamp-verified-cyan.png", root)
+        return resolve_confined_asset_path(
+            explicit_path,
+            project_root=root,
+            allow_tenant_store=False,
+            white_label=False,
+        )
+    return resolve_confined_asset_path(
+        "stamp-verified-cyan.png",
+        project_root=root,
+        allow_tenant_store=False,
+        white_label=False,
+    )
 
 
 def _collect_typst_warnings(stderr: str) -> list[str]:
@@ -1142,51 +1336,70 @@ def _prepare_payload_assets(
     project_root: str,
     white_label: bool,
     extra_assets: dict[str, str],
+    *,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
-    """Resolve payload image paths into root-relative POSIX paths or stageable asset maps."""
+    """Resolve payload image paths into root-relative POSIX paths or confined tenant stageable maps."""
     staged_assets = dict(extra_assets)
     updated = copy.deepcopy(payload_obj)
 
     if template_name == "qa_audit_certificate":
-        status = str(updated.get("status", "VERIFIED")).strip().upper()
-        explicit_stamp = str(updated.get("verified_stamp_path", "") or "").strip()
-        if status in ("VERIFIED", "PASSED"):
-            stamp_abs = resolve_verified_stamp_path(explicit_stamp, project_root=project_root)
-            if stamp_abs and os.path.isfile(stamp_abs):
-                if _is_within_dir(stamp_abs, project_root):
+        if white_label:
+            updated["verified_stamp_path"] = ""
+        else:
+            status = str(updated.get("status", "VERIFIED")).strip().upper()
+            raw_stamp = updated.get("verified_stamp_path", "")
+            explicit_stamp = raw_stamp if isinstance(raw_stamp, str) else ""
+            if status in ("VERIFIED", "PASSED"):
+                stamp_abs = resolve_verified_stamp_path(
+                    explicit_stamp,
+                    project_root=project_root,
+                    white_label=False,
+                )
+                if stamp_abs and os.path.isfile(stamp_abs) and _is_within_dir(stamp_abs, project_root):
                     rel = typst_asset_path(stamp_abs, root=project_root)
                     staged_assets[rel] = stamp_abs
                     updated["verified_stamp_path"] = rel
                 else:
-                    rel = f"/assets/{os.path.basename(stamp_abs)}"
-                    staged_assets[rel] = stamp_abs
-                    updated["verified_stamp_path"] = rel
+                    updated["verified_stamp_path"] = ""
             else:
                 updated["verified_stamp_path"] = ""
-        else:
-            updated["verified_stamp_path"] = ""
 
     if template_name == "whitelabel_brand_kit":
         lockups = updated.get("logo_lockups")
         if isinstance(lockups, list):
+            allow_tenant = bool(
+                (tenant_id and str(tenant_id).strip())
+                or (tenant_slug and str(tenant_slug).strip())
+            )
             for idx, item in enumerate(lockups):
                 if not isinstance(item, dict):
                     continue
-                raw_asset = str(item.get("asset_path", "") or "").strip()
-                if not raw_asset:
-                    continue
-                if white_label and any(tok in raw_asset.lower() for tok in _PARENT_ASSET_TOKENS):
+                raw_val = item.get("asset_path", "")
+                raw_asset = raw_val if isinstance(raw_val, str) else ""
+                if not raw_asset.strip():
                     item["asset_path"] = ""
                     continue
-                resolved = _resolve_project_asset(raw_asset, project_root)
-                if resolved:
-                    rel = typst_asset_path(resolved, root=project_root)
-                    staged_assets[rel] = resolved
-                    item["asset_path"] = rel
-                elif os.path.isfile(raw_asset):
-                    rel = f"/assets/lockup_{idx}_{os.path.basename(raw_asset)}"
-                    staged_assets[rel] = os.path.realpath(raw_asset)
-                    item["asset_path"] = rel
+                resolved = resolve_confined_asset_path(
+                    raw_asset,
+                    project_root=project_root,
+                    tenant_id=tenant_id,
+                    tenant_slug=tenant_slug,
+                    allow_tenant_store=allow_tenant,
+                    white_label=white_label,
+                )
+                if resolved and os.path.isfile(resolved):
+                    if _is_within_dir(resolved, project_root):
+                        rel = typst_asset_path(resolved, root=project_root)
+                        staged_assets[rel] = resolved
+                        item["asset_path"] = rel
+                    elif allow_tenant:
+                        rel = f"/assets/lockup_{idx}_{os.path.basename(resolved)}"
+                        staged_assets[rel] = resolved
+                        item["asset_path"] = rel
+                    else:
+                        item["asset_path"] = ""
                 else:
                     item["asset_path"] = ""
 
@@ -1279,6 +1492,8 @@ def compile_dynamic_template(
             project_root,
             effective_white_label,
             extra_assets,
+            tenant_id=tenant_id,
+            tenant_slug=effective_slug,
         )
 
     out_pdf_abs = os.path.abspath(pdf_path)
