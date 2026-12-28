@@ -220,7 +220,8 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         route_key="POST /api/matters/<id>/reinject",
         stage_label="reinject",
         block_frozen=True,
-        require_quote=True,
+        require_quote=False,
+        require_quote_when_post_quote=True,
         check_target_stage_predecessors=True,
     ),
     "POST /api/stage01/voice": RoutePrecondition(

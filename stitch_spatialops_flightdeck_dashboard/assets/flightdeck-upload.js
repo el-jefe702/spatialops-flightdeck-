@@ -414,10 +414,13 @@
     const opts = options && typeof options === 'object' ? options : {};
     const state = typeof global.loadState === 'function' ? global.loadState() : {};
     const mid = opts.matterId || (typeof global.activeMatterId === 'function' ? global.activeMatterId() : (state.matter_id || ''));
-    const revision = opts.revision || state.revision || 'v1.1';
-    const entity = opts.entity || state.entity || 'SpatialOps';
+    const revision = String(opts.revision || state.revision || '').trim();
+    const entity = String(opts.entity || state.entity || '').trim();
+    const nickname = opts.nickname != null
+      ? String(opts.nickname).trim()
+      : String(state.nickname || '').trim();
     const isolated = typeof opts.isolated === 'boolean' ? opts.isolated : (state.isolated !== false);
-    const defaultStage = opts.defaultStage || '02';
+    const defaultStage = String(opts.defaultStage || state.selectedStage || '02').trim();
     const summary = opts.initialSummary != null
       ? String(opts.initialSummary)
       : String(state.intake_summary || '');
@@ -426,6 +429,7 @@
       matter_id: mid,
       revision: revision,
       entity: entity,
+      nickname: nickname,
       isolated: isolated,
       defaultStage: defaultStage,
       summary: summary
@@ -479,12 +483,13 @@
 
     const initialPayload = {
       matter_id: ctx.matter_id,
-      revision: ctx.revision,
-      entity: ctx.entity,
       next_stage: ctx.defaultStage,
-      inference_summary: ctx.summary || ('Stage ' + ctx.defaultStage + ' reinject payload for ' + ctx.matter_id),
       locked_specs: []
     };
+    if (ctx.revision) initialPayload.revision = ctx.revision;
+    if (ctx.entity) initialPayload.entity = ctx.entity;
+    if (ctx.nickname) initialPayload.nickname = ctx.nickname;
+    if (ctx.summary) initialPayload.inference_summary = ctx.summary;
 
     dialog.innerHTML =
       '<div class="fd-reinject-header">' +
@@ -646,22 +651,45 @@
         }
 
         const targetMid = String(parsed.matter_id || ctx.matter_id).trim();
-        const rev = String((revInput && revInput.value) || parsed.revision || ctx.revision || 'v1.1').trim();
-        const nextStage = String((stageSelect && stageSelect.value) || parsed.next_stage || ctx.defaultStage || '02').trim();
-        const entity = String(parsed.entity || ctx.entity || 'SpatialOps').trim();
-        const inferenceSummary = parsed.inference_summary != null
+        const rev = String((revInput && revInput.value) || parsed.revision || ctx.revision || '').trim();
+        const nextStage = String((stageSelect && stageSelect.value) || parsed.next_stage || ctx.defaultStage || '').trim();
+        const entity = String(parsed.entity || ctx.entity || '').trim();
+        const nickname = String(parsed.nickname || ctx.nickname || '').trim();
+        const rawSummary = parsed.inference_summary != null
           ? String(parsed.inference_summary)
-          : String(parsed.intake_summary || '');
+          : (parsed.intake_summary != null ? String(parsed.intake_summary) : '');
+        const inferenceSummary = rawSummary.trim();
         const lockedSpecs = normalizeLockedSpecsInput(parsed.locked_specs);
 
         const requestBody = Object.assign({}, parsed, {
           matter_id: targetMid,
-          revision: rev,
-          entity: entity,
-          next_stage: nextStage,
-          inference_summary: inferenceSummary,
           locked_specs: lockedSpecs
         });
+        if (rev) {
+          requestBody.revision = rev;
+        } else {
+          delete requestBody.revision;
+        }
+        if (entity) {
+          requestBody.entity = entity;
+        } else {
+          delete requestBody.entity;
+        }
+        if (nickname) {
+          requestBody.nickname = nickname;
+        } else {
+          delete requestBody.nickname;
+        }
+        if (nextStage) {
+          requestBody.next_stage = nextStage;
+        } else {
+          delete requestBody.next_stage;
+        }
+        if (inferenceSummary) {
+          requestBody.inference_summary = inferenceSummary;
+        } else {
+          delete requestBody.inference_summary;
+        }
 
         submitBtn.disabled = true;
         const origLabel = submitBtn.textContent;
@@ -699,12 +727,13 @@
             if (serverState) {
               global.saveLocalOnly(serverState);
             } else {
-              global.saveLocalOnly({
-                selectedStage: data.selectedStage || nextStage,
-                revision: rev,
-                entity: entity,
-                intake_summary: inferenceSummary
-              });
+              const localPatch = {};
+              if (data.selectedStage || nextStage) localPatch.selectedStage = data.selectedStage || nextStage;
+              if (rev) localPatch.revision = rev;
+              if (entity) localPatch.entity = entity;
+              if (nickname) localPatch.nickname = nickname;
+              if (inferenceSummary) localPatch.intake_summary = inferenceSummary;
+              global.saveLocalOnly(localPatch);
             }
           }
           if (typeof global.showToast === 'function') {
