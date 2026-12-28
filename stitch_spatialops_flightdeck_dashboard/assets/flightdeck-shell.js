@@ -149,7 +149,7 @@ function mountPipelineStepper() {
     setTimeout(syncStepperFade, 180);
   }
 
-  mountStageFlowNav();
+  if (typeof mountStageFlowNav === 'function') mountStageFlowNav();
   refreshStepperVisuals(loadState());
   mountLifecycleStatusBar();
   refreshBillingDunningStrip(loadState());
@@ -160,77 +160,6 @@ function mountPipelineStepper() {
   window.addEventListener('popstate', function () {
     refreshStepperVisuals(loadState());
   });
-}
-
-function mountStageFlowNav() {
-  if (isMainFlightDeckPath()) return;
-  if (document.getElementById('fd-stage-flow-nav')) return;
-  const currentView = detectCurrentViewKey();
-  if (!currentView || currentView === 'landing' || currentView === 'rail') return;
-
-  const prevKey = (typeof PREV_STAGE_MAP !== 'undefined' && PREV_STAGE_MAP[currentView]) || 'landing';
-  const nextKey = (typeof NEXT_STAGE_MAP !== 'undefined' && NEXT_STAGE_MAP[currentView]) || 'rail';
-  const activeMid = activeMatterId();
-
-  function stageNavLabel(key) {
-    if (key === 'landing') return 'Launchpad';
-    if (key === 'rail') return 'Pipeline Rail';
-    const found = Array.isArray(PIPELINE_STEPS) ? PIPELINE_STEPS.find(function (s) { return s.key === key; }) : null;
-    return found ? found.label : ('Stage ' + String(key).toUpperCase());
-  }
-
-  const bar = document.createElement('nav');
-  bar.id = 'fd-stage-flow-nav';
-  bar.setAttribute('aria-label', 'Stage-to-stage navigation');
-  bar.className = 'w-full px-3 md:px-2xl py-sm border-t border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm';
-
-  const prevLink = document.createElement('a');
-  prevLink.id = 'fd-stage-prev-link';
-  prevLink.dataset.flowKey = prevKey;
-  prevLink.href = buildMatterUrl(STAGE_ROUTES[prevKey] || STAGE_ROUTES.landing, activeMid);
-  prevLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
-  prevLink.textContent = '← Previous: ' + stageNavLabel(prevKey);
-
-  const centerGroup = document.createElement('div');
-  centerGroup.className = 'flex flex-wrap items-center gap-xs';
-
-  const hubLink = document.createElement('a');
-  hubLink.id = 'fd-stage-hub-link';
-  hubLink.dataset.flowKey = 'landing';
-  hubLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
-  hubLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
-  hubLink.textContent = 'Dashboard / Launchpad';
-
-  const tmaLink = document.createElement('a');
-  tmaLink.id = 'fd-stage-tma-link';
-  tmaLink.dataset.flowKey = 'tma';
-  tmaLink.href = buildMatterUrl((STAGE_ROUTES && STAGE_ROUTES.tma) || '/tma.html', activeMid);
-  tmaLink.className = 'inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-outline-variant text-on-surface-variant hover:border-primary hover:text-primary transition-colors';
-  tmaLink.textContent = 'Mini App';
-
-  centerGroup.appendChild(hubLink);
-  centerGroup.appendChild(tmaLink);
-
-  const nextLink = document.createElement('a');
-  nextLink.id = 'fd-stage-next-link';
-  nextLink.dataset.flowKey = nextKey;
-  nextLink.href = buildMatterUrl(STAGE_ROUTES[nextKey] || STAGE_ROUTES.rail, activeMid);
-  nextLink.className = 'inline-flex items-center gap-1.5 px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container font-semibold hover:bg-primary hover:text-on-primary transition-colors';
-  nextLink.textContent = 'Next: ' + stageNavLabel(nextKey) + ' →';
-
-  bar.appendChild(prevLink);
-  bar.appendChild(centerGroup);
-  bar.appendChild(nextLink);
-
-  const footer = document.querySelector('footer');
-  const mainEl = document.querySelector('main');
-  if (footer && footer.parentElement) {
-    footer.parentElement.insertBefore(bar, footer);
-  } else if (mainEl && mainEl.parentElement) {
-    mainEl.insertAdjacentElement('afterend', bar);
-  } else if (document.body) {
-    document.body.appendChild(bar);
-  }
 }
 
 function refreshStepperVisuals(state) {
@@ -412,18 +341,18 @@ function mountHeaderSyncPill(classBtn) {
   pill.id = 'fd-sync-status-pill';
   pill.setAttribute('role', 'status');
   pill.setAttribute('aria-live', 'polite');
-  pill.dataset.syncState = 'synced';
-  pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface shrink-0';
+  pill.dataset.syncState = 'no_matter';
+  pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant shrink-0';
 
   const dot = document.createElement('span');
   dot.id = 'fd-sync-status-dot';
-  dot.className = 'w-2 h-2 rounded-full bg-success shrink-0';
+  dot.className = 'w-2 h-2 rounded-full border border-outline-variant bg-transparent shrink-0';
   dot.setAttribute('aria-hidden', 'true');
 
   const label = document.createElement('span');
   label.id = 'fd-sync-status-label';
   label.className = 'tabular-nums whitespace-nowrap';
-  label.textContent = 'Synced';
+  label.textContent = 'No Matter';
 
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
@@ -456,7 +385,15 @@ function mountHeaderSyncPill(classBtn) {
     let showRetry = false;
     let showReview = false;
 
-    if (status.state === 'conflict') {
+    if (status.state === 'no_matter') {
+      borderClass = 'border-outline-variant text-on-surface-variant';
+      dotClass = 'border border-outline-variant bg-transparent';
+      text = 'No Matter';
+    } else if (status.state === 'not_found') {
+      borderClass = 'border-warning text-warning';
+      dotClass = 'bg-warning';
+      text = 'Not Found';
+    } else if (status.state === 'conflict') {
       borderClass = 'border-error text-error';
       dotClass = 'bg-error';
       text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
@@ -715,12 +652,123 @@ function wireHeaderShell() {
   }
   startLiveHealthPolling();
 
+  // Inline banner for empty workspace ("No Matter") and HTTP 404 ("Not Found") recovery
+  function renderMatterStatusBanner(mode, missingMid) {
+    if (typeof document === 'undefined' || !document.querySelector) return;
+    const existing = document.getElementById('fd-matter-status-banner');
+    if (!mode || mode === 'clear') {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    const main = document.querySelector('main');
+    if (!main) return;
+    const banner = existing || document.createElement('div');
+    banner.id = 'fd-matter-status-banner';
+    banner.setAttribute('role', mode === 'not_found' ? 'alert' : 'status');
+    banner.dataset.bannerMode = mode;
+
+    const isNotFound = mode === 'not_found';
+    banner.className = isNotFound
+      ? 'flex flex-wrap items-center justify-between gap-md px-lg py-md rounded-md bg-surface-container border border-warning text-on-surface'
+      : 'flex flex-wrap items-center justify-between gap-md px-lg py-md rounded-md bg-surface-container border border-primary text-on-surface';
+
+    const path = (typeof window !== 'undefined' && window.location && window.location.pathname) || '';
+    const emptyCopy = path.includes('stage_02c_pre_compile_qa_colab_status')
+      ? 'No active matter selected. Create a matter or open your portfolio to run pre-compile checks.'
+      : 'No active matter selected. Create a matter or open your portfolio to begin.';
+    const messageText = isNotFound
+      ? ('Matter "' + String(missingMid || '') + '" was not found (HTTP 404). Open your portfolio or create a new matter to continue.')
+      : emptyCopy;
+
+    banner.textContent = '';
+    const msg = document.createElement('p');
+    msg.className = 'font-body text-body-sm ' + (isNotFound ? 'text-warning' : 'text-on-surface');
+    msg.textContent = messageText;
+
+    const actions = document.createElement('div');
+    actions.className = 'flex flex-wrap items-center gap-sm shrink-0';
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.id = 'fd-banner-new-matter-btn';
+    newBtn.className = 'px-md py-xs rounded bg-primary text-on-primary border border-primary font-label text-label-sm hover:bg-on-primary-container transition-colors cursor-pointer';
+    newBtn.textContent = '+ New Matter';
+    newBtn.addEventListener('click', function () {
+      const hdrNew = document.getElementById('fd-new-matter-btn');
+      if (hdrNew) {
+        hdrNew.click();
+      } else {
+        window.location.href = '/index.html';
+      }
+    });
+
+    const portfolioBtn = document.createElement('button');
+    portfolioBtn.type = 'button';
+    portfolioBtn.id = 'fd-banner-open-portfolio-btn';
+    portfolioBtn.className = 'px-md py-xs rounded bg-surface text-on-surface border border-outline-variant font-label text-label-sm hover:border-primary hover:text-primary transition-colors cursor-pointer';
+    portfolioBtn.textContent = 'Open Portfolio';
+    portfolioBtn.addEventListener('click', function () {
+      if (typeof window.openMatterPortfolioDrawer === 'function') {
+        window.openMatterPortfolioDrawer({ triggerEl: portfolioBtn });
+      } else {
+        const hdrPort = document.getElementById('fd-matter-list-btn');
+        if (hdrPort) hdrPort.click();
+        else window.location.href = '/index.html';
+      }
+    });
+
+    if (isNotFound) {
+      actions.appendChild(portfolioBtn);
+      actions.appendChild(newBtn);
+    } else {
+      actions.appendChild(newBtn);
+      actions.appendChild(portfolioBtn);
+    }
+    banner.appendChild(msg);
+    banner.appendChild(actions);
+
+    if (!existing) {
+      const firstDiv = main.firstElementChild;
+      if (firstDiv && firstDiv.classList && firstDiv.classList.contains('border-b')) {
+        firstDiv.insertAdjacentElement('afterend', banner);
+      } else {
+        main.insertBefore(banner, main.firstChild);
+      }
+    }
+  }
+  window.__fdRenderMatterStatusBanner = renderMatterStatusBanner;
+
   // Fetch authoritative state for the active matter from SQLite WAL,
   // flushing any queued offline mutations first and guarding against overwriting newer local edits.
   const urlMid = typeof getUrlMatterId === 'function' ? getUrlMatterId() : '';
-  const queryMid = state.matter_id ? ('?matter_id=' + encodeURIComponent(state.matter_id)) : '';
+  const activeMid = String(urlMid || state.matter_id || '').trim();
+  const queryMid = activeMid ? ('?matter_id=' + encodeURIComponent(activeMid)) : '';
+
+  if (!activeMid) {
+    renderMatterStatusBanner('empty', '');
+    if (typeof emitSyncStatusChange === 'function') {
+      emitSyncStatusChange();
+    }
+    return;
+  }
+
   function parseRemoteStateResponse(r) {
-    if (r.ok) return r.json();
+    if (r.ok) {
+      if (typeof setMatterNotFound === 'function') setMatterNotFound(activeMid, false);
+      return r.json();
+    }
+    if (r.status === 404) {
+      const finishNotFound = function (errData) {
+        const missingId = (errData && errData.matter_id) || activeMid;
+        if (typeof setMatterNotFound === 'function') setMatterNotFound(missingId, true);
+        renderMatterStatusBanner('not_found', missingId);
+        return null;
+      };
+      if (typeof r.json === 'function') {
+        return r.json().catch(function () { return null; }).then(finishNotFound);
+      }
+      return finishNotFound(null);
+    }
     if ((r.status === 401 || r.status === 403) && typeof r.json === 'function') {
       return r.json().catch(function () { return null; }).then(function (errData) {
         if (errData && typeof errData.error === 'string' && errData.error.indexOf('TELEGRAM_') === 0) {
@@ -762,65 +810,37 @@ function wireHeaderShell() {
     }
 
     const hydrateFn = typeof applyRemoteHydration === 'function' ? applyRemoteHydration : saveLocalOnly;
+    const remoteFields = {
+      revision: remote.revision || 'v1.1',
+      pricing_tier: remote.pricing_tier || undefined,
+      full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
+      overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
+      quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
+      quote_breakdown: remote.quote_breakdown || '',
+      quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
+      tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
+      tax_exempt: Boolean(remote.tax_exempt),
+      deposit_type: remote.deposit_type || 'percent',
+      deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
+      payment_terms: remote.payment_terms || 'Net 15',
+      issue_date: remote.issue_date || '',
+      due_date: remote.due_date || '',
+      client_name: remote.client_name || '',
+      client_company: remote.client_company || '',
+      client_email: remote.client_email || '',
+      client_address: remote.client_address || '',
+      payment_status: remote.payment_status || 'UNPAID',
+      payment_link_url: remote.payment_link_url || '',
+      deposit_paid_at: remote.deposit_paid_at || '',
+      paid_at: remote.paid_at || '',
+      quote_totals: remote.quote_totals || null,
+      discovery_json: remote.discovery_json || '',
+      webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
+      updated_at: remote.updated_at || undefined
+    };
     const remotePatch = typeof buildMatterStatePatch === 'function'
-      ? buildMatterStatePatch(remote, {
-        revision: remote.revision || 'v1.1',
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
-        tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
-        tax_exempt: Boolean(remote.tax_exempt),
-        deposit_type: remote.deposit_type || 'percent',
-        deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
-        payment_terms: remote.payment_terms || 'Net 15',
-        issue_date: remote.issue_date || '',
-        due_date: remote.due_date || '',
-        client_name: remote.client_name || '',
-        client_company: remote.client_company || '',
-        client_email: remote.client_email || '',
-        client_address: remote.client_address || '',
-        payment_status: remote.payment_status || 'UNPAID',
-        payment_link_url: remote.payment_link_url || '',
-        deposit_paid_at: remote.deposit_paid_at || '',
-        paid_at: remote.paid_at || '',
-        quote_totals: remote.quote_totals || null,
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-        updated_at: remote.updated_at || undefined
-      }, state)
-      : {
-        matter_id: remote.matter_id,
-        revision: remote.revision || 'v1.1',
-        pricing_tier: remote.pricing_tier || undefined,
-        full_value_usd: remote.full_value_usd != null ? remote.full_value_usd : undefined,
-        overhead_floor_usd: remote.overhead_floor_usd != null ? remote.overhead_floor_usd : undefined,
-        quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
-        quote_breakdown: remote.quote_breakdown || '',
-        quote_line_items: Array.isArray(remote.quote_line_items) ? remote.quote_line_items : [],
-        tax_rate_pct: remote.tax_rate_pct != null ? remote.tax_rate_pct : 0,
-        tax_exempt: Boolean(remote.tax_exempt),
-        deposit_type: remote.deposit_type || 'percent',
-        deposit_value: remote.deposit_value != null ? remote.deposit_value : 0,
-        payment_terms: remote.payment_terms || 'Net 15',
-        issue_date: remote.issue_date || '',
-        due_date: remote.due_date || '',
-        client_name: remote.client_name || '',
-        client_company: remote.client_company || '',
-        client_email: remote.client_email || '',
-        client_address: remote.client_address || '',
-        payment_status: remote.payment_status || 'UNPAID',
-        payment_link_url: remote.payment_link_url || '',
-        deposit_paid_at: remote.deposit_paid_at || '',
-        paid_at: remote.paid_at || '',
-        quote_totals: remote.quote_totals || null,
-        discovery_json: remote.discovery_json || '',
-        webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
-        updated_at: remote.updated_at || undefined,
-        gates: remote.gates || {}
-      };
+      ? buildMatterStatePatch(remote, remoteFields, state)
+      : Object.assign({ matter_id: remote.matter_id, gates: remote.gates || {} }, remoteFields);
     const merged = hydrateFn(remotePatch);
     if (!trackedInOutbox && typeof recordMatterSyncedAt === 'function') {
       recordMatterSyncedAt(remote.matter_id, remote.updated_at || new Date().toISOString());
@@ -853,18 +873,34 @@ function wireHeaderShell() {
 
   function readRemoteState(targetMid, options) {
     const midVal = targetMid !== undefined ? targetMid : (state.matter_id || '');
+    if (!midVal) return Promise.resolve(null);
     if (typeof fetchMatterState === 'function') {
-      return fetchMatterState(midVal, options);
+      return fetchMatterState(midVal, options).then(function (remote) {
+        if (!remote && typeof isMatterNotFound === 'function' && isMatterNotFound(midVal)) {
+          renderMatterStatusBanner('not_found', midVal);
+        }
+        return remote;
+      });
     }
-    const q = midVal ? ('?matter_id=' + encodeURIComponent(midVal)) : '';
+    const q = '?matter_id=' + encodeURIComponent(midVal);
     const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
     return fetcher('/api/state' + q).then(parseRemoteStateResponse);
   }
 
   function hydrateFromRemote() {
+    if (!activeMid) return Promise.resolve();
     return readRemoteState(state.matter_id || '')
       .then(function (remote) {
         if (!remote) return;
+        if (remote.empty === true || !remote.matter_id) {
+          if (typeof saveLocalOnly === 'function') {
+            saveLocalOnly({ matter_id: '' });
+          }
+          renderMatterStatusBanner('empty', '');
+          if (typeof emitSyncStatusChange === 'function') emitSyncStatusChange();
+          return;
+        }
+        renderMatterStatusBanner('clear', '');
         if (remote.matter_id !== activeMatterId()) {
           // Unknown ?matter_id= in URL: fall back to localStorage matter or server default
           if (!urlMid) return;
@@ -1247,7 +1283,7 @@ function wireResponsiveHeader() {
 function renderStage00Payloads(state) {
   if (!window.location.pathname.includes('stage_00_intake_router_canonical_json')) return;
   const s = state || loadState();
-  const mid = s.matter_id || 'MAT-20261216-001';
+  const mid = s.matter_id || '';
   const activeSrcBtn = document.querySelector('.intake-source-btn[aria-pressed="true"]');
   const src = (activeSrcBtn && activeSrcBtn.dataset.source) || 'Webhook';
 
@@ -1521,7 +1557,7 @@ function renderTriageStatusFromRemote(remote) {
   const manifestEl = document.getElementById('stage05-release-manifest');
   if (manifestEl) {
     const savedState = loadState();
-    const matterId = remote.matter_id || savedState.matter_id || 'MAT-20261216-001';
+    const matterId = remote.matter_id || savedState.matter_id || null;
     const isIsolated = typeof remote.isolated === 'boolean' ? remote.isolated : Boolean(savedState.isolated);
     manifestEl.textContent = JSON.stringify({
       matter_id: matterId,
@@ -1626,7 +1662,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
   switch (stageKey) {
     case '00':
       return [
-        { label: 'Canonical Matter ID locked (' + (state.matter_id || 'MAT-20261216-001') + ')', badge: 'LOCKED', tone: 'ok' },
+        { label: 'Canonical Matter ID (' + (state.matter_id || 'No Matter') + ')', badge: state.matter_id ? 'LOCKED' : 'PENDING', tone: state.matter_id ? 'ok' : 'muted' },
         { label: 'Entity & classification (' + (state.entity || 'SpatialOps') + ')', badge: isolated ? 'ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'info' },
         { label: 'Intake Router gate status', badge: g00, tone: gateTone(g00) }
       ];
@@ -1658,7 +1694,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
       return [
         { label: 'Client isolation firewall', badge: isolated ? 'CLIENT-ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'ok' },
         { label: 'Shared 768-D Qdrant RAG indexing', badge: isolated ? 'BLOCKED' : 'ENABLED', tone: isolated ? 'warn' : 'ok' },
-        { label: 'Matter boundary scope', badge: state.matter_id || 'MAT-20261216-001', tone: 'info' }
+        { label: 'Matter boundary scope', badge: state.matter_id || 'NO MATTER', tone: 'info' }
       ];
     case '02c':
       return [
@@ -1697,7 +1733,7 @@ function buildInspectorStageJson(stageKey, state, fileCount) {
   const p = resolveMatterPricing(s);
   const payload = {
     stage: stageKey.toUpperCase(),
-    matter_id: s.matter_id || 'MAT-20261216-001',
+    matter_id: s.matter_id || null,
     entity: s.entity || 'SpatialOps',
     isolated: Boolean(s.isolated),
     gate_verdict: String(gates[stageKey] || (RAIL_STAGE_META[stageKey] && RAIL_STAGE_META[stageKey].defaultStatus) || 'PENDING')
@@ -1884,7 +1920,7 @@ function wireMainFlightDeck() {
     const meta = RAIL_STAGE_META[key];
     const gates = s.gates || {};
     const rawVerdict = String(gates[key] || meta.defaultStatus).toUpperCase();
-    const mid = s.matter_id || 'MAT-20261216-001';
+    const mid = s.matter_id ? String(s.matter_id).trim() : '';
 
     const codeEl = document.getElementById('drawer-stage-code');
     const titleEl = document.getElementById('drawer-stage-title');
@@ -1946,6 +1982,11 @@ function wireMainFlightDeck() {
     }
 
     const seq = ++inspectorFetchSeq;
+    if (!mid) {
+      renderInspectorArtifacts([], '', 'No active matter selected.');
+      renderInspectorLogs([], key, '', 'No active matter selected.');
+      return;
+    }
     const midQuery = '?matter_id=' + encodeURIComponent(mid);
     const forceRefresh = Boolean(options && options.forceRefresh);
     const cacheKey = _railInspectorCacheKey(mid);
@@ -2873,7 +2914,7 @@ function refreshLifecycleStatusBar(state) {
   }
 
   const midEl = document.getElementById('fd-lifecycle-matter-id');
-  if (midEl) midEl.textContent = s.matter_id || 'MAT-20261216-001';
+  if (midEl) midEl.textContent = s.matter_id || 'NO ACTIVE MATTER';
 
   const boundaryEl = document.getElementById('fd-lifecycle-boundary-pill');
   if (boundaryEl) {
@@ -2901,41 +2942,6 @@ function refreshLifecycleStatusBar(state) {
   }
 }
 window.__fdRefreshLifecycleBar = refreshLifecycleStatusBar;
-
-function _syncStage05FreezeVisuals(state) {
-  if (!window.location || !window.location.pathname.includes('stage_05_self_improvement_architect')) return;
-  const freezeSwitch = document.getElementById('freeze-toggle');
-  const badge = document.getElementById('ship-status-badge');
-  const frozen = Boolean(state && state.frozenRelease);
-  if (freezeSwitch) {
-    freezeSwitch.setAttribute('aria-checked', String(frozen));
-    const thumb = freezeSwitch.querySelector('.switch-thumb');
-    if (frozen) {
-      freezeSwitch.classList.remove('bg-surface-container', 'border-outline-variant');
-      freezeSwitch.classList.add('bg-primary-container', 'border-primary');
-      if (thumb) {
-        thumb.classList.remove('bg-outline', 'translate-x-0.5');
-        thumb.classList.add('bg-primary', 'translate-x-5');
-      }
-    } else {
-      freezeSwitch.classList.add('bg-surface-container', 'border-outline-variant');
-      freezeSwitch.classList.remove('bg-primary-container', 'border-primary');
-      if (thumb) {
-        thumb.classList.add('bg-outline', 'translate-x-0.5');
-        thumb.classList.remove('bg-primary', 'translate-x-5');
-      }
-    }
-  }
-  if (badge) {
-    if (frozen) {
-      badge.textContent = 'RELEASE: FROZEN v1.1 · READY TO SHIP';
-      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-primary-container border border-primary text-on-primary-container';
-    } else {
-      badge.textContent = 'RELEASE: UNFROZEN';
-      badge.className = 'font-mono text-mono-sm px-md py-xs rounded bg-surface-container border border-outline-variant text-warning';
-    }
-  }
-}
 
 function openMatterCloseoutModal(options) {
   const opts = options || {};
@@ -3027,7 +3033,7 @@ function openMatterCloseoutModal(options) {
       refreshStepperVisuals(merged);
       refreshRailGateBadges(merged);
       refreshLifecycleStatusBar(merged);
-      _syncStage05FreezeVisuals(merged);
+      if (typeof _syncStage05FreezeVisuals === 'function') _syncStage05FreezeVisuals(merged);
       if (typeof window.__fdSyncInspectorMeta === 'function') {
         window.__fdSyncInspectorMeta(merged);
       }
@@ -3392,6 +3398,7 @@ function openMatterCloseoutModal(options) {
   if (focusTarget) focusTarget.focus();
 
   // Hydrate fresh gates & triage from GET /api/state?matter_id=...
+  if (!targetMid) return;
   const seq = ++fetchSeq;
   const fetcher = typeof authFetch === 'function' ? authFetch : fetch;
   fetcher('/api/state?matter_id=' + encodeURIComponent(targetMid))
