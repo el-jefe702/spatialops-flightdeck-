@@ -989,12 +989,7 @@ def is_valid_matter_id(matter_id: Any) -> bool:
 
 
 def validate_matter_id(matter_id: Any) -> str:
-    if not isinstance(matter_id, str):
-        raise ValueError("invalid_matter_id")
-    mid = matter_id.strip()
-    if not CANONICAL_MATTER_ID_RE.fullmatch(mid):
-        raise ValueError(f"invalid_matter_id: {mid!r}")
-    return mid
+    return db.validate_matter_id(matter_id)
 
 
 def is_valid_tenant_id(tenant_id: Any) -> bool:

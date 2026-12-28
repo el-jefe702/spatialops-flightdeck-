@@ -279,13 +279,14 @@ function createEnv(pathname, fetchImpl, options) {{
   }};
   const winListeners = {{}};
   const nav = {{ onLine: opts.onLine !== undefined ? opts.onLine : true }};
+  const searchStr = opts.search !== undefined ? opts.search : '?matter_id=MAT-20261216-001';
   const win = {{
     navigator: nav,
     location: {{
       pathname: pathname || '/pipeline.html',
-      search: opts.search || '',
+      search: searchStr,
       hash: '',
-      href: 'http://localhost' + (pathname || '/pipeline.html') + (opts.search || '')
+      href: 'http://localhost' + (pathname || '/pipeline.html') + searchStr
     }},
     localStorage: {{
       getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
@@ -329,7 +330,8 @@ function createEnv(pathname, fetchImpl, options) {{
     RegExp,
     Error,
     encodeURIComponent,
-    decodeURIComponent
+    decodeURIComponent,
+    URLSearchParams
   }};
   vm.createContext(sandbox);
   return {{ sandbox, doc, win, main, body, header, storage }};

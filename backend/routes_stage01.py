@@ -16,6 +16,7 @@ import db
 import doc_helpers
 import job_runner
 import recursive_self_improve as rsi
+from request_helpers import resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from doc_helpers import (
     strip_forbidden_markers, parse_discovery,
@@ -141,31 +142,11 @@ def _extract_import_rows(body: dict[str, Any]) -> tuple[list[dict[str, Any]] | N
     return None, (400, {"error": "no_rows_to_import", "message": "Provide 'csv' string or 'rows' JSON array."})
 
 
-def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
-    raw = body.get("matter_id")
-    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
-        return True, None
-    try:
-        return True, validate_matter_id(raw)
-    except ValueError:
-        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
-        return False, None
-
-
-def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
-    try:
-        return db.resolve_request_tenant_id(self, body=body)
-    except ValueError as exc:
-        err_code = str(exc).split(":", 1)[0]
-        self._send_json(400, {"error": err_code, "message": str(exc)})
-        return None
-
-
 def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
         if not db.require_write(self):
             return True
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         raw_mid = body.get("matter_id")
@@ -225,11 +206,11 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         content = str(body.get("content") or body.get("summary") or body.get("intake_summary") or "").strip()
-        ok_mid, matter_id = _validate_optional_matter_id(self, body)
+        ok_mid, matter_id = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         if matter_id:
@@ -283,7 +264,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         raw_mid = body.get("matter_id")
@@ -323,7 +304,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matters/demo/seed":
         if not db.require_write(self):
             return True
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         with STATE_LOCK:
@@ -334,7 +315,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matters/demo/clear":
         if not db.require_write(self):
             return True
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         with STATE_LOCK:
@@ -346,7 +327,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         principal = db.get_handler_principal(self)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         raw_rows, err_resp = _extract_import_rows(body)
@@ -607,10 +588,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         principal = db.get_handler_principal(self)
         sanitized_body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, sanitized_body)
+        tenant_id = resolve_tenant_or_400(self, body=sanitized_body)
         if tenant_id is None:
             return True
-        ok_mid, mid = _validate_optional_matter_id(self, sanitized_body)
+        ok_mid, mid = validate_optional_matter_id(self, sanitized_body)
         if not ok_mid:
             return True
         if mid is not None:
@@ -679,10 +660,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         principal = db.get_handler_principal(self)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -727,12 +708,18 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 raw_target_stage = sanitized_body.get("selectedStage")
                 target_stage = str(raw_target_stage).strip() if raw_target_stage is not None else None
                 incoming_gates = sanitized_body.get("gates") if isinstance(sanitized_body.get("gates"), dict) else {}
+                incoming_pricing_tier = (
+                    str(sanitized_body.get("pricing_tier")).strip()
+                    if "pricing_tier" in sanitized_body and sanitized_body.get("pricing_tier") is not None
+                    else None
+                )
                 ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                     "POST /api/state",
                     current,
                     matter_id=str(current.get("matter_id") or valid_mid or ""),
                     target_stage=target_stage,
                     incoming_gates=incoming_gates,
+                    incoming_pricing_tier=incoming_pricing_tier,
                 )
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
@@ -776,10 +763,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             or ("tenant_id=" in str(getattr(self, "path", "") or ""))
         )
         if has_tenant_hint:
-            tenant_id = _resolve_tenant_or_400(self, body)
+            tenant_id = resolve_tenant_or_400(self, body=body)
             if tenant_id is None:
                 return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         cycles = max(1, min(int(body.get("cycles", 1) or 1), 5))
@@ -903,6 +890,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 finalize_fn=_finalize_rsi,
                 initial_data={"runs": [], "converged": False},
             )
+        except job_runner.JobCapacityError as exc:
+            self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+            return True
         except ValueError:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(valid_mid)})
             return True
@@ -912,10 +902,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/webhook/intake":
         if not db.require_write(self):
             return True
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -946,10 +936,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -992,10 +982,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -1034,10 +1024,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -1073,8 +1063,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 except (TypeError, ValueError):
                     self._send_json(400, {"error": "invalid_pricing_value"})
                     return True
+                gate_verdict = "PILOT_ZERO" if tier.upper() == "PILOT_ZERO" else "APPROVED"
                 audit_event = str(body.get("event") or "").strip() or (
-                    f"03-M1 Commercial Quote Gate APPROVED ({tier}, quote=${quote_val:,.2f}, "
+                    f"03-M1 Commercial Quote Gate {gate_verdict} ({tier}, quote=${quote_val:,.2f}, "
                     f"full=${full_val:,.2f}, floor=${floor_val:,.2f})"
                 )
                 update_payload: dict[str, Any] = {
@@ -1083,7 +1074,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "full_value_usd": full_val,
                     "overhead_floor_usd": floor_val,
                     "quote_usd": quote_val,
-                    "gates": {"03-m1": "APPROVED"},
+                    "gates": {"03-m1": gate_verdict},
                     "event": audit_event,
                 }
                 if body.get("quote_breakdown") is not None:
@@ -1110,10 +1101,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -1157,10 +1148,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -1237,10 +1228,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
@@ -1342,10 +1333,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, valid_mid = _validate_optional_matter_id(self, body)
+        ok_mid, valid_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)

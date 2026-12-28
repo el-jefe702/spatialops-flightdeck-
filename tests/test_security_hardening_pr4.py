@@ -604,12 +604,20 @@ def test_post_state_allows_transition_after_03m1_approved_or_pilot_zero_gate(
     assert h_s02.status_code == 200
     assert h_s02.json_body["selectedStage"] == "02"
 
+    # Jumping straight to Stage 04 via POST /api/state while 02c is PENDING must be rejected
     h_next = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(h_next, "/api/state", {"matter_id": mid, "selectedStage": "04"})
-    assert h_next.status_code == 200
-    assert h_next.json_body["selectedStage"] == "04"
+    assert h_next.status_code == 409
+    assert h_next.json_body["error"] == "STAGE_PRECONDITION_FAILED"
 
-    # Persisted PILOT_ZERO pricing_tier on a new matter also unlocks execution stages
+    # Once predecessor gate 02c is PASS, transitioning to Stage 04 succeeds
+    db.update_state("internal", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED", "02c": "PASS"}}, allow_protected_gates=True)
+    h_next_ok = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(h_next_ok, "/api/state", {"matter_id": mid, "selectedStage": "04"})
+    assert h_next_ok.status_code == 200
+    assert h_next_ok.json_body["selectedStage"] == "04"
+
+    # Saving PILOT_ZERO pricing_tier without approval does NOT unlock execution stages
     mid2 = "MAT-20261225-002"
     db.create_matter("internal", mid2)
     h_set_pz = _DummyHandler("/api/state")
@@ -619,6 +627,25 @@ def test_post_state_allows_transition_after_03m1_approved_or_pilot_zero_gate(
         {"matter_id": mid2, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
     )
     assert h_set_pz.status_code == 200
+    assert h_set_pz.json_body["gates"]["03-m1"] == "UNAPPROVED"
+    h_pz_blocked = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_pz_blocked,
+        "/api/state",
+        {"matter_id": mid2, "selectedStage": "02"},
+    )
+    assert h_pz_blocked.status_code == 409
+    assert h_pz_blocked.json_body["error"] == "QUOTE_BRAKE_ENGAGED"
+
+    # Explicit POST /api/stage03m1/approve sets gates["03-m1"] == PILOT_ZERO and unlocks Stage 02
+    h_pz_approve = _DummyHandler("/api/stage03m1/approve")
+    routes_stage01.handle_post_stage01(
+        h_pz_approve,
+        "/api/stage03m1/approve",
+        {"matter_id": mid2, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
+    )
+    assert h_pz_approve.status_code == 200
+    assert h_pz_approve.json_body["state"]["gates"]["03-m1"] == "PILOT_ZERO"
     h_pz = _DummyHandler("/api/state")
     routes_stage01.handle_post_stage01(
         h_pz,

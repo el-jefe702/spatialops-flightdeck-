@@ -20,6 +20,7 @@ import db
 import doc_helpers
 import integrations
 import job_runner
+from request_helpers import resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 import tempfile
 import typst_runner
@@ -57,99 +58,13 @@ def _has_valid_image_magic(path: str, ext: str) -> bool:
     return _has_valid_image_magic_bytes(head, ext)
 
 
-def _validate_optional_matter_id(self: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
-    raw = body.get("matter_id")
-    if raw is None or (isinstance(raw, str) and raw.strip() == ""):
-        return True, None
-    try:
-        return True, validate_matter_id(raw)
-    except ValueError:
-        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(raw)})
-        return False, None
-
-
-def _resolve_tenant_or_400(self: Any, body: dict[str, Any]) -> str | None:
-    try:
-        return db.resolve_request_tenant_id(self, body=body)
-    except ValueError as exc:
-        err_code = str(exc).split(":", 1)[0]
-        self._send_json(400, {"error": err_code, "message": str(exc)})
-        return None
-
-
-def _request_tenant_slug(self: Any) -> str | None:
-    headers = getattr(self, "headers", None)
-    if headers is None:
-        return None
-    raw = headers.get("X-Tenant-Slug") or headers.get("x-tenant-slug") or ""
-    slug = str(raw).strip().lower()
-    return slug or None
-
-
-def _resolve_brand_tenant_scope(
-    self: Any,
-    body: dict[str, Any] | None = None,
-) -> tuple[bool, str | None, str | None]:
-    """Resolve (ok, tenant_slug, brand_tenant_id) bound to the authenticated principal for non-admins.
-
-    For non-admin callers, any mismatched X-Tenant-Slug header or body.tenant_id is rejected
-    with HTTP 403 FORBIDDEN_TENANT_SCOPE, and tenant_slug/brand_tenant_id are derived
-    exclusively from principal.tenant_id.
-    """
-    principal = db.get_handler_principal(self)
-    raw_slug = _request_tenant_slug(self)
-    raw_body_tid = (
-        str(body.get("tenant_id") or "").strip()
-        if isinstance(body, dict) and body.get("tenant_id") is not None
-        else ""
-    )
-    if principal.is_admin():
-        return True, raw_slug, (raw_body_tid or None)
-
-    bound_tid = str(principal.tenant_id or "").strip()
-    if not bound_tid:
-        self._send_json(
-            403,
-            {
-                "error": "FORBIDDEN_TENANT_SCOPE",
-                "message": "Authenticated principal is missing a tenant scope.",
-            },
-        )
-        return False, None, None
-
-    if raw_slug and raw_slug.lower() != bound_tid.lower():
-        self._send_json(
-            403,
-            {
-                "error": "FORBIDDEN_TENANT_SCOPE",
-                "message": "Requested tenant slug does not match authenticated tenant.",
-                "tenant_id": bound_tid,
-            },
-        )
-        return False, None, None
-
-    if raw_body_tid and raw_body_tid.lower() != bound_tid.lower():
-        self._send_json(
-            403,
-            {
-                "error": "FORBIDDEN_TENANT_SCOPE",
-                "message": "Requested tenant_id does not match authenticated tenant.",
-                "tenant_id": bound_tid,
-            },
-        )
-        return False, None, None
-
-    derived_slug = bound_tid.lower() if raw_slug else None
-    return True, derived_slug, bound_tid
-
-
 def _resolve_matter_brand(
     self: Any,
     state: dict[str, Any],
     body: dict[str, Any],
 ) -> tuple[bool, dict[str, str] | None, bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
-    ok_scope, tenant_slug, brand_tenant_id = _resolve_brand_tenant_scope(self, body)
+    ok_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
     if not ok_scope:
         return False, None, False
     raw_state_entity = state.get("entity")
@@ -368,10 +283,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 },
             )
             return True
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -726,6 +641,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             "gates": {"02c": "HOLD"},
                             "event": f"Stage 02c HOLD ({len(qa_issues)} QA issue(s)): {'; '.join(qa_issues)}"[:240],
                         },
+                        allow_protected_gates=True,
                     )
                 ctx.data["qa_issues"] = qa_issues
                 ctx.data["error_result"] = {
@@ -864,6 +780,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             f"· sha256={pdf_sha256} · warnings={warning_count})"
                         ),
                     },
+                    allow_protected_gates=True,
                 )
             ctx.data["state"] = updated_state
             return "Gate 02c -> PASS"
@@ -1044,12 +961,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         steps.append(("state_update", "Record Gate 02c PASS", _step_state_update))
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="02c",
-                steps=steps,
-                finalize_fn=_finalize_02c,
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="02c",
+                    steps=steps,
+                    finalize_fn=_finalize_02c,
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 
@@ -1091,10 +1012,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -1558,7 +1479,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, state_patch)
+                state = db.update_state(tenant_id, state_patch, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
             return True
@@ -1606,10 +1527,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -1680,10 +1601,10 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -1849,6 +1770,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         "gates": {"04": committed_verdict},
                         "event": f"Stage 04 committed {drive_path} ({len(manifest['artifacts'])} artifacts) · Qdrant 768-D {qdrant_firewall}.",
                     },
+                    allow_protected_gates=True,
                 )
             ctx.data["state"] = updated_state
             return f"Gate 04 -> {committed_verdict}"
@@ -1985,12 +1907,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         ]
 
         if is_async:
-            job = job_runner.start_job(
-                matter_id=mid,
-                stage="04",
-                steps=steps,
-                finalize_fn=_finalize_04,
-            )
+            try:
+                job = job_runner.start_job(
+                    matter_id=mid,
+                    stage="04",
+                    steps=steps,
+                    finalize_fn=_finalize_04,
+                )
+            except job_runner.JobCapacityError as exc:
+                self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
+                return True
             self._send_json(202, job)
             return True
 
@@ -2014,7 +1940,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not db.require_write(self):
             return True
         body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
         _LETTERHEAD_CONTROL_KEYS = {
@@ -2029,7 +1955,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "payload",
             "revision",
         }
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
 
@@ -2298,11 +2224,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
             return True
 
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
 
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)
@@ -2448,11 +2374,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         body = stage_guards.strip_untrusted_bypass_keys(body)
         template_name = _lifecycle_route_map[path]
 
-        tenant_id = _resolve_tenant_or_400(self, body)
+        tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
 
-        ok_mid, req_mid = _validate_optional_matter_id(self, body)
+        ok_mid, req_mid = validate_optional_matter_id(self, body)
         if not ok_mid:
             return True
         ok_access, scoped_mid = db.check_matter_access(self, req_mid)

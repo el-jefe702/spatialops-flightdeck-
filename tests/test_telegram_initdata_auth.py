@@ -461,7 +461,7 @@ function makeSandbox(initData, fetchResponder) {{
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ entity: 'SpatialOps' }})
   }});
-  await env1.sandbox.syncRemoteState({{ selectedStage: '01' }}, 'test');
+  await env1.sandbox.syncRemoteState({{ matter_id: 'MAT-20261225-001', selectedStage: '01' }}, 'test');
 
   // 2. Without Telegram.WebApp.initData -> header omitted
   const env2 = makeSandbox('');
@@ -483,7 +483,7 @@ function makeSandbox(initData, fetchResponder) {{
     }})
   }}));
   env3.load('flightdeck-core.js');
-  const expiredRes = await env3.sandbox.syncRemoteState({{ selectedStage: '01' }}, 'test');
+  const expiredRes = await env3.sandbox.syncRemoteState({{ matter_id: 'MAT-20261225-001', selectedStage: '01' }}, 'test');
   const toastEl = env3.doc.body.children.find(c => c.id === 'flightdeck-toast') || null;
 
   process.stdout.write(JSON.stringify({{
