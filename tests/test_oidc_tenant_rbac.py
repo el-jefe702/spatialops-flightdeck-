@@ -787,7 +787,9 @@ def test_mcp_server_oauth2_client_credentials_and_401_retry(
 
 
 def test_nginx_conf_forwards_authorization_and_strips_spoofable_headers() -> None:
-    nginx_text = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    proxy_snippet = (REPO_ROOT / "nginx-proxy-headers.conf").read_text(encoding="utf-8")
+    nginx_text = nginx_raw.replace("include /etc/nginx/snippets/proxy-api-headers.conf;", proxy_snippet)
     assert "proxy_set_header Authorization $http_authorization;" in nginx_text
     assert "proxy_pass_header Authorization;" in nginx_text
     for spoofable in (

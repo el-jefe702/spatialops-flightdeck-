@@ -443,7 +443,9 @@ def test_http_matters_auth_end_to_end(
 def test_nginx_strips_untrusted_cf_headers_on_api_proxy() -> None:
     import re
 
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    proxy_snippet = (REPO_ROOT / "nginx-proxy-headers.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace("include /etc/nginx/snippets/proxy-api-headers.conf;", proxy_snippet)
     assert "geo $cf_tunnel_trusted" in nginx
     assert "map $cf_tunnel_trusted $proxy_cf_access_jwt" in nginx
     assert "map $cf_tunnel_trusted $proxy_cf_ray" in nginx
