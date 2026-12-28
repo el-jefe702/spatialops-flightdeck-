@@ -20,6 +20,7 @@ try:
         resolve_brand_tenant_scope,
         resolve_effective_white_label,
     )
+    import stage_guards
     import template_catalog as _template_catalog
     import typst_runner
 except ImportError:  # pragma: no cover - package-style import fallback
@@ -28,6 +29,7 @@ except ImportError:  # pragma: no cover - package-style import fallback
         resolve_brand_tenant_scope,
         resolve_effective_white_label,
     )
+    from backend import stage_guards  # type: ignore[no-redef]
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
     from backend import typst_runner  # type: ignore[no-redef]
 from doc_helpers import (
@@ -401,11 +403,11 @@ class _PrintPackOutputTarget(tuple):
 
 
 def _resolve_output_target(
-    handler: Any, body: dict[str, Any]
+    handler: Any, body: dict[str, Any], *, route_key: str | None = None
 ) -> _PrintPackOutputTarget | None:
     """Resolve (output_dir, entity, created_at, tenant_id, tenant_slug) with resolved matter_id attribute.
 
-    Returns None when an authorization/not-found response has already been sent to the handler.
+    Returns None when an authorization/not-found/stage-guard response has already been sent to the handler.
     """
     tenant_id = db.resolve_request_tenant_id(handler, body=body)
     ok_scope, scoped_slug, _brand_tid = resolve_brand_tenant_scope(handler, body)
@@ -434,6 +436,16 @@ def _resolve_output_target(
         entity = str(body.get("entity") or state.get("entity") or default_entity)
         if not db.require_avenue_access(handler, entity):
             return None
+        if route_key:
+            with db.STATE_LOCK:
+                fresh_state = db.get_state(tenant_id, resolved_mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    route_key, fresh_state, matter_id=resolved_mid
+                )
+                if not ok_guard:
+                    handler._send_json(guard_code, guard_err)
+                    return None
+                state = fresh_state
         out_dir = matter_dir(tenant_id, resolved_mid)
         return _PrintPackOutputTarget(
             out_dir,
@@ -468,8 +480,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
     if not db.require_write(handler):
         return True
 
+    body = stage_guards.strip_untrusted_bypass_keys(body)
+
     try:
-        target = _resolve_output_target(handler, body)
+        target = _resolve_output_target(handler, body, route_key=f"POST {path}")
     except LookupError:
         req_mid = str(body.get("matter_id") or "").strip() or None
         handler._send_json(404, {"status": "ERROR", "error": "matter_not_found", "matter_id": req_mid})

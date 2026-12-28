@@ -147,6 +147,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matter/fail_hard":
         if not db.require_write(self):
             return True
+        body = stage_guards.strip_untrusted_bypass_keys(body)
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
@@ -176,7 +177,33 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         )
         try:
             with STATE_LOCK:
+                cur = db.get_state(tenant_id, matter_id)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/matter/fail_hard", cur, matter_id=matter_id
+                )
+                if not ok_guard:
+                    self._send_json(guard_code, guard_err)
+                    return True
                 state = db.record_hard_failure(tenant_id, matter_id, reason)
+        except db.MatterFrozenError:
+            self._send_json(
+                409,
+                {
+                    "error": "MATTER_FROZEN",
+                    "message": (
+                        f"Matter {matter_id} is frozen (frozenRelease=true) and cannot be modified "
+                        "via POST /api/matter/fail_hard."
+                    ),
+                    "matter_id": matter_id,
+                    "frozenRelease": True,
+                    "blocking_gate": {
+                        "stage": "02",
+                        "verdict": "FROZEN",
+                        "frozenRelease": True,
+                    },
+                },
+            )
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": matter_id})
             return True
