@@ -1300,4 +1300,3 @@ def test_keycloak_realm_includes_wildcard_fieldit_tenant_origins() -> None:
     spa = spa_clients[0]
     assert "https://*.fieldit.app/*" in spa.get("redirectUris", [])
     assert "https://*.fieldit.app" in spa.get("webOrigins", [])
-
