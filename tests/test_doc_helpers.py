@@ -154,6 +154,28 @@ def test_typst_escape_handles_slashes_urls_comments_tilde_and_leading_equals() -
     assert doc_helpers.typst_escape(r"\#$@<>*_[]`") == r"\\\#\$\@\<\>\*\_\[\]\`"
 
 
+def test_typst_escape_leading_list_and_term_markers() -> None:
+    # Leading '-', '+', and '/' followed by horizontal whitespace are escaped at line starts
+    assert doc_helpers.typst_escape("- Not a bullet") == r"\- Not a bullet"
+    assert doc_helpers.typst_escape("+ Not a numbered item") == r"\+ Not a numbered item"
+    assert doc_helpers.typst_escape("/ Term: definition") == r"\/ Term: definition"
+    assert doc_helpers.typst_escape("  - Indented bullet") == r"  \- Indented bullet"
+    assert doc_helpers.typst_escape("\t+ Tab-indented item") == "\t\\+ Tab-indented item"
+    assert doc_helpers.typst_escape("  / Indented term: value") == r"  \/ Indented term: value"
+    assert (
+        doc_helpers.typst_escape("Line 1\n- Line 2\n  + Line 3\n\t/ Term: val")
+        == "Line 1\n\\- Line 2\n  \\+ Line 3\n\t\\/ Term: val"
+    )
+
+    # Non-list tokens without trailing horizontal whitespace and URLs/comments remain intact
+    assert doc_helpers.typst_escape("-10mm") == "-10mm"
+    assert doc_helpers.typst_escape("+5V") == "+5V"
+    assert doc_helpers.typst_escape("/opt/app") == "/opt/app"
+    assert doc_helpers.typst_escape("https://example.com") == "https://example.com"
+    assert doc_helpers.typst_escape("http://example.com/path") == "http://example.com/path"
+    assert doc_helpers.typst_escape("// comment line") == r"\/\/ comment line"
+
+
 def test_md_to_typst_fenced_code_blocks_and_unclosed_fence() -> None:
     md = (
         "# Spec Title\n\n"
@@ -231,7 +253,7 @@ def test_md_to_typst_preserves_existing_markdown_constructs() -> None:
     assert "[Section Two]" in rendered
     assert "[Subsection Three]" in rendered
     assert any(
-        line.startswith("- ") and 'Bullet with *bold* and #raw("inline \\"code\\"")' in line
+        line.startswith("- ") and 'Bullet with #strong[bold] and #raw("inline \\"code\\"")' in line
         for line in rendered.splitlines()
     )
     assert any(
@@ -246,6 +268,15 @@ def test_md_to_typst_preserves_existing_markdown_constructs() -> None:
     rendered_with_h1 = doc_helpers.md_to_typst("# Top Heading\nBody", drop_h1=False)
     assert "[Top Heading]" in rendered_with_h1
 
+    # Intraword bold uses #strong[...] while single '*' and '_' stay escaped literals
+    intraword = doc_helpers.md_to_typst(
+        "Clearance **10**mm at **24**V, Prefix **bold**suffix, keep *star* and _under_",
+        drop_h1=True,
+    )
+    assert intraword == (
+        r"Clearance #strong[10]mm at #strong[24]V, Prefix #strong[bold]suffix, keep \*star\* and \_under\_"
+    )
+
 
 @pytest.mark.skipif(shutil.which("typst") is None, reason="typst CLI not installed")
 def test_typst_cli_compiles_escaped_and_fenced_markdown(tmp_path: Path) -> None:
@@ -253,7 +284,12 @@ def test_typst_cli_compiles_escaped_and_fenced_markdown(tmp_path: Path) -> None:
         "# Stage 02c Spec\n\n"
         "## Fabrication Notes\n\n"
         "Part A // Rev 2 // CNC milled\n\n"
+        "Clearance **10**mm at **24**V and Prefix **bold**suffix\n\n"
         "= Not a heading\n\n"
+        "+ Leading plus plain text\n\n"
+        "/ Term: plain text definition\n\n"
+        "- Intentional bullet with **10**mm\n"
+        "1. Intentional numbered item with **24**V\n\n"
         "Gap ~0.5mm, /* tolerance check */, see https://example.com/spec // ref\n\n"
         "```python\n"
         "def verify():\n"
@@ -263,7 +299,14 @@ def test_typst_cli_compiles_escaped_and_fenced_markdown(tmp_path: Path) -> None:
         "unclosed trailing block\n"
     )
     body = doc_helpers.md_to_typst(md, drop_h1=True)
-    title_line = doc_helpers.typst_escape("Part A // Rev 2 ~0.5mm\n= Not a heading")
+    title_line = doc_helpers.typst_escape(
+        "Part A // Rev 2 ~0.5mm\n"
+        "= Not a heading\n"
+        "- Leading dash plain text\n"
+        "  + Indented plus plain text\n"
+        "/ Leading term: plain text\n"
+        "-10mm +5V /opt/app https://example.com"
+    )
     typ_file = tmp_path / "verify.typ"
     pdf_file = tmp_path / "verify.pdf"
     typ_file.write_text(

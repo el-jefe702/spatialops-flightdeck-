@@ -1318,6 +1318,7 @@ def filter_manifest_artifacts(
 
 _TYPST_SLASH_RE = re.compile(r"(https?://)|(/{2,})")
 _TYPST_LEADING_EQ_RE = re.compile(r"(?m)^([ \t]*)(=+)")
+_TYPST_LEADING_LIST_RE = re.compile(r"(?m)^([ \t]*)([-+/])([ \t]+)")
 _MD_FENCE_OPEN_RE = re.compile(r"^(`{3,})([^`]*)$")
 
 
@@ -1332,6 +1333,10 @@ def typst_escape(text: str) -> str:
     )
     s = _TYPST_LEADING_EQ_RE.sub(
         lambda m: m.group(1) + r"\=" * len(m.group(2)),
+        s,
+    )
+    s = _TYPST_LEADING_LIST_RE.sub(
+        lambda m: m.group(1) + "\\" + m.group(2) + m.group(3),
         s,
     )
     return s
@@ -1368,7 +1373,7 @@ def _inline_md_to_typst(line: str) -> str:
     out: list[str] = []
     for part in parts:
         if part.startswith("**") and part.endswith("**") and len(part) > 4:
-            out.append(f"*{typst_escape(part[2:-2])}*")
+            out.append(f"#strong[{typst_escape(part[2:-2])}]")
         elif part.startswith("`") and part.endswith("`") and len(part) > 2:
             out.append(f"#raw({_typst_raw_string(part[1:-1])})")
         else:
