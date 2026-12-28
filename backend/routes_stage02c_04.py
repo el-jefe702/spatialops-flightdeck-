@@ -886,6 +886,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 else:
                     principal_label = principal_id
                 with STATE_LOCK:
+                    cur = db.get_state(tenant_id, mid)
+                    ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                        "POST /api/stage02c/compile", cur, matter_id=mid
+                    )
+                    if not ok_guard:
+                        ctx.data["error_result"] = guard_err
+                        raise stage_guards.PreconditionConflictError(guard_code, guard_err)
                     db.update_state(
                         tenant_id,
                         {
@@ -899,6 +906,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
             if qa_issues:
                 with STATE_LOCK:
+                    cur = db.get_state(tenant_id, mid)
+                    ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                        "POST /api/stage02c/compile", cur, matter_id=mid
+                    )
+                    if not ok_guard:
+                        ctx.data["error_result"] = guard_err
+                        raise stage_guards.PreconditionConflictError(guard_code, guard_err)
                     hold_state = db.update_state(
                         tenant_id,
                         {
@@ -1050,6 +1064,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             pdf_sha256 = ctx.data["pdf_sha256"]
             warning_count = ctx.data.get("warning_count", 0)
             with STATE_LOCK:
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02c/compile", cur, matter_id=mid
+                )
+                if not ok_guard:
+                    ctx.data["error_result"] = guard_err
+                    raise stage_guards.PreconditionConflictError(guard_code, guard_err)
                 updated_state = db.update_state(
                     tenant_id,
                     {
@@ -1130,6 +1151,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         try:
             _step_prepare_typst(sync_ctx)
             _step_qa_scan(sync_ctx)
+        except stage_guards.PreconditionConflictError as exc:
+            self._send_json(exc.http_status, exc.error_payload)
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
             return True
@@ -1149,6 +1173,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             if include_static_site:
                 _step_zola_site_build(sync_ctx)
             self._send_json(200, _finalize_02c(sync_ctx))
+        except stage_guards.PreconditionConflictError as exc:
+            self._send_json(exc.http_status, exc.error_payload)
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except typst_runner.TypstError as e:
@@ -1857,9 +1884,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         try:
             with STATE_LOCK:
-                state = db.update_state(tenant_id, state_patch, allow_protected_gates=True)
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage03m2/invoice", cur, matter_id=mid
+                )
+                if ok_guard:
+                    state = db.update_state(tenant_id, state_patch, allow_protected_gates=True)
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
             return True
 
         if not isolated:
@@ -2156,6 +2191,13 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             qdrant_firewall = ctx.data["qdrant_firewall"]
             committed_verdict = stage_guards.format_committed_verdict(rev)
             with STATE_LOCK:
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage04/commit", cur, matter_id=mid
+                )
+                if not ok_guard:
+                    ctx.data["error_result"] = guard_err
+                    raise stage_guards.PreconditionConflictError(guard_code, guard_err)
                 updated_state = db.update_state(
                     tenant_id,
                     {
@@ -2319,6 +2361,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         _step_build_manifest(sync_ctx)
         try:
             _step_catalog_commit(sync_ctx)
+        except stage_guards.PreconditionConflictError as exc:
+            self._send_json(exc.http_status, exc.error_payload)
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
             return True

@@ -17,6 +17,17 @@ STAGE02C_WAIVER_KEYS = frozenset(
 STAGE02_OUTPUT_VERDICTS = frozenset({"FILES_PRODUCED", "PASS", "COMPLETE"})
 
 
+class PreconditionConflictError(Exception):
+    """Raised when a stage route precondition re-check fails under STATE_LOCK."""
+
+    def __init__(self, http_status: int, error_payload: dict[str, Any]) -> None:
+        self.http_status = int(http_status)
+        self.error_payload = dict(error_payload)
+        msg = str(error_payload.get("message") or error_payload.get("error") or "Stage precondition conflict")
+        super().__init__(msg)
+
+
+
 def strip_untrusted_bypass_keys(body: Any) -> dict[str, Any]:
     """Return a shallow copy of a request body with all client-supplied bypass keys removed."""
     if not isinstance(body, dict):
