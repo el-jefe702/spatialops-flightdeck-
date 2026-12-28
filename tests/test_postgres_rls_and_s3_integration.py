@@ -109,6 +109,7 @@ def test_schema_constraints_and_rls_metadata() -> None:
             "billing_sync_events",
             "stripe_webhook_events",
             "tenant_brands",
+            "tenant_template_defaults",
             "tenant_api_keys",
         ]
         for tbl in expected_tables:

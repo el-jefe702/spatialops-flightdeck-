@@ -1,0 +1,166 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/discovery_brief.schema.json",
+  "title": "Stage 01 Discovery & Solution Architecture Brief",
+  "description": "Schema for discovery_brief.typ payloads covering executive scope, SPEC-01..SPEC-04 Q&A, site constraints, deliverables, risks, and sign-off.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "matter_id": {
+      "type": "string",
+      "title": "Matter ID",
+      "description": "Unique FlightDeck matter identifier (MAT-YYYYMMDD-NNN).",
+      "maxLength": 64
+    },
+    "title": {
+      "type": "string",
+      "title": "Document Title",
+      "description": "Primary brief title shown in the document header.",
+      "default": "Discovery & Solution Architecture Brief",
+      "maxLength": 160
+    },
+    "subtitle": {
+      "type": "string",
+      "title": "Subtitle",
+      "description": "Secondary header line identifying the stage or engagement.",
+      "default": "Stage 01 Discovery & Solution Architecture Brief",
+      "maxLength": 160
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "description": "Initial revision tag applied to compiled briefs.",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification Banner",
+      "description": "Security or tenant isolation label printed in the masthead.",
+      "enum": ["CLIENT-ISOLATED", "CONFIDENTIAL", "INTERNAL", "WHITE-LABEL TENANT"],
+      "default": "CLIENT-ISOLATED"
+    },
+    "timestamp": {
+      "type": "string",
+      "title": "Build Timestamp",
+      "description": "ISO-8601 UTC timestamp rendered in the masthead.",
+      "maxLength": 40
+    },
+    "client_name": {
+      "type": "string",
+      "title": "Default Client Name",
+      "description": "Client organization name.",
+      "maxLength": 120
+    },
+    "client_contact": {
+      "type": "string",
+      "title": "Client Contact",
+      "description": "Primary client stakeholder or title.",
+      "maxLength": 120
+    },
+    "provider_rep": {
+      "type": "string",
+      "title": "Provider Representative",
+      "description": "Default architect or lead representative title for sign-off.",
+      "default": "Principal Systems Architect",
+      "maxLength": 120
+    },
+    "scope_brief": {
+      "type": "string",
+      "title": "Executive Scope Summary",
+      "description": "Concise engagement objective statement.",
+      "maxLength": 2000
+    },
+    "discovery_notes": {
+      "type": "string",
+      "title": "Discovery Notes",
+      "description": "Notes captured during discovery gate review.",
+      "maxLength": 2000
+    },
+    "architecture_overview": {
+      "type": "string",
+      "title": "Architecture Overview",
+      "description": "Summary of the proposed system or engineering architecture.",
+      "maxLength": 2000
+    },
+    "signoff_statement": {
+      "type": "string",
+      "title": "Sign-Off Statement",
+      "description": "Standard authorization text printed above the signature block.",
+      "default": "Both parties confirm that the discovery specifications, constraints, and scope boundaries above accurately define the target deliverable.",
+      "maxLength": 1000
+    },
+    "kpis": {
+      "type": "array",
+      "title": "KPI Highlights",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "value": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "discovery_qa": {
+      "type": "array",
+      "title": "Discovery Q&A",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "question": { "type": "string" },
+          "answer": { "type": "string" }
+        }
+      }
+    },
+    "environment_constraints": {
+      "type": "array",
+      "title": "Environment Constraints",
+      "items": {
+        "type": "object",
+        "properties": {
+          "category": { "type": "string" },
+          "constraint": { "type": "string" },
+          "requirement": { "type": "string" }
+        }
+      }
+    },
+    "deliverables": {
+      "type": "array",
+      "title": "Deliverables",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "format": { "type": "string" },
+          "gate": { "type": "string" }
+        }
+      }
+    },
+    "risks_dependencies": {
+      "type": "array",
+      "title": "Risks & Dependencies",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "severity": { "type": "string" },
+          "item": { "type": "string" },
+          "mitigation": { "type": "string" }
+        }
+      }
+    },
+    "in_scope": {
+      "type": "array",
+      "title": "In-Scope Items",
+      "items": { "type": "string" }
+    },
+    "out_of_scope": {
+      "type": "array",
+      "title": "Out-of-Scope Items",
+      "items": { "type": "string" }
+    }
+  }
+}

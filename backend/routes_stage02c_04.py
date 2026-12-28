@@ -20,7 +20,7 @@ import db
 import doc_helpers
 import integrations
 import job_runner
-from request_helpers import resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
+from request_helpers import request_tenant_slug, resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 import tempfile
 import typst_runner
@@ -62,6 +62,7 @@ def _resolve_matter_brand(
     self: Any,
     state: dict[str, Any],
     body: dict[str, Any],
+    tenant_id: str | None = None,
 ) -> tuple[bool, dict[str, str] | None, bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
     ok_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
@@ -319,7 +320,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
         typ_name = f"{slug}_Deliverable_{rev}.typ"
@@ -788,6 +789,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             payload = dict(ctx.data.get("stage02c_payload") or {})
+            build_ts_epoch = ctx.data.get("build_ts_epoch")
+            extra_static: dict[str, bytes] | None = None
+            svg_name = str(payload.get("svg_name") or "").strip()
+            svg_bytes_val = payload.get("svg_bytes")
+            if svg_name and isinstance(svg_bytes_val, (bytes, bytearray)) and len(svg_bytes_val) > 0:
+                extra_static = {os.path.basename(svg_name): bytes(svg_bytes_val)}
+
+            def _run_zola_cancellable(cmd: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
+                return ctx.run_subprocess_cancellable(cmd, env=env)
+
             site_isolated = bool(state.get("isolated", True))
             site_classification = "CLIENT-ISOLATED" if site_isolated else "INTERNAL"
             persisted_log_name = ""
@@ -842,9 +853,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         }
                     )
 
-                def _run_cancellable_with_env(cmd: list[str], env: dict[str, str]) -> tuple[int, str, str]:
-                    return ctx.run_subprocess_cancellable(cmd, env=env)
-
                 with tempfile.TemporaryDirectory(prefix="flightdeck_zola_02c_") as tmp_dir:
                     tmp_out_dir = os.path.join(tmp_dir, "public")
                     tmp_zip_path = os.path.join(tmp_dir, site_zip_name)
@@ -857,13 +865,15 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                             site_title=site_title,
                             site_description=site_description,
                             index_body=index_body,
+                            base_url="https://deliverable.invalid",
                             extra_pages=extra_pages or None,
+                            extra_static_files=extra_static,
                             build_log_path=tmp_log_path,
                             expected_version=zola_runner.REQUIRED_ZOLA_VERSION,
-                            source_date_epoch=ctx.data.get("build_ts_epoch"),
+                            source_date_epoch=build_ts_epoch,
                             tenant_id=body.get("tenant_id") if isinstance(body, dict) else tenant_id,
                             tenant_slug=brand.get("tenant_slug"),
-                            run_cmd=_run_cancellable_with_env if is_async else None,
+                            run_cmd=_run_zola_cancellable if is_async else None,
                         )
                         zip_bytes, zip_sha256 = zola_runner.archive_site_dir(tmp_out_dir, tmp_zip_path)
                         with open(tmp_zip_path, "rb") as zf:
@@ -1114,7 +1124,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
         if white_label:
@@ -2060,7 +2070,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             except ValueError:
                 self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
                 return True
-            ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+            ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
             if not ok_brand or brand is None:
                 return True
         else:
@@ -2081,7 +2091,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     str(raw_entity or ""),
                     brand_override=body.get("brand_override"),
                     white_label=explicit_wl,
+                    tenant_id=tenant_id,
+                    tenant_slug=request_tenant_slug(self),
                 )
+            except LookupError as exc:
+                self._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+                return True
             except ValueError as exc:
                 self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
                 return True
@@ -2095,6 +2110,27 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         }
         if isinstance(nested_payload, dict):
             raw_payload.update(nested_payload)
+
+        import template_schemas
+
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
+        raw_payload = template_schemas.load_merged_tenant_payload(
+            tenant_id or resolved_slug,
+            "letterhead",
+            raw_payload,
+        )
+        lh_errors = template_schemas.validate_template_payload("letterhead", raw_payload)
+        if lh_errors:
+            self._send_json(
+                422,
+                {
+                    "status": "ERROR",
+                    "error": "schema_validation_failed",
+                    "template": "letterhead",
+                    "errors": lh_errors,
+                },
+            )
+            return True
 
         try:
             sanitized_payload = sanitize_letterhead_payload(raw_payload, white_label=white_label)
@@ -2183,6 +2219,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 white_label=white_label,
                 creation_timestamp=build_ts_epoch,
                 assets=compile_assets,
+                tenant_id=tenant_id,
+                tenant_slug=resolved_slug,
                 extra_inputs={
                     "payload_file": payload_typst_path,
                     "white_label": "true" if white_label else "false",
@@ -2329,7 +2367,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_revision", "revision": str(body.get("revision") or state.get("revision"))})
             return True
 
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
 
@@ -2337,6 +2375,32 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         if raw_payload is not None and not isinstance(raw_payload, dict):
             self._send_json(400, {"status": "ERROR", "error": "invalid_payload", "detail": "payload must be a JSON object"})
             return True
+
+        import template_schemas
+
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
+        if raw_payload is not None:
+            raw_payload = template_schemas.load_merged_tenant_payload(
+                tenant_id or resolved_slug,
+                template_name,
+                raw_payload,
+            )
+            dyn_errors = template_schemas.validate_template_payload(template_name, raw_payload)
+            if dyn_errors:
+                self._send_json(
+                    422,
+                    {
+                        "status": "ERROR",
+                        "error": "schema_validation_failed",
+                        "template": template_name,
+                        "errors": dyn_errors,
+                    },
+                )
+                return True
+        elif not body.get("payload_file"):
+            saved_defaults = db.get_tenant_template_default(resolved_slug or tenant_id, template_name)
+            if saved_defaults and saved_defaults.get("enabled", True) and saved_defaults.get("defaults"):
+                raw_payload = saved_defaults["defaults"]
 
         tdir = tenant_dir(tenant_id, create=True)
         mdir = matter_dir(tenant_id, mid)
@@ -2388,6 +2452,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 payload=raw_payload,
                 payload_file=resolved_payload_file,
                 white_label=white_label,
+                tenant_id=tenant_id,
+                tenant_slug=resolved_slug,
                 created_at=state.get("created_at"),
                 creation_timestamp=ts_override,
                 matter_id=mid,
@@ -2480,7 +2546,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_revision", "revision": str(raw_rev)})
             return True
 
-        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body)
+        ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
             return True
 
@@ -2518,19 +2584,40 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             self._send_json(400, {"error": "invalid_path"})
             return True
 
+        import template_schemas
+
+        resolved_slug = brand.get("tenant_slug") or request_tenant_slug(self)
         payload_overrides = body.get("payload") if isinstance(body.get("payload"), dict) else body
+        merged_overrides = template_schemas.load_merged_tenant_payload(
+            tenant_id or resolved_slug,
+            template_name,
+            payload_overrides if isinstance(payload_overrides, dict) else {},
+        )
         if template_name == "discovery_brief":
             built_payload = doc_helpers.build_discovery_brief_payload(
-                state, payload_overrides, white_label=white_label
+                state, merged_overrides, white_label=white_label
             )
         elif template_name == "quote_sow":
             built_payload = doc_helpers.build_quote_sow_payload(
-                state, payload_overrides, white_label=white_label
+                state, merged_overrides, white_label=white_label
             )
         else:
             built_payload = doc_helpers.build_handoff_signoff_payload(
-                state, payload_overrides, white_label=white_label
+                state, merged_overrides, white_label=white_label
             )
+
+        lc_errors = template_schemas.validate_template_payload(template_name, built_payload)
+        if lc_errors:
+            self._send_json(
+                422,
+                {
+                    "status": "ERROR",
+                    "error": "schema_validation_failed",
+                    "template": template_name,
+                    "errors": lc_errors,
+                },
+            )
+            return True
 
         ts_override = body.get("creation_timestamp")
         if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
@@ -2546,6 +2633,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 pdf_path,
                 entity=brand["entity"],
                 white_label=white_label,
+                tenant_id=tenant_id,
+                tenant_slug=resolved_slug,
                 payload=None if (input_mode == "payload_file" and validated_payload_file) else built_payload,
                 payload_file=validated_payload_file,
                 created_at=state.get("created_at"),

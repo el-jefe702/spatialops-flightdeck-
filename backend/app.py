@@ -41,6 +41,7 @@ import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 import stage_guards  # noqa: E402
+import template_schemas  # noqa: E402
 from whitelabel import routes as routes_branding  # noqa: E402
 
 AuthPrincipal = db.AuthPrincipal
@@ -1856,6 +1857,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             if print_pack.handle_get_print_pack(self, parsed.path, send_body=send_body):
                 return
+            if template_schemas.handle_get_template_schemas(self, parsed.path, qs, send_body=send_body):
+                return
             routes_get.handle_get(self, send_body=send_body)
 
     def do_PUT(self) -> None:
@@ -1886,6 +1889,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             body = self._read_json_body()
             if body is None:
+                return
+            if template_schemas.handle_post_put_template_schemas(self, path, body, method="PUT"):
                 return
             if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
                 return
@@ -2304,6 +2309,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             elif routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
                 dispatched = True
             elif print_pack.handle_post_print_pack(self, path, body):
+                dispatched = True
+            elif template_schemas.handle_post_put_template_schemas(self, path, body, method="POST"):
                 dispatched = True
             elif path.startswith("/api/matters/") and path.endswith("/reinject"):
                 parts = path.strip("/").split("/")

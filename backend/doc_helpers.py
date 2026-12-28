@@ -1480,39 +1480,9 @@ TEMPLATE_REGISTRY: dict[str, dict[str, Any]] = _template_catalog.build_template_
 
 def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any]]:
     """Discover available dynamic Typst templates under templates/ (excluding shared partials)."""
-    if templates_dir is None:
-        project_root = os.environ.get(
-            "FLIGHTDECK_ROOT", os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        )
-        templates_dir = os.path.join(project_root, "templates")
+    import template_schemas
 
-    discovered: list[dict[str, Any]] = []
-    if not os.path.isdir(templates_dir):
-        return discovered
-
-    for fname in sorted(os.listdir(templates_dir)):
-        if not fname.endswith(".typ") or fname in _TEMPLATE_PARTIALS:
-            continue
-        full_path = os.path.join(templates_dir, fname)
-        if not os.path.isfile(full_path):
-            continue
-        stem = os.path.splitext(fname)[0]
-        meta = dict(
-            TEMPLATE_REGISTRY.get(
-                stem,
-                {
-                    "name": stem,
-                    "filename": fname,
-                    "description": f"Dynamic Typst template ({fname}).",
-                    "example_payload": "",
-                    "supports_payload_file": True,
-                    "supports_inline_payload": True,
-                },
-            )
-        )
-        meta["path"] = f"templates/{fname}"
-        discovered.append(meta)
-    return discovered
+    return template_schemas.list_canonical_templates(templates_dir=templates_dir)
 
 
 def _sanitize_letterhead_value(value: Any, white_label: bool = False) -> Any:
@@ -2097,6 +2067,8 @@ def compile_lifecycle_template(
     entity: str = "SpatialOps",
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     payload: dict[str, Any] | None = None,
     payload_file: str | None = None,
     created_at: Any | None = None,
@@ -2123,6 +2095,8 @@ def compile_lifecycle_template(
         entity,
         brand_override=brand_override,
         white_label=white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
     build_ts_iso, build_ts_epoch = branding.resolve_build_timestamp(
         created_at, override=creation_timestamp_override
@@ -2190,6 +2164,8 @@ def compile_lifecycle_template(
         white_label=effective_white_label,
         creation_timestamp=build_ts_epoch,
         assets=compile_assets or None,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug or brand.get("tenant_slug"),
         extra_inputs=extra_inputs or None,
     ) as cmd:
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)

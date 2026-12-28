@@ -1,0 +1,162 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://flightdeck.local/schemas/print_pack_datasheet.schema.json",
+  "title": "Print Pack — Product / Service Spec & Sell Sheet",
+  "description": "Schema for print_pack_datasheet.typ covering hero masthead, KPI highlights, value propositions, spec table, pricing/SKU callout, and CTA footer.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "output_mode": {
+      "type": "string",
+      "title": "Output Mode",
+      "enum": ["digital", "print"],
+      "default": "digital"
+    },
+    "page_size": {
+      "type": "string",
+      "title": "Page Size",
+      "enum": ["us-letter", "a4"],
+      "default": "us-letter"
+    },
+    "show_crop_marks": {
+      "type": "boolean",
+      "title": "Show Crop Marks",
+      "default": false
+    },
+    "white_label": {
+      "type": "boolean",
+      "title": "White-Label Isolation",
+      "default": true
+    },
+    "doc_code": {
+      "type": "string",
+      "title": "Document Code",
+      "default": "DS-01",
+      "maxLength": 64
+    },
+    "rev": {
+      "type": "string",
+      "title": "Default Revision",
+      "default": "v1.0",
+      "maxLength": 24
+    },
+    "classification": {
+      "type": "string",
+      "title": "Classification",
+      "default": "COMMERCIAL RELEASE",
+      "maxLength": 64
+    },
+    "doc_label": {
+      "type": "string",
+      "title": "Document Label",
+      "default": "PRODUCT & SERVICE DATASHEET",
+      "maxLength": 80
+    },
+    "title": {
+      "type": "string",
+      "title": "Datasheet Title",
+      "maxLength": 160
+    },
+    "subtitle": {
+      "type": "string",
+      "title": "Subtitle",
+      "maxLength": 240
+    },
+    "sku": {
+      "type": "string",
+      "title": "SKU Code",
+      "maxLength": 64
+    },
+    "release_date": {
+      "type": "string",
+      "title": "Release Period",
+      "maxLength": 48
+    },
+    "executive_summary": {
+      "type": "string",
+      "title": "Executive Summary",
+      "maxLength": 1500
+    },
+    "compliance_note": {
+      "type": "string",
+      "title": "Compliance & Build Note",
+      "maxLength": 600
+    },
+    "pricing": {
+      "type": "object",
+      "title": "Pricing & SKU Callout",
+      "properties": {
+        "headline": { "type": "string", "title": "Pricing Headline", "maxLength": 120 },
+        "sku_badge": { "type": "string", "title": "SKU Badge", "maxLength": 64 },
+        "price": { "type": "string", "title": "Price Label", "maxLength": 48 },
+        "unit": { "type": "string", "title": "Billing Unit", "maxLength": 48 },
+        "details": { "type": "string", "title": "Pricing Details", "maxLength": 400 },
+        "bullets": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "cta": {
+      "type": "object",
+      "title": "CTA / Contact Footer",
+      "properties": {
+        "heading": { "type": "string", "title": "CTA Heading", "maxLength": 120 },
+        "subtext": { "type": "string", "title": "CTA Subtext", "maxLength": 240 },
+        "url": { "type": "string", "title": "Website / QR URL", "maxLength": 240 },
+        "email": { "type": "string", "title": "Contact Email", "maxLength": 120 },
+        "phone": { "type": "string", "title": "Contact Phone", "maxLength": 48 },
+        "location": { "type": "string", "title": "Location", "maxLength": 120 }
+      }
+    },
+    "brand": {
+      "type": "object",
+      "title": "Inline Brand Overrides",
+      "properties": {
+        "entity": { "type": "string" },
+        "display_name": { "type": "string" },
+        "tagline": { "type": "string" },
+        "issuer_line": { "type": "string" },
+        "primary": { "type": "string" },
+        "background": { "type": "string" },
+        "accent": { "type": "string" },
+        "panel": { "type": "string" },
+        "masthead_text": { "type": "string" },
+        "rule": { "type": "string" },
+        "muted": { "type": "string" },
+        "text": { "type": "string" },
+        "font_heading": { "type": "string" },
+        "font_body": { "type": "string" },
+        "font_mono": { "type": "string" },
+        "font_caption": { "type": "string" }
+      }
+    },
+    "kpis": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": { "type": "string" },
+          "value": { "type": "string" },
+          "note": { "type": "string" }
+        }
+      }
+    },
+    "value_props": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "tag": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string" }
+        }
+      }
+    },
+    "specs_headers": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "specs_rows": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "string" } }
+    }
+  }
+}
