@@ -11,6 +11,7 @@ import ollama_helpers
 import zola_runner
 from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
+from whitelabel import onboarding_assist
 from doc_helpers import sanitize_content_disposition_filename
 
 STATE_LOCK = db.STATE_LOCK
@@ -448,8 +449,46 @@ def handle_post_branding(
         return False
 
     parts = [urllib.parse.unquote(p) for p in path.strip("/").split("/")]
-    if len(parts) == 5 and parts[3] == "onboarding" and parts[4] == "assist":
-        return _handle_onboarding_assist(handler, parts[2], body, qs=qs)
+    if len(parts) == 5 and parts[3] == "onboarding" and parts[4] in ("assist", "scrape"):
+        req_body = dict(body) if isinstance(body, dict) else {}
+        if parts[4] == "assist" and "summary" in req_body and not any(
+            k in req_body for k in ("prompt", "url", "scrape_url", "use_gemini", "messages", "history", "current_state")
+        ):
+            return _handle_onboarding_assist(handler, parts[2], req_body, qs=qs)
+        if not db.require_write(handler):
+            return True
+        raw_slug = parts[2]
+        try:
+            clean_slug = tb.validate_tenant_slug(raw_slug)
+        except ValueError as exc:
+            handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)})
+            return True
+
+        principal = db.get_handler_principal(handler)
+        if not principal.is_admin() and not principal.can_access_tenant(clean_slug):
+            handler._send_json(
+                403,
+                {
+                    "error": "FORBIDDEN_TENANT_SCOPE",
+                    "message": f"Principal is not authorized for tenant '{clean_slug}'.",
+                },
+            )
+            return True
+
+        if parts[4] == "scrape" and not str(req_body.get("url") or req_body.get("scrape_url") or "").strip():
+            handler._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error": "missing_url",
+                    "message": "Provide a public https:// 'url' to scrape.",
+                },
+            )
+            return True
+
+        status_code, result = onboarding_assist.run_onboarding_assist(clean_slug, req_body)
+        handler._send_json(status_code, result)
+        return True
 
     if len(parts) == 5 and parts[3] == "site" and parts[4] == "build":
         if not db.require_write(handler):

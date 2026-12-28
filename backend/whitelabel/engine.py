@@ -66,7 +66,7 @@ ALLOWED_BACKDROP_STYLES = ("coordinate-grid", "blueprint-datum", "circuit-matrix
 ALLOWED_FONTS = {
     "display": ("Space Grotesk", "Inter", "Barlow", "Lora"),
     "body": ("Inter", "Barlow", "Lora"),
-    "mono": ("JetBrains Mono", "IBM Plex Mono", "Fira Code", "Source Code Pro"),
+    "mono": ("JetBrains Mono", "IBM Plex Mono", "Fira Code", "Roboto Mono", "Source Code Pro"),
 }
 
 RENDERABLE_DOCUMENT_SCHEMAS: tuple[dict[str, str], ...] = (
@@ -1095,6 +1095,68 @@ def build_brand_kit_payload(
         for slot in sorted(GENERATED_ASSET_SLOTS)
     }
 
+    dossier_val = raw_payload.get("dossier")
+    raw_dossier: dict[str, Any] = dossier_val if isinstance(dossier_val, dict) else {}
+    dossier = {
+        "legal_entity": assert_no_parent_brands(
+            raw_dossier.get("legal_entity") or raw_payload.get("legal_entity") or "",
+            "legal_entity",
+        )[:120],
+        "industry": assert_no_parent_brands(
+            raw_dossier.get("industry") or raw_payload.get("industry") or "",
+            "industry",
+        )[:80],
+        "phone": assert_no_parent_brands(
+            raw_dossier.get("phone") or raw_payload.get("phone") or "",
+            "phone",
+        )[:40],
+        "address": assert_no_parent_brands(
+            raw_dossier.get("address") or raw_payload.get("address") or "",
+            "address",
+        )[:200],
+        "services": assert_no_parent_brands(
+            raw_dossier.get("services") or raw_payload.get("services") or "",
+            "services",
+        )[:500],
+        "brand_tone": assert_no_parent_brands(
+            raw_dossier.get("brand_tone") or raw_payload.get("brand_tone") or "Technical Precision",
+            "brand_tone",
+        )[:60],
+    }
+
+    schemas_val = raw_payload.get("schemas")
+    raw_schemas: dict[str, Any] = schemas_val if isinstance(schemas_val, dict) else {}
+    schemas = {
+        "website_url": assert_no_parent_brands(
+            raw_schemas.get("website_url") or raw_payload.get("website_url") or "",
+            "website_url",
+        )[:200],
+        "doc_issuer": assert_no_parent_brands(
+            raw_schemas.get("doc_issuer") or raw_payload.get("doc_issuer") or footer_label,
+            "doc_issuer",
+        )[:140],
+        "doc_template": assert_no_parent_brands(
+            raw_schemas.get("doc_template") or raw_payload.get("doc_template") or "whitelabel_brand_kit",
+            "doc_template",
+        )[:60],
+        "doc_footer_note": assert_no_parent_brands(
+            raw_schemas.get("doc_footer_note") or raw_payload.get("doc_footer_note") or "",
+            "doc_footer_note",
+        )[:200],
+        "site_cta": assert_no_parent_brands(
+            raw_schemas.get("site_cta") or raw_payload.get("site_cta") or "",
+            "site_cta",
+        )[:80],
+    }
+
+    raw_iso_mode = str(raw_payload.get("isolation_mode") or "").strip().upper()
+    if raw_iso_mode == "CLIENT-ISOLATED" or raw_payload.get("isolated") is True:
+        isolation_mode = "CLIENT-ISOLATED"
+        isolated_flag = True
+    else:
+        isolation_mode = "STANDARD"
+        isolated_flag = False
+
     website = validate_website_config(raw_payload)
     has_explicit_website = isinstance(raw_payload.get("website"), dict) or "website_enabled" in raw_payload
     raw_site = dict(raw_payload["site"]) if isinstance(raw_payload.get("site"), dict) else {}
@@ -1137,7 +1199,11 @@ def build_brand_kit_payload(
         "schema_version": "1.0",
         "white_label": True,
         "slug": clean_slug,
+        "isolated": isolated_flag,
+        "isolation_mode": isolation_mode,
         "identity": identity,
+        "dossier": dossier,
+        "schemas": schemas,
         "theme": {
             "preset_id": preset_id,
             "canvas": tokens["bg_canvas"],

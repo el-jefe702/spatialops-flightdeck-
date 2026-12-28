@@ -30,7 +30,7 @@
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-[#00F2FF] focus:text-[#0B0A10] focus:border-2 focus:border-[#0B0A10] focus:font-mono focus:text-xs focus:font-bold focus:tracking-wide">Skip to main content</a>
 
   <!-- Top Bar -->
-  <header class="fd-branding-topbar w-full max-w-[1280px] mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3 pb-2.5 sm:pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
+  <header class="fd-branding-topbar w-full max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2 sm:gap-3 pb-2.5 sm:pb-3 fd-hairline-b font-mono text-[11px] text-[#CBD5E1]">
     <div class="flex items-center gap-2 min-w-0">
       <span class="fd-live-dot bg-[#22C55E] shrink-0" aria-hidden="true"></span>
       <span data-brand-slot="topbar-title" class="font-display font-semibold tracking-tight text-[#F8FAFC] uppercase truncate">OPERATIONS // FLIGHT DECK</span>
@@ -38,12 +38,15 @@
       <span data-brand-slot="topbar-subtitle" class="hidden sm:inline text-[#00F2FF] tracking-wider uppercase truncate">5-STEP BRAND STUDIO</span>
     </div>
     <nav aria-label="Brand Studio navigation" id="branding-topbar-controls" class="fd-branding-topbar-controls flex items-center gap-2 min-w-0">
-      <label class="fd-branding-tenant-label flex items-center gap-1.5 min-w-0">
+      <label for="saved-tenants-select" class="fd-branding-tenant-label flex items-center gap-1.5 min-w-0">
         <span class="hidden sm:inline text-[#94A3B8] shrink-0">Saved Tenants:</span>
         <select id="saved-tenants-select" aria-label="Load saved tenant brand kit" class="fd-input py-1 font-mono text-[11px] text-[#F8FAFC]">
           <option value="">New White-Label Tenant…</option>
         </select>
       </label>
+      <button id="btn-toggle-assistant" type="button" aria-expanded="true" aria-controls="onboarding-assistant-panel" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer shrink-0">
+        AI Assistant
+      </button>
       <a id="btn-open-tma" href="/tma.html" class="fd-btn px-2.5 py-1 rounded bg-[#0F172A] fd-hairline-border text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] shrink-0">
         Telegram Mini App
       </a>
@@ -68,7 +71,7 @@
     </nav>
   </header>
 
-  <main id="main-content" tabindex="-1" class="w-full max-w-[1280px] mx-auto my-6 flex flex-col gap-6">
+  <main id="main-content" tabindex="-1" class="w-full max-w-[1440px] mx-auto my-6 flex flex-col gap-5">
     <!-- Title & Action Header -->
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div class="flex flex-col gap-1">
@@ -84,12 +87,15 @@
           </a>
         </div>
         <p class="font-mono text-xs text-[#94A3B8]">
-          Complete the 5-step guided wizard to configure isolated white-label identity, dossier, artwork, WCAG AA typography, and document schemas.
+          Complete the 5-step guided wizard with conversational AI extraction, human-reviewed diffs, geometric SVG artwork, WCAG AA typography, and document schemas.
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button id="btn-save-draft" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#7DD3FC] hover:text-[#F8FAFC] cursor-pointer">
           Save Draft
+        </button>
+        <button id="btn-reset-draft" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#FCA5A5] hover:border-[#FF5449] hover:text-[#F8FAFC] cursor-pointer">
+          Reset Draft
         </button>
         <button id="btn-export-kit" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#7DD3FC] hover:border-[#00F2FF] hover:text-[#F8FAFC] cursor-pointer">
           Export Manifest JSON
@@ -115,14 +121,16 @@
     <!-- Live Status / Validation Banner -->
     <div id="brand-status-banner" role="status" aria-live="polite" hidden class="px-4 py-2.5 rounded fd-hairline-border bg-[#0F172A] font-mono text-xs text-[#CBD5E1]"></div>
 
-    <!-- Two-Column Workspace: 5-Step Wizard Left, Sticky Live Preview Right -->
-    <div class="fd-brand-shell">
-      <!-- LEFT COLUMN: 5-STEP GUIDED WIZARD -->
+    <!-- Workspace Grid: 5-Step Wizard Left, Live Preview Middle, Collapsible AI Assistant Right -->
+    <div id="brand-studio-shell" class="fd-brand-shell has-assistant">
+      <!-- COLUMN 1: 5-STEP GUIDED WIZARD -->
       <section aria-label="Brand Kit Configuration Wizard" class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-5 flex flex-col gap-5">
         <!-- Progress Bar & Step Counter -->
         <div class="fd-wizard-progress-wrap">
-          <div class="flex items-center justify-between gap-2 font-mono text-[11px]">
+          <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
             <span id="wizard-step-label" class="text-[#00F2FF] font-semibold uppercase tracking-wider">Step 1 of 5 — Business Profile</span>
+            <span id="wizard-step-indicator" class="sr-only">Step 1 of 5 · Business Profile</span>
+            <span id="wizard-draft-indicator" class="text-[10px] text-[#94A3B8]">Draft synced per tenant</span>
             <span id="wizard-progress-pct" class="text-[#94A3B8] tabular-nums">20%</span>
           </div>
           <div class="fd-wizard-progress-track" role="progressbar" aria-label="Onboarding wizard progress" aria-valuemin="1" aria-valuemax="5" aria-valuenow="1" id="wizard-progress-bar">
@@ -132,23 +140,27 @@
 
         <!-- 5-Step Navigation Tabs -->
         <div class="fd-brand-tabs fd-step-progress" role="tablist" aria-label="Onboarding Wizard Steps">
-          <button type="button" role="tab" id="tab-identity" aria-selected="true" aria-controls="panel-identity" data-tab="identity" data-step="1" class="fd-brand-tab is-active">
+          <button type="button" role="tab" id="tab-identity" aria-selected="true" aria-controls="panel-identity" data-tab="identity" data-step="1" data-step-index="0" class="fd-brand-tab is-active">
             <span class="fd-step-badge" aria-hidden="true">1</span>
             <span class="fd-step-title">1. Business Profile</span>
           </button>
-          <button type="button" role="tab" id="tab-visuals" aria-selected="false" aria-controls="panel-visuals" data-tab="visuals" data-step="2" class="fd-brand-tab">
+          <span class="fd-step-connector" data-connector="0" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tab-visuals" aria-selected="false" aria-controls="panel-visuals" data-tab="visuals" data-step="2" data-step-index="1" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">2</span>
             <span class="fd-step-title">2. Brand Kit &amp; Logos</span>
           </button>
-          <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" data-step="3" class="fd-brand-tab">
+          <span class="fd-step-connector" data-connector="1" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tab-theme" aria-selected="false" aria-controls="panel-theme" data-tab="theme" data-step="3" data-step-index="2" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">3</span>
             <span class="fd-step-title">3. Theme &amp; Typography</span>
           </button>
-          <button type="button" role="tab" id="tab-schemas" aria-selected="false" aria-controls="panel-schemas" data-tab="schemas" data-step="4" class="fd-brand-tab">
+          <span class="fd-step-connector" data-connector="2" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tab-schemas" aria-selected="false" aria-controls="panel-schemas" data-tab="schemas" data-step="4" data-step-index="3" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">4</span>
             <span class="fd-step-title">4. Website &amp; Schemas</span>
           </button>
-          <button type="button" role="tab" id="tab-review" aria-selected="false" aria-controls="panel-review" data-tab="review" data-step="5" class="fd-brand-tab">
+          <span class="fd-step-connector" data-connector="3" aria-hidden="true"></span>
+          <button type="button" role="tab" id="tab-review" aria-selected="false" aria-controls="panel-review" data-tab="review" data-step="5" data-step-index="4" class="fd-brand-tab">
             <span class="fd-step-badge" aria-hidden="true">5</span>
             <span class="fd-step-title">5. Review &amp; Publish</span>
           </button>
@@ -171,7 +183,7 @@
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#00F2FF] font-semibold">Local AI Dossier Assist (Zero-Egress Ollama)</span>
               <span class="font-mono text-[10px] text-[#94A3B8]">Runs locally · Fail-closed brand filter</span>
             </div>
-            <label class="flex flex-col gap-1">
+            <label for="input-ai-summary" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] text-[#CBD5E1]">Short Business Summary</span>
               <textarea id="input-ai-summary" rows="2" maxlength="400" placeholder="e.g., Regional fiber-optic and data center field engineering firm serving healthcare and municipal campuses in the Pacific Northwest." class="fd-input px-3 py-2 font-mono text-xs"></textarea>
             </label>
@@ -182,87 +194,90 @@
               <span id="ai-autofill-status" role="status" aria-live="polite" class="font-mono text-[11px] text-[#94A3B8]"></span>
             </div>
           </div>
-
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <label class="flex flex-col gap-1">
+            <label for="input-brand-name" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Brand / Company Name *</span>
               <input id="input-brand-name" type="text" maxlength="80" value="Apex Field Systems" placeholder="e.g., Apex Field Systems" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
-            <label class="flex flex-col gap-1">
+            <label for="input-slug" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Tenant Slug *</span>
               <input id="input-slug" type="text" maxlength="48" value="apex-field" placeholder="e.g., apex-field" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <label class="flex flex-col gap-1">
+            <label for="input-workspace-title" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Workspace Title</span>
               <input id="input-workspace-title" type="text" maxlength="64" value="OPERATIONS COMMAND" placeholder="e.g., OPERATIONS COMMAND" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
-            <label class="flex flex-col gap-1">
+            <label for="input-domain" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Custom Domain</span>
               <input id="input-domain" type="text" maxlength="100" value="ops.apexfield.example" placeholder="ops.partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
           </div>
 
-          <label class="flex flex-col gap-1">
+          <label for="input-tagline" class="flex flex-col gap-1">
             <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Workspace Tagline</span>
             <input id="input-tagline" type="text" maxlength="140" value="Deterministic Field Engineering · Isolated Partner Dispatch" placeholder="Concise engineering tagline" class="fd-input px-3 py-2 font-mono text-xs" />
           </label>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Footer Label</span>
-              <input id="input-footer-label" type="text" maxlength="120" value="Apex Field Systems · Private White-Label Workspace" placeholder="Company · Private Workspace" class="fd-input px-3 py-2 font-mono text-xs" />
+            <label for="input-legal-entity" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Legal Entity Name</span>
+              <input id="input-legal-entity" type="text" maxlength="120" value="" placeholder="e.g., Apex Field Systems, LLC" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Support Contact / Label</span>
+            <label for="input-industry" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Industry / Vertical</span>
+              <input id="input-industry" type="text" maxlength="80" value="" placeholder="e.g., Infrastructure &amp; Field Engineering" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label for="input-phone" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Support / Office Phone</span>
+              <input id="input-phone" type="text" maxlength="40" value="" placeholder="e.g., +1 (555) 014-8900" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+            <label for="input-support-label" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Support Contact / Email</span>
               <input id="input-support-label" type="text" maxlength="120" value="noc@apexfield.example" placeholder="support@partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
           </div>
 
-          <!-- Business Dossier Fields -->
-          <div class="pt-2 fd-hairline-t flex flex-col gap-3.5">
-            <span class="font-mono text-[11px] uppercase tracking-wider text-[#7DD3FC]">Business Dossier Metadata</span>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <label class="flex flex-col gap-1">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Legal Entity</span>
-                <input id="input-legal-entity" type="text" maxlength="120" value="" placeholder="e.g., Apex Field Systems, LLC" class="fd-input px-3 py-2 font-mono text-xs" />
-              </label>
-              <label class="flex flex-col gap-1">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Phone</span>
-                <input id="input-phone" type="tel" maxlength="40" value="" placeholder="e.g., +1 (503) 555-0194" class="fd-input px-3 py-2 font-mono text-xs" />
-              </label>
-            </div>
+          <label for="input-street-address" class="flex flex-col gap-1">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Street / Business Address</span>
+            <input id="input-street-address" type="text" maxlength="200" value="" placeholder="e.g., 420 Industrial Way, Suite 300, Portland, OR 97209" class="fd-input px-3 py-2 font-mono text-xs" />
+          </label>
 
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Street Address</span>
-              <input id="input-street-address" type="text" maxlength="200" value="" placeholder="e.g., 420 Industrial Way, Suite 300, Portland, OR 97209" class="fd-input px-3 py-2 font-mono text-xs" />
+          <label for="input-core-services" class="flex flex-col gap-1">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Core Services / Capabilities</span>
+            <textarea id="input-core-services" rows="2" maxlength="500" placeholder="e.g., Structured cabling, rack commissioning, wireless surveys, and compliance documentation" class="fd-input px-3 py-2 font-mono text-xs"></textarea>
+          </label>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <label for="input-brand-tone" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Brand Voice / Tone</span>
+              <input id="input-brand-tone" type="text" list="brand-tone-options" maxlength="80" value="Technical &amp; Precise" placeholder="e.g., Technical &amp; Precise" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <label class="flex flex-col gap-1">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Industry</span>
-                <input id="input-industry" type="text" maxlength="80" value="" placeholder="e.g., Managed Infrastructure &amp; Field Engineering" class="fd-input px-3 py-2 font-mono text-xs" />
-              </label>
-              <label class="flex flex-col gap-1">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Brand Tone</span>
-                <input id="input-brand-tone" type="text" list="brand-tone-options" maxlength="80" value="Technical &amp; Precise" placeholder="e.g., Technical &amp; Precise" class="fd-input px-3 py-2 font-mono text-xs" />
-              </label>
-            </div>
-            <datalist id="brand-tone-options">
-              <option value="Technical &amp; Precise"></option>
-              <option value="Consultative &amp; Executive"></option>
-              <option value="Field-Ready &amp; Direct"></option>
-              <option value="Warm &amp; Client-First"></option>
-            </datalist>
-
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Core Services</span>
-              <textarea id="input-core-services" rows="2" maxlength="300" placeholder="e.g., Structured cabling, rack commissioning, wireless surveys, and compliance documentation" class="fd-input px-3 py-2 font-mono text-xs"></textarea>
+            <label for="select-isolation-mode" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">AI &amp; Egress Isolation</span>
+              <select id="select-isolation-mode" class="fd-input px-3 py-1.5 font-mono text-xs">
+                <option value="STANDARD">STANDARD (Opt-in Gemini &amp; Scrape)</option>
+                <option value="CLIENT-ISOLATED">CLIENT-ISOLATED (Local Ollama Only)</option>
+              </select>
             </label>
           </div>
+          <datalist id="brand-tone-options">
+            <option value="Technical &amp; Precise"></option>
+            <option value="Technical Precision"></option>
+            <option value="Consultative &amp; Executive"></option>
+            <option value="Field-Ready &amp; Direct"></option>
+            <option value="Warm &amp; Client-First"></option>
+          </datalist>
 
+          <label for="input-footer-label" class="flex flex-col gap-1">
+            <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Footer Label</span>
+            <input id="input-footer-label" type="text" maxlength="120" value="Apex Field Systems · Private White-Label Workspace" placeholder="Company · Private Workspace" class="fd-input px-3 py-2 font-mono text-xs" />
+          </label>
           <p class="font-mono text-[11px] text-[#94A3B8] pt-1">
             Isolation Policy: Parent-brand identifiers are blocked at validation and never used as fallbacks.
           </p>
@@ -294,7 +309,7 @@
 
             <div class="fd-asset-upload-row">
               <div class="flex flex-col">
-                <span class="font-mono text-xs text-[#F8FAFC]">Brand Mark / Emblem Override</span>
+                <label for="upload-mark" class="font-mono text-xs text-[#F8FAFC]">Brand Mark / Emblem Override</label>
                 <span id="asset-status-mark" class="font-mono text-[10px] text-[#94A3B8]">Using generated geometric SVG emblem</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
@@ -306,7 +321,7 @@
 
             <div class="fd-asset-upload-row">
               <div class="flex flex-col">
-                <span class="font-mono text-xs text-[#F8FAFC]">Primary Logo / Wordmark</span>
+                <label for="upload-logo" class="font-mono text-xs text-[#F8FAFC]">Primary Logo / Wordmark</label>
                 <span id="asset-status-logo" class="font-mono text-[10px] text-[#94A3B8]">Using generated SVG wordmark</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
@@ -318,7 +333,7 @@
 
             <div class="fd-asset-upload-row">
               <div class="flex flex-col">
-                <span class="font-mono text-xs text-[#F8FAFC]">Hero Schematic Graphic</span>
+                <label for="upload-hero_graphic" class="font-mono text-xs text-[#F8FAFC]">Hero Schematic Graphic</label>
                 <span id="asset-status-hero_graphic" class="font-mono text-[10px] text-[#94A3B8]">Using generated schematic SVG backdrop</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
@@ -452,8 +467,8 @@
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Display Typography</span>
+            <label for="select-font-display" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Display Font</span>
               <select id="select-font-display" class="fd-input px-3 py-1.5 font-mono text-xs">
                 <option value="Space Grotesk">Space Grotesk</option>
                 <option value="Inter">Inter</option>
@@ -461,20 +476,21 @@
                 <option value="Lora">Lora</option>
               </select>
             </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Body Typography</span>
+            <label for="select-font-body" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Body Font</span>
               <select id="select-font-body" class="fd-input px-3 py-1.5 font-mono text-xs">
                 <option value="Inter">Inter</option>
                 <option value="Barlow">Barlow</option>
                 <option value="Lora">Lora</option>
               </select>
             </label>
-            <label class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Monospace Typography</span>
+            <label for="select-font-mono" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Monospace Font</span>
               <select id="select-font-mono" class="fd-input px-3 py-1.5 font-mono text-xs">
                 <option value="JetBrains Mono">JetBrains Mono</option>
                 <option value="IBM Plex Mono">IBM Plex Mono</option>
                 <option value="Fira Code">Fira Code</option>
+                <option value="Roboto Mono">Roboto Mono</option>
                 <option value="Source Code Pro">Source Code Pro</option>
               </select>
             </label>
@@ -512,23 +528,56 @@
             </label>
 
             <div id="zola-site-fields" hidden class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-              <label class="flex flex-col gap-1">
+              <label for="input-zola-site-title" class="flex flex-col gap-1">
                 <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Title *</span>
                 <input id="input-zola-site-title" type="text" maxlength="80" placeholder="e.g., Apex Field Systems" class="fd-input px-3 py-2 font-mono text-xs" />
               </label>
-              <label class="flex flex-col gap-1">
+              <label for="input-site-base-url" class="flex flex-col gap-1">
                 <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Base URL</span>
                 <input id="input-site-base-url" type="text" maxlength="160" placeholder="https://ops.partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
               </label>
-              <label class="flex flex-col gap-1 sm:col-span-2">
+              <label for="input-zola-site-description" class="flex flex-col gap-1 sm:col-span-2">
                 <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Description</span>
                 <input id="input-zola-site-description" type="text" maxlength="200" placeholder="Brief summary for search and social metadata" class="fd-input px-3 py-2 font-mono text-xs" />
               </label>
-              <label class="flex flex-col gap-1 sm:col-span-2">
+              <label for="input-site-contact-email" class="flex flex-col gap-1 sm:col-span-2">
                 <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Site Contact Email</span>
                 <input id="input-site-contact-email" type="email" maxlength="120" placeholder="contact@partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
               </label>
             </div>
+          </div>
+
+          <div class="flex flex-col gap-3 pt-2 fd-hairline-t">
+            <label for="input-website-url" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Public Website URL</span>
+              <input id="input-website-url" type="url" maxlength="200" value="" placeholder="https://partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <label for="input-doc-issuer" class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Document Issuer / Letterhead Line</span>
+                <input id="input-doc-issuer" type="text" maxlength="140" value="" placeholder="e.g., Issued by Apex Field Systems" class="fd-input px-3 py-2 font-mono text-xs" />
+              </label>
+              <label for="select-doc-template" class="flex flex-col gap-1">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Default Deliverable Schema</span>
+                <select id="select-doc-template" class="fd-input px-3 py-1.5 font-mono text-xs">
+                  <option value="whitelabel_brand_kit">White-Label Brand Kit Dossier</option>
+                  <option value="field_runsheet">Field Dispatch &amp; Cutover Runsheet</option>
+                  <option value="executive_brief">Executive Proposal Brief</option>
+                  <option value="technical_spec">Technical Specification Pack</option>
+                </select>
+              </label>
+            </div>
+
+            <label for="input-doc-footer-note" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Document Footer / Confidentiality Notice</span>
+              <input id="input-doc-footer-note" type="text" maxlength="200" value="" placeholder="e.g., Confidential — Prepared exclusively for client review." class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
+
+            <label for="input-site-cta" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Website Primary Call-to-Action</span>
+              <input id="input-site-cta" type="text" maxlength="80" value="" placeholder="e.g., Schedule Engineering Assessment" class="fd-input px-3 py-2 font-mono text-xs" />
+            </label>
           </div>
 
           <div class="flex flex-col gap-2.5 pt-2 fd-hairline-t">
@@ -542,11 +591,14 @@
 
         <!-- STEP 5: REVIEW & PUBLISH -->
         <div id="panel-review" role="tabpanel" aria-labelledby="tab-review" data-step-panel="5" hidden class="flex flex-col gap-4">
-          <div class="flex flex-col gap-1">
-            <span class="font-mono text-[11px] uppercase tracking-wider text-[#7DD3FC]">Read-Only Onboarding Summary</span>
-            <p class="font-mono text-[11px] text-[#94A3B8]">
-              Verify your isolated tenant identity, business dossier, WCAG AA contrast status, assets, and document schemas before publishing.
-            </p>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#7DD3FC]">Read-Only Onboarding Summary</span>
+              <p class="font-mono text-[11px] text-[#94A3B8]">
+                Verify your isolated tenant identity, business dossier, WCAG AA contrast status, assets, and document schemas before publishing.
+              </p>
+            </div>
+            <span id="review-isolation-pill" class="fd-wcag-badge is-pass">ZERO PARENT MARKS</span>
           </div>
 
           <div id="wizard-review-summary" class="fd-review-grid"></div>
@@ -574,7 +626,7 @@
               <input id="toggle-site-enabled" type="checkbox" class="shrink-0 rounded border-[#334155] bg-[#0F172A] text-[#00F2FF]" />
               <span class="flex flex-col">
                 <span class="font-mono text-xs font-semibold text-[#F8FAFC]">Enable White-Label Static Website (Zola 0.23.6)</span>
-                <span class="font-mono text-[10px] text-[#94A3B8]">Zero-JS static site published atomically under <span id="site-subdomain-hint" class="text-[#7DD3FC]">apex-field.fieldit.app/site/</span></span>
+                <span class="font-mono text-[10px] text-[#94A3B8]">Zero-JS static site published atomically under <span id="site-subdomain-hint" class="text-[#7DD3FC]">https://apex-field.fieldit.app/site/</span></span>
               </span>
             </label>
             <span id="site-enabled-pill" class="fd-wcag-badge is-fail">DISABLED</span>
@@ -852,22 +904,17 @@ All engagements are governed by the signed Statement of Work and client-isolated
 
         <!-- WIZARD FOOTER NAVIGATION -->
         <div class="fd-wizard-footer fd-step-footer" aria-label="Step navigation">
-          <div class="flex items-center gap-2">
-            <button id="btn-wizard-back" type="button" disabled class="fd-step-nav-btn fd-step-nav-btn--prev">
-              ← Back
-            </button>
-            <button id="btn-reset-draft" type="button" class="fd-btn-danger-ghost">
-              Reset Draft
-            </button>
-          </div>
-          <span id="brand-step-indicator" class="fd-step-indicator">Step 1 of 5</span>
-          <button id="btn-wizard-next" type="button" class="fd-step-nav-btn fd-step-nav-btn--next">
+          <button id="btn-wizard-back" type="button" disabled class="fd-btn fd-step-nav-btn fd-step-nav-btn--prev px-3.5 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#00F2FF] cursor-pointer disabled:opacity-40">
+            ← Back
+          </button>
+          <span id="brand-step-indicator" class="fd-step-indicator font-mono text-[11px] text-[#94A3B8]">Step 1 of 5</span>
+          <button id="btn-wizard-next" type="button" class="fd-btn-primary fd-step-nav-btn fd-step-nav-btn--next px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
             <span id="btn-wizard-next-label">Next Step →</span>
           </button>
         </div>
       </section>
 
-      <!-- RIGHT COLUMN: STICKY INTERACTIVE LIVE PREVIEW -->
+      <!-- COLUMN 2: STICKY INTERACTIVE LIVE PREVIEW -->
       <section aria-label="Live White-Label Workspace Preview" class="fd-panel fd-accent-top-magenta fd-corner-ticks fd-corner-ticks-magenta p-5 flex flex-col gap-4 fd-brand-sticky">
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2 fd-hairline-b">
           <div class="flex items-center gap-2">
@@ -886,7 +933,6 @@ All engagements are governed by the signed Statement of Work and client-isolated
 
         <!-- Simulated Branded Workspace Frame -->
         <div id="live-preview-frame" class="fd-preview-frame">
-          <!-- Preview Header Bar -->
           <div class="fd-preview-header">
             <div class="flex items-center gap-2 min-w-0">
               <img id="pv-favicon-img" alt="Tenant favicon preview" width="18" height="18" class="shrink-0" />
@@ -897,7 +943,6 @@ All engagements are governed by the signed Statement of Work and client-isolated
             <span id="pv-health-pill" class="px-2 py-0.5 rounded text-[10px]" style="border:1px solid var(--pv-border);">ISOLATED · AA</span>
           </div>
 
-          <!-- Preview Hero Banner -->
           <div id="pv-hero-banner" class="fd-preview-hero">
             <div class="fd-preview-bezel">
               <img id="pv-emblem-img" alt="Tenant emblem preview" width="52" height="52" style="object-fit:contain;" />
@@ -913,7 +958,6 @@ All engagements are governed by the signed Statement of Work and client-isolated
             </p>
           </div>
 
-          <!-- Preview Launchpad Card -->
           <div class="fd-preview-card-wrap">
             <div class="fd-preview-card">
               <div class="flex items-center justify-between gap-2">
@@ -927,19 +971,17 @@ All engagements are governed by the signed Statement of Work and client-isolated
               <div class="flex flex-wrap items-center gap-2">
                 <span class="fd-preview-btn-primary">Initialize Matter →</span>
                 <span class="fd-preview-btn-secondary">Resume Checkpoint</span>
-                <span id="pv-status-badge" class="font-mono text-[10px] px-2 py-1 rounded ml-auto" style="background:var(--pv-canvas);border:1px solid var(--pv-secondary);color:var(--pv-secondary);">[CLIENT-ISOLATED]</span>
+                <span id="pv-status-badge" class="font-mono text-[10px] px-2 py-1 rounded ml-auto" style="background:var(--pv-canvas);border:1px solid var(--pv-secondary);color:var(--pv-secondary);">[STANDARD]</span>
               </div>
             </div>
           </div>
 
-          <!-- Preview Footer -->
           <div class="fd-preview-footer">
             <span id="pv-footer-label">Apex Field Systems · Private White-Label Workspace</span>
             <span id="pv-support-label">noc@apexfield.example</span>
           </div>
         </div>
 
-        <!-- Generated Wordmark Lockup Preview -->
         <div class="flex flex-col gap-1.5">
           <span class="font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]">Generated Wordmark Lockup SVG</span>
           <div class="p-2 rounded bg-[#0B0A10] fd-hairline-border flex items-center justify-center">
@@ -947,12 +989,69 @@ All engagements are governed by the signed Statement of Work and client-isolated
           </div>
         </div>
       </section>
+
+      <!-- COLUMN 3: COLLAPSIBLE MULTI-TURN AI ONBOARDING ASSISTANT -->
+      <aside id="onboarding-assistant-panel" aria-label="AI Onboarding Assistant" class="fd-panel fd-accent-top-cyan fd-corner-ticks fd-corner-ticks-cyan p-4 fd-assistant-panel fd-brand-sticky">
+        <div class="flex items-center justify-between gap-2 pb-2 fd-hairline-b">
+          <div class="flex flex-col gap-0.5 min-w-0">
+            <h2 class="font-display text-sm font-bold text-[#F8FAFC] truncate">AI Onboarding Assistant</h2>
+            <span id="assistant-isolation-badge" class="font-mono text-[10px] text-[#7DD3FC]">STANDARD · LOCAL OLLAMA / OPT-IN GEMINI</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button id="btn-clear-assistant" type="button" class="fd-btn px-2 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-[10px] text-[#CBD5E1] hover:border-[#7DD3FC] cursor-pointer">
+              Clear
+            </button>
+            <button id="btn-close-assistant" type="button" aria-label="Collapse AI Assistant panel" class="fd-btn px-2 py-1 rounded bg-[#0F172A] fd-hairline-border font-mono text-[10px] text-[#CBD5E1] hover:border-[#00F2FF] cursor-pointer">
+              Hide
+            </button>
+          </div>
+        </div>
+
+        <!-- Isolation Notice (shown when CLIENT-ISOLATED) -->
+        <div id="assistant-isolated-notice" hidden class="px-3 py-2 rounded border border-[#F59E0B]/50 bg-[#0B0A10] font-mono text-[11px] text-[#FCD34D]">
+          CLIENT-ISOLATED active: Locked to local Ollama. External URL scraping and Gemini cloud inference are disabled.
+        </div>
+
+        <!-- Public Website Scraping Controls -->
+        <div class="flex flex-col gap-2">
+          <label for="input-assist-url" class="font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1]">Public Website URL (HTTPS Only)</label>
+          <div class="flex items-center gap-1.5">
+            <input id="input-assist-url" type="url" maxlength="2048" placeholder="https://partner.example" class="fd-input flex-1 min-w-0 px-2.5 py-1.5 font-mono text-xs" />
+            <button id="btn-assist-scrape" type="button" class="fd-btn px-2.5 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-[11px] text-[#00F2FF] hover:border-[#00F2FF] cursor-pointer shrink-0">
+              Scrape
+            </button>
+          </div>
+        </div>
+
+        <!-- Opt-in Gemini Toggle -->
+        <div class="flex items-center justify-between gap-2 px-2.5 py-2 rounded bg-[#0B0A10] fd-hairline-border">
+          <label for="toggle-assist-gemini" class="font-mono text-[11px] text-[#CBD5E1] cursor-pointer">
+            Opt-in Gemini (gemini-2.5-flash)
+          </label>
+          <input id="toggle-assist-gemini" type="checkbox" class="h-4 w-4 accent-[#00F2FF] cursor-pointer" />
+        </div>
+
+        <!-- Conversation Transcript & Per-Field Diff Cards -->
+        <div id="assistant-messages" class="fd-assistant-messages" aria-live="polite" aria-label="Assistant conversation history"></div>
+
+        <!-- Multi-Turn Prompt Composer -->
+        <div class="flex flex-col gap-2">
+          <label for="input-assist-prompt" class="font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1]">Refine brand copy, tone, or theme</label>
+          <textarea id="input-assist-prompt" rows="2" maxlength="2000" placeholder="e.g., Draft a sharper tagline and service list for an industrial MSP…" class="fd-input px-2.5 py-1.5 font-mono text-xs"></textarea>
+          <div class="flex items-center justify-between gap-2">
+            <span id="assistant-status-text" class="font-mono text-[10px] text-[#94A3B8]">Proposals require explicit approval</span>
+            <button id="btn-assist-send" type="button" class="fd-btn-primary px-3.5 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+              Send →
+            </button>
+          </div>
+        </div>
+      </aside>
     </div>
   </main>
 
-  <footer class="w-full max-w-[1280px] mx-auto pt-3 fd-hairline-t flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] text-[#94A3B8]">
+  <footer class="w-full max-w-[1440px] mx-auto pt-3 fd-hairline-t flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] text-[#94A3B8]">
     <span data-brand-slot="studio-footer">White-Label Visual Asset Architecture · Fail-Closed Tenant Isolation</span>
-    <span>SVG Sanitizer Active · WCAG 2.1 AA Verified</span>
+    <span>SVG Sanitizer Active · WCAG 2.1 AA Verified · Human-Reviewed AI Diffs</span>
   </footer>
 
   <script src="/assets/flightdeck-core.js?v=3"></script>

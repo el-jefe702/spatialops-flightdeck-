@@ -2,10 +2,12 @@
 (function () {
   'use strict';
 
+  const ACTIVE_TENANT_KEY = 'flightdeck_active_tenant_v1';
   const ACTIVE_TENANT_PREFIX = 'flightdeck_active_tenant_v1:';
   const DRAFT_BRAND_KEY = 'flightdeck_brand_draft_v1';
   const DRAFT_BRAND_PREFIX = 'flightdeck_brand_draft_v1:';
-  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT/i;
+  const LAST_DRAFT_SLUG_KEY = 'wl_brand_last_draft_slug_v2';
+  const PARENT_BRAND_RE = /SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|Flight\s*Deck|FieldIT|FlightDeck|FieldIT/i;
   const TENANT_HOST_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/i;
   const CURTAIN_ID = 'fd-wl-hydration-curtain';
   const CURTAIN_STYLE_ID = 'fd-wl-hydration-curtain-style';
@@ -428,7 +430,7 @@
       const inspectorSelect = document.getElementById('fd-inspector-entity-select');
       if (inspectorSelect) {
         Array.from(inspectorSelect.options).forEach(function (opt) {
-          if (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'it_whitelabel') {
+          if (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'FieldIT' || opt.value === 'it_whitelabel') {
             if (opt.textContent !== desiredWlLabel) {
               opt.textContent = desiredWlLabel;
             }
@@ -518,6 +520,10 @@
     }
   }
 
+  function draftKeyForTenant(slug) {
+    return getDraftBrandKey(slug) || draftStorageKey(slug);
+  }
+
   function getDraftBrandKey(slugOrDraft) {
     let rawSlug = '';
     if (typeof slugOrDraft === 'string') {
@@ -556,6 +562,18 @@
     try {
       const targetSlug = String(slug !== undefined && slug !== null ? slug : getActiveTenantSlug()).trim().toLowerCase();
       localStorage.removeItem(draftStorageKey(targetSlug));
+      const lastSlug = (localStorage.getItem(LAST_DRAFT_SLUG_KEY) || '').trim().toLowerCase();
+      if (!targetSlug || lastSlug === targetSlug) {
+        localStorage.removeItem(LAST_DRAFT_SLUG_KEY);
+      }
+      const rawLegacy = localStorage.getItem(DRAFT_BRAND_KEY);
+      if (rawLegacy) {
+        const parsed = JSON.parse(rawLegacy);
+        const legacySlug = String((parsed && parsed.slug) || '').trim().toLowerCase();
+        if (!targetSlug || legacySlug === targetSlug) {
+          localStorage.removeItem(DRAFT_BRAND_KEY);
+        }
+      }
     } catch (err) {
       console.warn('[flightdeck-branding] unable to clear local brand draft:', err);
     }
@@ -579,7 +597,6 @@
       studioFooter.textContent = ident.footer_label || (brandName + ' · Isolated White-Label Workspace');
     }
   }
-
   function normalizePublicBrandJson(meta, fallbackSlug) {
     if (!meta || typeof meta !== 'object') return null;
     const brandName = meta.display_name || meta.brand_name || 'Operations Partner';
@@ -679,12 +696,42 @@
       });
   }
 
+  function hydrateStudioChromeIfPresent() {
+    if (containsParentBrand(document.title)) {
+      document.title = 'White-Label Branding Studio';
+    }
+    const slug = getActiveTenantSlug();
+    if (!slug) return Promise.resolve(null);
+    const requestKit = typeof window.apiFetch === 'function'
+      ? window.apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+          .then(function (res) { return res && res.ok ? res.data : null; })
+      : fetch('/api/tenants/' + encodeURIComponent(slug) + '/brand')
+          .then(function (r) { return r.ok ? r.json() : null; });
+    return requestKit
+      .then(function (kit) {
+        if (kit && kit.white_label) {
+          applyBrandTokens(kit);
+          if (kit.identity && kit.identity.brand_name && !containsParentBrand(kit.identity.brand_name)) {
+            document.title = kit.identity.brand_name + ' — Brand Studio';
+          }
+          if (kit.generated_svgs && kit.generated_svgs.favicon) {
+            applyFavicon(kit.generated_svgs.favicon);
+          }
+          return kit;
+        }
+        return null;
+      })
+      .catch(function () { return null; });
+  }
+
   window.FlightDeckBranding = {
+    ACTIVE_TENANT_KEY: ACTIVE_TENANT_KEY,
     ACTIVE_TENANT_PREFIX: ACTIVE_TENANT_PREFIX,
     DRAFT_BRAND_KEY: DRAFT_BRAND_KEY,
     DRAFT_BRAND_PREFIX: DRAFT_BRAND_PREFIX,
     activeTenantStorageKey: activeTenantStorageKey,
     draftStorageKey: draftStorageKey,
+    draftKeyForTenant: draftKeyForTenant,
     containsParentBrand: containsParentBrand,
     isTenantSubdomainHost: isTenantSubdomainHost,
     svgToDataUri: svgToDataUri,
@@ -706,6 +753,15 @@
 
   if (isTenantSubdomainHost()) {
     ensureFailClosedCurtain('pending');
+  }
+
+  function bootHydration() {
+    if (document.body && document.body.dataset && document.body.dataset.brandingStudio) {
+      removeFailClosedCurtain();
+      hydrateStudioChromeIfPresent();
+    } else {
+      hydrateActiveTenantIfPresent();
+    }
   }
 
   if (document.readyState === 'loading') {
