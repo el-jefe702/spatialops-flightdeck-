@@ -89,7 +89,7 @@
       "onError": "continueErrorOutput",
       "parameters": {
         "sendBody": true,
-        "jsonBody": "={{ JSON.stringify({\n  model: 'nomic-embed-text:latest',\n  prompt: ($json.unique_files || []).map(f => typeof f === 'string' ? f : (f.text || f.summary || f.name || JSON.stringify(f))).join('\\n\\n')\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  model: 'nomic-embed-text:latest',\n  tenant_id: $json.tenant_id,\n  classification: $json.classification || $json.isolation,\n  prompt: ($json.unique_files || []).map(f => typeof f === 'string' ? f : (f.text || f.summary || f.name || JSON.stringify(f))).join('\\n\\n')\n}) }}",
         "genericAuthType": "httpHeaderAuth",
         "contentType": "json",
         "authentication": "genericCredentialType",
@@ -105,6 +105,10 @@
             {
               "name": "Accept",
               "value": "application/json"
+            },
+            {
+              "name": "X-Tenant-Id",
+              "value": "={{ $json.tenant_id }}"
             }
           ]
         }
@@ -140,7 +144,7 @@
         "url": "http://qdrant:6333/collections/drive_knowledge_768d/points?wait=true",
         "sendBody": true,
         "authentication": "none",
-        "jsonBody": "={{ JSON.stringify({\n  points: [\n    {\n      id: Date.now(),\n      vector: $json.embedding,\n      payload: {\n        matter_id: $('Drive Org & Dedup Engine').item.json.matter_id,\n        entity: $('Drive Org & Dedup Engine').item.json.entity,\n        isolation: 'INTERNAL',\n        source: 'n8n:wf-04-catalog',\n        drive_base_path: $('Drive Org & Dedup Engine').item.json.drive_base_path,\n        unique_count: $('Drive Org & Dedup Engine').item.json.unique_count,\n        indexed_at: new Date().toISOString()\n      }\n    }\n  ]\n}) }}",
+        "jsonBody": "={{ JSON.stringify({\n  points: [\n    {\n      id: Date.now(),\n      vector: $json.embedding,\n      payload: {\n        matter_id: $('Drive Org & Dedup Engine').item.json.matter_id,\n        tenant_id: $('Drive Org & Dedup Engine').item.json.tenant_id,\n        entity: $('Drive Org & Dedup Engine').item.json.entity,\n        isolation: 'INTERNAL',\n        classification: $('Drive Org & Dedup Engine').item.json.classification || $('Drive Org & Dedup Engine').item.json.isolation || 'INTERNAL',\n        source: 'n8n:wf-04-catalog',\n        drive_base_path: $('Drive Org & Dedup Engine').item.json.drive_base_path,\n        unique_count: $('Drive Org & Dedup Engine').item.json.unique_count,\n        indexed_at: new Date().toISOString()\n      }\n    }\n  ]\n}) }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -151,6 +155,10 @@
             {
               "name": "Accept",
               "value": "application/json"
+            },
+            {
+              "name": "X-Tenant-Id",
+              "value": "={{ $('Drive Org & Dedup Engine').item.json.tenant_id }}"
             }
           ]
         },
