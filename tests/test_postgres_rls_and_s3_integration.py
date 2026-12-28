@@ -632,3 +632,104 @@ def test_migration_script_moves_internal_avenues_with_verified_sha256(tmp_path: 
         # Verify sequence was synced past 003 for 20261220
         next_mid = db.next_matter_id(tenant_id="internal", date_ymd="20261220")
         assert next_mid == "MAT-20261220-004"
+
+
+def test_migration_script_multi_tenant_all_tenants_and_idempotency(tmp_path: Path) -> None:
+    """Verify --all-tenants migrates multi-tenant SQLite + data/tenants/<tid>/ with RLS isolation,
+    canonical lesson_object_key() alignment, site/<rev>/ artifacts, and idempotent re-runs."""
+    data_dir = tmp_path / "modern_data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    sqlite_path = data_dir / "flightdeck.db"
+
+    conn = sqlite3.connect(str(sqlite_path))
+    conn.execute("PRAGMA foreign_keys = ON")
+    for stmt in db._POSTGRES_SCHEMA_STATEMENTS:
+        stripped = stmt.strip()
+        if stripped.upper().startswith("ALTER TABLE"):
+            continue
+        sql = stripped.replace("BIGSERIAL PRIMARY KEY", "INTEGER PRIMARY KEY AUTOINCREMENT")
+        sql = sql.replace("DOUBLE PRECISION", "REAL")
+        conn.execute(sql)
+
+    now = db.utc_now()
+    tenants_spec = [
+        ("mig-mt-alpha", "MAT-20261222-001"),
+        ("mig-mt-beta", "MAT-20261222-002"),
+    ]
+    for tid, mid in tenants_spec:
+        conn.execute(
+            "INSERT INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, 'starter', ?, ?)",
+            (tid, f"Name {tid}", now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO matters (
+                tenant_id, matter_id, revision, entity, isolated, selected_stage,
+                nickname, client_name, payment_status, is_demo, created_at, updated_at
+            ) VALUES (?, ?, 'v1.1', 'FieldIT', 1, '02', ?, ?, 'DEPOSIT_PAID', 0, ?, ?)
+            """,
+            (tid, mid, f"MT Matter {tid}", f"Client {tid}", now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO quote_line_items (
+                tenant_id, matter_id, sort_order, title, category,
+                quantity, unit_label, unit_rate, taxable, line_total, created_at, updated_at
+            ) VALUES (?, ?, 1, 'Install', 'Services', 1.0, 'ea', 250.0, 1, 250.0, ?, ?)
+            """,
+            (tid, mid, now, now),
+        )
+        conn.execute(
+            "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, 'mig', ?)",
+            (tid, mid, now, f"MT event {tid}"),
+        )
+        conn.execute(
+            """
+            INSERT INTO usage_events (
+                tenant_id, matter_id, event_type, quantity, stage_code,
+                billing_period, idempotency_key, metadata_json, created_at
+            ) VALUES (?, ?, 'typst_compile', 1, '02c', '2026-12', ?, '{}', ?)
+            """,
+            (tid, mid, f"mt-usage-{tid}", now),
+        )
+        tdir = data_dir / "tenants" / tid
+        (tdir / "lessons").mkdir(parents=True, exist_ok=True)
+        (tdir / "lessons" / f"Lessons_{mid}.md").write_text(f"# Lesson for {tid}\n", encoding="utf-8")
+        site_dir = tdir / "matters" / mid / "site" / "v1.1"
+        site_dir.mkdir(parents=True, exist_ok=True)
+        (site_dir / "index.html").write_text(f"<h1>{tid}</h1>", encoding="utf-8")
+
+    conn.commit()
+    conn.close()
+
+    report1 = mig.run_migration(data_dir=data_dir, sqlite_path=sqlite_path, all_tenants=True)
+    assert report1["ok"] is True
+    assert report1["tenants"] == ["mig-mt-alpha", "mig-mt-beta"]
+
+    # Re-run to verify idempotency across events, quote_line_items, and usage_events
+    report2 = mig.run_migration(data_dir=data_dir, sqlite_path=sqlite_path, all_tenants=True)
+    assert report2["ok"] is True
+
+    for tid, mid in tenants_spec:
+        with db.pg_transaction(tid) as pg_conn, pg_conn.cursor() as cur:
+            cur.execute("SELECT matter_id, client_name, payment_status FROM matters")
+            m_rows = cur.fetchall()
+            assert [r["matter_id"] for r in m_rows] == [mid]
+            assert m_rows[0]["client_name"] == f"Client {tid}"
+            assert m_rows[0]["payment_status"] == "DEPOSIT_PAID"
+
+            cur.execute("SELECT COUNT(*) AS c FROM events WHERE matter_id = %s", (mid,))
+            assert cur.fetchone()["c"] == 1
+            cur.execute("SELECT COUNT(*) AS c FROM quote_line_items WHERE matter_id = %s", (mid,))
+            assert cur.fetchone()["c"] == 1
+            cur.execute("SELECT COUNT(*) AS c FROM usage_events WHERE matter_id = %s", (mid,))
+            assert cur.fetchone()["c"] == 1
+
+        lesson_bytes = doc_helpers.get_key_bytes(doc_helpers.lesson_object_key(mid, tenant_id=tid))
+        assert lesson_bytes is not None
+        assert f"Lesson for {tid}" in lesson_bytes.decode("utf-8")
+
+        site_bytes = doc_helpers.get_matter_site_file(mid, "v1.1", "index.html", tenant_id=tid)
+        assert site_bytes is not None
+        assert f"<h1>{tid}</h1>" == site_bytes.decode("utf-8")
+
