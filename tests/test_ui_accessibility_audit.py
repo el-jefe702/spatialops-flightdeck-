@@ -847,3 +847,86 @@ def test_stage00_backdrop_uses_non_text_wireframe_silhouettes() -> None:
         assert in_tailwind or in_polish, (
             f"Stage 00 backdrop class '{cls}' is missing from tailwind.min.css"
         )
+
+
+def test_shared_base_css_consolidated_in_polish_and_not_duplicated_inline() -> None:
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    branding_css = (DASHBOARD_DIR / "assets" / "flightdeck-branding.css").read_text(encoding="utf-8")
+
+    # 1. Shared body font-family, .font-display, .font-mono, [hidden], and Material Symbols layout rules
+    assert "font-family: var(--fd-font-body, 'Inter', sans-serif);" in polish_css
+    assert re.search(
+        r"\.font-display\s*\{\s*font-family:\s*var\(--fd-font-heading,\s*'Space Grotesk',\s*sans-serif\);\s*\}",
+        polish_css,
+    ), "flightdeck-polish.css must define .font-display using --fd-font-heading"
+    assert re.search(
+        r"\.font-mono\s*\{\s*font-family:\s*var\(--fd-font-mono,\s*'JetBrains Mono',\s*monospace\);\s*\}",
+        polish_css,
+    ), "flightdeck-polish.css must define .font-mono using --fd-font-mono"
+    assert re.search(
+        r"\[hidden\]\s*\{\s*display:\s*none\s*!important;\s*\}",
+        polish_css,
+    ), "flightdeck-polish.css must define [hidden] { display: none !important; }"
+
+    ms_match = re.search(
+        r"\.material-symbols-outlined,\s*\.material-symbols-rounded,\s*\.material-symbols-sharp,\s*\.material-icons\s*\{([^}]*)\}",
+        polish_css,
+        re.DOTALL,
+    )
+    assert ms_match is not None, "flightdeck-polish.css must define consolidated Material Symbols selector block"
+    ms_body = ms_match.group(1)
+    for prop in (
+        "display: inline-block;",
+        "width: 1em;",
+        "height: 1em;",
+        "line-height: 1 !important;",
+        "box-sizing: content-box;",
+        "overflow: hidden;",
+        "white-space: nowrap;",
+        "direction: ltr;",
+        "vertical-align: middle;",
+        "flex-shrink: 0;",
+    ):
+        assert prop in ms_body, f"flightdeck-polish.css Material Symbols block missing '{prop}'"
+
+    # 2. Branding Studio desktop safe-area padding lives in flightdeck-branding.css before the mobile override
+    desktop_pad_idx = branding_css.find('body[data-branding-studio="true"] {')
+    mobile_mq_idx = branding_css.find("@media (max-width: 767px)")
+    assert desktop_pad_idx != -1, "flightdeck-branding.css must define desktop body[data-branding-studio=\"true\"] padding"
+    assert mobile_mq_idx != -1 and desktop_pad_idx < mobile_mq_idx, (
+        "Desktop body[data-branding-studio=\"true\"] padding must appear before @media (max-width: 767px)"
+    )
+    desktop_block = branding_css[desktop_pad_idx:mobile_mq_idx]
+    for side in ("top", "right", "bottom", "left"):
+        assert f"padding-{side}: calc(1.25rem + var(--fd-safe-{side}, 0px));" in desktop_block
+
+    # 3. None of the ten dashboard HTML templates duplicate shared rules inline
+    ten_templates = [INDEX_HTML, PIPELINE_HTML, DASHBOARD_DIR / "branding.html", *STAGE_HTML_FILES]
+    assert len(ten_templates) == 10, f"Expected 10 dashboard HTML templates, found {len(ten_templates)}"
+
+    duplicated_markers = (
+        ".font-display",
+        ".font-mono",
+        ".material-symbols-outlined",
+        "[hidden]",
+    )
+    for html_path in ten_templates:
+        rel = html_path.relative_to(REPO_ROOT)
+        html = html_path.read_text(encoding="utf-8")
+        assert "flightdeck-polish.css" in html, f"{rel} must load flightdeck-polish.css"
+        inline_styles = re.findall(r"<style\b[^>]*>(.*?)</style>", html, re.DOTALL | re.IGNORECASE)
+        if html_path == INDEX_HTML:
+            assert inline_styles, "index.html must retain its page-specific <style> block"
+            combined = "\n".join(inline_styles)
+            for marker in duplicated_markers:
+                assert marker not in combined, (
+                    f"{rel}: inline <style> must not duplicate shared '{marker}' rule"
+                )
+            assert re.search(r"(^|[\s}])body\s*\{", combined) is None, (
+                f"{rel}: inline <style> must not duplicate shared 'body' rule"
+            )
+            assert ".fd-launchpad-topbar" in combined, "index.html must retain page-specific styles"
+        else:
+            assert not inline_styles, (
+                f"{rel}: expected no inline <style> blocks after consolidating shared CSS"
+            )
