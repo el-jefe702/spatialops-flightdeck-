@@ -380,13 +380,17 @@ class JobRunner:
             return bool(rec and rec.cancel_event.is_set())
 
     def _set_active_process(self, job_id: str, proc: subprocess.Popen[Any]) -> None:
+        should_terminate = False
         with self._lock:
             rec = self._jobs.get(job_id)
             if rec is None:
                 return
-            rec.active_proc = proc
             if rec.cancel_event.is_set():
-                _terminate_proc(proc)
+                should_terminate = True
+            else:
+                rec.active_proc = proc
+        if should_terminate:
+            _terminate_proc(proc)
 
     def _clear_active_process(self, job_id: str, proc: subprocess.Popen[Any] | None) -> None:
         with self._lock:
@@ -469,8 +473,10 @@ class JobRunner:
                 return
             except Exception as exc:
                 err_msg = _sanitize_err(exc)
-                print(f"[job-runner] Job {rec.job_id} step failed: {err_msg}", file=sys.stderr, flush=True)
                 with self._lock:
+                    if rec.cancel_event.is_set():
+                        self._mark_canceled_locked(rec)
+                        return
                     st = rec.steps[idx]
                     st["status"] = "failed"
                     st["ended_at"] = _utc_now()
@@ -482,6 +488,7 @@ class JobRunner:
                     rec.ended_mono = time.monotonic()
                     if "error_result" in rec.ctx_data and isinstance(rec.ctx_data["error_result"], dict):
                         rec.result = dict(rec.ctx_data["error_result"])
+                print(f"[job-runner] Job {rec.job_id} step failed: {err_msg}", file=sys.stderr, flush=True)
                 return
 
             with self._lock:
@@ -498,12 +505,15 @@ class JobRunner:
                 final_result = rec.finalize_fn(ctx)
             except Exception as exc:
                 err_msg = _sanitize_err(exc)
-                print(f"[job-runner] Job {rec.job_id} finalization failed: {err_msg}", file=sys.stderr, flush=True)
                 with self._lock:
+                    if rec.cancel_event.is_set():
+                        self._mark_canceled_locked(rec)
+                        return
                     rec.status = "failed"
                     rec.error = f"Finalization failed: {err_msg}"
                     rec.ended_at = _utc_now()
                     rec.ended_mono = time.monotonic()
+                print(f"[job-runner] Job {rec.job_id} finalization failed: {err_msg}", file=sys.stderr, flush=True)
                 return
 
         with self._lock:
