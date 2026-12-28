@@ -422,7 +422,7 @@ def handle_post_branding(
     body: dict[str, Any],
     qs: dict[str, Any] | None = None,
 ) -> bool:
-    """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, /assets, /generative, and /onboarding/assist."""
+    """Handle POST requests for /api/tenants/preview, /api/tenants/<slug>/brand, /assets, /site/build, /generative/*, and /onboarding/assist."""
     if qs is None:
         raw_url = str(getattr(handler, "path", path) or path)
         qs = urllib.parse.parse_qs(urllib.parse.urlsplit(raw_url).query)
@@ -462,33 +462,39 @@ def handle_post_branding(
             with STATE_LOCK:
                 result = tb.build_and_publish_tenant_site(slug, body)
         except tb.SiteDisabledError as exc:
-            handler._send_json(409, {"error": "site_disabled", "message": str(exc)})
+            handler._send_json(409, {"ok": False, "error": "site_disabled", "message": str(exc)})
             return True
         except LookupError as exc:
-            handler._send_json(404, {"error": "tenant_not_found", "message": str(exc)})
+            handler._send_json(404, {"ok": False, "error": "tenant_not_found", "message": str(exc)})
             return True
         except ValueError as exc:
-            handler._send_json(422, {"error": "invalid_site_config", "message": str(exc)})
+            handler._send_json(422, {"ok": False, "error": "invalid_site_config", "message": str(exc)})
             return True
         except (zola_runner.ZolaUnavailableError, zola_runner.ZolaVersionError) as exc:
-            handler._send_json(
-                503,
+            err_payload = exc.to_error_payload()
+            err_payload.update(
                 {
+                    "ok": False,
+                    "slug": slug,
                     "error": exc.error_code,
                     "message": str(exc),
                     "zola_version": exc.zola_version,
-                },
+                }
             )
+            handler._send_json(503, err_payload)
             return True
         except zola_runner.ZolaCompileError as exc:
-            handler._send_json(
-                422,
+            err_payload = exc.to_error_payload()
+            err_payload.update(
                 {
+                    "ok": False,
+                    "slug": slug,
                     "error": exc.error_code,
                     "message": str(exc),
                     "stderr": exc.stderr,
-                },
+                }
             )
+            handler._send_json(422, err_payload)
             return True
         handler._send_json(200, result)
         return True

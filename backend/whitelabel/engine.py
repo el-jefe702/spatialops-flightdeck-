@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
@@ -170,6 +171,13 @@ NEUTRAL_WHITELABEL_DEFAULT: dict[str, Any] = {
         "backdrop_style": "coordinate-grid",
         "custom_assets": {},
     },
+    "website": {
+        "website_enabled": False,
+        "site_title": "",
+        "site_description": "",
+        "base_url": "",
+        "index_body": "",
+    },
 }
 
 
@@ -188,6 +196,89 @@ def assert_no_parent_brands(value: Any, field_name: str) -> str:
             f"Field '{field_name}' contains a restricted parent-brand identifier and cannot be used in a white-label tenant."
         )
     return text
+
+
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def validate_website_base_url(value: Any, *, required: bool = False) -> str:
+    """Validate an optional or required HTTPS base_url for a white-label Zola site."""
+    text = assert_no_parent_brands(value, "base_url")
+    if not text:
+        if required:
+            raise ValueError("Field 'base_url' must be a valid HTTPS URL.")
+        return ""
+    if len(text) > 200:
+        raise ValueError("Field 'base_url' must be 200 characters or fewer.")
+    if any(ch.isspace() or ord(ch) < 32 for ch in text):
+        raise ValueError("Field 'base_url' must not contain whitespace or control characters.")
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Field 'base_url' must use the https:// scheme.")
+    if not parsed.netloc or "@" in parsed.netloc:
+        raise ValueError("Field 'base_url' must include a valid host without credentials.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Field 'base_url' must not contain query parameters or fragments.")
+    hostname = (parsed.hostname or "").lower()
+    if not hostname or not DOMAIN_RE.fullmatch(hostname):
+        raise ValueError(f"Invalid hostname in 'base_url': {hostname!r}")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("Field 'base_url' contains an invalid port.") from exc
+    return text.rstrip("/")
+
+
+def validate_website_config(raw_payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate opt-in static website settings for a white-label tenant brand kit."""
+    raw_web_candidate = raw_payload.get("website")
+    raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
+
+    def _pick(key: str, default: Any = "") -> Any:
+        if key in raw_web:
+            return raw_web[key]
+        if key in raw_payload:
+            return raw_payload[key]
+        return default
+
+    raw_enabled = _pick("website_enabled", None)
+    if raw_enabled is None:
+        raw_enabled = raw_web.get("enabled", False)
+    website_enabled = _coerce_bool(raw_enabled)
+    site_title = assert_no_parent_brands(_pick("site_title", ""), "site_title")
+    if len(site_title) > 120:
+        raise ValueError("Field 'site_title' must be 120 characters or fewer.")
+    raw_desc = _pick("site_description", None)
+    if raw_desc is None:
+        raw_desc = raw_web.get("description", "")
+    site_description = assert_no_parent_brands(raw_desc, "site_description")
+    if len(site_description) > 240:
+        raise ValueError("Field 'site_description' must be 240 characters or fewer.")
+    base_url = validate_website_base_url(_pick("base_url", ""), required=False)
+    index_body = assert_no_parent_brands(_pick("index_body", ""), "index_body")
+    if len(index_body) > 4000:
+        raise ValueError("Field 'index_body' must be 4000 characters or fewer.")
+    contact_email = assert_no_parent_brands(
+        raw_web.get("contact_email") or "", "website.contact_email"
+    )[:120]
+
+    return {
+        "website_enabled": website_enabled,
+        "enabled": website_enabled,
+        "site_title": site_title,
+        "site_description": site_description,
+        "description": site_description,
+        "base_url": base_url,
+        "index_body": index_body,
+        "contact_email": contact_email,
+    }
 
 
 def assert_no_script_tags(value: Any, field_name: str) -> str:
@@ -936,33 +1027,6 @@ def build_brand_kit_payload(
         "brand_tone": brand_tone,
     }
 
-    raw_website_candidate = raw_payload.get("website")
-    raw_website: dict[str, Any] = raw_website_candidate if isinstance(raw_website_candidate, dict) else {}
-    website_enabled = bool(raw_website.get("enabled", False))
-    site_title = assert_no_parent_brands(
-        raw_website.get("site_title") or (brand_name if website_enabled else ""),
-        "website.site_title",
-    )[:80]
-    site_base_url = assert_no_parent_brands(
-        raw_website.get("base_url") or (f"https://{domain}" if domain else ""),
-        "website.base_url",
-    )[:160]
-    site_description = assert_no_parent_brands(
-        raw_website.get("description") or (tagline if website_enabled else ""),
-        "website.description",
-    )[:200]
-    site_contact_email = assert_no_parent_brands(
-        raw_website.get("contact_email") or support_label,
-        "website.contact_email",
-    )[:120]
-    website = {
-        "enabled": website_enabled,
-        "site_title": site_title,
-        "base_url": site_base_url,
-        "description": site_description,
-        "contact_email": site_contact_email,
-    }
-
     raw_schemas = raw_payload.get("document_schemas")
     if isinstance(raw_schemas, list):
         document_schemas = [
@@ -1031,13 +1095,24 @@ def build_brand_kit_payload(
         for slot in sorted(GENERATED_ASSET_SLOTS)
     }
 
-    raw_site = raw_payload.get("site") if isinstance(raw_payload.get("site"), dict) else {}
+    website = validate_website_config(raw_payload)
+    has_explicit_website = isinstance(raw_payload.get("website"), dict) or "website_enabled" in raw_payload
+    raw_site = dict(raw_payload["site"]) if isinstance(raw_payload.get("site"), dict) else {}
+    has_explicit_site = bool(raw_site) or "site_enabled" in raw_payload
     if not raw_site and ("site_enabled" in raw_payload or "extra_pages" in raw_payload):
         raw_site = {
             k: raw_payload[k]
             for k in ("site_enabled", "site_title", "site_description", "index_body", "extra_pages")
             if k in raw_payload
         }
+    if has_explicit_website and not has_explicit_site:
+        raw_site.setdefault("enabled", website["website_enabled"])
+        if website["site_title"]:
+            raw_site.setdefault("title", website["site_title"])
+        if website["site_description"]:
+            raw_site.setdefault("description", website["site_description"])
+        if website["index_body"]:
+            raw_site.setdefault("index_body", website["index_body"])
     site_cfg = validate_site_config(
         raw_site,
         slug=clean_slug,
@@ -1046,6 +1121,16 @@ def build_brand_kit_payload(
         support_label=support_label,
         existing_site=existing_site,
     )
+    if has_explicit_site and not has_explicit_website:
+        website["website_enabled"] = bool(site_cfg.get("enabled", False))
+        website["enabled"] = website["website_enabled"]
+        if not website["site_title"] and site_cfg.get("title"):
+            website["site_title"] = str(site_cfg["title"])
+        if not website["site_description"] and site_cfg.get("description"):
+            website["site_description"] = str(site_cfg["description"])
+            website["description"] = website["site_description"]
+        if not website["index_body"] and site_cfg.get("index_body"):
+            website["index_body"] = str(site_cfg["index_body"])
 
     now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
@@ -1074,6 +1159,11 @@ def build_brand_kit_payload(
             "generated_urls": generated_urls,
         },
         "website": website,
+        "website_enabled": website["website_enabled"],
+        "site_title": website["site_title"],
+        "site_description": website["site_description"],
+        "base_url": website["base_url"],
+        "index_body": website["index_body"],
         "document_schemas": document_schemas,
         "site": site_cfg,
         "generated_svgs": svg_pack,
@@ -1119,6 +1209,57 @@ def _kit_to_brand_config(
     }
 
 
+def _attach_website_fields(kit: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """Ensure a hydrated Studio brand kit includes both nested and top-level website fields."""
+    raw_web_candidate = kit.get("website")
+    raw_web: dict[str, Any] = raw_web_candidate if isinstance(raw_web_candidate, dict) else {}
+    website_enabled = bool(
+        row["website_enabled"]
+        if "website_enabled" in row
+        else raw_web.get("website_enabled", raw_web.get("enabled", kit.get("website_enabled", False)))
+    )
+    site_desc = str(
+        row["site_description"]
+        if ("site_description" in row and row["site_description"] != "")
+        else (
+            raw_web.get("site_description")
+            or raw_web.get("description")
+            or kit.get("site_description")
+            or row.get("site_description")
+            or ""
+        )
+    )
+    website = {
+        "website_enabled": website_enabled,
+        "enabled": website_enabled,
+        "site_title": str(
+            row["site_title"]
+            if ("site_title" in row and row["site_title"] != "")
+            else (raw_web.get("site_title") or kit.get("site_title") or row.get("site_title") or "")
+        ),
+        "site_description": site_desc,
+        "description": site_desc,
+        "base_url": str(
+            row["base_url"]
+            if ("base_url" in row and row["base_url"] != "")
+            else (raw_web.get("base_url") or kit.get("base_url") or row.get("base_url") or "")
+        ),
+        "index_body": str(
+            row["index_body"]
+            if ("index_body" in row and row["index_body"] != "")
+            else (raw_web.get("index_body") or kit.get("index_body") or row.get("index_body") or "")
+        ),
+        "contact_email": str(raw_web.get("contact_email") or ""),
+    }
+    kit["website"] = website
+    kit["website_enabled"] = website["website_enabled"]
+    kit["site_title"] = website["site_title"]
+    kit["site_description"] = website["site_description"]
+    kit["base_url"] = website["base_url"]
+    kit["index_body"] = website["index_body"]
+    return kit
+
+
 def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
     """Hydrate a Studio brand kit from a tenant_brands row (using studio_kit_json or columns)."""
     row_site_cfg = dict(row.get("site_config") or {}) if isinstance(row.get("site_config"), dict) else {}
@@ -1143,7 +1284,7 @@ def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
                     )
                 if row.get("updated_at"):
                     parsed["updated_at"] = row["updated_at"]
-                return parsed
+                return _attach_website_fields(parsed, row)
         except json.JSONDecodeError as exc:
             print(f"[tenant-branding] invalid studio_kit_json for {clean_slug}: {exc}", flush=True)
 
@@ -1161,6 +1302,13 @@ def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
             "font_display": row.get("font_heading") or "Space Grotesk",
             "font_body": row.get("font_body") or "Inter",
             "font_mono": row.get("font_mono") or "JetBrains Mono",
+        },
+        "website": {
+            "website_enabled": bool(row.get("website_enabled", False)),
+            "site_title": str(row.get("site_title") or ""),
+            "site_description": str(row.get("site_description") or ""),
+            "base_url": str(row.get("base_url") or ""),
+            "index_body": str(row.get("index_body") or ""),
         },
     }
     existing_site = row_site_cfg or {"enabled": bool(row.get("site_enabled"))}
@@ -1211,10 +1359,19 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
     validated = branding.validate_tenant_brand_config(
         clean_slug, brand_cfg, source=f"studio:{clean_slug}"
     )
+    website = kit.get("website") or {}
     site_cfg = kit.get("site") if isinstance(kit.get("site"), dict) else {}
+    db_payload: dict[str, Any] = {
+        **validated,
+        "website_enabled": bool(website.get("website_enabled", False)),
+        "site_title": str(website.get("site_title") or ""),
+        "site_description": str(website.get("site_description") or ""),
+        "base_url": str(website.get("base_url") or ""),
+        "index_body": str(website.get("index_body") or ""),
+    }
     saved = db.upsert_tenant_brand(
         clean_slug,
-        validated,
+        db_payload,
         logo_mime=existing_logo_mime,
         studio_kit_json=json.dumps(kit),
         site_enabled=bool(site_cfg.get("enabled", False)),
@@ -1520,7 +1677,16 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
         "css_variables": kit["css_variables"],
         "wcag_contrast": kit["wcag_contrast"],
         "visuals": kit["visuals"],
-        "website": kit.get("website", {"enabled": False}),
+        "website": kit.get("website") or {
+            "website_enabled": False,
+            "enabled": False,
+            "site_title": "",
+            "site_description": "",
+            "description": "",
+            "base_url": "",
+            "index_body": "",
+            "contact_email": "",
+        },
         "document_schemas": kit.get("document_schemas", list(DEFAULT_DOCUMENT_SCHEMAS)),
         "site": kit.get("site")
         or default_site_config(
@@ -1591,9 +1757,18 @@ def build_and_publish_tenant_site(
 
     site_override = overrides.get("site") if isinstance(overrides.get("site"), dict) else {}
     merged_override = dict(site_override)
-    for k in ("enabled", "site_enabled", "title", "site_title", "description", "site_description", "index_body", "extra_pages"):
+    web_override = overrides.get("website") if isinstance(overrides.get("website"), dict) else {}
+    for k in ("website_enabled", "site_title", "site_description", "base_url", "index_body"):
+        if k in web_override and k not in merged_override:
+            merged_override[k] = web_override[k]
+    for k in ("enabled", "site_enabled", "website_enabled", "title", "site_title", "description", "site_description", "index_body", "extra_pages"):
         if k in overrides and k not in merged_override:
             merged_override[k] = overrides[k]
+    if "enabled" not in merged_override and "site_enabled" not in merged_override and "website_enabled" in merged_override:
+        merged_override["enabled"] = _coerce_bool(merged_override["website_enabled"])
+
+    if isinstance(existing_site, dict) and not existing_site.get("enabled") and db_row and db_row.get("website_enabled"):
+        existing_site = {**existing_site, "enabled": True}
 
     site_cfg = validate_site_config(
         merged_override,
@@ -1607,6 +1782,13 @@ def build_and_publish_tenant_site(
         raise SiteDisabledError(
             f"Static website is disabled for tenant '{clean_slug}'. Enable the website toggle before building."
         )
+
+    eff_source_date_epoch = source_date_epoch
+    if eff_source_date_epoch is None and overrides.get("source_date_epoch") is not None:
+        try:
+            eff_source_date_epoch = max(0, int(overrides["source_date_epoch"]))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Field 'source_date_epoch' must be a non-negative integer.") from exc
 
     # Ensure tenant_brands DB row exists and reflects site_enabled=True before compiling/publishing.
     if db_row is None and kit is not None:
@@ -1631,7 +1813,16 @@ def build_and_publish_tenant_site(
     revision = doc_helpers.validate_revision(
         overrides.get("revision") or DEFAULT_SITE_REVISION
     )
-    base_url = str(overrides.get("base_url") or f"https://{clean_slug}.fieldit.app/site").strip()
+    raw_base_url = (
+        overrides.get("base_url")
+        or web_override.get("base_url")
+        or (db_row.get("base_url") if db_row else "")
+        or ""
+    )
+    if str(raw_base_url).strip():
+        base_url = validate_website_base_url(raw_base_url, required=True)
+    else:
+        base_url = f"https://{clean_slug}.fieldit.app/site"
     active_pages = [
         {
             "slug": p["slug"],
@@ -1660,7 +1851,7 @@ def build_and_publish_tenant_site(
             extra_pages=active_pages,
             build_log_path=log_path,
             expected_version=expected_version or zola_runner.REQUIRED_ZOLA_VERSION,
-            source_date_epoch=source_date_epoch,
+            source_date_epoch=eff_source_date_epoch,
             tenant_id=clean_slug,
             tenant_slug=clean_slug,
             run_cmd=run_cmd,
@@ -1711,12 +1902,20 @@ def build_and_publish_tenant_site(
 
     return {
         "ok": True,
+        "status": "PASS",
         "slug": clean_slug,
+        "entity": build_res.entity,
+        "white_label": build_res.white_label,
+        "base_url": base_url,
         "zola_version": build_res.zola_version,
         "manifest_sha256": build_res.manifest_sha256,
         "index_sha256": build_res.index_sha256,
         "file_count": build_res.file_count,
         "total_bytes": build_res.total_bytes,
+        "source_date_epoch": build_res.source_date_epoch,
+        "warnings": build_res.warnings,
+        "warning_count": build_res.warning_count,
+        "built_at": build_res.timestamp,
         "pages": [p["slug"] for p in active_pages],
         "site_manifest_name": stored_tree["manifest_name"],
         "site_manifest": stored_tree["manifest"],
