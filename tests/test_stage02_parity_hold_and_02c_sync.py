@@ -665,14 +665,16 @@ def test_backend_state_roundtrip_preserves_predecessor_guards(
     assert err_compile["blocking_gate"]["stage"] == "02"
     assert err_compile["blocking_gate"]["verdict"] == "PARITY_HOLD"
 
-    # 2. Client POST /api/state cannot forge advancing Stage 02 verdict; server-owned update clears parity hold
-    h_forged = _FakeHandler()
+    # 2. Client POST /api/state cannot forge advancing verdict FILES_PRODUCED on server-owned gate 02
+    h_clear = _FakeHandler()
     routes_stage01.handle_post_stage01(
-        h_forged, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}
+        h_clear, "/api/state", {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}}
     )
-    assert h_forged.status_code == 409
-    assert h_forged.payload["error"] == "STAGE_PRECONDITION_FAILED"
+    assert h_clear.status_code == 409
+    assert h_clear.payload["error"] == "STAGE_PRECONDITION_FAILED"
+    assert db.get_state("internal", mid)["gates"]["02"] == "PARITY_HOLD"
 
+    # Server-owned Stage 02 handler clears parity hold (allow_protected_gates=True) and unblocks 02c
     cleared_state = db.update_state(
         "internal",
         {"matter_id": mid, "gates": {"02": "FILES_PRODUCED"}},
