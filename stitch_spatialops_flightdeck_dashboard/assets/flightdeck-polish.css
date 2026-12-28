@@ -31,9 +31,16 @@
 html,
 body {
   background-color: var(--fd-bg-canvas);
+  font-family: var(--fd-font-body, 'Inter', sans-serif);
   overflow-x: clip;
   scrollbar-color: #334155 #0B0A10;
   scrollbar-width: thin;
+}
+.font-display {
+  font-family: var(--fd-font-heading, 'Space Grotesk', sans-serif);
+}
+.font-mono {
+  font-family: var(--fd-font-mono, 'JetBrains Mono', monospace);
 }
 .min-h-\[100dvh\] {
   min-height: 100dvh;
@@ -901,6 +908,15 @@ pre {
 .material-symbols-rounded,
 .material-symbols-sharp,
 .material-icons {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
   flex-shrink: 0;
 }
 .no-scrollbar::-webkit-scrollbar {
