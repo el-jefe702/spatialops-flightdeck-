@@ -10,7 +10,7 @@ Install the project and development tooling (`pytest`, `ruff`, `mypy`, `pre-comm
 pip install -e ".[dev]"
 ```
 
-Alternatively, install only the minimal test runner dependency from `requirements-dev.txt`:
+Alternatively, install only the minimal pinned CI test and lint dependencies from `requirements-dev.txt`:
 
 ```bash
 pip install -r requirements-dev.txt
@@ -82,7 +82,7 @@ python scripts/verify_typst_parity.py
 - Runs all test modules in `tests/` in strict mode, including all Typst live-compilation, determinism, and white-label brand tests (zero Typst skips).
 - Runs `python scripts/verify_typst_parity.py` to confirm deterministic PDF compilation (`"status": "PASS"`) across all five brand entities (`SpatialOps`, `SLCreations`, `Defiant Fungi`, `FieldIT`, `FieldIT-WhiteLabel`).
 - Do not skip or ignore `tests/test_colab_webhook.py` or mask test failures.
-- Requires Python 3.12+, `pytest` (`python -m pip install pytest`), and the pinned `typst` `0.15.1` binary on `PATH` (SHA-256 `a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c` for `typst-x86_64-unknown-linux-musl.tar.xz`, matching `Dockerfile` and `REQUIRED_TYPST_VERSION` in `backend/typst_runner.py`), plus the pinned brand fonts (`Inter`, `JetBrains Mono`, `Space Grotesk`, `UnifrakturMaguntia`, `UnifrakturCook`, `Barlow`, `Lora` — installed locally or via `TYPST_FONT_PATHS`, matching `Dockerfile`) so zero-warning template tests pass; no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
+- Requires Python 3.12+, pinned CI dev dependencies (`python -m pip install -r requirements-dev.txt`), and the pinned `typst` `0.15.1` binary on `PATH` (SHA-256 `a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c` for `typst-x86_64-unknown-linux-musl.tar.xz`, matching `Dockerfile` and `REQUIRED_TYPST_VERSION` in `backend/typst_runner.py`), plus the pinned brand fonts (`Inter`, `JetBrains Mono`, `Space Grotesk`, `UnifrakturMaguntia`, `UnifrakturCook`, `Barlow`, `Lora` — installed locally or via `TYPST_FONT_PATHS`, matching `Dockerfile`) so zero-warning template tests pass; no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
 
 ### 2. Syntax & Lint Checks (`lint` job)
 
@@ -93,8 +93,8 @@ mypy backend/ scripts/smoke_test.py
 ```
 
 - Compiles all Python source files with `py_compile`.
-- Runs Ruff (`ruff>=0.17.6`) using `[tool.ruff.lint]` (`select = ["F"]`) in `pyproject.toml` to fail with a non-zero exit code on any Pyflakes defect.
-- Runs `mypy` (`mypy>=1.10`) using `[tool.mypy]` and the 10-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
+- Runs Ruff (`ruff` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.ruff.lint]` (`select = ["F"]`) in `pyproject.toml` to fail with a non-zero exit code on any Pyflakes defect.
+- Runs `mypy` (`mypy` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.mypy]` and the 10-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
 
 ### 3. Docker Image Build (`docker-build` job)
 
