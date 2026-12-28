@@ -29,7 +29,7 @@ jobs:
           rm -rf dist
           mkdir -p "${STAGE_DIR}"
 
-          cp Dockerfile docker-compose.yml requirements.txt .dockerignore nginx.conf nginx-security-headers.conf nginx-security-headers-html.conf tailwind.config.js "${STAGE_DIR}/"
+          cp Dockerfile docker-compose.yml requirements.txt .dockerignore nginx.conf nginx-security-headers.conf nginx-security-headers-html.conf nginx-proxy-headers.conf tailwind.config.js "${STAGE_DIR}/"
           cp -R styles backend cad templates scripts stitch_spatialops_flightdeck_dashboard colab deploy "${STAGE_DIR}/"
 
           # Remove Python bytecode caches or stray OS metadata before archiving

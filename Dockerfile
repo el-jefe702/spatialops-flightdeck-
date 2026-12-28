@@ -106,6 +106,7 @@ RUN pip3 install --no-cache-dir --break-system-packages -r /app/requirements.txt
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf
 COPY nginx-security-headers-html.conf /etc/nginx/snippets/security-headers-html.conf
+COPY nginx-proxy-headers.conf /etc/nginx/snippets/proxy-api-headers.conf
 COPY stitch_spatialops_flightdeck_dashboard/ /usr/share/nginx/html/
 COPY --from=tailwind-builder /build/tailwind.min.css /usr/share/nginx/html/assets/vendor/tailwind.min.css
 COPY --from=zola-builder /out/bin/ /usr/local/bin/

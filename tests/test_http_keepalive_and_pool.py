@@ -275,7 +275,9 @@ def _extract_blocks(text: str, header_pattern: str) -> list[str]:
 
 def test_nginx_conf_upstream_keepalive_pool_and_proxy_locations() -> None:
     """nginx.conf defines upstream flightdeck_api keepalive pool and uses it in all 3 API locations."""
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    proxy_snippet = (REPO_ROOT / "nginx-proxy-headers.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace("include /etc/nginx/snippets/proxy-api-headers.conf;", proxy_snippet)
 
     upstream_blocks = _extract_blocks(nginx, r"^\s*upstream\s+flightdeck_api\s*\{")
     assert len(upstream_blocks) == 1, "Expected exactly one upstream flightdeck_api block in nginx.conf"

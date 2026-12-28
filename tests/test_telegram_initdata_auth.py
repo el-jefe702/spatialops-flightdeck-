@@ -255,7 +255,9 @@ def test_docker_compose_and_nginx_telegram_auth_config() -> None:
     assert "TELEGRAM_ALLOWED_USER_IDS=${TELEGRAM_ALLOWED_USER_IDS:-}" in compose
     assert "TELEGRAM_INIT_DATA_MAX_AGE_SECONDS=${TELEGRAM_INIT_DATA_MAX_AGE_SECONDS:-" in compose
 
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    proxy_snippet = (REPO_ROOT / "nginx-proxy-headers.conf").read_text(encoding="utf-8")
+    nginx = nginx_raw.replace("include /etc/nginx/snippets/proxy-api-headers.conf;", proxy_snippet)
     assert "proxy_set_header X-Telegram-Init-Data $http_x_telegram_init_data;" in nginx
     assert 'proxy_set_header Cf-Access-Authenticated-User-Email "";' in nginx
     assert "proxy_set_header Cf-Access-Jwt-Assertion $proxy_cf_access_jwt;" in nginx

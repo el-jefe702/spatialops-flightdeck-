@@ -17,7 +17,13 @@ import recursive_self_improve as rsi  # noqa: E402
 
 INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/security-headers.conf;"
 HTML_INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/security-headers-html.conf;"
+PROXY_HEADERS_INCLUDE_DIRECTIVE = "include /etc/nginx/snippets/proxy-api-headers.conf;"
 HTML_LOCATION_KEYS = {"= /", "= /tma", r"~* \.(?:html)$", "/"}
+
+
+def _expand_proxy_headers_snippet(nginx_text: str) -> str:
+    proxy_snippet = (REPO_ROOT / "nginx-proxy-headers.conf").read_text(encoding="utf-8")
+    return nginx_text.replace(PROXY_HEADERS_INCLUDE_DIRECTIVE, proxy_snippet)
 
 
 def test_shared_security_headers_snippet_defines_all_headers_with_always() -> None:
@@ -55,10 +61,12 @@ def test_dockerfile_and_release_workflow_ship_shared_security_headers_snippet() 
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY nginx-security-headers.conf /etc/nginx/snippets/security-headers.conf" in dockerfile
     assert "COPY nginx-security-headers-html.conf /etc/nginx/snippets/security-headers-html.conf" in dockerfile
+    assert "COPY nginx-proxy-headers.conf /etc/nginx/snippets/proxy-api-headers.conf" in dockerfile
 
     release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "nginx-security-headers.conf" in release_yml
     assert "nginx-security-headers-html.conf" in release_yml
+    assert "nginx-proxy-headers.conf" in release_yml
 
 
 def _extract_server_blocks(nginx_text: str) -> list[str]:
@@ -236,23 +244,43 @@ def _make_fake_jwt(payload: dict[str, object]) -> str:
 
 
 def test_every_nginx_proxy_pass_location_strips_all_tenant_and_identity_headers() -> None:
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    server_blocks = _extract_server_blocks(nginx)
-    assert len(server_blocks) >= 2, "Expected default and wildcard server {} blocks in nginx.conf"
+    proxy_snippet_path = REPO_ROOT / "nginx-proxy-headers.conf"
+    assert proxy_snippet_path.is_file(), "nginx-proxy-headers.conf must exist at repo root"
+    proxy_snippet_directives = _extract_proxy_set_headers(proxy_snippet_path.read_text(encoding="utf-8"))
+
+    nginx_raw = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    raw_server_blocks = _extract_server_blocks(nginx_raw)
+    assert len(raw_server_blocks) >= 2, "Expected default and wildcard server {} blocks in nginx.conf"
 
     proxy_locations_found = 0
-    for idx, server_block in enumerate(server_blocks):
+    for idx, server_block in enumerate(raw_server_blocks):
         is_default_server = idx == 0
         locations = re.findall(r"location\s+([^{]+?)\s*\{([^}]*)\}", server_block, flags=re.DOTALL)
-        for raw_loc, loc_body in locations:
-            if "proxy_pass" not in loc_body:
+        for raw_loc, raw_loc_body in locations:
+            if "proxy_pass" not in raw_loc_body:
                 continue
             proxy_locations_found += 1
             loc = " ".join(raw_loc.split())
+            assert PROXY_HEADERS_INCLUDE_DIRECTIVE in raw_loc_body, (
+                f"server[{idx}] location {loc!r} must include {PROXY_HEADERS_INCLUDE_DIRECTIVE}"
+            )
+            raw_directives = _extract_proxy_set_headers(raw_loc_body)
+            for shared_hdr in proxy_snippet_directives:
+                assert shared_hdr not in raw_directives, (
+                    f"server[{idx}] location {loc!r} must not duplicate shared proxy header {shared_hdr!r} inline"
+                )
+            loc_body = _expand_proxy_headers_snippet(raw_loc_body)
             directives = _extract_proxy_set_headers(loc_body)
             for hdr in REQUIRED_STRIPPED_PROXY_HEADERS:
                 assert directives.get(hdr.lower()) == '""', (
                     f"server[{idx}] location {loc!r} must clear {hdr} with proxy_set_header {hdr} \"\";"
+                )
+            if loc == "= /site.webmanifest":
+                assert "authorization" not in directives, (
+                    "/site.webmanifest must not forward Authorization"
+                )
+                assert "x-telegram-init-data" not in directives, (
+                    "/site.webmanifest must not forward X-Telegram-Init-Data"
                 )
             if is_default_server:
                 assert directives.get("x-tenant-slug") == '""', (
@@ -334,7 +362,7 @@ def test_nginx_stripping_blocks_tenant_spoofing_on_brand_manifest_and_tenant_res
     victim_brand["tagline"] = "Private Portal"
     db.upsert_tenant_brand("victim-tenant", victim_brand)
 
-    nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
+    nginx = _expand_proxy_headers_snippet((REPO_ROOT / "nginx.conf").read_text(encoding="utf-8"))
     server_blocks = _extract_server_blocks(nginx)
     default_locs = {
         " ".join(raw_loc.split()): body
