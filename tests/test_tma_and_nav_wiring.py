@@ -96,6 +96,7 @@ def test_tma_routes_serve_valid_html_and_expected_buttons(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     server, base_url = _start_test_server(monkeypatch, tmp_path)
     try:
@@ -225,6 +226,7 @@ def test_playwright_full_window_flow_and_mobile_tma(
 
     bot_token = "987654:PLAYWRIGHT-TMA-TOKEN"
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", bot_token)
     monkeypatch.setenv("TELEGRAM_ALLOWED_USER_IDS", "7935209535")

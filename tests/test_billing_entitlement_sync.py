@@ -53,6 +53,7 @@ def _setup_isolated_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     db.init_db()
     return db_path
@@ -638,11 +639,13 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
     assert ok_sig is True
 
     # 4. WF_03_Rev_Invoicer routes FieldIT to Stripe billing instead of internal Gmail drafts
+    guard_wf = _load_wf("WF_Common_Isolation_Guard.json")
+    guard_js = _get_node(guard_wf, "Normalize & Enforce Fail-Closed Isolation")["parameters"]["jsCode"]
     wf03 = _load_wf("WF_03_Rev_Invoicer.json")
     wf03_js = _get_node(wf03, "Compute Invoice & Draft Payload")["parameters"]["jsCode"]
 
-    [fieldit_inv] = _run_code_node(
-        wf03_js,
+    guarded_fieldit = _run_code_node(
+        guard_js,
         [
             {
                 "matter_id": "MAT-20261226-201",
@@ -656,6 +659,7 @@ def test_n8n_checkout_portal_stripe_webhook_dunning_and_wf03_routing(
             }
         ],
     )
+    [fieldit_inv] = _run_code_node(wf03_js, guarded_fieldit)
     assert fieldit_inv["is_fieldit_billing"] is True
     assert fieldit_inv["route_to_stripe_billing"] is True
     assert fieldit_inv["create_gmail_draft"] is False

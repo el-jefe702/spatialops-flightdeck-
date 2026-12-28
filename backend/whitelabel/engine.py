@@ -18,9 +18,12 @@ import re
 from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
+import brand_publisher
 import branding
 import db
+import doc_helpers
 import svg_sanitizer
+import zola_runner
 from doc_helpers import safe_join
 
 TENANT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,47}$")
@@ -43,6 +46,15 @@ _PARENT_BRAND_LEAK_RE = re.compile(
     r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
     re.IGNORECASE,
 )
+_SCRIPT_TAG_RE = re.compile(r"<\s*/?\s*script\b|javascript\s*:", re.IGNORECASE)
+_PAGE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+DEFAULT_SITE_MATTER_ID = "MAT-20260101-001"
+DEFAULT_SITE_REVISION = "v1.0"
+MAX_EXTRA_PAGES = 12
+
+
+class SiteDisabledError(ValueError):
+    """Raised when a site build or publish is requested for a tenant with site_enabled=False."""
 
 ALLOWED_ASSET_SLOTS = frozenset({"logo", "mark", "hero_graphic", "card_motif"})
 GENERATED_ASSET_SLOTS = frozenset({"emblem", "wordmark", "favicon", "hero_backdrop", "card_motif"})
@@ -158,6 +170,191 @@ def assert_no_parent_brands(value: Any, field_name: str) -> str:
             f"Field '{field_name}' contains a restricted parent-brand identifier and cannot be used in a white-label tenant."
         )
     return text
+
+
+def assert_no_script_tags(value: Any, field_name: str) -> str:
+    """Reject raw <script> tags or javascript: URIs in tenant site Markdown or metadata."""
+    text = str(value or "").strip()
+    if _SCRIPT_TAG_RE.search(text):
+        raise ValueError(
+            f"Field '{field_name}' contains forbidden <script> or javascript: markup."
+        )
+    return text
+
+
+def default_site_config(
+    brand_name: str,
+    slug: str,
+    tagline: str = "",
+    support_label: str = "",
+) -> dict[str, Any]:
+    """Return a clean, parent-brand-free default multi-page website configuration."""
+    clean_name = branding.scrub_parent_brands(brand_name) or "Operations Partner"
+    clean_tagline = branding.scrub_parent_brands(tagline) or "Deterministic Field Engineering Services"
+    clean_support = branding.scrub_parent_brands(support_label) or f"support@{slug}.example"
+    return {
+        "enabled": False,
+        "title": f"{clean_name} — Field Services",
+        "description": clean_tagline,
+        "index_body": (
+            f"## {clean_name}\n\n"
+            f"{clean_tagline}.\n\n"
+            "We deliver on-site infrastructure dispatch, structured cabling, and verifiable handoff documentation."
+        ),
+        "extra_pages": [
+            {
+                "slug": "services",
+                "title": "Services",
+                "description": "On-site infrastructure dispatch and engineering capabilities.",
+                "body": (
+                    "## Core Field Services\n\n"
+                    "- Structured cabling and rack integration\n"
+                    "- Network cutover and hardware staging\n"
+                    "- As-built verification and handoff packages"
+                ),
+                "enabled": True,
+            },
+            {
+                "slug": "contact",
+                "title": "Contact",
+                "description": "Dispatch desk and partner engineering inquiries.",
+                "body": (
+                    "## Dispatch & Support\n\n"
+                    f"Reach our operations desk at **{clean_support}** for scheduling and dispatch requests."
+                ),
+                "enabled": True,
+            },
+            {
+                "slug": "terms",
+                "title": "Terms",
+                "description": "Service terms, SLA scope, and data isolation policy.",
+                "body": (
+                    "## Terms of Service\n\n"
+                    f"All engagements delivered by {clean_name} are governed by the signed Statement of Work "
+                    "and client-isolated artifact retention policies."
+                ),
+                "enabled": True,
+            },
+        ],
+        "preview_path": "/site/",
+        "preview_url": f"https://{slug}.fieldit.app/site/",
+    }
+
+
+def validate_site_config(
+    raw_site: Any,
+    *,
+    slug: str,
+    brand_name: str,
+    tagline: str = "",
+    support_label: str = "",
+    existing_site: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate and sanitize tenant multi-page static website settings."""
+    clean_slug = validate_tenant_slug(slug)
+    defaults = default_site_config(brand_name, clean_slug, tagline=tagline, support_label=support_label)
+    base = dict(defaults)
+    if isinstance(existing_site, dict):
+        for k in ("enabled", "title", "description", "index_body", "extra_pages", "last_build"):
+            if k in existing_site and existing_site[k] is not None:
+                base[k] = existing_site[k]
+
+    incoming = raw_site if isinstance(raw_site, dict) else {}
+
+    enabled_raw = incoming.get("enabled", incoming.get("site_enabled", base.get("enabled", False)))
+    if isinstance(enabled_raw, str):
+        enabled = enabled_raw.strip().lower() in {"1", "true", "yes", "on"}
+    else:
+        enabled = bool(enabled_raw)
+
+    title = assert_no_script_tags(
+        assert_no_parent_brands(
+            incoming.get("title", incoming.get("site_title", base.get("title", defaults["title"]))),
+            "site.title",
+        ),
+        "site.title",
+    )[:120]
+    if not title:
+        title = defaults["title"]
+
+    description = assert_no_script_tags(
+        assert_no_parent_brands(
+            incoming.get(
+                "description",
+                incoming.get("site_description", base.get("description", defaults["description"])),
+            ),
+            "site.description",
+        ),
+        "site.description",
+    )[:240]
+
+    index_body = assert_no_script_tags(
+        assert_no_parent_brands(
+            incoming.get("index_body", base.get("index_body", defaults["index_body"])),
+            "site.index_body",
+        ),
+        "site.index_body",
+    )[:20000]
+
+    raw_pages = incoming.get("extra_pages", base.get("extra_pages", defaults["extra_pages"]))
+    if not isinstance(raw_pages, list):
+        raise ValueError("Field 'site.extra_pages' must be a list of page objects.")
+    if len(raw_pages) > MAX_EXTRA_PAGES:
+        raise ValueError(f"Field 'site.extra_pages' cannot exceed {MAX_EXTRA_PAGES} pages.")
+
+    seen_slugs: set[str] = set()
+    clean_pages: list[dict[str, Any]] = []
+    for idx, page in enumerate(raw_pages, start=1):
+        if not isinstance(page, dict):
+            raise ValueError(f"site.extra_pages[{idx - 1}] must be an object.")
+        raw_p_slug = str(page.get("slug") or f"page-{idx}").strip().lower()
+        raw_p_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_p_slug).strip("-")
+        if not raw_p_slug or not _PAGE_SLUG_RE.fullmatch(raw_p_slug):
+            raise ValueError(f"Invalid page slug in site.extra_pages[{idx - 1}]: {page.get('slug')!r}")
+        if raw_p_slug in _RESERVED_PARENT_SLUGS or contains_parent_brand(raw_p_slug.replace("-", " ")):
+            raise ValueError(f"Restricted page slug in site.extra_pages[{idx - 1}]: {raw_p_slug!r}")
+        if raw_p_slug in seen_slugs:
+            raise ValueError(f"Duplicate page slug in site.extra_pages: {raw_p_slug!r}")
+        seen_slugs.add(raw_p_slug)
+
+        p_title = assert_no_script_tags(
+            assert_no_parent_brands(page.get("title") or raw_p_slug.title(), f"site.extra_pages[{raw_p_slug}].title"),
+            f"site.extra_pages[{raw_p_slug}].title",
+        )[:120]
+        p_desc = assert_no_script_tags(
+            assert_no_parent_brands(page.get("description") or "", f"site.extra_pages[{raw_p_slug}].description"),
+            f"site.extra_pages[{raw_p_slug}].description",
+        )[:240]
+        p_body = assert_no_script_tags(
+            assert_no_parent_brands(page.get("body") or "", f"site.extra_pages[{raw_p_slug}].body"),
+            f"site.extra_pages[{raw_p_slug}].body",
+        )[:20000]
+        p_enabled_raw = page.get("enabled", True)
+        if isinstance(p_enabled_raw, str):
+            p_enabled = p_enabled_raw.strip().lower() in {"1", "true", "yes", "on"}
+        else:
+            p_enabled = bool(p_enabled_raw)
+
+        clean_pages.append({
+            "slug": raw_p_slug,
+            "title": p_title,
+            "description": p_desc,
+            "body": p_body,
+            "enabled": p_enabled,
+        })
+
+    result: dict[str, Any] = {
+        "enabled": enabled,
+        "title": title,
+        "description": description,
+        "index_body": index_body,
+        "extra_pages": clean_pages,
+        "preview_path": "/site/",
+        "preview_url": f"https://{clean_slug}.fieldit.app/site/",
+    }
+    if isinstance(base.get("last_build"), dict):
+        result["last_build"] = dict(base["last_build"])
+    return result
 
 
 def validate_tenant_slug(slug: Any) -> str:
@@ -643,6 +840,7 @@ def build_brand_kit_payload(
     slug: str,
     raw_payload: dict[str, Any],
     existing_custom_assets: dict[str, Any] | None = None,
+    existing_site: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate inputs, derive WCAG-checked tokens, and assemble a complete white-label brand kit."""
     clean_slug = validate_tenant_slug(slug)
@@ -807,6 +1005,22 @@ def build_brand_kit_payload(
         isolation_mode = "STANDARD"
         isolated_flag = False
 
+    raw_site = raw_payload.get("site") if isinstance(raw_payload.get("site"), dict) else {}
+    if not raw_site and ("site_enabled" in raw_payload or "extra_pages" in raw_payload):
+        raw_site = {
+            k: raw_payload[k]
+            for k in ("site_enabled", "site_title", "site_description", "index_body", "extra_pages")
+            if k in raw_payload
+        }
+    site_cfg = validate_site_config(
+        raw_site,
+        slug=clean_slug,
+        brand_name=brand_name,
+        tagline=tagline,
+        support_label=support_label,
+        existing_site=existing_site,
+    )
+
     now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "schema_version": "1.0",
@@ -837,6 +1051,7 @@ def build_brand_kit_payload(
             "asset_urls": asset_urls,
             "generated_urls": generated_urls,
         },
+        "site": site_cfg,
         "generated_svgs": svg_pack,
         "updated_at": now_iso,
     }
@@ -882,11 +1097,26 @@ def _kit_to_brand_config(
 
 def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
     """Hydrate a Studio brand kit from a tenant_brands row (using studio_kit_json or columns)."""
+    row_site_cfg = dict(row.get("site_config") or {}) if isinstance(row.get("site_config"), dict) else {}
+    if row_site_cfg and "enabled" not in row_site_cfg:
+        row_site_cfg["enabled"] = bool(row.get("site_enabled"))
+
     raw_kit = str(row.get("studio_kit_json") or "").strip()
     if raw_kit:
         try:
             parsed = json.loads(raw_kit)
             if isinstance(parsed, dict):
+                if row_site_cfg:
+                    parsed["site"] = row_site_cfg
+                elif "site" not in parsed or not isinstance(parsed.get("site"), dict):
+                    ident = parsed.get("identity") or {}
+                    parsed["site"] = validate_site_config(
+                        {"enabled": bool(row.get("site_enabled"))},
+                        slug=clean_slug,
+                        brand_name=str(ident.get("brand_name") or row.get("display_name") or clean_slug),
+                        tagline=str(ident.get("tagline") or row.get("tagline") or ""),
+                        support_label=str(ident.get("support_label") or ""),
+                    )
                 if row.get("updated_at"):
                     parsed["updated_at"] = row["updated_at"]
                 return parsed
@@ -909,7 +1139,8 @@ def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
             "font_mono": row.get("font_mono") or "JetBrains Mono",
         },
     }
-    kit = build_brand_kit_payload(clean_slug, reconstructed_input)
+    existing_site = row_site_cfg or {"enabled": bool(row.get("site_enabled"))}
+    kit = build_brand_kit_payload(clean_slug, reconstructed_input, existing_site=existing_site)
     if row.get("updated_at"):
         kit["updated_at"] = row["updated_at"]
     return kit
@@ -921,33 +1152,49 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
 
     existing_row = db.get_tenant_brand(clean_slug)
     existing_assets: dict[str, Any] = {}
+    existing_site: dict[str, Any] | None = None
     existing_logo_path = ""
     existing_logo_mime: str | None = None
     if existing_row is not None:
         existing_logo_path = str(existing_row.get("logo_path") or "")
         if existing_row.get("logo_mime"):
             existing_logo_mime = str(existing_row["logo_mime"])
+        if isinstance(existing_row.get("site_config"), dict) and existing_row["site_config"]:
+            existing_site = dict(existing_row["site_config"])
+            if "enabled" not in existing_site:
+                existing_site["enabled"] = bool(existing_row.get("site_enabled"))
         raw_prev_kit = str(existing_row.get("studio_kit_json") or "").strip()
         if raw_prev_kit:
             try:
                 prev = json.loads(raw_prev_kit)
-                if isinstance(prev, dict) and isinstance(prev.get("visuals"), dict):
-                    prev_assets = prev["visuals"].get("custom_assets")
-                    if isinstance(prev_assets, dict):
-                        existing_assets = dict(prev_assets)
+                if isinstance(prev, dict):
+                    if isinstance(prev.get("visuals"), dict):
+                        prev_assets = prev["visuals"].get("custom_assets")
+                        if isinstance(prev_assets, dict):
+                            existing_assets = dict(prev_assets)
+                    if existing_site is None and isinstance(prev.get("site"), dict):
+                        existing_site = dict(prev["site"])
             except json.JSONDecodeError as exc:
                 print(f"[tenant-branding] failed parsing existing studio_kit_json for {clean_slug}: {exc}", flush=True)
 
-    kit = build_brand_kit_payload(clean_slug, raw_payload, existing_custom_assets=existing_assets)
+    kit = build_brand_kit_payload(
+        clean_slug,
+        raw_payload,
+        existing_custom_assets=existing_assets,
+        existing_site=existing_site,
+    )
     brand_cfg = _kit_to_brand_config(clean_slug, kit, existing_logo_path=existing_logo_path)
     validated = branding.validate_tenant_brand_config(
         clean_slug, brand_cfg, source=f"studio:{clean_slug}"
     )
+    site_cfg = kit.get("site") if isinstance(kit.get("site"), dict) else {}
     saved = db.upsert_tenant_brand(
         clean_slug,
         validated,
         logo_mime=existing_logo_mime,
         studio_kit_json=json.dumps(kit),
+        site_enabled=bool(site_cfg.get("enabled", False)),
+        site_config=site_cfg,
     )
     if saved.get("updated_at"):
         kit["updated_at"] = saved["updated_at"]
@@ -1112,6 +1359,11 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
         "css_variables": kit["css_variables"],
         "wcag_contrast": kit["wcag_contrast"],
         "visuals": kit["visuals"],
+        "site": kit.get("site")
+        or default_site_config(
+            str((kit.get("identity") or {}).get("brand_name") or kit["slug"]),
+            kit["slug"],
+        ),
         "generated_svgs": kit["generated_svgs"],
         "exported_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
@@ -1119,3 +1371,182 @@ def build_export_manifest(slug: str) -> dict[str, Any]:
     if contains_parent_brand(serialized):
         raise ValueError("Refusing to export white-label manifest containing parent-brand identifiers.")
     return manifest
+
+
+def build_and_publish_tenant_site(
+    slug: str,
+    raw_overrides: dict[str, Any] | None = None,
+    *,
+    output_dir: str | None = None,
+    dashboard_dir: str | None = None,
+    expected_version: str | None = None,
+    source_date_epoch: int | None = None,
+    run_cmd: Any | None = None,
+) -> dict[str, Any]:
+    """Compile a tenant's multi-page Zola site, persist via store_matter_site_tree(), and atomically publish."""
+    import tempfile
+
+    clean_slug = validate_tenant_slug(slug)
+    overrides = raw_overrides if isinstance(raw_overrides, dict) else {}
+
+    kit: dict[str, Any] | None = None
+    try:
+        kit = load_tenant_brand(clean_slug)
+    except LookupError:
+        kit = None
+
+    db_row = db.get_tenant_brand(clean_slug)
+    if kit is None and db_row is None:
+        raise LookupError(f"Tenant brand not found: {clean_slug}")
+
+    if kit is not None:
+        ident = kit.get("identity") or {}
+        brand_name = str(ident.get("brand_name") or clean_slug)
+        tagline = str(ident.get("tagline") or "")
+        support_label = str(ident.get("support_label") or "")
+        existing_site = kit.get("site") if isinstance(kit.get("site"), dict) else None
+    else:
+        assert db_row is not None
+        brand_name = str(db_row.get("display_name") or clean_slug)
+        tagline = str(db_row.get("tagline") or "")
+        support_label = ""
+        existing_site = dict(db_row.get("site_config") or {})
+        if "enabled" not in existing_site:
+            existing_site["enabled"] = bool(db_row.get("site_enabled"))
+
+    site_override = overrides.get("site") if isinstance(overrides.get("site"), dict) else {}
+    merged_override = dict(site_override)
+    for k in ("enabled", "site_enabled", "title", "site_title", "description", "site_description", "index_body", "extra_pages"):
+        if k in overrides and k not in merged_override:
+            merged_override[k] = overrides[k]
+
+    site_cfg = validate_site_config(
+        merged_override,
+        slug=clean_slug,
+        brand_name=brand_name,
+        tagline=tagline,
+        support_label=support_label,
+        existing_site=existing_site,
+    )
+    if not site_cfg["enabled"]:
+        raise SiteDisabledError(
+            f"Static website is disabled for tenant '{clean_slug}'. Enable the website toggle before building."
+        )
+
+    # Ensure tenant_brands DB row exists and reflects site_enabled=True before compiling/publishing.
+    if db_row is None and kit is not None:
+        validated = branding.validate_tenant_brand_config(
+            clean_slug,
+            _kit_to_brand_config(clean_slug, kit),
+            source=f"studio:{clean_slug}",
+        )
+        db.upsert_tenant_brand(
+            clean_slug,
+            validated,
+            studio_kit_json=json.dumps(kit),
+            site_enabled=True,
+            site_config=site_cfg,
+        )
+    else:
+        db.update_tenant_site_settings(clean_slug, site_enabled=True, site_config=site_cfg)
+
+    matter_id = doc_helpers.validate_matter_id(
+        overrides.get("matter_id") or DEFAULT_SITE_MATTER_ID
+    )
+    revision = doc_helpers.validate_revision(
+        overrides.get("revision") or DEFAULT_SITE_REVISION
+    )
+    base_url = str(overrides.get("base_url") or f"https://{clean_slug}.fieldit.app/site").strip()
+    active_pages = [
+        {
+            "slug": p["slug"],
+            "title": p["title"],
+            "description": p.get("description", ""),
+            "body": p.get("body", ""),
+        }
+        for p in site_cfg.get("extra_pages", [])
+        if p.get("enabled", True)
+    ]
+
+    publish_flag = overrides.get("publish", True)
+    should_publish = publish_flag if isinstance(publish_flag, bool) else str(publish_flag).lower() in {"1", "true", "yes"}
+
+    with tempfile.TemporaryDirectory(prefix=f"flightdeck_tenant_site_{clean_slug}_") as tmp_dir:
+        out_dir = os.path.join(tmp_dir, "public")
+        log_path = os.path.join(tmp_dir, "zola_build_log.json")
+        build_res = zola_runner.build_zola_site(
+            out_dir,
+            "it_whitelabel",
+            white_label=True,
+            site_title=site_cfg["title"],
+            site_description=site_cfg["description"],
+            index_body=site_cfg["index_body"],
+            base_url=base_url,
+            extra_pages=active_pages,
+            build_log_path=log_path,
+            expected_version=expected_version or zola_runner.REQUIRED_ZOLA_VERSION,
+            source_date_epoch=source_date_epoch,
+            tenant_id=clean_slug,
+            tenant_slug=clean_slug,
+            run_cmd=run_cmd,
+        )
+        stored_tree = doc_helpers.store_matter_site_tree(
+            matter_id,
+            revision,
+            out_dir,
+            tenant_id=clean_slug,
+            isolated=True,
+            classification="CLIENT-ISOLATED",
+        )
+        published: dict[str, Any] | None = None
+        if should_publish:
+            published = brand_publisher.publish_tenant_site(
+                clean_slug,
+                out_dir,
+                output_dir=output_dir,
+                dashboard_dir=dashboard_dir,
+            )
+
+    last_build = {
+        "built_at": build_res.timestamp,
+        "zola_version": build_res.zola_version,
+        "manifest_sha256": build_res.manifest_sha256,
+        "file_count": build_res.file_count,
+        "total_bytes": build_res.total_bytes,
+        "matter_id": matter_id,
+        "revision": revision,
+        "site_manifest_name": stored_tree["manifest_name"],
+        "pages": [p["slug"] for p in active_pages],
+        "published": bool(published and published.get("site_published")),
+        "preview_path": "/site/",
+        "preview_url": f"https://{clean_slug}.fieldit.app/site/",
+    }
+    site_cfg["last_build"] = last_build
+    updated_kit_json: str | None = None
+    if kit is not None:
+        kit["site"] = site_cfg
+        kit["updated_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        updated_kit_json = json.dumps(kit)
+    db.update_tenant_site_settings(
+        clean_slug,
+        site_enabled=True,
+        site_config=site_cfg,
+        studio_kit_json=updated_kit_json,
+    )
+
+    return {
+        "ok": True,
+        "slug": clean_slug,
+        "zola_version": build_res.zola_version,
+        "manifest_sha256": build_res.manifest_sha256,
+        "index_sha256": build_res.index_sha256,
+        "file_count": build_res.file_count,
+        "total_bytes": build_res.total_bytes,
+        "pages": [p["slug"] for p in active_pages],
+        "site_manifest_name": stored_tree["manifest_name"],
+        "site_manifest": stored_tree["manifest"],
+        "published": published,
+        "preview_path": "/site/",
+        "preview_url": f"https://{clean_slug}.fieldit.app/site/",
+        "site": site_cfg,
+    }

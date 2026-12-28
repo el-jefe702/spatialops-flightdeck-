@@ -156,11 +156,16 @@ def test_cf_tunnel_auth_guard_protects_api_routes(monkeypatch: pytest.MonkeyPatc
     # Omitting Cf-Ray must NOT bypass auth when REQUIRE_CF_ACCESS_JWT=true
     ok_no_ray, code_no_ray, err_no_ray = flightdeck_app.check_request_auth({}, "/api/events")
     assert (ok_no_ray, code_no_ray, err_no_ray["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
-    # Explicit local/test opt-out allows unauthenticated local requests when bound to loopback
+    # Loopback without explicit FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true must fail closed
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", raising=False)
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
+    ok_no_optin, code_no_optin, err_no_optin = flightdeck_app.check_request_auth({}, "/api/events")
+    assert (ok_no_optin, code_no_optin, err_no_optin["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
+    # Explicit local/test opt-out allows unauthenticated local requests when bound to loopback
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     assert flightdeck_app.check_request_auth({}, "/api/events")[0] is True
-    # Non-loopback bind must still fail closed even when REQUIRE_CF_ACCESS_JWT=false
+    # Non-loopback bind must still fail closed even when REQUIRE_CF_ACCESS_JWT=false and opt-in is set
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "0.0.0.0")
     ok_nonlocal, code_nonlocal, err_nonlocal = flightdeck_app.check_request_auth({}, "/api/events")
     assert (ok_nonlocal, code_nonlocal, err_nonlocal["error"]) == (False, 403, "CF_ACCESS_REQUIRED")
@@ -684,6 +689,7 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
     flightdeck_app.db.reset_init_state()
     flightdeck_app.db.init_db()
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setattr(
@@ -812,13 +818,28 @@ def test_quote_brake_enforced_from_persisted_state_across_api_and_stage02(
         assert (code_new_blocked, res_new_blocked["error"]) == (404, "matter_not_found")
         assert flightdeck_app.db.get_matter("MAT-20261225-999") is None
 
-        # 7. Persisted pricing_tier == PILOT_ZERO unlocks Stage 02 and /api/stage02/generate
+        # 7. Saving pricing_tier == PILOT_ZERO without approval keeps 03-m1 UNAPPROVED and blocks Stage 02
         code_set_pz, st_pz = _post(
             "/api/state",
             {"matter_id": mid_pz, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
         )
         assert code_set_pz == 200
         assert st_pz["pricing_tier"] == "PILOT_ZERO"
+        assert st_pz["gates"]["03-m1"] == "UNAPPROVED"
+
+        code_pz_blocked, res_pz_blocked = _post("/api/state", {"matter_id": mid_pz, "selectedStage": "02"})
+        assert (code_pz_blocked, res_pz_blocked["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+
+        code_pz_gen_blocked, res_pz_gen_blocked = _post("/api/stage02/generate", {"matter_id": mid_pz, "kind": "spec"})
+        assert (code_pz_gen_blocked, res_pz_gen_blocked["error"]) == (409, "QUOTE_BRAKE_ENGAGED")
+
+        # Explicit POST /api/stage03m1/approve sets gates["03-m1"] == PILOT_ZERO and unlocks Stage 02
+        code_pz_app, res_pz_app = _post(
+            "/api/stage03m1/approve",
+            {"matter_id": mid_pz, "pricing_tier": "PILOT_ZERO", "quote_usd": 0.0},
+        )
+        assert code_pz_app == 200
+        assert res_pz_app["state"]["gates"]["03-m1"] == "PILOT_ZERO"
 
         code_pz_s02, st_pz_s02 = _post("/api/state", {"matter_id": mid_pz, "selectedStage": "02"})
         assert code_pz_s02 == 200
@@ -910,6 +931,7 @@ def test_http_matter_id_validation_blocks_db_and_cross_matter_root_file_disclosu
     monkeypatch.setattr(backend_db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(backend_db, "DB_PATH", str(data_dir / "flightdeck.db"))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.setattr(integ, "sync_drive_catalog", lambda manifest, path: {"status": "ok"})
@@ -1125,6 +1147,7 @@ def test_rsi_run_enforces_server_side_mode_and_validates_stage_branch(
         },
     )
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.setenv("FLIGHTDECK_API_HOST", "127.0.0.1")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
 

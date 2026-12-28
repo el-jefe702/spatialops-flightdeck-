@@ -48,7 +48,7 @@
         <div class="flex items-center gap-sm">
           <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">NO ACTIVE MATTER</span>
           </div>
           <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
         </div>
@@ -80,7 +80,7 @@
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
           <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">0 QUEUED</span>
           </span>
         </button>
       </div>
@@ -108,21 +108,21 @@
             <span>Re-inject Code / Spec</span>
           </button>
           <span class="font-label text-label-sm text-on-surface-variant">Pre-Work Lock Gate</span>
-          <button id="planner-lock-switch" type="button" role="switch" aria-checked="true" aria-label="Pre-Work Lock Gate" class="relative inline-flex items-center w-10 h-6 rounded-full bg-primary-container border border-primary transition-colors duration-state-change ease-state-change">
-            <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-primary translate-x-5 transition-transform duration-state-change ease-state-change"></span>
+          <button id="planner-lock-switch" type="button" role="switch" aria-checked="false" aria-label="Pre-Work Lock Gate" class="relative inline-flex items-center w-10 h-6 rounded-full bg-surface-container border border-outline-variant transition-colors duration-state-change ease-state-change">
+            <span class="switch-thumb inline-block w-3.5 h-3.5 rounded-full bg-outline translate-x-0.5 transition-transform duration-state-change ease-state-change"></span>
           </button>
         </div>
       </div>
 
       <!-- TELEMETRY STRIP (4 Metric Cards) -->
       <section aria-label="Solution Planner Telemetry" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-lg items-stretch">
-        <article class="panel-elevation border border-primary rounded-md p-lg flex flex-col justify-between gap-sm">
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant">LOCKED FACTS</span>
             <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">lock</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface tabular-nums">14 Locked</span>
-          <span class="font-mono text-mono-sm text-success">SCOPE BASELINE SET</span>
+          <span id="s01-metric-locked-count" class="font-headline text-headline-md text-on-surface tabular-nums">0 Locked</span>
+          <span id="s01-metric-locked-sub" class="font-mono text-mono-sm text-on-surface-variant">PENDING</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -130,8 +130,8 @@
             <span class="font-label text-label-sm text-on-surface-variant">OPEN ITEMS</span>
             <span class="material-symbols-outlined text-warning text-title-md" aria-hidden="true">pending_actions</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface tabular-nums">2 Open</span>
-          <span class="font-mono text-mono-sm text-warning">RESOLVE OR WAIVE</span>
+          <span id="s01-metric-open-count" class="font-headline text-headline-md text-on-surface tabular-nums">0 Open</span>
+          <span id="s01-metric-open-sub" class="font-mono text-mono-sm text-on-surface-variant">PENDING</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -139,17 +139,17 @@
             <span class="font-label text-label-sm text-on-surface-variant">VOICE / NOTES</span>
             <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">mic</span>
           </div>
-          <span id="voice-metric-state" class="font-headline text-headline-md text-on-surface">Manual Notes</span>
+          <span id="voice-metric-state" class="font-headline text-headline-md text-on-surface">Not Run</span>
           <span class="font-mono text-mono-sm text-tertiary">MANUAL ENTRY OR REINJECT</span>
         </article>
 
-        <article class="panel-elevation border border-tertiary rounded-md p-lg flex flex-col justify-between gap-sm">
+        <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
             <span class="font-label text-label-sm text-on-surface-variant">01b MILLION-O-METER</span>
             <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">speed</span>
           </div>
-          <span class="font-headline text-headline-md text-on-surface tabular-nums">73.5 / 100</span>
-          <span class="font-mono text-mono-sm text-success">PILOT PASS</span>
+          <span id="s01-metric-mom-score" class="font-headline text-headline-md text-on-surface tabular-nums">— / 100</span>
+          <span id="s01-metric-mom-verdict" class="font-mono text-mono-sm text-on-surface-variant">NOT RUN</span>
         </article>
       </section>
 
@@ -162,8 +162,8 @@
             <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Scope &amp; Fact Ledger</h2>
             <div class="flex items-center gap-xs">
               <button type="button" data-filter="ALL" aria-pressed="true" class="fact-filter px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-sm">ALL</button>
-              <button type="button" data-filter="OPEN" aria-pressed="false" class="fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">OPEN (2)</button>
-              <button type="button" data-filter="LOCKED" aria-pressed="false" class="fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">LOCKED (14)</button>
+              <button id="s01-filter-open" type="button" data-filter="OPEN" aria-pressed="false" class="fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">OPEN (0)</button>
+              <button id="s01-filter-locked" type="button" data-filter="LOCKED" aria-pressed="false" class="fact-filter px-sm py-xs rounded bg-surface text-on-surface-variant border border-outline-variant font-mono text-mono-sm">LOCKED (0)</button>
             </div>
           </header>
 
@@ -218,33 +218,33 @@
                 </button>
               </div>
               <p id="voice-transcript-box" class="font-mono text-mono-sm text-on-surface-variant leading-relaxed">
-                Optional: capture founder voice notes to resolve OPEN items (FACT-015, FACT-016) directly into locked JSON.
+                Optional: capture founder voice notes to resolve OPEN items directly into locked JSON.
               </p>
             </div>
 
             <!-- 01b Million-O-Meter Branch Card -->
-            <div class="p-lg rounded bg-surface border border-tertiary flex flex-col gap-md">
+            <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-md">
               <div class="flex items-center justify-between">
                 <span class="font-mono text-mono-sm text-tertiary">01b BRANCH // MILLION-O-METER</span>
-                <span class="font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums">73.5 / 100 · PILOT PASS</span>
+                <span id="s01-mom-badge" class="font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant tabular-nums">NOT RUN · PENDING</span>
               </div>
 
               <div class="grid grid-cols-2 gap-sm font-mono text-mono-sm tabular-nums">
                 <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
                   <span class="text-on-surface-variant">Demand Signal</span>
-                  <span class="text-tertiary">82 / 100</span>
+                  <span id="s01-mom-demand" class="text-on-surface-variant">— / 100</span>
                 </div>
                 <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
                   <span class="text-on-surface-variant">Margin Floor</span>
-                  <span class="text-tertiary">74 / 100</span>
+                  <span id="s01-mom-margin" class="text-on-surface-variant">— / 100</span>
                 </div>
                 <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
                   <span class="text-on-surface-variant">Entity Fit</span>
-                  <span class="text-tertiary">78 / 100</span>
+                  <span id="s01-mom-entity" class="text-on-surface-variant">— / 100</span>
                 </div>
                 <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
                   <span class="text-on-surface-variant">Delivery Speed</span>
-                  <span class="text-tertiary">60 / 100</span>
+                  <span id="s01-mom-speed" class="text-on-surface-variant">— / 100</span>
                 </div>
               </div>
             </div>
@@ -313,23 +313,7 @@
       });
     }
 
-    document.getElementById('planner-lock-switch').addEventListener('click', function () {
-      const checked = this.getAttribute('aria-checked') === 'true';
-      const next = !checked;
-      this.setAttribute('aria-checked', String(next));
-      const thumb = this.querySelector('.switch-thumb');
-      if (next) {
-        this.classList.remove('bg-surface-container', 'border-outline-variant');
-        this.classList.add('bg-primary-container', 'border-primary');
-        thumb.classList.remove('bg-outline', 'translate-x-0.5');
-        thumb.classList.add('bg-primary', 'translate-x-5');
-      } else {
-        this.classList.add('bg-surface-container', 'border-outline-variant');
-        this.classList.remove('bg-primary-container', 'border-primary');
-        thumb.classList.add('bg-outline', 'translate-x-0.5');
-        thumb.classList.remove('bg-primary', 'translate-x-5');
-      }
-    });
+    // #planner-lock-switch is wired to saveState() with rollback in flightdeck-actions.js
   </script>
 
 

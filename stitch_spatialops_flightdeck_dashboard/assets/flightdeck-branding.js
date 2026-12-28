@@ -534,7 +534,9 @@
   function saveLocalDraft(draft, slug) {
     try {
       const resolvedSlug = String(slug !== undefined ? slug : (draft && draft.slug) || '').trim().toLowerCase();
-      localStorage.setItem(draftKeyForTenant(resolvedSlug), JSON.stringify(draft));
+      const serialized = JSON.stringify(draft);
+      localStorage.setItem(draftKeyForTenant(resolvedSlug), serialized);
+      localStorage.setItem(DRAFT_BRAND_KEY, serialized);
       if (resolvedSlug) {
         localStorage.setItem(LAST_DRAFT_SLUG_KEY, resolvedSlug);
       }
