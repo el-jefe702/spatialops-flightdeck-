@@ -86,13 +86,72 @@ def _request_tenant_slug(self: Any) -> str | None:
     return slug or None
 
 
+def _resolve_brand_tenant_scope(
+    self: Any,
+    body: dict[str, Any] | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """Resolve (ok, tenant_slug, brand_tenant_id) bound to the authenticated principal for non-admins.
+
+    For non-admin callers, any mismatched X-Tenant-Slug header or body.tenant_id is rejected
+    with HTTP 403 FORBIDDEN_TENANT_SCOPE, and tenant_slug/brand_tenant_id are derived
+    exclusively from principal.tenant_id.
+    """
+    principal = db.get_handler_principal(self)
+    raw_slug = _request_tenant_slug(self)
+    raw_body_tid = (
+        str(body.get("tenant_id") or "").strip()
+        if isinstance(body, dict) and body.get("tenant_id") is not None
+        else ""
+    )
+    if principal.is_admin():
+        return True, raw_slug, (raw_body_tid or None)
+
+    bound_tid = str(principal.tenant_id or "").strip()
+    if not bound_tid:
+        self._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Authenticated principal is missing a tenant scope.",
+            },
+        )
+        return False, None, None
+
+    if raw_slug and raw_slug.lower() != bound_tid.lower():
+        self._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Requested tenant slug does not match authenticated tenant.",
+                "tenant_id": bound_tid,
+            },
+        )
+        return False, None, None
+
+    if raw_body_tid and raw_body_tid.lower() != bound_tid.lower():
+        self._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Requested tenant_id does not match authenticated tenant.",
+                "tenant_id": bound_tid,
+            },
+        )
+        return False, None, None
+
+    derived_slug = bound_tid.lower() if raw_slug else None
+    return True, derived_slug, bound_tid
+
+
 def _resolve_matter_brand(
     self: Any,
     state: dict[str, Any],
     body: dict[str, Any],
 ) -> tuple[bool, dict[str, str] | None, bool]:
     """Validate matter entity and optional brand_override, failing closed on mismatch or white-label conflict."""
-    tenant_slug = _request_tenant_slug(self)
+    ok_scope, tenant_slug, brand_tenant_id = _resolve_brand_tenant_scope(self, body)
+    if not ok_scope:
+        return False, None, False
     raw_state_entity = state.get("entity")
     try:
         state_key = branding.resolve_entity_key(raw_state_entity, white_label=False)
@@ -168,12 +227,11 @@ def _resolve_matter_brand(
             )
             return False, None, False
 
-    tenant_id = body.get("tenant_id") if isinstance(body, dict) else None
     try:
         brand = branding.load_brand(
             effective_base_key,
             white_label=locked_white_label,
-            tenant_id=tenant_id,
+            tenant_id=brand_tenant_id,
             tenant_slug=tenant_slug,
         )
     except LookupError as exc:
@@ -703,6 +761,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     with open(tmp_svg, "wb") as sf:
                         sf.write(svg_bytes)
                     compile_assets = {svg_rel_typst: tmp_svg}
+                compile_brand_tenant_id = (
+                    principal.tenant_id
+                    if not principal.is_admin()
+                    else (body.get("tenant_id") if isinstance(body, dict) else None)
+                )
                 result = typst_runner.compile_typst(
                     tmp_typ,
                     tmp_pdf,
@@ -712,7 +775,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
                     assets=compile_assets,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
+                    tenant_id=compile_brand_tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                     run_cmd=ctx.run_subprocess_cancellable if is_async else None,
                 )
@@ -1317,6 +1380,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 tmp_build_log = os.path.join(tmp_dir, inv_build_log_name)
                 with open(tmp_typ, "w", encoding="utf-8") as f:
                     f.write(inv_typ)
+                inv_principal = db.get_handler_principal(self)
+                inv_brand_tenant_id = (
+                    inv_principal.tenant_id
+                    if not inv_principal.is_admin()
+                    else (body.get("tenant_id") if isinstance(body, dict) else None)
+                )
                 result = typst_runner.compile_typst(
                     tmp_typ,
                     tmp_pdf,
@@ -1325,7 +1394,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     build_log_path=tmp_build_log,
                     strict_warnings=strict_warnings_opt,
                     creation_timestamp=build_ts_epoch,
-                    tenant_id=body.get("tenant_id") if isinstance(body, dict) else None,
+                    tenant_id=inv_brand_tenant_id,
                     tenant_slug=brand.get("tenant_slug"),
                 )
                 with open(tmp_pdf, "rb") as pf:

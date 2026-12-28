@@ -47,6 +47,63 @@ def _request_tenant_slug(self: Any) -> str | None:
     return slug or None
 
 
+def _resolve_stage02_brand_tenant(
+    self: Any,
+    body: dict[str, Any] | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """Resolve (ok, tenant_slug, brand_tenant_id) bound to the authenticated principal for non-admins.
+
+    For non-admin callers, any mismatched X-Tenant-Slug header or body.tenant_id is rejected
+    with HTTP 403 FORBIDDEN_TENANT_SCOPE, and tenant_slug/brand_tenant_id are derived
+    exclusively from principal.tenant_id.
+    """
+    principal = db.get_handler_principal(self)
+    raw_slug = _request_tenant_slug(self)
+    raw_body_tid = (
+        str(body.get("tenant_id") or "").strip()
+        if isinstance(body, dict) and body.get("tenant_id") is not None
+        else ""
+    )
+    if principal.is_admin():
+        return True, raw_slug, (raw_body_tid or None)
+
+    bound_tid = str(principal.tenant_id or "").strip()
+    if not bound_tid:
+        self._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Authenticated principal is missing a tenant scope.",
+            },
+        )
+        return False, None, None
+
+    if raw_slug and raw_slug.lower() != bound_tid.lower():
+        self._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Requested tenant slug does not match authenticated tenant.",
+                "tenant_id": bound_tid,
+            },
+        )
+        return False, None, None
+
+    if raw_body_tid and raw_body_tid.lower() != bound_tid.lower():
+        self._send_json(
+            403,
+            {
+                "error": "FORBIDDEN_TENANT_SCOPE",
+                "message": "Requested tenant_id does not match authenticated tenant.",
+                "tenant_id": bound_tid,
+            },
+        )
+        return False, None, None
+
+    derived_slug = bound_tid.lower() if raw_slug else None
+    return True, derived_slug, bound_tid
+
+
 def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BDF8") -> str:
     """Convert a #RRGGBB hex string into an OpenSCAD [r, g, b, alpha] vector."""
     raw = str(hex_color or "").strip().lstrip("#")
@@ -61,12 +118,17 @@ def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BD
     return f"[{r}, {g}, {b}, {round(float(alpha), 2)}]"
 
 
-def _svg_brand_palette(entity: str, tenant_slug: str | None = None) -> dict[str, str]:
+def _svg_brand_palette(
+    entity: str,
+    tenant_slug: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, str]:
     """Return SVG/CAD colors and display label driven by backend/branding.py per avenue or tenant."""
     try:
         brand = branding.load_brand(
             entity,
             white_label=bool(tenant_slug),
+            tenant_id=tenant_id,
             tenant_slug=tenant_slug,
         )
     except (ValueError, LookupError):
@@ -448,14 +510,16 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        ok_brand_scope, tenant_slug, brand_tenant_id = _resolve_stage02_brand_tenant(self, body)
+        if not ok_brand_scope:
+            return True
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
                 brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
             else:
                 entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key)
+                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
         except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
@@ -611,7 +675,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_cad(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
+            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug, tenant_id=brand_tenant_id)
             esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
@@ -778,14 +842,16 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = _request_tenant_slug(self)
+        ok_brand_scope, tenant_slug, brand_tenant_id = _resolve_stage02_brand_tenant(self, body)
+        if not ok_brand_scope:
+            return True
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
                 brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
             else:
                 entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key)
+                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
         except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
@@ -841,7 +907,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         cad_archetype_used: str | None = None
         cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
+        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug, tenant_id=brand_tenant_id)
         esc_nick = _svg_esc(display_nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
