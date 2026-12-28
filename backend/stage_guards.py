@@ -25,6 +25,58 @@ POST_APPROVAL_LOCKED_QUOTE_FIELDS: tuple[str, ...] = (
     "quote_line_items",
 )
 _NUMERIC_QUOTE_FIELDS = frozenset({"quote_usd", "full_value_usd", "overhead_floor_usd"})
+FROZEN_STATE_LIFECYCLE_MUTATION_KEYS = frozenset({"archived", "frozenRelease"})
+FROZEN_STATE_ALLOWED_KEYS = frozenset(
+    {
+        "archived",
+        "frozenRelease",
+        "event",
+        "gates",
+        "matter_id",
+        "tenant_id",
+        "revision",
+        "base_updated_at",
+    }
+)
+
+
+def _is_allowed_frozen_gates(raw_gates: dict[str, Any], incoming_body: dict[str, Any]) -> bool:
+    """Return True iff non-empty gates on a frozen matter only set gate 05 to SHIPPED_V1_1 while freezing/archiving."""
+    if not (incoming_body.get("frozenRelease") is True or incoming_body.get("archived") is True):
+        return False
+    if len(raw_gates) != 1:
+        return False
+    (gate_key, gate_val), = raw_gates.items()
+    return str(gate_key).strip() == "05" and str(gate_val or "").strip() == "SHIPPED_V1_1"
+
+
+def is_frozen_lifecycle_only_state_payload(
+    incoming_body: dict[str, Any] | None,
+    *,
+    target_stage: str | None = None,
+    incoming_gates: dict[str, Any] | None = None,
+    incoming_pricing_tier: str | None = None,
+) -> bool:
+    """Return True iff a POST /api/state payload mutates only allowed lifecycle fields on a frozen matter."""
+    if not isinstance(incoming_body, dict) or not incoming_body:
+        return False
+    if target_stage is not None or incoming_pricing_tier is not None:
+        return False
+    if not any(k in incoming_body for k in FROZEN_STATE_LIFECYCLE_MUTATION_KEYS):
+        return False
+    if not set(incoming_body.keys()).issubset(FROZEN_STATE_ALLOWED_KEYS):
+        return False
+    if "gates" in incoming_body:
+        raw_gates = incoming_body.get("gates")
+        if raw_gates is not None:
+            if not isinstance(raw_gates, dict):
+                return False
+            if raw_gates and not _is_allowed_frozen_gates(raw_gates, incoming_body):
+                return False
+    if incoming_gates:
+        if not isinstance(incoming_gates, dict) or not _is_allowed_frozen_gates(incoming_gates, incoming_body):
+            return False
+    return True
 
 
 class PreconditionConflictError(Exception):
@@ -503,7 +555,19 @@ def check_route_preconditions(
     gate_02 = str(gates.get("02") or "").strip()
     is_failed_hard = gate_02 == "FAILED_HARD"
 
-    if spec.block_frozen and (is_frozen or is_failed_hard):
+    allow_frozen_lifecycle = (
+        route_key == "POST /api/state"
+        and is_frozen
+        and not is_failed_hard
+        and is_frozen_lifecycle_only_state_payload(
+            incoming_body,
+            target_stage=target_stage,
+            incoming_gates=incoming_gates,
+            incoming_pricing_tier=incoming_pricing_tier,
+        )
+    )
+
+    if spec.block_frozen and (is_failed_hard or (is_frozen and not allow_frozen_lifecycle)):
         reason_parts = []
         if is_frozen:
             reason_parts.append("frozenRelease=true")
