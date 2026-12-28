@@ -2087,7 +2087,11 @@
       return Promise.resolve();
     }
     var btn = $('tma-btn-reinject');
-    var confirmMessage = 'Reinject matter ' + mid + ' through Stage 09? This re-queues the matter in the pipeline.';
+    var currentStage = (state.matter && state.matter.selectedStage)
+      ? String(state.matter.selectedStage).trim()
+      : '';
+    var stagePhrase = currentStage ? (' at Stage ' + currentStage) : '';
+    var confirmMessage = 'Reinject matter ' + mid + stagePhrase + '? This re-queues the matter while preserving its entity, saved metadata, and current stage.';
     var confirmFn = typeof globalScope.openConfirmModal === 'function'
       ? globalScope.openConfirmModal
       : (typeof openConfirmModal === 'function' ? openConfirmModal : null);
@@ -2096,7 +2100,7 @@
     if (confirmFn) {
       confirmPromise = confirmFn({
         id: 'tma-reinject-confirm-modal',
-        title: 'Reinject Matter (Stage 09)?',
+        title: 'Reinject Matter?',
         message: confirmMessage,
         confirmLabel: 'Reinject Matter',
         cancelLabel: 'Cancel',
