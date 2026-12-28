@@ -344,14 +344,44 @@ def test_wildcard_put_unknown_route_returns_404_without_mutating_tenant_brands(
 def test_rls_tables_includes_tenant_brands_and_backfills_tenant_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # 1. _RLS_TABLES and init-rls.sql enforce RLS on tenant_brands
-    assert "tenant_brands" in db._RLS_TABLES
+    expected_rls_tables = (
+        "tenants",
+        "matter_sequences",
+        "matters",
+        "quote_line_items",
+        "stage_gates",
+        "triage_items",
+        "webhook_idempotency",
+        "events",
+        "subscriptions",
+        "usage_events",
+        "billing_sync_events",
+        "stripe_webhook_events",
+        "tenant_brands",
+        "tenant_api_keys",
+    )
+    # 1. _RLS_TABLES and init-rls.sql enforce RLS on all tenant-scoped tables (including billing & API keys)
     init_rls = (REPO_ROOT / "deploy" / "postgres" / "init-rls.sql").read_text(encoding="utf-8")
-    assert "ALTER TABLE tenant_brands ENABLE ROW LEVEL SECURITY;" in init_rls
-    assert "ALTER TABLE tenant_brands FORCE ROW LEVEL SECURITY;" in init_rls
-    assert "CREATE POLICY tenant_isolation ON tenant_brands" in init_rls
+    init_sh = (REPO_ROOT / "deploy" / "postgres" / "01-init-rls.sh").read_text(encoding="utf-8")
+    compose_yml = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 
-    # 2. _apply_postgres_schema enables/forces RLS and backfills tenant_id
+    assert "flightdeck_app_dev" not in init_rls
+    assert "flightdeck_app_dev" not in init_sh
+    assert "flightdeck_app_dev" not in compose_yml
+    assert "FLIGHTDECK_APP_DB_PASSWORD:?" in compose_yml
+
+    for tbl in expected_rls_tables:
+        assert tbl in db._RLS_TABLES, f"{tbl} missing from db._RLS_TABLES"
+        assert f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY;" in init_rls
+        assert f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY;" in init_rls
+        assert f"CREATE POLICY tenant_isolation ON {tbl}" in init_rls
+
+    assert "CREATE OR REPLACE FUNCTION resolve_tenant_api_key_by_prefix" in init_rls
+    assert "CREATE OR REPLACE FUNCTION resolve_subscription_by_stripe" in init_rls
+    assert "SECURITY DEFINER" in init_rls
+    assert "SET search_path = public, pg_temp" in init_rls
+
+    # 2. _apply_postgres_schema enables/forces RLS, creates SECURITY DEFINER resolvers, and backfills tenant_id
     executed_sql: list[str] = []
 
     class _FakeConn:
@@ -375,9 +405,12 @@ def test_rls_tables_includes_tenant_brands_and_backfills_tenant_id(
     monkeypatch.setitem(sys.modules, "psycopg.rows", fake_rows)
 
     db._apply_postgres_schema("postgresql://test/test")
-    assert any("ALTER TABLE tenant_brands ENABLE ROW LEVEL SECURITY" in s for s in executed_sql)
-    assert any("ALTER TABLE tenant_brands FORCE ROW LEVEL SECURITY" in s for s in executed_sql)
-    assert any("CREATE POLICY tenant_isolation ON tenant_brands" in s for s in executed_sql)
+    for tbl in expected_rls_tables:
+        assert any(f"ALTER TABLE {tbl} ENABLE ROW LEVEL SECURITY" in s for s in executed_sql)
+        assert any(f"ALTER TABLE {tbl} FORCE ROW LEVEL SECURITY" in s for s in executed_sql)
+        assert any(f"CREATE POLICY tenant_isolation ON {tbl}" in s for s in executed_sql)
+    assert any("resolve_tenant_api_key_by_prefix" in s and "SECURITY DEFINER" in s for s in executed_sql)
+    assert any("resolve_subscription_by_stripe" in s and "SECURITY DEFINER" in s for s in executed_sql)
     assert any("UPDATE tenant_brands SET tenant_id = subdomain_slug" in s for s in executed_sql)
 
     # 3. SQLite migration backfills tenant_id from subdomain_slug on legacy DBs
@@ -461,3 +494,152 @@ def test_load_brand_tenant_id_path_rejects_all_parent_brand_marks(
     db.upsert_tenant_brand("poisoned-co", poisoned)
     with pytest.raises(ValueError, match="forbidden parent brand mark"):
         branding.load_brand(entity="it_whitelabel", tenant_id="poisoned-co")
+
+
+def test_postgres_bootstrap_fail_fast_and_billing_apikey_tx_scoping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+    import os
+    import subprocess
+
+    # 1. 01-init-rls.sh fails fast when FLIGHTDECK_APP_DB_PASSWORD is unset
+    script_path = REPO_ROOT / "deploy" / "postgres" / "01-init-rls.sh"
+    env_without_pw = {k: v for k, v in os.environ.items() if k != "FLIGHTDECK_APP_DB_PASSWORD"}
+    proc = subprocess.run(
+        ["/bin/sh", str(script_path)],
+        env=env_without_pw,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "FLIGHTDECK_APP_DB_PASSWORD" in proc.stderr
+
+    # 2. Verify PostgreSQL transactions bind target tenant_id and use SECURITY DEFINER resolvers
+    recorded_tx: list[tuple[str | None, list[str]]] = []
+
+    class _FakeCursor:
+        def __init__(self, sql: str) -> None:
+            self._sql = sql
+            self.rowcount = 1
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "RETURNING id" in self._sql:
+                return {"id": 42}
+            if "FROM billing_sync_events" in self._sql:
+                return None
+            if "FROM stripe_webhook_events" in self._sql:
+                return None
+            if "SELECT 1 FROM plans" in self._sql:
+                return {"?column?": 1}
+            if "FROM plans" in self._sql:
+                return {
+                    "plan_code": "starter",
+                    "plan_id": "fieldit_starter",
+                    "display_name": "FieldIT Starter",
+                    "name": "FieldIT Starter",
+                    "description": "",
+                    "monthly_price_usd": 49.0,
+                    "monthly_price_cents": 4900,
+                    "currency": "usd",
+                    "stripe_price_id": "price_1",
+                    "seat_limit": 2,
+                    "max_matters": 10,
+                    "monthly_matter_quota": 15,
+                    "max_compiles_per_month": 30,
+                    "monthly_compile_quota": 40,
+                    "features_json": "[]",
+                    "active": 1,
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            if "FROM subscriptions" in self._sql or "resolve_subscription_by_stripe" in self._sql:
+                return {
+                    "tenant_id": "tenant-target",
+                    "entity": "FieldIT",
+                    "plan_code": "starter",
+                    "plan_id": "fieldit_starter",
+                    "status": "active",
+                    "stripe_customer_id": "cus_123",
+                    "stripe_subscription_id": "sub_123",
+                    "seat_count": 2,
+                    "active_seats": 1,
+                    "current_period_start": None,
+                    "current_period_end": "",
+                    "grace_until": "",
+                    "cancel_at_period_end": 0,
+                    "provisioned": 1,
+                    "last_payment_error": "",
+                    "last_synced_at": "2026-01-01T00:00:00Z",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            if "COUNT(*)" in self._sql or "SUM(quantity)" in self._sql:
+                return {"c": 0}
+            return None
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return []
+
+    class _FakePgConn:
+        def __init__(self, sql_log: list[str]) -> None:
+            self._sql_log = sql_log
+
+        def execute(self, sql: str, params: Any = None) -> _FakeCursor:
+            self._sql_log.append(sql)
+            return _FakeCursor(sql)
+
+    @contextlib.contextmanager
+    def _fake_pg_transaction(tenant_id: str | None = None, *, dsn: str | None = None) -> Any:
+        sql_log: list[str] = []
+        recorded_tx.append((tenant_id, sql_log))
+        yield _FakePgConn(sql_log)
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+
+    target = "tenant-target"
+    db.create_tenant_api_key(target, role="tenant_operator", label="scoped")
+    assert recorded_tx[-1][0] == target
+
+    db.list_tenant_api_keys(tenant_id=target)
+    assert recorded_tx[-1][0] == target
+
+    db.revoke_tenant_api_key(key_id=42, tenant_id=target)
+    assert recorded_tx[-1][0] == target
+
+    db.lookup_tenant_api_key("fd_live_0123456789abcdef")
+    assert any("resolve_tenant_api_key_by_prefix(%s)" in s for s in recorded_tx[-1][1])
+
+    db.get_subscription(target)
+    assert recorded_tx[-1][0] == target
+
+    db.find_subscription_by_stripe(stripe_subscription_id="sub_123")
+    assert any("resolve_subscription_by_stripe(%s, %s)" in s for s in recorded_tx[-1][1])
+
+    db.apply_billing_sync_event(
+        event_id="evt_sync_1",
+        tenant_id=target,
+        event_type="billing.sync",
+        payload_sha256="abc",
+        subscription_data={"plan_code": "starter", "status": "active"},
+    )
+    assert recorded_tx[-1][0] == target
+
+    db.upsert_subscription(target, "fieldit_starter", status="active")
+    assert recorded_tx[-1][0] == target
+
+    db.record_usage_event(target, "typst_compile", quantity=1)
+    assert recorded_tx[-1][0] == target
+
+    db.get_usage_summary(target)
+    assert recorded_tx[-1][0] == target
+
+    db.get_monthly_usage(target)
+    assert recorded_tx[-1][0] == target
+
+    db.record_stripe_webhook_event("evt_wh_1", "invoice.paid", target, "sha123")
+    assert recorded_tx[-1][0] == target
+

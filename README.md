@@ -45,7 +45,7 @@ Zero heavy web-framework dependencies — built on Python 3.12 stdlib HTTP, SQLi
 
 ### 3. Storage & Multi-Tenancy (`deploy/postgres/`, `deploy/server726-migrate.sh`)
 - **Local / Default:** Tenant-partitioned SQLite in WAL mode (`data/flightdeck.db`, git-ignored) with per-tenant matter sequences and artifact directories.
-- **Production Multi-Tenant PostgreSQL + RLS:** `deploy/postgres/init-rls.sql` provisions PostgreSQL 16 with a non-superuser application role (`flightdeck_app` with `NOBYPASSRLS`) and Row-Level Security policies across tenant-scoped tables (`tenants`, `matter_sequences`, `matters`, `quote_line_items`, etc.).
+- **Production Multi-Tenant PostgreSQL + RLS:** `deploy/postgres/01-init-rls.sh` and `deploy/postgres/init-rls.sql` provision PostgreSQL 16 with a non-superuser application role (`flightdeck_app` with `NOBYPASSRLS`, password from `FLIGHTDECK_APP_DB_PASSWORD`) and Row-Level Security policies across all tenant-scoped tables (`tenants`, `matter_sequences`, `matters`, `quote_line_items`, `subscriptions`, `usage_events`, `billing_sync_events`, `stripe_webhook_events`, `tenant_brands`, `tenant_api_keys`, etc.). See `deploy/postgres/README.md` for existing-volume upgrade SQL.
 - **S3 / MinIO (RustFS) Object Storage:** Tenant-scoped artifact storage via `backend/doc_helpers.py` (`S3_ENDPOINT_URL`, `S3_BUCKET`), backed by `rustfs/rustfs` in `docker-compose.yml`.
 - **Migration & Deployment Tooling:** `scripts/migrate_sqlite_to_pg_s3.py` migrates existing SQLite + local artifacts to PostgreSQL + S3, and `deploy/server726-migrate.sh` bootstraps/updates permanent host deployments on port `8726`.
 

@@ -937,6 +937,18 @@ class _FakePostgresConn:
     def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> sqlite3.Cursor:
         assert "?" not in sql, f"PostgreSQL query must use %s placeholders, not ?: {sql}"
         self._executed_sql.append(sql)
+        if "resolve_subscription_by_stripe(" in sql:
+            sub_id, cust_id = params
+            return self._conn.execute(
+                """
+                SELECT * FROM subscriptions
+                WHERE (? <> '' AND stripe_subscription_id = ?)
+                   OR (? <> '' AND stripe_customer_id = ?)
+                ORDER BY CASE WHEN ? <> '' AND stripe_subscription_id = ? THEN 0 ELSE 1 END
+                LIMIT 1
+                """,
+                (sub_id, sub_id, cust_id, cust_id, sub_id, sub_id),
+            )
         translated = sql.replace("%s", "?")
         return self._conn.execute(translated, params)
 

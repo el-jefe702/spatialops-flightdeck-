@@ -948,6 +948,22 @@ _POSTGRES_RLS_HELPER_FUNCTIONS: tuple[str, ...] = (
         LIMIT 1
     $$
     """,
+    "REVOKE ALL ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION list_tenant_api_keys_admin() FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC",
+    """
+    DO $$
+    BEGIN
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'flightdeck_app') THEN
+            GRANT EXECUTE ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION list_tenant_api_keys_admin() TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
+        END IF;
+    END
+    $$
+    """,
 )
 
 DEFAULT_PLANS: list[dict[str, Any]] = [
@@ -4515,6 +4531,7 @@ def lookup_tenant_api_key(plaintext_key: str) -> dict[str, Any] | None:
 def revoke_tenant_api_key(
     key_id: int | None = None,
     key_prefix: str | None = None,
+    tenant_id: str | None = None,
 ) -> bool:
     """Immediately revoke a tenant API key by id or key_prefix."""
     if key_id is None and not (key_prefix and str(key_prefix).strip()):
@@ -4537,6 +4554,10 @@ def revoke_tenant_api_key(
         return cur.rowcount > 0
 
     if is_postgres_enabled():
+        scoped_tid = str(tenant_id).strip() if tenant_id is not None and str(tenant_id).strip() else ""
+        if scoped_tid:
+            with pg_transaction(scoped_tid) as conn:
+                return _run(conn)
         with pg_transaction(DEFAULT_TENANT_ID) as conn:
             row = conn.execute(
                 "SELECT revoke_tenant_api_key_scoped(%s, %s, %s) AS affected",
@@ -5092,6 +5113,7 @@ def find_subscription_by_stripe(
     if not sub_id and not cust_id:
         return None
     _ensure_initialized()
+
     def _run(conn: Any, ph: str) -> dict[str, Any] | None:
         if sub_id:
             row = conn.execute(
@@ -5128,7 +5150,6 @@ def find_subscription_by_stripe(
                 return _run(conn, "%s")
     with get_conn(readonly=True) as conn:
         return _run(conn, "?")
-
 
 def apply_billing_sync_event(
     *,
@@ -5639,7 +5660,7 @@ def apply_stripe_webhook_event(
     eid = str(event_id or "").strip()
     if not eid:
         raise ValueError("event_id is required")
-    tid = str(tenant_id or "default").strip() or "default"
+    tid = str(tenant_id or "").strip() or DEFAULT_TENANT_ID
     _ensure_initialized()
     now = utc_now()
 

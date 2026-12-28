@@ -25,6 +25,7 @@ DOCKER_COMPOSE = REPO_ROOT / "docker-compose.yml"
 REQUIRED_DEPLOY_SECRETS = {
     "QDRANT_API_KEY": "super-secret-qdrant-key-987654",
     "POSTGRES_PASSWORD": "super-secret-pg-pass-456789",
+    "FLIGHTDECK_APP_DB_PASSWORD": "super-secret-pg-app-pass-135790",
     "S3_ACCESS_KEY_ID": "super-secret-s3-key-id-112233",
     "S3_SECRET_ACCESS_KEY": "super-secret-s3-secret-445566",
 }
@@ -266,6 +267,7 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
     dotenv_secrets = {
         "QDRANT_API_KEY": "from-dotenv-secret-123",
         "POSTGRES_PASSWORD": "pg-dotenv-secret-456",
+        "FLIGHTDECK_APP_DB_PASSWORD": "pg-app-dotenv-secret-345",
         "S3_ACCESS_KEY_ID": "s3-access-dotenv-789",
         "S3_SECRET_ACCESS_KEY": "s3-secret-dotenv-012",
     }
@@ -277,6 +279,7 @@ def test_repeat_deploy_preserves_env_and_backs_up_sqlite_with_wal(tmp_path: Path
             "RSI_INTERVAL_SECONDS=3600\n"
             f'QDRANT_API_KEY="{dotenv_secrets["QDRANT_API_KEY"]}"\n'
             f"export POSTGRES_PASSWORD='  {dotenv_secrets['POSTGRES_PASSWORD']}  '\n"
+            f'FLIGHTDECK_APP_DB_PASSWORD="{dotenv_secrets["FLIGHTDECK_APP_DB_PASSWORD"]}"\n'
             f"  S3_ACCESS_KEY_ID=  {dotenv_secrets['S3_ACCESS_KEY_ID']}  \n"
             f'export S3_SECRET_ACCESS_KEY="{dotenv_secrets["S3_SECRET_ACCESS_KEY"]}"\n'
         )
@@ -381,6 +384,7 @@ def test_repeat_deploy_accepts_secrets_split_across_dotenv_and_env(tmp_path: Pat
         env.pop("QDRANT_API_KEY", None)
         env.pop("POSTGRES_PASSWORD", None)
         env.pop("FLIGHTDECK_PORT", None)
+        env["FLIGHTDECK_APP_DB_PASSWORD"] = REQUIRED_DEPLOY_SECRETS["FLIGHTDECK_APP_DB_PASSWORD"]
         env["S3_ACCESS_KEY_ID"] = REQUIRED_DEPLOY_SECRETS["S3_ACCESS_KEY_ID"]
         env["S3_SECRET_ACCESS_KEY"] = REQUIRED_DEPLOY_SECRETS["S3_SECRET_ACCESS_KEY"]
         env["HEALTH_INTERVAL_SECONDS"] = "1"
@@ -444,6 +448,7 @@ exit 0
             f"FLIGHTDECK_PORT={srv.port}\n"
             "QDRANT_API_KEY=rollback-test-key\n"
             "POSTGRES_PASSWORD=rollback-pg-pass\n"
+            "FLIGHTDECK_APP_DB_PASSWORD=rollback-pg-app-pass\n"
             "S3_ACCESS_KEY_ID=rollback-s3-key\n"
             "S3_SECRET_ACCESS_KEY=rollback-s3-secret\n",
             encoding="utf-8",

@@ -1,15 +1,15 @@
 -- SpatialOps FlightDeck — PostgreSQL Multi-Tenant Schema & Row-Level Security (RLS)
--- Executed on database bootstrap (owner/admin role) before application connects as flightdeck_app.
+-- Executed on database bootstrap (owner/admin role) via deploy/postgres/01-init-rls.sh
+-- before application connects as flightdeck_app.
 
--- 1. Create non-superuser application role with NOBYPASSRLS so RLS policies can never be bypassed.
+-- 1. Verify non-superuser application role exists (provisioned by 01-init-rls.sh with
+--    FLIGHTDECK_APP_DB_PASSWORD) and enforce NOBYPASSRLS so RLS policies can never be bypassed.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'flightdeck_app') THEN
-        CREATE ROLE flightdeck_app LOGIN PASSWORD 'flightdeck_app_dev'
-            NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-    ELSE
-        ALTER ROLE flightdeck_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+        RAISE EXCEPTION 'Role flightdeck_app must be provisioned via deploy/postgres/01-init-rls.sh with FLIGHTDECK_APP_DB_PASSWORD before running init-rls.sql';
     END IF;
+    ALTER ROLE flightdeck_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 END
 $$;
 
@@ -142,27 +142,43 @@ CREATE TABLE IF NOT EXISTS events (
 -- 8b. Billing plans, subscriptions, usage metering, and sync deduplication
 CREATE TABLE IF NOT EXISTS plans (
     plan_code TEXT PRIMARY KEY,
-    display_name TEXT NOT NULL,
+    plan_id TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
     monthly_price_usd DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    monthly_price_cents INTEGER NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'usd',
     stripe_price_id TEXT NOT NULL DEFAULT '',
+    seat_limit INTEGER NOT NULL DEFAULT 1,
     max_matters INTEGER NOT NULL DEFAULT 10,
+    monthly_matter_quota INTEGER NOT NULL DEFAULT 10,
     max_compiles_per_month INTEGER NOT NULL DEFAULT 30,
+    monthly_compile_quota INTEGER NOT NULL DEFAULT 30,
     features_json TEXT NOT NULL DEFAULT '[]',
     active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS subscriptions (
     tenant_id TEXT PRIMARY KEY,
     entity TEXT NOT NULL DEFAULT 'FieldIT',
-    plan_code TEXT NOT NULL REFERENCES plans(plan_code),
+    plan_code TEXT NOT NULL DEFAULT 'starter' REFERENCES plans(plan_code),
+    plan_id TEXT NOT NULL DEFAULT 'fieldit_starter',
     status TEXT NOT NULL DEFAULT 'inactive',
     stripe_customer_id TEXT NOT NULL DEFAULT '',
     stripe_subscription_id TEXT NOT NULL DEFAULT '',
-    current_period_end TEXT NOT NULL DEFAULT '',
-    grace_until TEXT NOT NULL DEFAULT '',
+    seat_count INTEGER NOT NULL DEFAULT 1,
+    active_seats INTEGER NOT NULL DEFAULT 1,
+    current_period_start TEXT,
+    current_period_end TEXT DEFAULT '',
+    grace_until TEXT DEFAULT '',
     cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
-    last_synced_at TEXT NOT NULL,
+    provisioned INTEGER NOT NULL DEFAULT 0,
+    last_payment_error TEXT NOT NULL DEFAULT '',
+    last_synced_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
@@ -262,12 +278,17 @@ CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_hash ON tenant_api_keys (key_hash
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_prefix ON tenant_api_keys (key_prefix);
 CREATE INDEX IF NOT EXISTS idx_tenant_api_keys_tenant ON tenant_api_keys (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions (status);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_customer ON subscriptions (stripe_customer_id);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_stripe_sub ON subscriptions (stripe_subscription_id);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_created ON usage_events (tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_events_tenant_period ON usage_events (tenant_id, billing_period, event_type);
+CREATE INDEX IF NOT EXISTS idx_usage_events_matter_id ON usage_events (matter_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_usage_events_tenant_idempotency
     ON usage_events (tenant_id, idempotency_key)
     WHERE idempotency_key <> '';
 CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stripe_webhook_events_tenant ON stripe_webhook_events (tenant_id, received_at DESC);
+CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans (plan_id);
 CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_updated_at ON tenant_template_defaults (updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults (tenant_id, template_name);
