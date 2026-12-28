@@ -1358,4 +1358,3 @@ def test_cf_access_jwt_max_lifetime_and_direct_rs256_and_oidc_issuer_enforcement
     assert ok_oidc is False
     assert principal_oidc is None
     assert "oidc_issuer" in reason_oidc.lower()
-

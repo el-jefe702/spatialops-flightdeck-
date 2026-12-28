@@ -409,4 +409,3 @@ def test_validate_compiled_site_allows_tenant_subdomain_urls_but_blocks_parent_b
         (bad_dir / "index.html").write_text(f"<!DOCTYPE html><html><body>{bad_html}</body></html>", encoding="utf-8")
         violations = zola_runner.validate_compiled_site(str(bad_dir), white_label=True)
         assert violations, f"Expected parent-brand violation for {label}"
-

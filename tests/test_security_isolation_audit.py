@@ -1732,4 +1732,3 @@ def test_n8n_dispatch_fallback_stamps_external_and_isolated_matter_guards(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
-

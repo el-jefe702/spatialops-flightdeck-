@@ -1171,4 +1171,3 @@ def test_db_update_state_scoped_allowed_protected_gates_blocks_piggybacked_gates
     assert st["gates"]["02c"] == "PENDING"
     assert st["gates"]["03-m2"] == "PENDING"
     assert st["gates"]["04"] == "PENDING"
-

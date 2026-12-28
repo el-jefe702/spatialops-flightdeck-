@@ -1156,4 +1156,3 @@ def test_live_preview_runner_enforcement_build_log_and_lockup_asset(
             "letterhead",
             typst_bin=str(warn_wrapper),
         )
-

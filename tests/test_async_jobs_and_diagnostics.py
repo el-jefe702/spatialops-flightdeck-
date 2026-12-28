@@ -1738,5 +1738,3 @@ def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
         remaining = json.loads((stage_dir / "vault_nomic_pending.json").read_text(encoding="utf-8"))
         assert len(remaining) == 1
         assert remaining[0]["reason"] == "blocked_qdrant_indexing_opted_out"
-
-

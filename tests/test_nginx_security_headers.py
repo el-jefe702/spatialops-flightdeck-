@@ -438,4 +438,3 @@ def test_nginx_stripping_blocks_tenant_spoofing_on_brand_manifest_and_tenant_res
     assert h_manifest.status_code == 200
     manifest_data = json.loads(h_manifest.wfile.getvalue().decode("utf-8"))
     assert "Victim Tenant Brand" not in str(manifest_data.get("name", ""))
-

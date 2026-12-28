@@ -1564,4 +1564,3 @@ def test_n8n_stripe_webhook_and_internal_sync_reconcile_matter_payment_without_t
     assert st_final["paid_at"].endswith("Z")
     assert st_final["deposit_paid_at"].endswith("Z")
     assert db.get_subscription("acme-it") == sub_before
-

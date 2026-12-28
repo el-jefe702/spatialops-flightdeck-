@@ -849,4 +849,3 @@ def test_tma_light_theme_conflict_controls_contrast_overrides() -> None:
     assert _contrast_ratio("#0F172A", "#FEF2F2") >= 4.5  # .tma-conflict-banner body copy
     assert _contrast_ratio("#FFFFFF", "#B91C1C") >= 4.5  # .tma-btn-danger on light --tma-danger
     assert _contrast_ratio("#CBD5E1", "#0B0A10") >= 4.5  # .fd-conflict-empty on .fd-conflict-table-wrap
-

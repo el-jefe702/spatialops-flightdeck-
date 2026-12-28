@@ -36,11 +36,11 @@ ruff check .
 # 3. Static type checking (explicit package bases; 10-module legacy ratchet in pyproject.toml)
 mypy backend/ scripts/smoke_test.py
 
-# 4. Standalone BOM, ast.parse(), and json.loads() check (enforced by .github/workflows/encoding-check.yml)
+# 4. Standalone BOM, text-hygiene, ast.parse(), and json.loads() check (enforced by .github/workflows/encoding-check.yml)
 python3 scripts/check_encoding.py
 
-# 5. Pre-commit hooks across all tracked files
-pre-commit run --all-files
+# 5. Pre-commit hooks and YAML validation across all tracked files (enforced by .github/workflows/ci.yml lint job)
+pre-commit run --all-files --show-diff-on-failure
 ```
 
 ## Guardrails & Conventions
@@ -90,11 +90,13 @@ python scripts/verify_typst_parity.py
 find . -name '*.py' -not -path './.git/*' -not -path './.venv/*' -not -path './venv/*' -print0 | xargs -0 python -m py_compile
 ruff check .
 mypy backend/ scripts/smoke_test.py
+pre-commit run --all-files --show-diff-on-failure
 ```
 
 - Compiles all Python source files with `py_compile`.
 - Runs Ruff (`ruff` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.ruff.lint]` (`select = ["F"]`) in `pyproject.toml` to fail with a non-zero exit code on any Pyflakes defect.
 - Runs `mypy` (`mypy` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.mypy]` and the 10-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
+- Runs `pre-commit run --all-files --show-diff-on-failure` (`pre-commit` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) to enforce all configured hooks in `.pre-commit-config.yaml` (`fix-byte-order-marker`, `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-json`, `check-merge-conflict`, and `ruff-check`) across all tracked files including all YAML files.
 
 ### 3. Docker Image Build (`docker-build` job)
 
@@ -151,19 +153,15 @@ S3_FORCE_PATH_STYLE=true \
 - `ensure_s3_bucket` in `backend/doc_helpers.py` automatically creates `S3_BUCKET` on RustFS when missing; no pre-seeding or external cloud secrets are required.
 - All 6 tests in `tests/test_postgres_rls_and_s3_integration.py` must execute with `0` skipped, `0` failures, and `0` errors (enforced in CI by parsing `/tmp/pg-s3-junit.xml`).
 
-### 5. Encoding & Pre-commit Checks (`encoding-check` job)
+### 5. Encoding & Offline Hygiene Checks (`encoding-check` job)
 
-Install and run the configured pre-commit hooks (`fix-byte-order-marker`, `check-json`, `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-merge-conflict`, `ruff-check`):
-
-```bash
-pre-commit run --all-files
-```
-
-Run the same check script enforced by `.github/workflows/encoding-check.yml`:
+Run the stdlib-only, offline check script enforced by `.github/workflows/encoding-check.yml` (`scripts/check_encoding.py`), which verifies zero UTF-8 BOMs, valid Python/JSON syntax, no trailing whitespace, trailing EOF newlines, and no merge-conflict markers across tracked UTF-8 text files (skipping binary assets and `stitch_spatialops_flightdeck_dashboard/assets/(vendor|fonts)/`):
 
 ```bash
 python3 scripts/check_encoding.py
 ```
+
+Note: `pre-commit run --all-files --show-diff-on-failure` (including `check-yaml`) runs in `.github/workflows/ci.yml`'s `lint` job above.
 
 Or run each verification directly with Python:
 

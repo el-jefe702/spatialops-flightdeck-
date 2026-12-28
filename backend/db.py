@@ -6925,7 +6925,3 @@ def delete_tenant_template_default(tenant_id: str, template_name: str) -> bool:
             (tid, tname),
         )
         return cur.rowcount > 0
-
-
-
-

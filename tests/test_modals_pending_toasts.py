@@ -1086,4 +1086,3 @@ def test_tma_reinject_gated_by_confirm_modal_and_tg_fallback() -> None:
     assert out["fallbackCallsAfterCancel"] == 0
     assert out["fallbackCallsAfterConfirm"] == 1
     assert out["fallbackUrl"] == "/api/matters/MAT-20261216-002/reinject"
-

@@ -896,4 +896,3 @@ def test_generate_next_matter_id_filters_sqlite_by_tenant_id(
 
     assert next_beta == "MAT-20261227-001"
     assert next_alpha == "MAT-20261227-006"
-

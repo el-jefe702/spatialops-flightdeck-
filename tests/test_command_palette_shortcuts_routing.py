@@ -690,4 +690,3 @@ def test_launchpad_alt_stage_shortcuts_resolve_zero_padded_routes_with_selected_
     assert out["unmappedStayed"] is True
     assert out["editableSuppressed"] is True
     assert out["briefFocused"] is True
-

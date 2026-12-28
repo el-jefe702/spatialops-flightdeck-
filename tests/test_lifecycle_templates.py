@@ -747,4 +747,3 @@ def test_standalone_letterhead_enforces_tenant_scope_white_label_lock_and_defaul
     assert h_prec.status_code == 200, h_prec.payload
     assert captured_sanitized[-1]["payload"]["doc_title"] == "Slug Precedence Letterhead"
     assert captured_sanitized[-1]["payload"]["reference"] == "SLUG-01"
-

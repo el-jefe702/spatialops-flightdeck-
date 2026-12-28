@@ -2627,4 +2627,3 @@ def verify_matter_pdf_sidecars(
         )
 
     return True, verified_records, None
-

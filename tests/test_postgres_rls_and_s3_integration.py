@@ -732,4 +732,3 @@ def test_migration_script_multi_tenant_all_tenants_and_idempotency(tmp_path: Pat
         site_bytes = doc_helpers.get_matter_site_file(mid, "v1.1", "index.html", tenant_id=tid)
         assert site_bytes is not None
         assert f"<h1>{tid}</h1>" == site_bytes.decode("utf-8")
-
