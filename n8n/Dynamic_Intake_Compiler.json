@@ -398,8 +398,8 @@
     },
     {
       "maxTries": 3,
-      "retryOnFail": true,
-      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "onError": "continueErrorOutput",
       "typeVersion": 4.2,
       "position": [
         760,
@@ -493,8 +493,8 @@
       "id": "2a9ff78b-f714-4f63-8193-f4714836ac88",
       "waitBetweenTries": 1000,
       "maxTries": 3,
-      "retryOnFail": true,
-      "onError": "continueRegularOutput",
+      "retryOnFail": false,
+      "onError": "continueErrorOutput",
       "typeVersion": 4.2
     },
     {
@@ -526,6 +526,13 @@
     },
     "Ollama Tier 2 Gap Analysis": {
       "main": [
+        [
+          {
+            "index": 0,
+            "node": "Parse Tier 2 Form Fields",
+            "type": "main"
+          }
+        ],
         [
           {
             "index": 0,
@@ -662,6 +669,13 @@
             "type": "main",
             "index": 0,
             "node": "Qdrant Domain Rules"
+          }
+        ],
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Parse Tier 2 Form Fields"
           }
         ]
       ]

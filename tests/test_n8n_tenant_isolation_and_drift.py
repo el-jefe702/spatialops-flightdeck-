@@ -1030,16 +1030,16 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
     # Baseline copy is clean
     assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
 
-    # 1. Missing Accept header + contradictory retryOnFail: false with maxTries: 3 + missing errorWorkflow
-    #    + missing onError on Google Drive node
+    # 1. Missing Accept header on Ollama node + retryOnFail: false on non-Ollama Qdrant HTTP node
+    #    + missing errorWorkflow + missing onError on Google Drive node
     wf04_path = n8n_copy / "WF_04_Drive_Catalog.json"
     wf04 = json.loads(wf04_path.read_text(encoding="utf-8"))
     wf04["settings"].pop("errorWorkflow", None)
     embed_node = _get_node(wf04, "Embed (Ollama 768-D)")
     embed_node["parameters"]["sendHeaders"] = False
     embed_node["parameters"]["headerParameters"] = {"parameters": []}
-    embed_node["retryOnFail"] = False
-    embed_node["maxTries"] = 3
+    qdrant_upsert_node = _get_node(wf04, "Upsert Qdrant drive_knowledge_768d")
+    qdrant_upsert_node["retryOnFail"] = False
     drive_node = _get_node(wf04, "Drive Search Matter Folder")
     drive_node.pop("onError", None)
     wf04_path.write_text(json.dumps(wf04, indent=2), encoding="utf-8")
@@ -1102,17 +1102,30 @@ def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_p
 
 def test_compiler_and_catalog_io_nodes_set_onerror_and_tier2_parser_falls_back_on_error() -> None:
     compiler_wf = _load_wf("Dynamic_Intake_Compiler.json")
+    qdrant_node = _get_node(compiler_wf, "Qdrant Domain Rules")
+    assert qdrant_node.get("onError") == "continueRegularOutput"
+    assert qdrant_node.get("retryOnFail") is True
+    assert qdrant_node.get("maxTries") == 3
+    assert qdrant_node.get("waitBetweenTries") == 1000
+    assert qdrant_node["parameters"]["options"]["timeout"] == 15000
+
+    connections = compiler_wf["connections"]
     for node_name in (
         "Generate 768-D Query Embedding",
-        "Qdrant Domain Rules",
         "Ollama Tier 2 Gap Analysis",
     ):
         node = _get_node(compiler_wf, node_name)
-        assert node.get("onError") == "continueRegularOutput"
-        assert node.get("retryOnFail") is True
-        assert node.get("maxTries") == 3
-        assert node.get("waitBetweenTries") == 1000
+        assert node.get("onError") == "continueErrorOutput"
+        assert node.get("retryOnFail") is False
         assert node["parameters"]["options"]["timeout"] == 15000
+        main_outputs = connections[node_name]["main"]
+        assert len(main_outputs) >= 2, f"{node_name} must wire error output index 1"
+        error_targets = [edge["node"] for edge in main_outputs[1]]
+        assert error_targets == ["Parse Tier 2 Form Fields"]
+
+    # Ensure Generate 768-D Query Embedding error branch does not cascade into Ollama Tier 2 Gap Analysis
+    embed_error_targets = [edge["node"] for edge in connections["Generate 768-D Query Embedding"]["main"][1]]
+    assert "Ollama Tier 2 Gap Analysis" not in embed_error_targets
 
     wf04 = _load_wf("WF_04_Drive_Catalog.json")
     drive_node = _get_node(wf04, "Drive Search Matter Folder")
@@ -1434,3 +1447,78 @@ def test_n8n_drift_check_catches_qdrant_host_and_auth_regressions(tmp_path: Path
     assert ("qdrant-missing-http-header-auth", "WF_04_Drive_Catalog.json") in rules_by_source
     assert ("qdrant-missing-http-header-auth", "Dynamic_Intake_Compiler.json") in rules_by_source
     assert ("qdrant-invalid-host", "SpatialOps_FlightDeck_Assistant.json") in rules_by_source
+
+
+def test_ollama_http_nodes_enforce_15s_wall_time_cap_and_onerror_fallback(tmp_path: Path) -> None:
+    expected_ollama_nodes = (
+        ("Dynamic_Intake_Compiler.json", "Generate 768-D Query Embedding", "continueErrorOutput"),
+        ("Dynamic_Intake_Compiler.json", "Ollama Tier 2 Gap Analysis", "continueErrorOutput"),
+        ("FlightDeck_Deterministic_Doc_Auto_Draft.json", "Draft Strict JSON (FlightDeck + Ollama)", "continueErrorOutput"),
+        ("SpatialOps_FlightDeck_Assistant.json", "Ollama Fallback Proxy", "continueErrorOutput"),
+        ("SpatialOps_FlightDeck_Assistant.json", "Isolated Ollama Proxy", "continueErrorOutput"),
+        ("SpatialOps_FlightDeck_Telegram_Router.json", "Check Ollama (Sablier)", "continueRegularOutput"),
+        ("WF_04_Drive_Catalog.json", "Embed (Ollama 768-D)", "continueErrorOutput"),
+    )
+
+    for fname, node_name, expected_on_error in expected_ollama_nodes:
+        wf = _load_wf(fname)
+        node = _get_node(wf, node_name)
+        timeout = node["parameters"]["options"]["timeout"]
+        tries = node["maxTries"] if node.get("retryOnFail") is True else 1
+        wait_ms = node.get("waitBetweenTries", 0)
+        total_wall_ms = timeout * tries + wait_ms * (tries - 1)
+        assert node.get("retryOnFail") is False, f"{fname}:{node_name} should use fast-fail retryOnFail: false"
+        assert node.get("onError") == expected_on_error
+        assert timeout <= check_n8n_drift.MAX_OLLAMA_TIMEOUT_MS
+        assert total_wall_ms <= check_n8n_drift.MAX_OLLAMA_TIMEOUT_MS
+
+    # Copy all 24 workflows into an isolated tmp_path/n8n layout
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    # 1. Retry-multiplied wall time > 15000ms on /api/stage02/generate + omitted onError
+    autodraft_path = n8n_copy / "FlightDeck_Deterministic_Doc_Auto_Draft.json"
+    autodraft_wf = json.loads(autodraft_path.read_text(encoding="utf-8"))
+    autodraft_node = _get_node(autodraft_wf, "Draft Strict JSON (FlightDeck + Ollama)")
+    autodraft_node["retryOnFail"] = True  # 15000 * 2 + 2000 * 1 = 32000ms
+    autodraft_node.pop("onError", None)
+    autodraft_path.write_text(json.dumps(autodraft_wf, indent=2), encoding="utf-8")
+
+    # 2. Retry-multiplied wall time > 15000ms on /api/ollama/chat
+    asst_path = n8n_copy / "SpatialOps_FlightDeck_Assistant.json"
+    asst_wf = json.loads(asst_path.read_text(encoding="utf-8"))
+    fallback_node = _get_node(asst_wf, "Ollama Fallback Proxy")
+    fallback_node["retryOnFail"] = True  # 12000 * 2 + 1000 * 1 = 25000ms
+    # Also verify retryOnFail: true with combined wall time <= 15000ms is allowed (6000 * 2 + 1000 = 13000ms)
+    isolated_node = _get_node(asst_wf, "Isolated Ollama Proxy")
+    isolated_node["retryOnFail"] = True
+    isolated_node["parameters"]["options"]["timeout"] = 6000
+    isolated_node["maxTries"] = 2
+    isolated_node["waitBetweenTries"] = 1000
+    asst_path.write_text(json.dumps(asst_wf, indent=2), encoding="utf-8")
+
+    # 3. Retry-multiplied wall time > 15000ms on :11434
+    compiler_path = n8n_copy / "Dynamic_Intake_Compiler.json"
+    compiler_wf = json.loads(compiler_path.read_text(encoding="utf-8"))
+    gap_node = _get_node(compiler_wf, "Ollama Tier 2 Gap Analysis")
+    gap_node["retryOnFail"] = True  # 15000 * 3 + 1000 * 2 = 47000ms
+    compiler_path.write_text(json.dumps(compiler_wf, indent=2), encoding="utf-8")
+
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    rules_by_source = {(f["rule"], f["source"]) for f in findings}
+    assert ("ollama-timeout-exceeded", "FlightDeck_Deterministic_Doc_Auto_Draft.json") in rules_by_source
+    assert ("http-missing-on-error", "FlightDeck_Deterministic_Doc_Auto_Draft.json") in rules_by_source
+    assert ("ollama-timeout-exceeded", "SpatialOps_FlightDeck_Assistant.json") in rules_by_source
+    assert ("ollama-timeout-exceeded", "Dynamic_Intake_Compiler.json") in rules_by_source
+
+    # Isolated Ollama Proxy (13000ms total wall time) must NOT be flagged
+    asst_timeout_msgs = [
+        f["message"]
+        for f in findings
+        if f["rule"] == "ollama-timeout-exceeded" and f["source"] == "SpatialOps_FlightDeck_Assistant.json"
+    ]
+    assert any("Ollama Fallback Proxy" in msg for msg in asst_timeout_msgs)
+    assert all("Isolated Ollama Proxy" not in msg for msg in asst_timeout_msgs)

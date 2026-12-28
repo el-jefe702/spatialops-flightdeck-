@@ -5,9 +5,9 @@ Verifies:
 1. All 24 tracked n8n workflow IDs are version-controlled under n8n/ with valid JSON structure.
 2. Zero committed `credentials` blocks or live credential/account IDs exist in n8n/*.json or root exports.
 3. Zero n8n workflow JSON exports exist at the repository root outside n8n/.
-4. No `n8n-nodes-base.httpRequest` node targeting Ollama (`:11434` or `/api/ollama/`) exceeds a 15000ms timeout.
+4. No `n8n-nodes-base.httpRequest` node targeting local Ollama (`:11434`, `/api/ollama/`, or `/api/stage02/generate`) exceeds a 15000ms worst-case wall time (`timeout * tries + waitBetweenTries * (tries - 1)`).
 5. Every HTTP node sets explicit `Accept` headers (`sendHeaders: true`), `retryOnFail: true`
-   (except fast-fail Ollama `/api/tags` health probes with `onError: "continueRegularOutput"`),
+   (except local Ollama HTTP nodes, which may set fast-fail `retryOnFail: false`),
    bounded `maxTries` (2-3) and `waitBetweenTries` (1000-2000 ms), explicit `onError`
    (`continueRegularOutput` or `continueErrorOutput`), and no legacy `continueOnFail`.
    Every `n8n-nodes-base.googleDrive` node also sets explicit `onError`
@@ -134,6 +134,11 @@ STANDALONE_ISOLATION_NODES: tuple[tuple[str, str], ...] = (
 )
 
 MAX_OLLAMA_TIMEOUT_MS = 15000
+OLLAMA_URL_TOKENS: tuple[str, ...] = (
+    ":11434",
+    "/api/ollama/",
+    "/api/stage02/generate",
+)
 
 FORBIDDEN_HOST_AND_ROUTE_TOKENS: tuple[str, ...] = (
     "flightdeck:8000",
@@ -249,6 +254,11 @@ def _is_valid_int_in_range(value: Any, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
 
 
+def _is_ollama_http_url(url: str) -> bool:
+    url_lower = url.lower()
+    return any(token in url_lower for token in OLLAMA_URL_TOKENS)
+
+
 def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[str, str]]:
     """Validate Accept header, retryOnFail, retry bounds, and legacy continueOnFail on an HTTP node."""
     if node.get("type") not in HTTP_NODE_TYPES:
@@ -262,11 +272,7 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
 
     url = str(params.get("url") or "")
     is_audio_endpoint = "/audio/speech" in url.lower()
-    is_fast_fail_health_probe = (
-        ":11434" in url.lower()
-        and "/api/tags" in url.lower()
-        and node.get("onError") == "continueRegularOutput"
-    )
+    is_ollama_endpoint = _is_ollama_http_url(url)
 
     send_headers = params.get("sendHeaders") is True
     header_params = params.get("headerParameters")
@@ -299,7 +305,7 @@ def _check_http_node_resilience(node: dict[str, Any], source: str) -> list[dict[
             }
         )
 
-    if not is_fast_fail_health_probe and node.get("retryOnFail") is not True:
+    if not is_ollama_endpoint and node.get("retryOnFail") is not True:
         findings.append(
             {
                 "rule": "http-retry-disabled",
@@ -482,24 +488,54 @@ def check_n8n_directory(
 
             if node_type in HTTP_NODE_TYPES:
                 url = str(params.get("url") or "")
-                if ":11434" in url or "/api/ollama/" in url:
+                if _is_ollama_http_url(url):
                     options = params.get("options")
                     timeout = options.get("timeout") if isinstance(options, dict) else None
-                    if (
-                        isinstance(timeout, (int, float))
-                        and not isinstance(timeout, bool)
-                        and timeout > MAX_OLLAMA_TIMEOUT_MS
-                    ):
+                    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
                         findings.append(
                             {
                                 "rule": "ollama-timeout-exceeded",
                                 "source": path.name,
                                 "message": (
-                                    f"Node '{node_name}' targets Ollama ({url}) with timeout "
-                                    f"{timeout}ms exceeding {MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                    f"Node '{node_name}' targets Ollama ({url}) without a positive "
+                                    f"numeric timeout <= {MAX_OLLAMA_TIMEOUT_MS}ms (got {timeout!r})."
                                 ),
                             }
                         )
+                    else:
+                        if node.get("retryOnFail") is True:
+                            raw_max_tries = node.get("maxTries")
+                            tries = (
+                                raw_max_tries
+                                if isinstance(raw_max_tries, int)
+                                and not isinstance(raw_max_tries, bool)
+                                and raw_max_tries >= 1
+                                else 2
+                            )
+                        else:
+                            tries = 1
+                        raw_wait = node.get("waitBetweenTries")
+                        wait_ms = (
+                            raw_wait
+                            if isinstance(raw_wait, (int, float))
+                            and not isinstance(raw_wait, bool)
+                            and raw_wait >= 0
+                            else 0
+                        )
+                        total_wall_ms = timeout * tries + wait_ms * (tries - 1)
+                        if total_wall_ms > MAX_OLLAMA_TIMEOUT_MS:
+                            findings.append(
+                                {
+                                    "rule": "ollama-timeout-exceeded",
+                                    "source": path.name,
+                                    "message": (
+                                        f"Node '{node_name}' targets Ollama ({url}) with worst-case "
+                                        f"wall time {total_wall_ms}ms (timeout={timeout}ms, tries={tries}, "
+                                        f"waitBetweenTries={wait_ms}ms) exceeding "
+                                        f"{MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                    ),
+                                }
+                            )
                 for forbidden in FORBIDDEN_HOST_AND_ROUTE_TOKENS:
                     if forbidden in url:
                         findings.append(
