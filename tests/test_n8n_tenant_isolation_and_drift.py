@@ -76,37 +76,79 @@ def _run_isolation_guard(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return _run_code_node(guard_js, items)
 
 
-def _eval_if_node(if_node: dict[str, Any], item: dict[str, Any]) -> bool:
-    """Evaluate an n8n IF v2.2 node's boolean condition expressions in Node.js."""
+def _eval_if_node(
+    if_node: dict[str, Any],
+    item: dict[str, Any],
+    *,
+    named_nodes: dict[str, list[dict[str, Any]]] | None = None,
+) -> bool:
+    """Evaluate an n8n IF v2.2 node's condition expressions in Node.js."""
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
+    nodes_map = named_nodes or {}
     cond_block = if_node["parameters"]["conditions"]
     combinator = cond_block.get("combinator", "and")
+    strict = cond_block.get("options", {}).get("typeValidation") == "strict"
     conditions = cond_block.get("conditions", [])
-    results: list[bool] = []
-    for cond in conditions:
-        left_raw = str(cond["leftValue"]).strip()
-        if left_raw.startswith("={{") and left_raw.endswith("}}"):
-            expr = left_raw[3:-2].strip()
-        else:
-            expr = json.dumps(left_raw)
+
+    def _eval_operand(raw: Any) -> Any:
+        if not isinstance(raw, str):
+            return raw
+        stripped = raw.strip()
+        if not (stripped.startswith("={{") and stripped.endswith("}}")):
+            return raw
+        expr = stripped[3:-2].strip()
         harness = (
             "const $json = JSON.parse(process.argv[1]);\n"
-            "const fn = new Function('$json', 'return (' + process.argv[2] + ');');\n"
-            "process.stdout.write(JSON.stringify(fn($json)));\n"
+            "const namedNodes = JSON.parse(process.argv[2]);\n"
+            "const $ = (name) => {\n"
+            "  const arr = (namedNodes[name] || []).map(j => ({ json: j }));\n"
+            "  return { all: () => arr, first: () => arr[0], item: arr[0] };\n"
+            "};\n"
+            "const fn = new Function('$json', '$', 'return (' + process.argv[3] + ');');\n"
+            "const val = fn($json, $);\n"
+            "process.stdout.write(JSON.stringify(val === undefined ? null : val));\n"
         )
         proc = subprocess.run(
-            [node_bin, "-e", harness, json.dumps(item), expr],
+            [node_bin, "-e", harness, json.dumps(item), json.dumps(nodes_map), expr],
             capture_output=True,
             text=True,
             check=True,
         )
-        left_val = json.loads(proc.stdout)
-        right_val = cond["rightValue"]
+        return json.loads(proc.stdout)
+
+    results: list[bool] = []
+    for cond in conditions:
+        left_val = _eval_operand(cond["leftValue"])
+        right_val = _eval_operand(cond["rightValue"])
+        op_type = cond["operator"]["type"]
         op = cond["operator"]["operation"]
+        if strict:
+            if op_type == "string":
+                if not isinstance(left_val, str) or not isinstance(right_val, str):
+                    raise TypeError(
+                        f"Strict string validation failed: left={left_val!r}, right={right_val!r}"
+                    )
+            elif op_type == "number":
+                if (
+                    isinstance(left_val, bool)
+                    or not isinstance(left_val, (int, float))
+                    or isinstance(right_val, bool)
+                    or not isinstance(right_val, (int, float))
+                ):
+                    raise TypeError(
+                        f"Strict number validation failed: left={left_val!r}, right={right_val!r}"
+                    )
+            elif op_type == "boolean":
+                if not isinstance(left_val, bool) or not isinstance(right_val, bool):
+                    raise TypeError(
+                        f"Strict boolean validation failed: left={left_val!r}, right={right_val!r}"
+                    )
         if op == "equals":
             results.append(left_val is right_val if isinstance(right_val, bool) else left_val == right_val)
+        elif op == "lt":
+            results.append(left_val < right_val)
         else:
             raise AssertionError(f"Unsupported operator in test helper: {op!r}")
     return all(results) if combinator == "and" else any(results)
@@ -911,6 +953,72 @@ def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> N
     assert worker_node["parameters"].get("sendHeaders") is True
     headers = worker_node["parameters"]["headerParameters"]["parameters"]
     assert any(h.get("name") == "Accept" and "application/json" in str(h.get("value")) for h in headers)
+
+
+def test_tier3_redis_lock_if_nodes_use_v2_2_schema_and_evaluate_branches() -> None:
+    wf = _load_wf("Tier3_Redis_Concurrency_Lock.json")
+    if_nodes = [n for n in wf["nodes"] if n.get("type") == "n8n-nodes-base.if"]
+    assert {n["name"] for n in if_nodes} == {
+        "Valid Target URL?",
+        "Lock Acquired?",
+        "Within 60s Retry Budget?",
+    }
+
+    for node in if_nodes:
+        assert node.get("typeVersion") == 2.2, f"{node['name']} must use IF typeVersion 2.2"
+        cond_block = node["parameters"]["conditions"]
+        assert "string" not in cond_block, f"{node['name']} must not use legacy conditions.string"
+        assert "number" not in cond_block, f"{node['name']} must not use legacy conditions.number"
+        assert cond_block.get("combinator") == "and"
+        assert cond_block.get("options", {}).get("version") == 2
+        assert cond_block.get("options", {}).get("typeValidation") == "strict"
+        assert isinstance(cond_block.get("conditions"), list) and len(cond_block["conditions"]) >= 1
+
+    if_acquired = _get_node(wf, "Lock Acquired?")
+    assert if_acquired["id"] == "if-acquired"
+    assert if_acquired["parameters"]["conditions"]["conditions"][0]["operator"] == {
+        "type": "string",
+        "operation": "equals",
+    }
+
+    if_retry = _get_node(wf, "Within 60s Retry Budget?")
+    assert if_retry["id"] == "if-retry"
+    assert if_retry["parameters"]["conditions"]["conditions"][0]["operator"] == {
+        "type": "number",
+        "operation": "lt",
+    }
+
+    init_js = _get_node(wf, "Init Lock State")["parameters"]["jsCode"]
+    [lock_state] = _run_code_node(
+        init_js,
+        [
+            {
+                "tenant_id": "tenant-alpha",
+                "job_id": "MAT-20261228-001",
+                "target_url": "http://host.docker.internal:8726/api/jobs/compile",
+                "max_wait_sec": 60,
+            }
+        ],
+    )
+    named_nodes = {"Init Lock State": [lock_state]}
+
+    # Lock Acquired?: matching token -> true; mismatched, null, or missing lock_holder -> false
+    assert _eval_if_node(if_acquired, {"lock_holder": lock_state["lock_token"]}, named_nodes=named_nodes) is True
+    assert _eval_if_node(if_acquired, {"lock_holder": "tenant-alpha:other-job:1"}, named_nodes=named_nodes) is False
+    assert _eval_if_node(if_acquired, {"lock_holder": None}, named_nodes=named_nodes) is False
+    assert _eval_if_node(if_acquired, {}, named_nodes=named_nodes) is False
+
+    # Within 60s Retry Budget?: future deadline -> true; expired deadline -> false
+    assert _eval_if_node(if_retry, {}, named_nodes=named_nodes) is True
+    expired_state = {**lock_state, "deadline_ms": lock_state["deadline_ms"] - 120_000}
+    assert _eval_if_node(if_retry, {}, named_nodes={"Init Lock State": [expired_state]}) is False
+
+    # Branch connections for both migrated IF nodes remain intact
+    connections = wf["connections"]
+    assert connections["Lock Acquired?"]["main"][0][0]["node"] == "Call Tier 3 Worker"
+    assert connections["Lock Acquired?"]["main"][1][0]["node"] == "Within 60s Retry Budget?"
+    assert connections["Within 60s Retry Budget?"]["main"][0][0]["node"] == "Wait 2s Backoff"
+    assert connections["Within 60s Retry Budget?"]["main"][1][0]["node"] == "Fail - Lock Timeout"
 
 
 def test_drift_check_catches_http_resilience_and_root_workflow_regressions(tmp_path: Path) -> None:
