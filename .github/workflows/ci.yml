@@ -31,7 +31,13 @@ jobs:
       FONT_UNIFRAKTURCOOK_SHA256: "ea002fa9c65f1a612af100e00d87ab65f16381f450020ec3d021f3dbf79a6dcd"
       FONT_BARLOW_REGULAR_SHA256: "95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea"
       FONT_BARLOW_BOLD_SHA256: "84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9"
+      FONT_LORA_REGULAR_SHA256: "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7"
       FONT_LORA_ITALIC_SHA256: "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3"
+      FONT_IBMPLEXMONO_REGULAR_SHA256: "6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46"
+      FONT_IBMPLEXMONO_BOLD_SHA256: "ac27abd6450a64dd94467580a02fe6235156d5b92f2926ebbc8e7489df64e0be"
+      FONT_FIRACODE_SHA256: "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"
+      FONT_ROBOTOMONO_SHA256: "66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b"
+      FONT_SOURCECODEPRO_SHA256: "b400fc584e10aff25d0e775ce181b4fc1c5ea1b5dc37b81aeb2084375b945790"
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,7 +56,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/typst
-          key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}
+          key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}-${{ hashFiles('backend/font_manifest.py') }}
 
       - name: Install Typst 0.15.1 and brand fonts
         if: steps.cache-typst.outputs.cache-hit != 'true'
@@ -85,7 +91,13 @@ jobs:
           download_font "ofl/unifrakturcook/UnifrakturCook-Bold.ttf" "UnifrakturCook-Bold.ttf" "${FONT_UNIFRAKTURCOOK_SHA256}"
           download_font "ofl/barlow/Barlow-Regular.ttf" "Barlow-Regular.ttf" "${FONT_BARLOW_REGULAR_SHA256}"
           download_font "ofl/barlow/Barlow-Bold.ttf" "Barlow-Bold.ttf" "${FONT_BARLOW_BOLD_SHA256}"
+          download_font "ofl/lora/Lora%5Bwght%5D.ttf" "Lora.ttf" "${FONT_LORA_REGULAR_SHA256}"
           download_font "ofl/lora/Lora-Italic%5Bwght%5D.ttf" "Lora-Italic.ttf" "${FONT_LORA_ITALIC_SHA256}"
+          download_font "ofl/ibmplexmono/IBMPlexMono-Regular.ttf" "IBMPlexMono-Regular.ttf" "${FONT_IBMPLEXMONO_REGULAR_SHA256}"
+          download_font "ofl/ibmplexmono/IBMPlexMono-Bold.ttf" "IBMPlexMono-Bold.ttf" "${FONT_IBMPLEXMONO_BOLD_SHA256}"
+          download_font "ofl/firacode/FiraCode%5Bwght%5D.ttf" "FiraCode.ttf" "${FONT_FIRACODE_SHA256}"
+          download_font "ofl/robotomono/RobotoMono%5Bwght%5D.ttf" "RobotoMono.ttf" "${FONT_ROBOTOMONO_SHA256}"
+          download_font "ofl/sourcecodepro/SourceCodePro%5Bwght%5D.ttf" "SourceCodePro.ttf" "${FONT_SOURCECODEPRO_SHA256}"
 
       - name: Add Typst to PATH and verify version
         run: |

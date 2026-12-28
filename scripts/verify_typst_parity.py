@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import platform
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -28,8 +29,14 @@ if str(BACKEND_DIR) not in sys.path:
 
 import branding  # noqa: E402
 import doc_helpers  # noqa: E402
+import font_manifest  # noqa: E402
 import template_catalog  # noqa: E402
 import typst_runner  # noqa: E402
+
+_PARENT_BRAND_LEAK_RE = re.compile(
+    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT",
+    re.IGNORECASE,
+)
 
 FIXED_TIMESTAMP_ISO = "2026-01-01T00:00:00Z"
 FIXED_CREATION_TIMESTAMP = 1767225600
@@ -157,6 +164,85 @@ def build_stage03m2_fixture_source(entity_label: str, white_label: bool) -> str:
         "#v(10pt)\n"
         '#callout_box("DISPATCH & REMITTANCE POLICY", "Delivered as a PLAIN_TEXT Gmail draft only (automated send disabled). Reference invoice number on remittance.")\n'
     )
+
+
+def build_whitelabel_font_matrix() -> list[tuple[str, str, str, str]]:
+    """Build (display, body, mono, caption) combinations covering every studio font in the manifest."""
+    allowed = font_manifest.STUDIO_ALLOWED_FONTS
+    displays = allowed["display"]
+    bodies = allowed["body"]
+    monos = allowed["mono"]
+    count = max(len(displays), len(bodies), len(monos))
+    combos: list[tuple[str, str, str, str]] = []
+    for idx in range(count):
+        disp = displays[idx % len(displays)]
+        body = bodies[idx % len(bodies)]
+        mono = monos[idx % len(monos)]
+        caption = "Lora" if (disp == "Lora" or body == "Lora") else "Inter"
+        combos.append((disp, body, mono, caption))
+    return combos
+
+
+def build_whitelabel_font_smoke_fixture(
+    display_font: str,
+    body_font: str,
+    mono_font: str,
+    caption_font: str,
+) -> tuple[dict[str, str], str]:
+    """Build a neutral white-label brand config and Typst smoke fixture for a studio font combo."""
+    base_brand = branding.load_brand("FieldIT-WhiteLabel", white_label=True)
+    wl_brand = dict(base_brand)
+    wl_brand.update(
+        {
+            "display_name": "Apex Telemetry Systems",
+            "tagline": "PRECISION FIELD OPERATIONS · VERIFIED HANDOFF",
+            "issuer_line": "Apex Telemetry Systems · Technical Operations",
+            "logo_path": "",
+            "font_heading": display_font,
+            "font_body": body_font,
+            "font_mono": mono_font,
+            "font_caption": caption_font,
+        }
+    )
+
+    theme_import = branding.typst_template_import_path()
+    font_summary = (
+        f"Display: {display_font} | Body: {body_font} | "
+        f"Mono: {mono_font} | Caption: {caption_font}"
+    )
+    typ_source = (
+        f'#import "{theme_import}": *\n'
+        '#show: brand_page_setup.with(doc_code: "WL-FONT-SMOKE", '
+        'classification: "CLIENT-ISOLATED", rev: "v1.1")\n\n'
+        "#doc_masthead(\n"
+        '  "WHITE-LABEL TYPOGRAPHY SMOKE FIXTURE",\n'
+        '  "Studio Font Parity Verification",\n'
+        f"  subtitle: {doc_helpers.typst_str(font_summary)},\n"
+        f"  matter_id: {doc_helpers.typst_str(FIXED_MATTER_ID)},\n"
+        f"  rev: {doc_helpers.typst_str(FIXED_REV)},\n"
+        '  classification: "CLIENT-ISOLATED",\n'
+        f"  timestamp: {doc_helpers.typst_str(FIXED_TIMESTAMP_ISO)},\n"
+        ")\n\n"
+        "#kpi_grid((\n"
+        f'  (label: "DISPLAY", value: {doc_helpers.typst_str(display_font)}, note: "Heading face"),\n'
+        f'  (label: "BODY", value: {doc_helpers.typst_str(body_font)}, note: "Body copy face"),\n'
+        f'  (label: "MONO", value: {doc_helpers.typst_str(mono_font)}, note: "Technical code face"),\n'
+        "))\n\n"
+        '#section_bar("01", "Typography & Code Rendering Verification")\n'
+        f'#callout_box("FONT STACK", {doc_helpers.typst_str(font_summary)})\n'
+        "#v(4pt)\n"
+        'Regular body copy with *bold emphasis* and inline telemetry `SHA256=OK PORT=8080`.\n\n'
+        "#brand_table(\n"
+        "  columns: (90pt, 1fr, 1fr),\n"
+        '  headers: ("ROLE", "SELECTED FAMILY", "SAMPLE"),\n'
+        "  rows: (\n"
+        f'    ("display", {doc_helpers.typst_str(display_font)}, "Heading Telemetry"),\n'
+        f'    ("body", {doc_helpers.typst_str(body_font)}, "Operational Specification"),\n'
+        f'    ("mono", {doc_helpers.typst_str(mono_font)}, raw("0x4A9F :: 10.0.42.1/24")),\n'
+        "  ),\n"
+        ")\n"
+    )
+    return wl_brand, typ_source
 
 
 def _discover_standalone_templates() -> list[dict[str, Any]]:
@@ -291,6 +377,7 @@ def run_fixture_matrix(
     example_fixtures = _discover_example_fixtures()
 
     fixtures: dict[str, dict[str, Any]] = {}
+    whitelabel_font_fixtures: dict[str, dict[str, Any]] = {}
     nondeterministic: list[str] = []
     synthetic_count = 0
     standalone_count = 0
@@ -389,6 +476,87 @@ def run_fixture_matrix(
             fixtures[fixture_key] = entry
             example_count += 1
 
+        # Compile white-label studio font smoke fixtures under strict warning enforcement
+        for idx, (disp_font, body_font, mono_font, cap_font) in enumerate(
+            build_whitelabel_font_matrix()
+        ):
+            wl_brand, typ_source = build_whitelabel_font_smoke_fixture(
+                disp_font,
+                body_font,
+                mono_font,
+                cap_font,
+            )
+            fixture_key = (
+                f"whitelabel_font::{idx}::{disp_font}::{body_font}::{mono_font}::{cap_font}"
+            )
+            safe_key = doc_helpers.safe_slug(f"wl_font_{idx}_{disp_font}_{body_font}_{mono_font}")
+            body_without_import = "\n".join(
+                line for line in typ_source.splitlines() if not line.startswith("#import ")
+            )
+            brand_args_text = " ".join(
+                branding.typst_brand_args(
+                    "FieldIT-WhiteLabel",
+                    white_label=True,
+                    brand_config=wl_brand,
+                )
+            )
+            leaks = sorted(
+                set(
+                    _PARENT_BRAND_LEAK_RE.findall(body_without_import)
+                    + _PARENT_BRAND_LEAK_RE.findall(brand_args_text)
+                )
+            )
+            if leaks:
+                raise typst_runner.TypstCompileError(
+                    f"Parent brand leak(s) detected in white-label font smoke fixture {fixture_key}: {leaks}",
+                    exit_code=1,
+                    stderr=f"Parent brand leaks: {leaks}",
+                    typst_version=typst_version,
+                )
+
+            typ_file = tmp_path / f"{safe_key}.typ"
+            typ_file.write_text(typ_source, encoding="utf-8")
+
+            digests = []
+            last_wl_result: typst_runner.TypstCompileResult | None = None
+            for run_idx in range(max(1, repeat)):
+                pdf_file = tmp_path / f"{safe_key}_run{run_idx}.pdf"
+                log_file = tmp_path / f"{safe_key}_run{run_idx}_build_log.json"
+                res = typst_runner.compile_typst(
+                    str(typ_file),
+                    str(pdf_file),
+                    "FieldIT-WhiteLabel",
+                    white_label=True,
+                    brand_config=wl_brand,
+                    build_log_path=str(log_file),
+                    strict_warnings=True,
+                    creation_timestamp=creation_timestamp,
+                )
+                digests.append(res.pdf_sha256)
+                last_wl_result = res
+
+            assert last_wl_result is not None
+            deterministic = len(set(digests)) == 1
+            if not deterministic:
+                nondeterministic.append(fixture_key)
+            whitelabel_font_fixtures[fixture_key] = {
+                "entity_canonical": last_wl_result.entity,
+                "white_label": True,
+                "fonts": {
+                    "display": disp_font,
+                    "body": body_font,
+                    "mono": mono_font,
+                    "caption": cap_font,
+                },
+                "pdf_sha256": last_wl_result.pdf_sha256,
+                "pdf_bytes": last_wl_result.pdf_bytes,
+                "warning_count": last_wl_result.warning_count,
+                "warnings": last_wl_result.warnings,
+                "parent_brand_leaks": leaks,
+                "deterministic": deterministic,
+                "runs": len(digests),
+            }
+
     return {
         "schema_version": 1,
         "required_typst_version": typst_runner.REQUIRED_TYPST_VERSION,
@@ -400,8 +568,13 @@ def run_fixture_matrix(
         "example_fixture_count": example_count,
         "fixture_count": len(fixtures),
         "deterministic_count": sum(1 for v in fixtures.values() if v["deterministic"]),
+        "whitelabel_font_fixture_count": len(whitelabel_font_fixtures),
+        "whitelabel_font_deterministic_count": sum(
+            1 for v in whitelabel_font_fixtures.values() if v["deterministic"]
+        ),
         "nondeterministic": nondeterministic,
         "fixtures": fixtures,
+        "whitelabel_font_fixtures": whitelabel_font_fixtures,
     }
 
 
