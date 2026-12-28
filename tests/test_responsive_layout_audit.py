@@ -155,6 +155,12 @@ def test_compact_responsive_headers_overflow_menus_and_unified_brand_lockup() ->
     assert 'id="lp-more-menu"' in index_html
     assert 'id="nav-brand-studio-link"' in index_html
 
+    topbar_start = index_html.index(".fd-launchpad-topbar {")
+    topbar_end = index_html.index("}", topbar_start)
+    topbar_block = index_html[topbar_start:topbar_end]
+    assert "position: relative;" in topbar_block
+    assert "z-index: 40;" in topbar_block
+
     branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
     assert 'id="branding-more-menu-btn"' in branding_html
     assert 'id="branding-more-menu"' in branding_html
