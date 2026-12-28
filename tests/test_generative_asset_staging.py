@@ -242,7 +242,7 @@ def test_opted_in_draft_stages_only_in_staging_and_preserves_brand_json(
     assert captured["url"] == "https://generativelanguage.googleapis.com/v1beta/models/nano-banana-3-preview:generateContent"
     assert captured["headers"]["x-goog-api-key"] == "AIzaTestSecretKey1234567890"
 
-    # Verify files exist ONLY in staging/ and tenant_brands / assets/ are untouched
+    # Verify files exist ONLY in staging/ and tenant_brands DB record / live assets are untouched
     staging_dir = data_dir / "tenants" / "apex-field" / "staging"
     assert (staging_dir / "mark.draft.png").is_file()
     assert (staging_dir / "mark.provenance.json").is_file()

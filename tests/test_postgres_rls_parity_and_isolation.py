@@ -40,6 +40,7 @@ EXPECTED_RLS_TABLES = (
     "billing_sync_events",
     "stripe_webhook_events",
     "tenant_brands",
+    "tenant_template_defaults",
     "tenant_api_keys",
 )
 
@@ -116,8 +117,8 @@ def _init_isolated_sqlite(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Pa
 def test_postgres_schema_and_rls_parity_in_db_py_and_init_sql(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1a. _RLS_TABLES covers all 14 tenant-scoped tables
-    assert len(db._RLS_TABLES) == 14
+    # 1a. _RLS_TABLES covers all 15 tenant-scoped tables
+    assert len(db._RLS_TABLES) == 15
     assert set(db._RLS_TABLES) == set(EXPECTED_RLS_TABLES)
 
     # 1b. _POSTGRES_SCHEMA_STATEMENTS defines quote_line_items, all 12 matters columns,
@@ -475,11 +476,13 @@ def test_standalone_print_pack_and_tenant_logo_paths_are_tenant_partitioned(
     handler = _DummyHandler("tenant-acme")
     target = print_pack._resolve_output_target(handler, {"entity": "FieldIT"})
     assert target is not None
-    out_dir, entity, created_at = target
+    out_dir, entity, created_at, resolved_tid, resolved_slug = target
     expected_pp = (data_dir / "tenants" / "tenant-acme" / "print_pack").resolve()
     assert Path(out_dir).resolve() == expected_pp
     assert entity == "FieldIT"
     assert created_at is None
+    assert resolved_tid == "tenant-acme"
+    assert resolved_slug is None
     assert expected_pp.is_dir()
 
     # Path traversal in tenant_id is rejected

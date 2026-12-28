@@ -269,7 +269,7 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     assert proc_bypass.returncode == 0, proc_bypass.stderr
     [bypass_out] = json.loads(proc_bypass.stdout)
     assert bypass_out["is_external_tenant"] is True
-    assert bypass_out["isolation"] == "CLIENT_ISOLATED"
+    assert bypass_out["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_webhook_smoke_test_covers_all_five_stage_webhooks() -> None:

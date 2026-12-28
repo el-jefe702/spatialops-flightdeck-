@@ -29,6 +29,37 @@
       emblem_style: 'compass-grid',
       backdrop_style: 'coordinate-grid'
     },
+    site: {
+      enabled: false,
+      title: 'Apex Field Systems — Field Services',
+      description: 'Deterministic Field Engineering · Isolated Partner Dispatch',
+      base_url: '',
+      index_body: '## Apex Field Systems\n\nDeterministic field engineering, structured cabling, and verifiable handoff packages.',
+      extra_pages: [
+        {
+          slug: 'services',
+          title: 'Services',
+          description: 'On-site infrastructure dispatch and engineering capabilities.',
+          body: '## Core Field Services\n\n- Structured cabling and rack integration\n- Network cutover and hardware staging\n- As-built verification and handoff packages',
+          enabled: true
+        },
+        {
+          slug: 'contact',
+          title: 'Contact',
+          description: 'Dispatch desk and partner engineering inquiries.',
+          body: '## Dispatch & Support\n\nReach our operations desk at **noc@apexfield.example** for scheduling and dispatch requests.',
+          enabled: true
+        },
+        {
+          slug: 'terms',
+          title: 'Terms',
+          description: 'Service terms, SLA scope, and data isolation policy.',
+          body: '## Terms of Service\n\nAll engagements are governed by the signed Statement of Work and client-isolated artifact retention policies.',
+          enabled: true
+        }
+      ],
+      last_build: null
+    },
     generative: {
       consent: false,
       model: 'gemini-2.5-flash-image',
@@ -74,11 +105,21 @@
   };
   const DEFAULT_ASSET_STATUS = DEFAULT_ASSET_STATUS_LABELS;
 
+  function cloneDefaultSiteState() {
+    return Object.assign({}, DEFAULT_STUDIO_STATE.site, {
+      extra_pages: DEFAULT_STUDIO_STATE.site.extra_pages.map(function (p) {
+        return Object.assign({}, p);
+      }),
+      last_build: null
+    });
+  }
+
   const state = {
     slug: DEFAULT_STUDIO_STATE.slug,
     identity: Object.assign({}, DEFAULT_STUDIO_STATE.identity),
     theme: Object.assign({}, DEFAULT_STUDIO_STATE.theme),
     visuals: Object.assign({}, DEFAULT_STUDIO_STATE.visuals),
+    site: cloneDefaultSiteState(),
     latestKit: null,
     localAssetUrls: {},
     customAssetUrls: {},
@@ -86,6 +127,11 @@
     presets: [],
     emblemStyles: ['compass-grid', 'hex-frame', 'precision-monogram', 'orbital-aperture', 'isometric-cube'],
     backdropStyles: ['coordinate-grid', 'blueprint-datum', 'circuit-matrix'],
+    templatesCatalog: [],
+    selectedTemplate: '',
+    activeSchema: null,
+    savedTemplateDefaults: {},
+    previewObjectUrl: '',
     generative: {
       consent: DEFAULT_STUDIO_STATE.generative.consent,
       model: DEFAULT_STUDIO_STATE.generative.model,
@@ -318,6 +364,24 @@
     if (banner) banner.hidden = true;
   }
 
+  function showSiteBuildStatus(msg, isError) {
+    const el = $('site-build-status');
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = msg;
+    el.style.borderColor = isError ? '#FF5449' : '#22C55E';
+    el.style.color = isError ? '#FCA5A5' : '#BBF7D0';
+  }
+
+  function syncWebsiteVisibility() {
+    const toggle = $('toggle-website-enabled');
+    const panel = $('website-fields-panel');
+    const enabled = Boolean(toggle && toggle.checked);
+    state.website.website_enabled = enabled;
+    if (toggle) toggle.setAttribute('aria-expanded', String(enabled));
+    if (panel) panel.hidden = !enabled;
+  }
+
   function buildSubdomainUrl(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     return clean ? ('https://' + clean + '.fieldit.app') : '';
@@ -405,6 +469,33 @@
       emblem_style: (kit.visuals && kit.visuals.emblem_style) || DEFAULT_STUDIO_STATE.visuals.emblem_style,
       backdrop_style: (kit.visuals && kit.visuals.backdrop_style) || DEFAULT_STUDIO_STATE.visuals.backdrop_style
     };
+    if (kit.site && typeof kit.site === 'object') {
+      state.site = Object.assign({
+        enabled: false,
+        title: '',
+        description: '',
+        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
+        index_body: '',
+        extra_pages: cloneDefaultSiteState().extra_pages,
+        last_build: null
+      }, kit.site);
+      if (!state.site.base_url) {
+        state.site.base_url = (kit.website && kit.website.base_url) || kit.base_url || '';
+      }
+      if (!kit.site.last_build) {
+        state.site.last_build = null;
+      }
+    } else {
+      state.site = {
+        enabled: Boolean((kit.website && kit.website.website_enabled) || kit.website_enabled),
+        title: (kit.website && kit.website.site_title) || kit.site_title || '',
+        description: (kit.website && kit.website.site_description) || kit.site_description || '',
+        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
+        index_body: (kit.website && kit.website.index_body) || kit.index_body || '',
+        extra_pages: cloneDefaultSiteState().extra_pages,
+        last_build: null
+      };
+    }
     state.customAssetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {});
     state.clearedSlots = {};
     writeStateIntoForm();
@@ -423,6 +514,7 @@
     state.identity = Object.assign({}, DEFAULT_STUDIO_STATE.identity);
     state.theme = Object.assign({}, DEFAULT_STUDIO_STATE.theme);
     state.visuals = Object.assign({}, DEFAULT_STUDIO_STATE.visuals);
+    state.site = cloneDefaultSiteState();
     state.latestKit = null;
     state.localAssetUrls = {};
     state.customAssetUrls = {};
@@ -553,13 +645,25 @@
     const idx = WIZARD_STEPS.findIndex(function (s) { return s.id === target; });
     if (idx >= 0) {
       setActiveStep(idx);
+      return;
+    }
+    const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
+    tabs.forEach(function (t) {
+      const active = t.dataset.tab === target;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', String(active));
+      const panel = $('panel-' + t.dataset.tab);
+      if (panel) panel.hidden = !active;
+    });
+    if (target === 'templates') {
+      loadSavedTemplateDefaults();
     }
   }
   function wireTabs() {
     const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
-    tabs.forEach(function (tab, idx) {
+    tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
-        setActiveStep(idx);
+        activateTab(tab.dataset.tab);
       });
     });
 
@@ -569,6 +673,21 @@
         activateTab(btn.dataset.stepTarget);
       });
     });
+
+    const pageTabs = Array.from(document.querySelectorAll('[data-site-page]'));
+    pageTabs.forEach(function (ptab) {
+      ptab.addEventListener('click', function () {
+        const targetPage = ptab.dataset.sitePage;
+        pageTabs.forEach(function (pt) {
+          const active = pt.dataset.sitePage === targetPage;
+          pt.classList.toggle('is-active', active);
+          pt.setAttribute('aria-selected', String(active));
+          const panel = $('site-page-panel-' + pt.dataset.sitePage);
+          if (panel) panel.hidden = !active;
+        });
+      });
+    });
+
     const prevBtn = $('btn-step-prev');
     if (prevBtn) {
       prevBtn.addEventListener('click', function () {
@@ -582,6 +701,57 @@
       });
     }
     setActiveStep(0);
+  }
+
+  function containsScriptMarkup(text) {
+    return /<\s*\/?\s*script\b|javascript\s*:/i.test(String(text || ''));
+  }
+
+  function updateSiteToggleUi() {
+    const toggle = $('toggle-site-enabled');
+    const pill = $('site-enabled-pill');
+    const hint = $('site-subdomain-hint');
+    const enabled = Boolean(toggle && toggle.checked);
+    if (pill) {
+      pill.textContent = enabled ? 'ENABLED' : 'DISABLED';
+      pill.className = 'fd-wcag-badge ' + (enabled ? 'is-pass' : 'is-fail');
+    }
+    if (hint) {
+      const slugVal = ($('input-slug') && $('input-slug').value.trim().toLowerCase()) || state.slug || 'partner';
+      hint.textContent = slugVal + '.fieldit.app/site/';
+    }
+  }
+
+  function renderSiteBuildResult(buildInfo, slug) {
+    const box = $('site-build-result');
+    const summary = $('site-build-summary');
+    const meta = $('site-build-meta');
+    const link = $('site-preview-link');
+    if (!box) return;
+    if (!buildInfo) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const previewUrl = buildInfo.preview_url || ('https://' + (slug || state.slug) + '.fieldit.app/site/');
+    if (link) {
+      link.href = previewUrl;
+      link.textContent = 'Open Live Preview (' + previewUrl + ') →';
+    }
+    if (summary) {
+      summary.textContent = buildInfo.published
+        ? 'Site compiled & atomically published'
+        : 'Site compiled & persisted';
+    }
+    if (meta) {
+      const sha = String(buildInfo.manifest_sha256 || '').slice(0, 16);
+      const pages = Array.isArray(buildInfo.pages) ? buildInfo.pages.join(', ') : '';
+      meta.textContent =
+        'Zola ' + (buildInfo.zola_version || '0.23.6') +
+        ' · ' + (buildInfo.file_count || 0) + ' files' +
+        (sha ? (' · sha256=' + sha + '…') : '') +
+        (pages ? (' · pages: ' + pages) : '');
+    }
   }
 
   function readFormIntoState() {
@@ -598,6 +768,33 @@
     state.theme.surface = ($('hex-surface').value || '#111827').trim().toUpperCase();
     state.theme.font_display = $('select-font-display').value || 'Space Grotesk';
     state.theme.font_body = $('select-font-body').value || 'Inter';
+
+    const toggleEl = $('toggle-site-enabled');
+    if (toggleEl) {
+      state.site.enabled = Boolean(toggleEl.checked);
+    }
+    const titleEl = $('input-site-title');
+    if (titleEl) state.site.title = (titleEl.value || '').trim();
+    const descEl = $('input-site-description');
+    if (descEl) state.site.description = (descEl.value || '').trim();
+    const baseUrlEl = $('input-base-url');
+    if (baseUrlEl) state.site.base_url = (baseUrlEl.value || '').trim();
+    const bodyEl = $('input-site-index-body');
+    if (bodyEl) state.site.index_body = (bodyEl.value || '').trim();
+
+    state.site.extra_pages = ['services', 'contact', 'terms'].map(function (pageSlug) {
+      const enEl = $('site-page-' + pageSlug + '-enabled');
+      const tEl = $('site-page-' + pageSlug + '-title');
+      const dEl = $('site-page-' + pageSlug + '-desc');
+      const bEl = $('site-page-' + pageSlug + '-body');
+      return {
+        slug: pageSlug,
+        enabled: enEl ? Boolean(enEl.checked) : true,
+        title: tEl ? (tEl.value || '').trim() : pageSlug,
+        description: dEl ? (dEl.value || '').trim() : '',
+        body: bEl ? (bEl.value || '').trim() : ''
+      };
+    });
   }
 
   function writeStateIntoForm() {
@@ -616,6 +813,37 @@
 
     $('select-font-display').value = state.theme.font_display || 'Space Grotesk';
     $('select-font-body').value = state.theme.font_body || 'Inter';
+
+    const toggleEl = $('toggle-site-enabled');
+    if (toggleEl) toggleEl.checked = Boolean(state.site && state.site.enabled);
+    const titleEl = $('input-site-title');
+    if (titleEl) titleEl.value = (state.site && state.site.title) || '';
+    const descEl = $('input-site-description');
+    if (descEl) descEl.value = (state.site && state.site.description) || '';
+    const baseUrlEl = $('input-base-url');
+    if (baseUrlEl) baseUrlEl.value = (state.site && state.site.base_url) || '';
+    const bodyEl = $('input-site-index-body');
+    if (bodyEl) bodyEl.value = (state.site && state.site.index_body) || '';
+
+    const pagesBySlug = {};
+    ((state.site && state.site.extra_pages) || []).forEach(function (p) {
+      if (p && p.slug) pagesBySlug[p.slug] = p;
+    });
+    ['services', 'contact', 'terms'].forEach(function (pageSlug) {
+      const p = pagesBySlug[pageSlug];
+      if (!p) return;
+      const enEl = $('site-page-' + pageSlug + '-enabled');
+      const tEl = $('site-page-' + pageSlug + '-title');
+      const dEl = $('site-page-' + pageSlug + '-desc');
+      const bEl = $('site-page-' + pageSlug + '-body');
+      if (enEl) enEl.checked = p.enabled !== false;
+      if (tEl) tEl.value = p.title || '';
+      if (dEl) dEl.value = p.description || '';
+      if (bEl) bEl.value = p.body || '';
+    });
+    updateSiteToggleUi();
+    renderSiteBuildResult(state.site && state.site.last_build, state.slug);
+
     renderStyleChips();
     renderPresetCards();
   }
@@ -1055,8 +1283,96 @@
       slug: state.slug || 'partner-preview',
       identity: Object.assign({}, state.identity),
       theme: Object.assign({}, state.theme),
-      visuals: Object.assign({}, state.visuals)
+      visuals: Object.assign({}, state.visuals),
+      website: {
+        website_enabled: Boolean(state.site.enabled),
+        site_title: state.site.title || '',
+        site_description: state.site.description || '',
+        base_url: state.site.base_url || '',
+        index_body: state.site.index_body || ''
+      },
+      site: {
+        enabled: Boolean(state.site.enabled),
+        title: state.site.title,
+        description: state.site.description,
+        base_url: state.site.base_url || '',
+        index_body: state.site.index_body,
+        extra_pages: state.site.extra_pages.map(function (p) { return Object.assign({}, p); })
+      }
     };
+  }
+
+  function buildAndPublishSite() {
+    const payload = buildRequestPayload();
+    if (!payload.slug) {
+      showStatus('Tenant slug is required before building a static website.', true);
+      return Promise.resolve(null);
+    }
+    if (!payload.site.enabled) {
+      showStatus('Enable the White-Label Static Website toggle before building.', true);
+      return Promise.resolve(null);
+    }
+    const serializedSite = JSON.stringify(payload.site);
+    if (FB.containsParentBrand(serializedSite)) {
+      showStatus('Restricted parent-brand name detected in website copy. Remove parent marks before building.', true);
+      return Promise.resolve(null);
+    }
+    if (containsScriptMarkup(serializedSite)) {
+      showStatus('Raw <script> tags or javascript: URIs are forbidden in static website pages.', true);
+      return Promise.resolve(null);
+    }
+
+    const btn = $('btn-build-site');
+    if (btn) btn.disabled = true;
+    showStatus('Saving brand kit and compiling Zola 0.23.6 site for "' + payload.slug + '"…', false);
+
+    return saveBrandKit()
+      .then(function (savedKit) {
+        if (!savedKit) return null;
+        return apiFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/site/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ site: payload.site, publish: true })
+        });
+      })
+      .then(function (res) {
+        if (!res) return null;
+        if (!res.ok) {
+          showStatus(
+            (res.data && res.data.message) || res.errorMessage || 'Static site build failed.',
+            true
+          );
+          return null;
+        }
+        const data = res.data || {};
+        if (data.site) {
+          state.site = Object.assign({}, state.site, data.site);
+        }
+        renderSiteBuildResult(
+          (data.site && data.site.last_build) || {
+            zola_version: data.zola_version,
+            manifest_sha256: data.manifest_sha256,
+            file_count: data.file_count,
+            pages: data.pages,
+            published: Boolean(data.published && data.published.site_published),
+            preview_url: data.preview_url
+          },
+          payload.slug
+        );
+        showStatus(
+          'Compiled & published static site for "' + payload.slug + '" (' + (data.file_count || 0) + ' files · Zola ' + (data.zola_version || '0.23.6') + ').',
+          false
+        );
+        return data;
+      })
+      .catch(function (err) {
+        console.warn('[branding-ui] site build failed:', err);
+        showStatus('Unable to reach backend API to compile static site.', true);
+        return null;
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
   }
 
   function buildDraftSnapshot(payload) {
@@ -1071,7 +1387,11 @@
   function fetchPreview(opts) {
     const preserveStatus = Boolean(opts && opts.preserveStatus);
     const payload = buildRequestPayload();
-    if (FB.containsParentBrand(JSON.stringify(payload.identity)) || FB.containsParentBrand(payload.slug)) {
+    if (
+      FB.containsParentBrand(JSON.stringify(payload.identity)) ||
+      FB.containsParentBrand(JSON.stringify(payload.website)) ||
+      FB.containsParentBrand(payload.slug)
+    ) {
       showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
       return;
     }
@@ -1168,6 +1488,65 @@
     );
   }
 
+  function buildTenantSite() {
+    const payload = buildRequestPayload();
+    if (!payload.slug) {
+      showStatus('Tenant slug is required before building a static site.', true);
+      return Promise.resolve(null);
+    }
+    if (!payload.website.website_enabled) {
+      showSiteBuildStatus('Enable the Static Website toggle before triggering a site build.', true);
+      return Promise.resolve(null);
+    }
+    const btn = $('btn-build-site');
+    if (btn) btn.disabled = true;
+    showSiteBuildStatus('Saving brand kit and compiling Zola 0.23.6 site…', false);
+
+    return saveBrandKit()
+      .then(function (kit) {
+        if (!kit) {
+          showSiteBuildStatus('Site build aborted: save brand kit failed validation.', true);
+          return null;
+        }
+        return apiFetch('/api/tenants/' + encodeURIComponent(kit.slug) + '/site/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ website: payload.website })
+        }).then(function (res) {
+          if (!res || !res.ok) {
+            const data = (res && res.data) || {};
+            const statusTag = data.status ? '[' + data.status + '] ' : '';
+            const detail = data.error || data.message || (res && res.errorMessage) || 'Static site build failed.';
+            const hint = data.hint ? ' — ' + data.hint : '';
+            showSiteBuildStatus(statusTag + detail + hint, true);
+            showStatus(statusTag + detail, true);
+            return null;
+          }
+          const d = res.data || {};
+          const shaShort = d.manifest_sha256 ? String(d.manifest_sha256).slice(0, 16) + '…' : 'n/a';
+          const summary =
+            'VERIFIED · ' +
+            (d.file_count || 0) +
+            ' files (' +
+            (d.total_bytes || 0) +
+            ' B) · Zola ' +
+            (d.zola_version || '0.23.6') +
+            ' · manifest sha256: ' +
+            shaShort;
+          showSiteBuildStatus(summary, false);
+          showStatus('Compiled verified static site for "' + kit.slug + '" (' + (d.file_count || 0) + ' files).', false);
+          return d;
+        });
+      })
+      .catch(function () {
+        showSiteBuildStatus('Unable to reach backend API for static site build.', true);
+        return null;
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
   function publishSubdomain() {
     readFormIntoState();
     const slug = state.slug;
@@ -1180,7 +1559,7 @@
     }
     state.publish.publishing = true;
     renderPublishStatus(state.publish, slug);
-    showStatus('Publishing static subdomain bundle for "' + slug + '"â€¦', false);
+    showStatus('Publishing static subdomain bundle for "' + slug + '"…', false);
 
     return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand/publish', {
       method: 'POST',
@@ -1834,21 +2213,399 @@
         syncAssetStatusLabels(kit);
         setDirty(false);
         renderPublishStatus(kit.publish || kit, kit.slug);
+        loadSavedTemplateDefaults();
         loadGenerativeStatus(kit.slug);
         showStatus('Loaded saved white-label brand kit "' + kit.slug + '".', false);
         return kit;
       })
       .catch(function (err) {
         console.warn('[branding] load tenant brand kit failed:', err);
+        showStatus('Failed to load tenant brand kit: ' + (err && err.message ? err.message : 'error'), true);
         return null;
       });
+  }
+
+  function getActiveTenantSlugForTemplates() {
+    readFormIntoState();
+    return (state.slug || 'apex-field').trim().toLowerCase();
+  }
+
+  function loadTemplatesCatalog() {
+    const sel = $('template-select');
+    if (!sel) return Promise.resolve();
+    return apiFetch('/api/templates')
+      .then(function (res) {
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.templates)) return;
+        state.templatesCatalog = res.data.templates;
+        sel.textContent = '';
+        state.templatesCatalog.forEach(function (tpl) {
+          const opt = document.createElement('option');
+          opt.value = tpl.name;
+          opt.textContent = '[' + (tpl.category || 'template').toUpperCase() + '] ' + (tpl.title || tpl.name);
+          sel.appendChild(opt);
+        });
+        return loadSavedTemplateDefaults().then(function () {
+          if (state.templatesCatalog.length > 0) {
+            const initial = state.selectedTemplate || state.templatesCatalog[0].name;
+            sel.value = initial;
+            return selectTemplate(initial);
+          }
+        });
+      })
+      .catch(function (err) {
+        showStatus('Failed to load template catalog: ' + (err && err.message ? err.message : 'error'), true);
+      });
+  }
+
+  function loadSavedTemplateDefaults() {
+    const slug = getActiveTenantSlugForTemplates();
+    if (!slug) return Promise.resolve();
+    return apiFetch('/api/templates/defaults?tenant_slug=' + encodeURIComponent(slug))
+      .then(function (res) {
+        if (res && res.ok && res.data && res.data.defaults) {
+          state.savedTemplateDefaults = res.data.defaults;
+        } else {
+          state.savedTemplateDefaults = {};
+        }
+        if (state.selectedTemplate && state.activeSchema) {
+          renderSchemaForm(state.activeSchema, state.selectedTemplate);
+        }
+      })
+      .catch(function (err) {
+        console.warn('[branding-ui] template defaults load warning:', err);
+      });
+  }
+
+  function selectTemplate(templateName) {
+    if (!templateName) return Promise.resolve();
+    state.selectedTemplate = templateName;
+    const meta = state.templatesCatalog.find(function (t) { return t.name === templateName; }) || {};
+    const descEl = $('template-description');
+    if (descEl) descEl.textContent = meta.description || '';
+    const badgeEl = $('template-schema-badge');
+    if (badgeEl) {
+      badgeEl.textContent = 'Draft-07 Schema';
+      badgeEl.title = meta.schema_url || ('/api/templates/' + templateName + '/schema');
+    }
+    const summaryEl = $('template-validation-summary');
+    if (summaryEl) summaryEl.hidden = true;
+
+    return apiFetch('/api/templates/' + encodeURIComponent(templateName) + '/schema')
+      .then(function (res) {
+        if (!res || !res.ok || !res.data) {
+          showStatus('Could not load JSON Schema for ' + templateName + '.', true);
+          return;
+        }
+        state.activeSchema = res.data;
+        renderSchemaForm(res.data, templateName);
+      })
+      .catch(function (err) {
+        showStatus('Schema fetch failed: ' + (err && err.message ? err.message : 'error'), true);
+      });
+  }
+
+  function buildSchemaControl(fieldPath, propSchema, currentVal) {
+    const wrap = document.createElement('label');
+    const isLong = propSchema.type === 'string' && !propSchema.enum && (propSchema.maxLength || 0) >= 240;
+    wrap.className = 'fd-tpl-field' + (isLong ? ' is-wide' : '');
+
+    const title = document.createElement('span');
+    title.className = 'font-mono text-[10px] uppercase tracking-wider text-[#CBD5E1]';
+    title.textContent = propSchema.title || fieldPath.split('.').pop();
+    wrap.appendChild(title);
+
+    let input;
+    const val = currentVal !== undefined ? currentVal : propSchema.default;
+    if (Array.isArray(propSchema.enum) && propSchema.enum.length > 0) {
+      input = document.createElement('select');
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs text-[#F8FAFC]';
+      propSchema.enum.forEach(function (choice) {
+        const opt = document.createElement('option');
+        opt.value = String(choice);
+        opt.textContent = choice === '' ? '(none)' : String(choice);
+        input.appendChild(opt);
+      });
+      if (val !== undefined) input.value = String(val);
+    } else if (propSchema.type === 'boolean') {
+      input = document.createElement('input');
+      input.type = 'checkbox';
+      input.className = 'accent-[#00F2FF] mt-1';
+      input.checked = Boolean(val);
+    } else if (propSchema.type === 'integer' || propSchema.type === 'number') {
+      input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs';
+      if (propSchema.minimum !== undefined) input.min = String(propSchema.minimum);
+      if (propSchema.maximum !== undefined) input.max = String(propSchema.maximum);
+      input.step = propSchema.type === 'integer' ? '1' : 'any';
+      if (val !== undefined && val !== null) input.value = String(val);
+    } else if (isLong) {
+      input = document.createElement('textarea');
+      input.rows = 2;
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs';
+      if (propSchema.maxLength) input.maxLength = propSchema.maxLength;
+      input.value = val !== undefined && val !== null ? String(val) : '';
+    } else {
+      input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'fd-input px-2.5 py-1.5 font-mono text-xs';
+      if (propSchema.maxLength) input.maxLength = propSchema.maxLength;
+      input.value = val !== undefined && val !== null ? String(val) : '';
+    }
+
+    input.dataset.schemaPath = fieldPath;
+    input.dataset.schemaType = propSchema.type || 'string';
+    if (propSchema.description) input.title = propSchema.description;
+    wrap.appendChild(input);
+
+    const errEl = document.createElement('span');
+    errEl.className = 'fd-tpl-field-error';
+    errEl.dataset.errorFor = fieldPath;
+    errEl.hidden = true;
+    wrap.appendChild(errEl);
+
+    return wrap;
+  }
+
+  function renderSchemaForm(schema, templateName) {
+    const container = $('template-schema-form');
+    if (!container || !schema || !schema.properties) return;
+    container.textContent = '';
+
+    const savedRec = state.savedTemplateDefaults[templateName] || null;
+    const savedValues = (savedRec && savedRec.defaults) ? savedRec.defaults : {};
+    const enabledToggle = $('template-enabled-toggle');
+    if (enabledToggle) enabledToggle.checked = savedRec ? Boolean(savedRec.enabled) : true;
+
+    const props = schema.properties;
+    Object.keys(props).forEach(function (key) {
+      const propSchema = props[key];
+      if (!propSchema || typeof propSchema !== 'object') return;
+      if (propSchema.type === 'array') return;
+      if (propSchema.type === 'object' && propSchema.properties && key !== 'brand') {
+        const subKeys = Object.keys(propSchema.properties).filter(function (sk) {
+          const sp = propSchema.properties[sk];
+          return sp && sp.type !== 'array' && sp.type !== 'object';
+        });
+        if (subKeys.length === 0) return;
+        const fs = document.createElement('fieldset');
+        fs.className = 'fd-tpl-fieldset';
+        const lg = document.createElement('legend');
+        lg.textContent = propSchema.title || key;
+        fs.appendChild(lg);
+        const subSaved = (savedValues[key] && typeof savedValues[key] === 'object') ? savedValues[key] : {};
+        subKeys.forEach(function (sk) {
+          fs.appendChild(buildSchemaControl(key + '.' + sk, propSchema.properties[sk], subSaved[sk]));
+        });
+        container.appendChild(fs);
+        return;
+      }
+      if (propSchema.type === 'object') return;
+      container.appendChild(buildSchemaControl(key, propSchema, savedValues[key]));
+    });
+  }
+
+  function collectAndValidateTemplateForm() {
+    const container = $('template-schema-form');
+    const schema = state.activeSchema;
+    const values = {};
+    const errors = [];
+    if (!container || !schema || !schema.properties) return { values: values, errors: errors };
+
+    const inputs = Array.from(container.querySelectorAll('[data-schema-path]'));
+    inputs.forEach(function (el) {
+      const path = el.dataset.schemaPath;
+      const parts = path.split('.');
+      const propSchema = parts.length === 2
+        ? (schema.properties[parts[0]] && schema.properties[parts[0]].properties && schema.properties[parts[0]].properties[parts[1]])
+        : schema.properties[parts[0]];
+      const errEl = container.querySelector('[data-error-for="' + path + '"]');
+      if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+      if (!propSchema) return;
+
+      let parsedVal;
+      let include = false;
+      if (propSchema.type === 'boolean') {
+        parsedVal = Boolean(el.checked);
+        include = true;
+      } else if (propSchema.type === 'integer' || propSchema.type === 'number') {
+        const raw = (el.value || '').trim();
+        if (raw !== '') {
+          const num = Number(raw);
+          if (Number.isNaN(num) || (propSchema.type === 'integer' && !Number.isInteger(num))) {
+            errors.push(path + ': must be a valid ' + propSchema.type);
+            if (errEl) { errEl.textContent = 'Invalid ' + propSchema.type; errEl.hidden = false; }
+            return;
+          }
+          if (propSchema.minimum !== undefined && num < propSchema.minimum) {
+            errors.push(path + ': minimum is ' + propSchema.minimum);
+            if (errEl) { errEl.textContent = 'Minimum ' + propSchema.minimum; errEl.hidden = false; }
+            return;
+          }
+          if (propSchema.maximum !== undefined && num > propSchema.maximum) {
+            errors.push(path + ': maximum is ' + propSchema.maximum);
+            if (errEl) { errEl.textContent = 'Maximum ' + propSchema.maximum; errEl.hidden = false; }
+            return;
+          }
+          parsedVal = num;
+          include = true;
+        }
+      } else {
+        const strVal = el.value !== undefined ? String(el.value) : '';
+        if (strVal !== '' || (Array.isArray(propSchema.enum) && propSchema.enum.indexOf('') !== -1)) {
+          if (propSchema.maxLength && strVal.length > propSchema.maxLength) {
+            errors.push(path + ': exceeds maxLength ' + propSchema.maxLength);
+            if (errEl) { errEl.textContent = 'Max ' + propSchema.maxLength + ' chars'; errEl.hidden = false; }
+            return;
+          }
+          if (Array.isArray(propSchema.enum) && propSchema.enum.indexOf(strVal) === -1) {
+            errors.push(path + ': invalid option');
+            if (errEl) { errEl.textContent = 'Invalid selection'; errEl.hidden = false; }
+            return;
+          }
+          parsedVal = strVal;
+          include = strVal !== '';
+        }
+      }
+
+      if (!include) return;
+      if (parts.length === 2) {
+        if (!values[parts[0]]) values[parts[0]] = {};
+        values[parts[0]][parts[1]] = parsedVal;
+      } else {
+        values[parts[0]] = parsedVal;
+      }
+    });
+
+    const summaryEl = $('template-validation-summary');
+    if (summaryEl) {
+      if (errors.length > 0) {
+        summaryEl.hidden = false;
+        summaryEl.textContent = 'Validation failed (' + errors.length + '): ' + errors.join(' · ');
+      } else {
+        summaryEl.hidden = true;
+      }
+    }
+    return { values: values, errors: errors };
+  }
+
+  function saveTemplateDefaults() {
+    const tname = state.selectedTemplate;
+    if (!tname) return Promise.resolve();
+    const collected = collectAndValidateTemplateForm();
+    if (collected.errors.length > 0) {
+      showStatus('Fix schema validation errors before saving defaults.', true);
+      return Promise.resolve();
+    }
+    const slug = getActiveTenantSlugForTemplates();
+    const enabled = $('template-enabled-toggle') ? Boolean($('template-enabled-toggle').checked) : true;
+    return apiFetch('/api/templates/' + encodeURIComponent(tname) + '/defaults', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: slug,
+        enabled: enabled,
+        white_label: true,
+        defaults: collected.values
+      })
+    }).then(function (res) {
+      if (res && res.ok && res.data) {
+        state.savedTemplateDefaults[tname] = res.data;
+        showStatus('Saved schema-validated defaults for "' + tname + '" (' + slug + ').', false);
+      } else {
+        const detail = (res && res.data && (res.data.detail || res.data.error)) || 'Save failed';
+        showStatus('Failed to save template defaults: ' + detail, true);
+      }
+    }).catch(function (err) {
+      showStatus('Template defaults save error: ' + (err && err.message ? err.message : 'error'), true);
+    });
+  }
+
+  function previewTemplatePdf() {
+    const tname = state.selectedTemplate;
+    if (!tname) return Promise.resolve();
+    const collected = collectAndValidateTemplateForm();
+    if (collected.errors.length > 0) {
+      showStatus('Fix schema validation errors before compiling preview PDF.', true);
+      return Promise.resolve();
+    }
+    const slug = getActiveTenantSlugForTemplates();
+    const btn = $('btn-preview-template-pdf');
+    if (btn) btn.disabled = true;
+    showStatus('Compiling deterministic Typst 0.15.1 preview for "' + tname + '"…', false);
+
+    return apiFetch('/api/templates/' + encodeURIComponent(tname) + '/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tenant_slug: slug,
+        entity: 'it_whitelabel',
+        white_label: true,
+        creation_timestamp: 0,
+        defaults: collected.values,
+        brand_preview: {
+          brand_name: state.identity.brand_name,
+          tagline: state.identity.tagline,
+          footer_label: state.identity.footer_label,
+          primary: state.theme.primary,
+          secondary: state.theme.secondary,
+          canvas: state.theme.canvas,
+          surface: state.theme.surface,
+          font_display: state.theme.font_display,
+          font_body: state.theme.font_body
+        }
+      })
+    }).then(function (res) {
+      if (!res || !res.ok || !res.data || !res.data.pdf_base64) {
+        const msg = (res && res.data && (res.data.detail || res.data.error)) || 'Preview compile failed';
+        showStatus('PDF preview failed: ' + msg, true);
+        return;
+      }
+      const data = res.data;
+      const binStr = window.atob(data.pdf_base64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      if (state.previewObjectUrl) {
+        window.URL.revokeObjectURL(state.previewObjectUrl);
+      }
+      const blob = new Blob([bytes], { type: 'application/pdf' });
+      state.previewObjectUrl = window.URL.createObjectURL(blob);
+
+      const panel = $('template-pdf-preview-panel');
+      if (panel) panel.hidden = false;
+      const iframe = $('template-preview-iframe');
+      if (iframe) iframe.src = state.previewObjectUrl;
+      const shaEl = $('template-preview-sha256');
+      if (shaEl) shaEl.textContent = data.pdf_sha256 || '—';
+      const warnEl = $('template-preview-warnings');
+      if (warnEl) {
+        const wc = Number(data.warning_count || 0);
+        warnEl.textContent = wc + (wc === 1 ? ' WARNING' : ' WARNINGS');
+        warnEl.className = 'fd-wcag-badge ' + (wc === 0 ? 'is-pass' : 'is-fail');
+      }
+      const metaEl = $('template-preview-meta');
+      if (metaEl) metaEl.textContent = (data.pdf_bytes || 0) + ' bytes · ts=' + String(data.creation_timestamp);
+      const dlEl = $('template-preview-download');
+      if (dlEl) {
+        dlEl.href = state.previewObjectUrl;
+        dlEl.download = (slug || 'tenant') + '_' + tname + '_preview.pdf';
+      }
+      showStatus('Compiled ' + tname + ' preview (' + data.pdf_bytes + ' bytes · SHA-256 verified).', false);
+    }).catch(function (err) {
+      showStatus('PDF preview error: ' + (err && err.message ? err.message : 'error'), true);
+    }).finally(function () {
+      if (btn) btn.disabled = false;
+    });
   }
 
   function wireInputs() {
     [
       'input-brand-name', 'input-slug', 'input-workspace-title',
       'input-domain', 'input-tagline', 'input-footer-label', 'input-support-label',
-      'select-font-display', 'select-font-body'
+      'select-font-display', 'select-font-body',
+      'input-site-title', 'input-site-description', 'input-base-url', 'input-index-body'
     ].forEach(function (id) {
       const el = $(id);
       if (el) {
@@ -1925,6 +2682,20 @@
       saveBrandKit();
     });
 
+    const toggleSite = $('toggle-site-enabled');
+    if (toggleSite) {
+      toggleSite.addEventListener('change', updateSiteToggleUi);
+    }
+    if (slugEl) {
+      slugEl.addEventListener('input', updateSiteToggleUi);
+    }
+    const buildSiteBtn = $('btn-build-site');
+    if (buildSiteBtn) {
+      buildSiteBtn.addEventListener('click', function () {
+        buildAndPublishSite();
+      });
+    }
+
     const publishBtn = $('btn-publish-subdomain');
     if (publishBtn) {
       publishBtn.addEventListener('click', function () {
@@ -1989,6 +2760,27 @@
       }
     });
 
+    const tplSelect = $('template-select');
+    if (tplSelect) {
+      tplSelect.addEventListener('change', function (e) {
+        selectTemplate(e.target.value);
+      });
+    }
+    const btnSaveTpl = $('btn-save-template-defaults');
+    if (btnSaveTpl) btnSaveTpl.addEventListener('click', saveTemplateDefaults);
+    const btnPreviewTpl = $('btn-preview-template-pdf');
+    if (btnPreviewTpl) btnPreviewTpl.addEventListener('click', previewTemplatePdf);
+    const btnResetTpl = $('btn-reset-template-defaults');
+    if (btnResetTpl) {
+      btnResetTpl.addEventListener('click', function () {
+        if (state.selectedTemplate && state.activeSchema) {
+          delete state.savedTemplateDefaults[state.selectedTemplate];
+          renderSchemaForm(state.activeSchema, state.selectedTemplate);
+          showStatus('Reset form fields to schema defaults (save to persist).', false);
+        }
+      });
+    }
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('beforeunload', function (e) {
         if (!state.isDirty) return;
@@ -2000,6 +2792,7 @@
         fetchPreview();
         loadSavedTenantsList(state.slug);
         loadGenerativeStatus(state.slug);
+        loadTemplatesCatalog();
       });
     }
 
@@ -2049,6 +2842,7 @@
     renderGenerativePanel();
     renderPublishStatus(state.publish, state.slug);
     syncMatterNavLinks();
+    loadTemplatesCatalog();
     renderLivePreview(buildLocalBrandKit(buildRequestPayload()));
     setDirty(false);
 

@@ -247,7 +247,22 @@ def validate_tenant_brand_config(
     candidate = {
         k: v
         for k, v in data.items()
-        if k not in ("subdomain_slug", "tenant_id", "logo_mime", "studio_kit_json", "created_at", "updated_at")
+        if k not in (
+            "subdomain_slug",
+            "tenant_id",
+            "logo_mime",
+            "studio_kit_json",
+            "website_enabled",
+            "site_title",
+            "site_description",
+            "base_url",
+            "index_body",
+            "site_enabled",
+            "site_config",
+            "site_config_json",
+            "created_at",
+            "updated_at",
+        )
     }
     unknown = sorted(set(candidate.keys()) - schema_keys)
     if unknown:
@@ -455,9 +470,29 @@ def _resolve_logo_path(
         tenant_resolved = resolve_tenant_logo_path(validated_logo, tenant_id=partition_key)
         if tenant_resolved:
             return tenant_resolved
+        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", slug, "assets"))
+        wl_cand = os.path.join(wl_assets_dir, filename)
+        if os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
+            return os.path.realpath(wl_cand)
         return ""
     if tenant_id is not None:
-        return resolve_tenant_logo_path(logo, tenant_id=tenant_id)
+        tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=tenant_id)
+        if tenant_resolved:
+            return tenant_resolved
+        db_mod = _get_db_module()
+        tid = db_mod.resolve_brand_tenant_id(tenant_id)
+        try:
+            validated_logo = validate_tenant_logo_path(tid, logo, source=f"tenant:{tid}")
+        except ValueError:
+            return ""
+        if not validated_logo:
+            return ""
+        filename = validated_logo.rsplit("/", 1)[-1]
+        wl_assets_dir = os.path.abspath(os.path.join(db_mod.DATA_DIR, "tenants", tid, "assets"))
+        wl_cand = os.path.join(wl_assets_dir, filename)
+        if os.path.isfile(wl_cand) and _is_within_dir(wl_cand, wl_assets_dir):
+            return os.path.realpath(wl_cand)
+        return ""
     root = os.path.abspath(_PROJECT_ROOT)
     templates_brand_dir = os.path.join(root, "templates", "assets", "brand")
     assets_brand_dir = os.path.join(
@@ -1075,6 +1110,8 @@ def compile_dynamic_template(
     payload_file: str | None = None,
     brand_override: str | None = None,
     white_label: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
     created_at: Any | None = None,
     creation_timestamp: Any | None = None,
     matter_id: str | None = None,
@@ -1098,7 +1135,10 @@ def compile_dynamic_template(
         entity,
         brand_override=brand_override,
         white_label=white_label,
+        tenant_id=tenant_id,
+        tenant_slug=tenant_slug,
     )
+    resolved_tenant_slug = tenant_slug or brand.get("tenant_slug")
     build_ts_iso, build_ts_epoch = resolve_build_timestamp(
         created_at,
         override=creation_timestamp,
@@ -1142,11 +1182,16 @@ def compile_dynamic_template(
         )
         return expected_abs != os.path.realpath(src_abs)
 
-    needs_staging = any(
-        _asset_requires_staging(rel_path, src_abs)
-        for rel_path, src_abs in extra_assets.items()
-    ) or (
-        loaded_payload is not None and (use_payload_file_input or bool(payload_file))
+    logo_src = brand.get("logo_path", "")
+    logo_outside_project = bool(logo_src and os.path.isfile(logo_src) and not _is_within_dir(logo_src, project_root))
+    needs_staging = (
+        any(
+            _asset_requires_staging(rel_path, src_abs)
+            for rel_path, src_abs in extra_assets.items()
+        )
+        or bool(resolved_tenant_slug)
+        or logo_outside_project
+        or (loaded_payload is not None and (use_payload_file_input or bool(payload_file)))
     )
 
     def _run_compile(
@@ -1172,6 +1217,8 @@ def compile_dynamic_template(
                 white_label=effective_white_label,
                 root=scoped_root,
                 logo_path_override=logo_override,
+                tenant_id=tenant_id,
+                tenant_slug=resolved_tenant_slug,
             )
         )
         cmd.extend(extra_inputs)

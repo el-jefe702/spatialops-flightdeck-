@@ -115,13 +115,13 @@ def test_downstream_stage_workflows_contain_zero_duplicated_isolation_helpers(fi
 @pytest.mark.parametrize(
     ("filename", "node_name", "expected_isolation"),
     [
-        ("WF_01_Lock_Gate_Planner.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
-        ("WF_02_Build_Executor.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
-        ("WF_03_Rev_Invoicer.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
-        ("WF_03_Rev_Invoicer.json", "Compute Invoice & Draft Payload", "CLIENT_ISOLATED"),
-        ("WF_04_Drive_Catalog.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
-        ("WF_04_Drive_Catalog.json", "Drive Org & Dedup Engine", "CLIENT_ISOLATED"),
-        ("WF_05_RSI_Audit.json", "Guardrail & Boundary Check", "CLIENT_ISOLATED"),
+        ("WF_01_Lock_Gate_Planner.json", "Guardrail & Boundary Check", "CLIENT-ISOLATED"),
+        ("WF_02_Build_Executor.json", "Guardrail & Boundary Check", "CLIENT-ISOLATED"),
+        ("WF_03_Rev_Invoicer.json", "Guardrail & Boundary Check", "CLIENT-ISOLATED"),
+        ("WF_03_Rev_Invoicer.json", "Compute Invoice & Draft Payload", "CLIENT-ISOLATED"),
+        ("WF_04_Drive_Catalog.json", "Guardrail & Boundary Check", "CLIENT-ISOLATED"),
+        ("WF_04_Drive_Catalog.json", "Drive Org & Dedup Engine", "CLIENT-ISOLATED"),
+        ("WF_05_RSI_Audit.json", "Guardrail & Boundary Check", "CLIENT-ISOLATED"),
     ],
 )
 def test_downstream_stage_nodes_fail_closed_without_isolation_guard(
@@ -212,7 +212,7 @@ def test_guardrail_case_insensitive_client_isolated_preserves_brand(
         ]
     )
     [res] = _run_code_node(js_code, guarded)
-    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["isolation"] == "CLIENT-ISOLATED"
     assert res["isolated"] is True
     assert res["qdrant_allowed"] is False
     assert res["qdrant_768d_indexing"] is False
@@ -236,7 +236,7 @@ def test_guardrail_client_name_overrides_internal_isolation(filename: str) -> No
         ]
     )
     [res] = _run_code_node(js_code, guarded)
-    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["isolation"] == "CLIENT-ISOLATED"
     assert res["isolated"] is True
     assert res["qdrant_collection"] == "BLOCKED"
 
@@ -287,7 +287,7 @@ def test_wf02_preserves_all_build_fields_without_forcing_dry_run() -> None:
     assert res["dry_run"] is False
     assert res["brand"] == "slcreations"
     assert res["cad_archetype"] == "bracket"
-    assert res["isolation"] == "CLIENT_ISOLATED"
+    assert res["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
@@ -323,7 +323,7 @@ def test_wf03_preserves_quote_fields_and_computes_non_zero_invoice() -> None:
     assert computed["create_gmail_draft"] is False
     assert computed["gmail_draft_blocked"] is True
     assert computed["to"] == "client@example.com"
-    assert computed["isolation"] == "CLIENT_ISOLATED"
+    assert computed["isolation"] == "CLIENT-ISOLATED"
 
 
 def test_wf05_preserves_audit_metrics_and_emits_iterate_and_wrapped_templates() -> None:
@@ -349,7 +349,7 @@ def test_wf05_preserves_audit_metrics_and_emits_iterate_and_wrapped_templates() 
     [scored] = _run_code_node(scorer_js, [guarded])
     assert scored["gate"] == "ITERATE"
     assert scored["p1_blockers"] == 2
-    assert scored["isolation"] == "CLIENT_ISOLATED"
+    assert scored["isolation"] == "CLIENT-ISOLATED"
     assert scored["brand"] == "spatialops"
 
     for node_name in ("Emit SHIP (Call a Win)", "Emit ITERATE (P1-P3 Action List)"):
@@ -426,7 +426,7 @@ def test_print_batch_encode_payload_b_accepts_valid_payloads_and_enforces_isolat
     )
     assert res_iso["valid"] is True
     assert res_iso["matter_id"] == "MAT-20261225-005"
-    assert res_iso["isolation"] == "CLIENT_ISOLATED"
+    assert res_iso["isolation"] == "CLIENT-ISOLATED"
     assert res_iso["isolated"] is True
     assert res_iso["qdrant_768d_indexing"] is False
     assert res_iso["allow_qdrant_768d"] is False
@@ -434,7 +434,7 @@ def test_print_batch_encode_payload_b_accepts_valid_payloads_and_enforces_isolat
     decoded_iso = json.loads(base64.b64decode(res_iso["payload_b64"]).decode("utf-8"))
     assert decoded_iso["matter_id"] == "MAT-20261225-005"
     assert decoded_iso["template"] == "quote"
-    assert decoded_iso["isolation"] == "CLIENT_ISOLATED"
+    assert decoded_iso["isolation"] == "CLIENT-ISOLATED"
     assert decoded_iso["isolated"] is True
     assert decoded_iso["qdrant_768d_indexing"] is False
     assert decoded_iso["allow_qdrant_768d"] is False

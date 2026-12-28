@@ -41,6 +41,7 @@ import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
 import routes_stage02c_04  # noqa: E402
 import stage_guards  # noqa: E402
+import template_schemas  # noqa: E402
 from whitelabel import routes as routes_branding  # noqa: E402
 
 AuthPrincipal = db.AuthPrincipal
@@ -872,6 +873,13 @@ def verify_cf_access_jwt(
     return True, "", dict(payload)
 
 
+def is_local_dev_admin_enabled() -> bool:
+    """Return True only when explicit local dev admin fallback is opted in via
+    FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true."""
+    raw = os.environ.get("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "false").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def is_cf_access_unmapped_admin_enabled() -> bool:
     """Return True only when the deprecated CF_ACCESS_ALLOW_UNMAPPED_ADMIN opt-in is enabled
     and neither CF_ACCESS_IDENTITY_MAP nor CF_ACCESS_ADMIN_EMAILS is configured."""
@@ -1329,7 +1337,8 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
       6. X-Telegram-Init-Data header contains a cryptographically verified Telegram
          Mini App initData payload within the replay window for an allowlisted user ID.
       7. Explicit local/test opt-out: REQUIRE_CF_ACCESS_JWT is false/0/no AND
-         OIDC / FLIGHTDECK_API_TOKEN are unset AND bound to loopback.
+         FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN is true AND OIDC / FLIGHTDECK_API_TOKEN
+         are unset AND bound to loopback.
     """
     clean_path = (path or "").split("?", 1)[0]
     if clean_path in {"/api/health", "/api/auth/config", "/api/billing/webhook"}:
@@ -1496,15 +1505,20 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
         )
 
     bind_host = os.environ.get("FLIGHTDECK_API_HOST", "127.0.0.1").strip().lower()
-    if bind_host in {"127.0.0.1", "::1", "localhost"}:
-        # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false, no OIDC/FLIGHTDECK_API_TOKEN, loopback-only)
+    if bind_host in {"127.0.0.1", "::1", "localhost"} and is_local_dev_admin_enabled():
+        # Explicit local/test opt-out (REQUIRE_CF_ACCESS_JWT=false,
+        # FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true, no OIDC/FLIGHTDECK_API_TOKEN, loopback-only)
         return AuthResult(True, 200, {}, db.LOCAL_ADMIN_PRINCIPAL)
     return AuthResult(
         False,
         403,
         {
             "error": "CF_ACCESS_REQUIRED",
-            "message": "Local auth opt-out is only permitted when bound to loopback.",
+            "message": (
+                "Local auth opt-out is only permitted when bound to loopback."
+                if bind_host not in {"127.0.0.1", "::1", "localhost"}
+                else "Local dev admin fallback requires FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN=true in addition to REQUIRE_CF_ACCESS_JWT=false on loopback."
+            ),
         },
         None,
     )
@@ -1843,6 +1857,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             if print_pack.handle_get_print_pack(self, parsed.path, send_body=send_body):
                 return
+            if template_schemas.handle_get_template_schemas(self, parsed.path, qs, send_body=send_body):
+                return
             routes_get.handle_get(self, send_body=send_body)
 
     def do_PUT(self) -> None:
@@ -1873,6 +1889,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
             body = self._read_json_body()
             if body is None:
+                return
+            if template_schemas.handle_post_put_template_schemas(self, path, body, method="PUT"):
                 return
             if routes_get.handle_put_tenant_brand(self, path, qs, body) is not False:
                 return
@@ -2286,6 +2304,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             elif routes_stage02c_04.handle_post_stage02c_04(self, path, body) is not False:
                 dispatched = True
             elif print_pack.handle_post_print_pack(self, path, body):
+                dispatched = True
+            elif template_schemas.handle_post_put_template_schemas(self, path, body, method="POST"):
                 dispatched = True
             elif path.startswith("/api/matters/") and path.endswith("/reinject"):
                 parts = path.strip("/").split("/")

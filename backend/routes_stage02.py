@@ -20,7 +20,7 @@ import db
 import doc_helpers
 import job_runner
 import ollama_helpers
-from request_helpers import request_tenant_slug, resolve_tenant_or_400, validate_optional_matter_id
+from request_helpers import resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from svg_sanitizer import sanitize_svg
 from doc_helpers import (
@@ -53,12 +53,17 @@ def _hex_to_scad_rgba(hex_color: str, alpha: float = 0.9, fallback: str = "#38BD
     return f"[{r}, {g}, {b}, {round(float(alpha), 2)}]"
 
 
-def _svg_brand_palette(entity: str, tenant_slug: str | None = None) -> dict[str, str]:
+def _svg_brand_palette(
+    entity: str,
+    tenant_slug: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, str]:
     """Return SVG/CAD colors and display label driven by backend/branding.py per avenue or tenant."""
     try:
         brand = branding.load_brand(
             entity,
             white_label=bool(tenant_slug),
+            tenant_id=tenant_id,
             tenant_slug=tenant_slug,
         )
     except (ValueError, LookupError):
@@ -420,14 +425,16 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = request_tenant_slug(self)
+        ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
+        if not ok_brand_scope:
+            return True
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
                 brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
             else:
                 entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key)
+                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
         except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
@@ -583,7 +590,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         def _step_cad(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
             brief_l = f"{brief} {nick}".lower()
-            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
+            pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug, tenant_id=brand_tenant_id)
             esc_nick = _svg_esc(display_nick)
             esc_mid = _svg_esc(mid)
             esc_brand = _svg_esc(pal["label"])
@@ -754,14 +761,16 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        tenant_slug = request_tenant_slug(self)
+        ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
+        if not ok_brand_scope:
+            return True
         try:
             if tenant_slug:
                 entity_key = "it_whitelabel"
                 brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
             else:
                 entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key)
+                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
         except (ValueError, LookupError) as exc:
             self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
             return True
@@ -817,7 +826,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         cad_archetype_used: str | None = None
         cad_params = body.get("cad_params") if isinstance(body.get("cad_params"), dict) else {}
 
-        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug)
+        pal = _svg_brand_palette(entity_key, tenant_slug=tenant_slug, tenant_id=brand_tenant_id)
         esc_nick = _svg_esc(display_nick)
         esc_mid = _svg_esc(mid)
         esc_brand = _svg_esc(pal["label"])
