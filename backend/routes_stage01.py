@@ -548,48 +548,94 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         now = db.utc_now()
         with STATE_LOCK:
             db._ensure_initialized()
-            with db.get_write_conn() as conn:
-                for item in validated_rows:
-                    mid = item["matter_id"]
-                    if mid:
-                        exists = conn.execute(
-                            "SELECT 1 FROM matters WHERE tenant_id = ? AND matter_id = ?",
-                            (tenant_id, mid),
-                        ).fetchone()
-                        if exists:
-                            errors.append(
+            if db.is_postgres_enabled():
+                if validated_rows:
+                    with db.pg_transaction(tenant_id) as conn:
+                        db._ensure_tenant_pg(conn, tenant_id, now=now)
+                        for item in validated_rows:
+                            mid = item["matter_id"]
+                            if mid:
+                                exists = conn.execute(
+                                    "SELECT 1 FROM matters WHERE tenant_id = %s AND matter_id = %s",
+                                    (tenant_id, mid),
+                                ).fetchone()
+                                if exists:
+                                    errors.append(
+                                        {
+                                            "row": item["row"],
+                                            "matter_id": mid,
+                                            "error": "duplicate_matter_id",
+                                            "message": f"Matter '{mid}' already exists.",
+                                        }
+                                    )
+                                    continue
+                            else:
+                                mid = db.generate_next_matter_id(conn, tenant_id=tenant_id)
+                            db._seed_matter_pg(
+                                conn,
+                                tenant_id,
+                                mid,
+                                item["entity"],
+                                item["isolated"],
+                                now,
+                                selected_stage=item["selected_stage"],
+                                nickname=item["nickname"],
+                                intake_summary=item["intake_summary"],
+                                is_demo=False,
+                            )
+                            created.append(
                                 {
                                     "row": item["row"],
                                     "matter_id": mid,
-                                    "error": "duplicate_matter_id",
-                                    "message": f"Matter '{mid}' already exists.",
+                                    "entity": item["entity"],
+                                    "isolated": item["isolated"],
+                                    "selectedStage": item["selected_stage"],
+                                    "nickname": item["nickname"],
                                 }
                             )
-                            continue
-                    else:
-                        mid = db.generate_next_matter_id(conn, tenant_id=tenant_id)
-                    db.seed_matter(
-                        conn,
-                        tenant_id,
-                        mid,
-                        item["entity"],
-                        item["isolated"],
-                        now,
-                        selected_stage=item["selected_stage"],
-                        nickname=item["nickname"],
-                        intake_summary=item["intake_summary"],
-                        is_demo=False,
-                    )
-                    created.append(
-                        {
-                            "row": item["row"],
-                            "matter_id": mid,
-                            "entity": item["entity"],
-                            "isolated": item["isolated"],
-                            "selectedStage": item["selected_stage"],
-                            "nickname": item["nickname"],
-                        }
-                    )
+            else:
+                with db.get_write_conn() as conn:
+                    for item in validated_rows:
+                        mid = item["matter_id"]
+                        if mid:
+                            exists = conn.execute(
+                                "SELECT 1 FROM matters WHERE tenant_id = ? AND matter_id = ?",
+                                (tenant_id, mid),
+                            ).fetchone()
+                            if exists:
+                                errors.append(
+                                    {
+                                        "row": item["row"],
+                                        "matter_id": mid,
+                                        "error": "duplicate_matter_id",
+                                        "message": f"Matter '{mid}' already exists.",
+                                    }
+                                )
+                                continue
+                        else:
+                            mid = db.generate_next_matter_id(conn, tenant_id=tenant_id)
+                        db.seed_matter(
+                            conn,
+                            tenant_id,
+                            mid,
+                            item["entity"],
+                            item["isolated"],
+                            now,
+                            selected_stage=item["selected_stage"],
+                            nickname=item["nickname"],
+                            intake_summary=item["intake_summary"],
+                            is_demo=False,
+                        )
+                        created.append(
+                            {
+                                "row": item["row"],
+                                "matter_id": mid,
+                                "entity": item["entity"],
+                                "isolated": item["isolated"],
+                                "selectedStage": item["selected_stage"],
+                                "nickname": item["nickname"],
+                            }
+                        )
 
         errors.sort(key=lambda e: e.get("row", 0))
         all_forbidden = bool(errors) and all(e.get("error") == "FORBIDDEN_AVENUE" for e in errors)

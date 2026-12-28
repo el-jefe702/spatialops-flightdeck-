@@ -504,6 +504,17 @@ AS $$
     ORDER BY CASE WHEN p_sub_id <> '' AND stripe_subscription_id = p_sub_id THEN 0 ELSE 1 END
     LIMIT 1
 $$;
+
+CREATE OR REPLACE FUNCTION list_tenant_brands_admin()
+RETURNS SETOF tenant_brands
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+    SELECT *
+    FROM tenant_brands
+    ORDER BY subdomain_slug ASC
+$$;
 -- 11. Least-privilege grants for flightdeck_app (DML only, no DDL, no BYPASSRLS)
 GRANT USAGE ON SCHEMA public TO flightdeck_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
@@ -533,3 +544,5 @@ REVOKE ALL ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) FROM PUB
 GRANT EXECUTE ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) TO flightdeck_app;
 REVOKE ALL ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
+REVOKE ALL ON FUNCTION list_tenant_brands_admin() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION list_tenant_brands_admin() TO flightdeck_app;

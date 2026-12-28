@@ -950,10 +950,23 @@ _POSTGRES_RLS_HELPER_FUNCTIONS: tuple[str, ...] = (
         LIMIT 1
     $$
     """,
+    """
+    CREATE OR REPLACE FUNCTION list_tenant_brands_admin()
+    RETURNS SETOF tenant_brands
+    LANGUAGE sql
+    SECURITY DEFINER
+    SET search_path = public, pg_temp
+    AS $$
+        SELECT *
+        FROM tenant_brands
+        ORDER BY subdomain_slug ASC
+    $$
+    """,
     "REVOKE ALL ON FUNCTION resolve_tenant_api_key_by_prefix(TEXT) FROM PUBLIC",
     "REVOKE ALL ON FUNCTION list_tenant_api_keys_admin() FROM PUBLIC",
     "REVOKE ALL ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) FROM PUBLIC",
     "REVOKE ALL ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) FROM PUBLIC",
+    "REVOKE ALL ON FUNCTION list_tenant_brands_admin() FROM PUBLIC",
     """
     DO $$
     BEGIN
@@ -962,6 +975,7 @@ _POSTGRES_RLS_HELPER_FUNCTIONS: tuple[str, ...] = (
             GRANT EXECUTE ON FUNCTION list_tenant_api_keys_admin() TO flightdeck_app;
             GRANT EXECUTE ON FUNCTION revoke_tenant_api_key_scoped(BIGINT, TEXT, TEXT) TO flightdeck_app;
             GRANT EXECUTE ON FUNCTION resolve_subscription_by_stripe(TEXT, TEXT) TO flightdeck_app;
+            GRANT EXECUTE ON FUNCTION list_tenant_brands_admin() TO flightdeck_app;
         END IF;
     END
     $$
@@ -5175,16 +5189,14 @@ def find_subscription_by_stripe(
                     "SELECT * FROM resolve_subscription_by_stripe(%s, %s) LIMIT 1",
                     (sub_id, cust_id),
                 ).fetchone()
-                return _row_to_subscription(row) if row else None
             except Exception as exc:
-                if "resolve_subscription_by_stripe" not in str(exc):
-                    raise
-                print(
-                    f"[flightdeck-db] resolve_subscription_by_stripe fallback: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                return _run(conn, "%s")
+                if "resolve_subscription_by_stripe" in str(exc):
+                    raise RuntimeError(
+                        "PostgreSQL SECURITY DEFINER function resolve_subscription_by_stripe(TEXT, TEXT) "
+                        "is missing or inaccessible; run init-rls.sql / schema initialization."
+                    ) from exc
+                raise
+            return _row_to_subscription(row) if row else None
     with get_conn(readonly=True) as conn:
         return _run(conn, "?")
 
@@ -6618,9 +6630,9 @@ def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
                     (scoped_tid,),
                 ).fetchall()
                 return [_row_to_tenant_brand(r) for r in rows]
-        with pg_transaction() as conn:
+        with pg_transaction(DEFAULT_TENANT_ID) as conn:
             rows = conn.execute(
-                "SELECT * FROM tenant_brands ORDER BY subdomain_slug ASC"
+                "SELECT * FROM list_tenant_brands_admin()"
             ).fetchall()
             return [_row_to_tenant_brand(r) for r in rows]
     with get_conn(readonly=True) as conn:
