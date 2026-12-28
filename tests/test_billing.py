@@ -38,6 +38,7 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
     monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     monkeypatch.delenv("CF_ACCESS_TEAM_DOMAIN", raising=False)
     monkeypatch.delenv("CF_ACCESS_AUD", raising=False)
@@ -644,8 +645,11 @@ def test_fieldit_onboarding_checkout_status_and_portal_e2e(
             page.route("https://checkout.stripe.test/**", _intercept_stripe)
             page.route("https://billing.stripe.test/**", _intercept_stripe)
 
-            # 1) Unsubscribed Launchpad shows 3 plans and SUBSCRIPTION REQUIRED
+            # 1) Unsubscribed Launchpad: open Setup & Billing modal -> FieldIT Billing tab shows 3 plans and SUBSCRIPTION REQUIRED
             page.goto(f"{base_url}/", wait_until="networkidle")
+            page.locator("#btn-open-onboarding-modal").click()
+            page.wait_for_selector("#onboarding-billing-modal:not([hidden])")
+            page.locator("#tab-fieldit-billing").click()
             page.wait_for_selector("#billing-plans-grid .fd-billing-plan-card")
             assert page.locator("#billing-plans-grid .fd-billing-plan-card").count() == 3
             assert "SUBSCRIPTION REQUIRED" in (page.locator("#billing-status-pill").text_content() or "")
@@ -919,7 +923,366 @@ def test_multi_seat_checkout_allows_purchased_seats_without_403(
 
 
 # ---------------------------------------------------------------------------
-# 8. n8n Billing Proxy Tenant Ownership Enforcement (CWE-639 Regression)
+# 8. PostgreSQL Routing, Atomic Webhook Transactions & Usage Tenant Isolation
+# ---------------------------------------------------------------------------
+
+
+class _FakePostgresConn:
+    """SQLite-backed shim that enforces PostgreSQL %s placeholders and real transaction rollback."""
+
+    def __init__(self, sqlite_conn: sqlite3.Connection, executed_sql: List[str]) -> None:
+        self._conn = sqlite_conn
+        self._executed_sql = executed_sql
+
+    def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> sqlite3.Cursor:
+        assert "?" not in sql, f"PostgreSQL query must use %s placeholders, not ?: {sql}"
+        self._executed_sql.append(sql)
+        if "public.find_subscription_by_stripe(" in sql:
+            sub_id, cust_id = params
+            return self._conn.execute(
+                """
+                SELECT * FROM subscriptions
+                WHERE (? <> '' AND stripe_subscription_id = ?)
+                   OR (? <> '' AND stripe_customer_id = ?)
+                ORDER BY CASE WHEN ? <> '' AND stripe_subscription_id = ? THEN 0 ELSE 1 END
+                LIMIT 1
+                """,
+                (sub_id, sub_id, cust_id, cust_id, sub_id, sub_id),
+            )
+        translated = sql.replace("%s", "?")
+        return self._conn.execute(translated, params)
+
+
+def _setup_fake_postgres_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Tuple[Path, List[Optional[str]], List[str]]:
+    """Initialize a temp DB and route all db calls through a strict fake pg_transaction."""
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    pg_db_path = data_dir / "flightdeck.db"
+    recorded_tenants: List[Optional[str]] = []
+    executed_sql: List[str] = []
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_pg_transaction(tenant_id: Optional[str] = None, *, dsn: Optional[str] = None) -> Any:
+        recorded_tenants.append(tenant_id)
+        conn = sqlite3.connect(pg_db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys=ON;")
+            yield _FakePostgresConn(conn, executed_sql)
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _forbid_sqlite_get_conn() -> Any:
+        raise AssertionError("SQLite get_conn() must not be called when PostgreSQL is enabled!")
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+    monkeypatch.setattr(db, "get_conn", _forbid_sqlite_get_conn)
+    monkeypatch.setattr(db, "get_write_conn", _forbid_sqlite_get_conn)
+    return pg_db_path, recorded_tenants, executed_sql
+
+
+def test_postgres_routing_and_explicit_tenant_binding_for_billing_helpers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, recorded_tenants, executed_sql = _setup_fake_postgres_mode(monkeypatch, tmp_path)
+    secret = "whsec_pg_routing_test"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+    now = 1_766_800_000.0
+
+    # Direct upsert_subscription + get_subscription + find_subscription_by_stripe
+    sub = db.upsert_subscription(
+        "tenant_pg_a",
+        "fieldit_starter",
+        stripe_customer_id="cus_pg_a",
+        stripe_subscription_id="sub_pg_a",
+        status="active",
+        seat_count=3,
+        provisioned=True,
+    )
+    assert sub["tenant_id"] == "tenant_pg_a"
+    assert recorded_tenants[-1] == "tenant_pg_a"
+
+    fetched = db.get_subscription("tenant_pg_a")
+    assert fetched is not None
+    assert fetched["stripe_subscription_id"] == "sub_pg_a"
+    assert recorded_tenants[-1] == "tenant_pg_a"
+
+    found_by_sub = db.find_subscription_by_stripe(stripe_subscription_id="sub_pg_a")
+    assert found_by_sub is not None
+    assert found_by_sub["tenant_id"] == "tenant_pg_a"
+
+    found_by_cust = db.find_subscription_by_stripe(stripe_customer_id="cus_pg_a")
+    assert found_by_cust is not None
+    assert found_by_cust["tenant_id"] == "tenant_pg_a"
+
+    # Webhook events persist in PostgreSQL mode and are visible to get_subscription()
+    def _send(event: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+        raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+        return billing.handle_webhook(raw, sig, now=now)
+
+    # checkout.session.completed
+    code1, res1 = _send(
+        {
+            "id": "evt_pg_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_pg_1",
+                    "customer": "cus_pg_b",
+                    "subscription": "sub_pg_b",
+                    "metadata": {"tenant_id": "tenant_pg_b", "plan_id": "fieldit_pro", "seat_count": "4"},
+                }
+            },
+        }
+    )
+    assert code1 == 200
+    assert res1["subscription"]["tenant_id"] == "tenant_pg_b"
+    assert recorded_tenants[-1] == "tenant_pg_b"
+    assert db.get_subscription("tenant_pg_b")["plan_id"] == "fieldit_pro"
+
+    # customer.subscription.updated (resolves tenant via PostgreSQL find_subscription_by_stripe)
+    code2, res2 = _send(
+        {
+            "id": "evt_pg_2",
+            "type": "customer.subscription.updated",
+            "data": {
+                "object": {
+                    "id": "sub_pg_b",
+                    "object": "subscription",
+                    "customer": "cus_pg_b",
+                    "status": "active",
+                    "items": {"data": [{"quantity": 6, "price": {"id": "price_fieldit_enterprise_monthly"}}]},
+                }
+            },
+        }
+    )
+    assert code2 == 200
+    assert res2["tenant_id"] == "tenant_pg_b"
+    assert db.get_subscription("tenant_pg_b")["seat_count"] == 6
+
+    # invoice.payment_failed -> past_due
+    code3, res3 = _send(
+        {
+            "id": "evt_pg_3",
+            "type": "invoice.payment_failed",
+            "data": {
+                "object": {
+                    "id": "in_pg_3",
+                    "customer": "cus_pg_b",
+                    "subscription": "sub_pg_b",
+                    "failure_reason": "insufficient_funds",
+                }
+            },
+        }
+    )
+    assert code3 == 200
+    assert db.get_subscription("tenant_pg_b")["status"] == "past_due"
+
+    # invoice.paid -> active
+    code4, res4 = _send(
+        {
+            "id": "evt_pg_4",
+            "type": "invoice.paid",
+            "data": {
+                "object": {
+                    "id": "in_pg_4",
+                    "customer": "cus_pg_b",
+                    "subscription": "sub_pg_b",
+                    "period_end": int(now + 30 * 86400),
+                }
+            },
+        }
+    )
+    assert code4 == 200
+    assert db.get_subscription("tenant_pg_b")["status"] == "active"
+
+    # customer.subscription.deleted -> canceled
+    code5, res5 = _send(
+        {
+            "id": "evt_pg_5",
+            "type": "customer.subscription.deleted",
+            "data": {
+                "object": {
+                    "id": "sub_pg_b",
+                    "object": "subscription",
+                    "customer": "cus_pg_b",
+                    "status": "canceled",
+                }
+            },
+        }
+    )
+    assert code5 == 200
+    assert db.get_subscription("tenant_pg_b")["status"] == "canceled"
+
+    # Other billing helpers also pass explicit target tid into pg_transaction(tid)
+    db.apply_billing_sync_event(
+        event_id="sync_pg_1",
+        tenant_id="tenant_pg_sync",
+        event_type="billing.sync",
+        payload_sha256="abc123",
+        subscription_data={"plan_code": "pro", "status": "active"},
+    )
+    assert recorded_tenants[-1] == "tenant_pg_sync"
+
+    db.record_usage_event("tenant_pg_usage", "typst_compile", matter_id="MAT-20261226-901")
+    assert recorded_tenants[-1] == "tenant_pg_usage"
+
+    db.get_usage_summary("tenant_pg_usage")
+    assert recorded_tenants[-1] == "tenant_pg_usage"
+
+    db.get_monthly_usage("tenant_pg_usage")
+    assert recorded_tenants[-1] == "tenant_pg_usage"
+
+    db.record_stripe_webhook_event("evt_pg_direct", "ping", "tenant_pg_evt", "deadbeef")
+    assert recorded_tenants[-1] == "tenant_pg_evt"
+
+    assert any("%s" in sql for sql in executed_sql)
+
+
+def test_webhook_atomic_rollback_on_write_failure_allows_retry_and_rejects_replay_after_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real_upsert_in_conn = db._upsert_subscription_in_conn
+    for mode in ("sqlite", "postgres"):
+        mode_dir = tmp_path / mode
+        if mode == "sqlite":
+            _init_temp_db(monkeypatch, mode_dir)
+            db_path = mode_dir / "data" / "flightdeck.db"
+        else:
+            db_path, _, _ = _setup_fake_postgres_mode(monkeypatch, mode_dir)
+
+        secret = f"whsec_atomic_{mode}"
+        monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", secret)
+        now = 1_766_900_000.0
+        event = {
+            "id": f"evt_atomic_{mode}_1",
+            "type": "checkout.session.completed",
+            "data": {
+                "object": {
+                    "id": "cs_atomic_1",
+                    "customer": "cus_atomic_1",
+                    "subscription": "sub_atomic_1",
+                    "metadata": {"tenant_id": f"tenant_atomic_{mode}", "plan_id": "fieldit_pro", "seat_count": "3"},
+                }
+            },
+        }
+        raw = json.dumps(event, separators=(",", ":")).encode("utf-8")
+        sig = billing.build_stripe_signature_header(raw, secret, timestamp=int(now))
+
+        fail_once = {"triggered": False}
+
+        def _flaky_upsert_in_conn(*args: Any, **kwargs: Any) -> Dict[str, Any]:
+            if not fail_once["triggered"]:
+                fail_once["triggered"] = True
+                raise RuntimeError("simulated_transient_db_failure")
+            return real_upsert_in_conn(*args, **kwargs)
+
+        monkeypatch.setattr(db, "_upsert_subscription_in_conn", _flaky_upsert_in_conn)
+
+        # First delivery fails during subscription write -> HTTP 500 and full rollback
+        code_fail, res_fail = billing.handle_webhook(raw, sig, now=now)
+        assert code_fail == 500
+        assert res_fail["ok"] is False
+        assert res_fail["error"] == "webhook_persistence_failed"
+
+        # Verify NO row persisted in stripe_webhook_events or subscriptions
+        with sqlite3.connect(db_path) as check_conn:
+            ev_count = check_conn.execute(
+                "SELECT COUNT(*) FROM stripe_webhook_events WHERE event_id = ?",
+                (event["id"],),
+            ).fetchone()[0]
+            sub_count = check_conn.execute(
+                "SELECT COUNT(*) FROM subscriptions WHERE tenant_id = ?",
+                (f"tenant_atomic_{mode}",),
+            ).fetchone()[0]
+        assert ev_count == 0
+        assert sub_count == 0
+
+        # Stripe retries the exact same signed payload -> succeeds with HTTP 200
+        code_retry, res_retry = billing.handle_webhook(raw, sig, now=now)
+        assert code_retry == 200
+        assert res_retry["ok"] is True
+        assert res_retry["subscription"]["status"] == "active"
+        assert res_retry["subscription"]["plan_id"] == "fieldit_pro"
+
+        # Re-sending the already-committed event -> HTTP 409 replayed_stripe_event
+        code_replay, res_replay = billing.handle_webhook(raw, sig, now=now)
+        assert code_replay == 409
+        assert res_replay["ok"] is False
+        assert res_replay["error"] == "replayed_stripe_event"
+
+
+def test_get_usage_summary_isolates_active_fieldit_matters_by_tenant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    db_path = data_dir / "flightdeck.db"
+    now_iso = db.utc_now()
+
+    # Seed active FieldIT matters for two distinct tenants (plus one archived matter for tenant_a)
+    with sqlite3.connect(db_path) as conn:
+        conn.executemany(
+            """
+            INSERT INTO matters (matter_id, tenant_id, entity, archived, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("MAT-20261226-701", "tenant_a", "FieldIT", 0, now_iso, now_iso),
+                ("MAT-20261226-702", "tenant_a", "FieldIT-WhiteLabel", 0, now_iso, now_iso),
+                ("MAT-20261226-703", "tenant_a", "FieldIT", 1, now_iso, now_iso),
+                ("MAT-20261226-704", "tenant_b", "FieldIT", 0, now_iso, now_iso),
+                ("MAT-20261226-705", "tenant_b", "it_whitelabel", 0, now_iso, now_iso),
+                ("MAT-20261226-706", "tenant_b", "IT Field Services", 0, now_iso, now_iso),
+            ],
+        )
+        conn.commit()
+
+    # SQLite mode: tenant_a sees 2 active FieldIT matters, tenant_b sees 3
+    summary_a_sqlite = db.get_usage_summary("tenant_a")
+    summary_b_sqlite = db.get_usage_summary("tenant_b")
+    assert summary_a_sqlite["active_fieldit_matters"] == 2
+    assert summary_b_sqlite["active_fieldit_matters"] == 3
+
+    # PostgreSQL mode: same isolation + explicit pg_transaction(tid) binding
+    recorded_tenants: List[Optional[str]] = []
+    executed_sql: List[str] = []
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_pg_transaction(tenant_id: Optional[str] = None, *, dsn: Optional[str] = None) -> Any:
+        recorded_tenants.append(tenant_id)
+        conn = sqlite3.connect(db_path, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield _FakePostgresConn(conn, executed_sql)
+            conn.commit()
+        finally:
+            conn.close()
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+
+    summary_a_pg = db.get_usage_summary("tenant_a")
+    summary_b_pg = db.get_usage_summary("tenant_b")
+    assert summary_a_pg["active_fieldit_matters"] == 2
+    assert summary_b_pg["active_fieldit_matters"] == 3
+    assert recorded_tenants == ["tenant_a", "tenant_b"]
+    assert any("FROM matters" in sql and "tenant_id = %s" in sql for sql in executed_sql)
+
+
+# ---------------------------------------------------------------------------
+# 9. n8n Billing Proxy Tenant Ownership Enforcement (CWE-639 Regression)
 # ---------------------------------------------------------------------------
 
 

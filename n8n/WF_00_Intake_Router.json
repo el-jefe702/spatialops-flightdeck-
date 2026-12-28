@@ -26,7 +26,7 @@
       "name": "Normalize & Validate Intake",
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const avenueMap = {\n  'SO,LLC': 'SpatialOps, LLC',\n  'SPATIALOPS': 'SpatialOps, LLC',\n  'SPATIALOPS, LLC': 'SpatialOps, LLC',\n  'SLC, LLC': 'SLCreations, LLC',\n  'SLCREATIONS': 'SLCreations, LLC',\n  'SLCREATIONS, LLC': 'SLCreations, LLC',\n  'DF': 'Defiant Fungi',\n  'DEFIANT FUNGI': 'Defiant Fungi',\n  'FIELDIT': 'FieldIT',\n  'FIELD IT': 'FieldIT',\n  'FIELDIT-WHITELABEL': 'FieldIT'\n};\n\nreturn $input.all().map((item, index) => {\n  const raw = item?.json ?? {};\n  const input = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\n  const webhookUrl = String(raw.webhookUrl || input.webhookUrl || '').toLowerCase();\n  const isFieldItWebhook = webhookUrl.includes('wf-00b-fieldit-wo') || String(input.source || '').toLowerCase().includes('fieldit');\n\n  let rawAvenue = String(input.avenue || input.entity || '').trim();\n  let rawIsolation = String(input.isolation || '').trim().toUpperCase();\n  let dispatchDateRaw = input.dispatch_date ? String(input.dispatch_date).trim() : '';\n  let summary = String(input.summary || input.message || '').trim();\n  const clientName = String(input.client_name || input.client || '').trim();\n\n  if (input.source === 'telegram' && (input.args || input.rawText)) {\n    const text = String(input.args || input.rawText).trim();\n    if (!summary) summary = text;\n    const tokens = text.split(/\\s+/);\n    for (const token of tokens) {\n      if (['SO,LLC', 'SPATIALOPS', 'SLC, LLC', 'SLCREATIONS', 'DF', 'DEFIANT FUNGI', 'FIELDIT', 'FIELD IT'].includes(token.toUpperCase())) {\n        if (!rawAvenue) rawAvenue = token;\n      }\n      if (['CLIENT_ISOLATED', 'CLIENT-ISOLATED', 'INTERNAL'].includes(token.toUpperCase())) {\n        if (!rawIsolation) rawIsolation = token.toUpperCase();\n      }\n      if (/^\\d{4}-\\d{2}-\\d{2}$/.test(token)) {\n        if (!dispatchDateRaw) dispatchDateRaw = token;\n      }\n    }\n  }\n\n  if (!rawAvenue) rawAvenue = isFieldItWebhook ? 'FieldIT' : 'SO,LLC';\n  if (!rawIsolation) rawIsolation = clientName ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  const canonicalAvenue = avenueMap[rawAvenue.toUpperCase()] || (isFieldItWebhook ? 'FieldIT' : 'SpatialOps, LLC');\n  const isClientIsolated = rawIsolation === 'CLIENT_ISOLATED' || rawIsolation === 'CLIENT-ISOLATED' || Boolean(clientName) || input.is_client_isolated === true || input.isolated === true;\n  const isolation = isClientIsolated ? 'CLIENT_ISOLATED' : 'INTERNAL';\n\n  let weekendBlocked = false;\n  let dispatchDayName = null;\n\n  if (canonicalAvenue === 'FieldIT' && dispatchDateRaw) {\n    const parsed = new Date(dispatchDateRaw.includes('T') ? dispatchDateRaw : `${dispatchDateRaw}T12:00:00Z`);\n    if (!Number.isNaN(parsed.getTime())) {\n      const day = parsed.getUTCDay();\n      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\n      dispatchDayName = days[day];\n      if (day === 0 || day === 6) {\n        weekendBlocked = true;\n      }\n    }\n  }\n\n  const now = new Date();\n  const dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\n  const explicitMatterId = input.matter_id !== undefined && input.matter_id !== null\n    ? String(input.matter_id).trim()\n    : '';\n  const invalidMatterId = Boolean(explicitMatterId) && !/^MAT-\\d{8}-\\d{3}$/.test(explicitMatterId);\n  const matterId = explicitMatterId || `MAT-${dateStamp}-000`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      invalid_matter_id: invalidMatterId,\n      avenue: canonicalAvenue,\n      client_name: clientName,\n      isolation,\n      is_client_isolated: isClientIsolated,\n      allow_qdrant_768d: !isClientIsolated,\n      qdrant_collection: isClientIsolated ? null : 'drive_knowledge_768d',\n      source: String(input.source || (isFieldItWebhook ? 'fieldit-wo-webhook' : 'n8n-subworkflow')),\n      summary: summary,\n      dispatch_date: dispatchDateRaw || null,\n      dispatch_day: dispatchDayName,\n      weekend_blocked: weekendBlocked,\n      received_at: now.toISOString()\n    },\n    pairedItem: { item: index }\n  };\n});"
+        "jsCode": "const avenueMap = {\n  'SO,LLC': 'SpatialOps, LLC',\n  'SPATIALOPS': 'SpatialOps, LLC',\n  'SPATIALOPS, LLC': 'SpatialOps, LLC',\n  'SLC, LLC': 'SLCreations, LLC',\n  'SLCREATIONS': 'SLCreations, LLC',\n  'SLCREATIONS, LLC': 'SLCreations, LLC',\n  'DF': 'Defiant Fungi',\n  'DEFIANT FUNGI': 'Defiant Fungi',\n  'FIELDIT': 'FieldIT',\n  'FIELD IT': 'FieldIT',\n  'FIELDIT-WHITELABEL': 'FieldIT'\n};\n\nreturn $input.all().map((item, index) => {\n  const raw = item?.json ?? {};\n  const input = (raw.body && typeof raw.body === 'object') ? raw.body : raw;\n  const webhookUrl = String(raw.webhookUrl || input.webhookUrl || '').toLowerCase();\n  const isFieldItWebhook = webhookUrl.includes('wf-00b-fieldit-wo') || String(input.source || '').toLowerCase().includes('fieldit');\n\n  let rawAvenue = String(input.avenue || input.entity || '').trim();\n  let rawIsolation = String(input.isolation || '').trim().toUpperCase();\n  let dispatchDateRaw = input.dispatch_date ? String(input.dispatch_date).trim() : '';\n  let summary = String(input.summary || input.message || '').trim();\n  const clientName = String(input.client_name || input.client || '').trim();\n\n  if (input.source === 'telegram' && (input.args || input.rawText)) {\n    const text = String(input.args || input.rawText).trim();\n    if (!summary) summary = text;\n    const tokens = text.split(/\\s+/);\n    for (const token of tokens) {\n      if (['SO,LLC', 'SPATIALOPS', 'SLC, LLC', 'SLCREATIONS', 'DF', 'DEFIANT FUNGI', 'FIELDIT', 'FIELD IT'].includes(token.toUpperCase())) {\n        if (!rawAvenue) rawAvenue = token;\n      }\n      if (['CLIENT_ISOLATED', 'CLIENT-ISOLATED', 'INTERNAL'].includes(token.toUpperCase())) {\n        if (!rawIsolation) rawIsolation = token.toUpperCase();\n      }\n      if (/^\\d{4}-\\d{2}-\\d{2}$/.test(token)) {\n        if (!dispatchDateRaw) dispatchDateRaw = token;\n      }\n    }\n  }\n\n  if (!rawAvenue) rawAvenue = isFieldItWebhook ? 'FieldIT' : 'SO,LLC';\n  if (!rawIsolation) rawIsolation = clientName ? 'CLIENT-ISOLATED' : 'INTERNAL';\n\n  const canonicalAvenue = avenueMap[rawAvenue.toUpperCase()] || (isFieldItWebhook ? 'FieldIT' : 'SpatialOps, LLC');\n  const isClientIsolated = rawIsolation === 'CLIENT_ISOLATED' || rawIsolation === 'CLIENT-ISOLATED' || Boolean(clientName) || input.is_client_isolated === true || input.isolated === true;\n  const isolation = isClientIsolated ? 'CLIENT-ISOLATED' : 'INTERNAL';\n\n  let weekendBlocked = false;\n  let dispatchDayName = null;\n\n  if (canonicalAvenue === 'FieldIT' && dispatchDateRaw) {\n    const parsed = new Date(dispatchDateRaw.includes('T') ? dispatchDateRaw : `${dispatchDateRaw}T12:00:00Z`);\n    if (!Number.isNaN(parsed.getTime())) {\n      const day = parsed.getUTCDay();\n      const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\n      dispatchDayName = days[day];\n      if (day === 0 || day === 6) {\n        weekendBlocked = true;\n      }\n    }\n  }\n\n  const now = new Date();\n  const dateStamp = now.toISOString().slice(0, 10).replace(/-/g, '');\n  const explicitMatterId = input.matter_id !== undefined && input.matter_id !== null\n    ? String(input.matter_id).trim()\n    : '';\n  const invalidMatterId = Boolean(explicitMatterId) && !/^MAT-\\d{8}-\\d{3}$/.test(explicitMatterId);\n  const matterId = explicitMatterId || `MAT-${dateStamp}-000`;\n\n  return {\n    json: {\n      matter_id: matterId,\n      invalid_matter_id: invalidMatterId,\n      avenue: canonicalAvenue,\n      client_name: clientName,\n      isolation,\n      is_client_isolated: isClientIsolated,\n      allow_qdrant_768d: !isClientIsolated,\n      qdrant_collection: isClientIsolated ? null : 'drive_knowledge_768d',\n      source: String(input.source || (isFieldItWebhook ? 'fieldit-wo-webhook' : 'n8n-subworkflow')),\n      summary: summary,\n      dispatch_date: dispatchDateRaw || null,\n      dispatch_day: dispatchDayName,\n      weekend_blocked: weekendBlocked,\n      received_at: now.toISOString()\n    },\n    pairedItem: { item: index }\n  };\n});"
       },
       "typeVersion": 2,
       "id": "9e1e220b-921c-428e-8a8a-965c4cd73089",
@@ -516,6 +516,56 @@
         192,
         224
       ]
+    },
+    {
+      "id": "if-isolation-guard-passed-wf00",
+      "name": "Isolation Guard Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        372,
+        224
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-iso-pass-wf00",
+              "leftValue": "={{ $json.rejected !== true && $json.tenant_valid === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "respond-tenant-rejected-400-wf00",
+      "name": "Respond Tenant Rejected (400)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        592,
+        424
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, rejected: true, tenant_valid: false, status: \"TENANT_REJECTED\", error: $json.error || \"missing_tenant_id\", http_code: 400 }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      }
     }
   ],
   "connections": {
@@ -574,9 +624,9 @@
       "main": [
         [
           {
-            "node": "Normalize & Validate Intake",
-            "index": 0,
-            "type": "main"
+            "node": "Isolation Guard Passed?",
+            "type": "main",
+            "index": 0
           }
         ]
       ]
@@ -666,6 +716,24 @@
         [
           {
             "node": "Respond Weekend Rejected (422)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Isolation Guard Passed?": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Validate Intake",
+            "index": 0,
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "node": "Respond Tenant Rejected (400)",
             "type": "main",
             "index": 0
           }

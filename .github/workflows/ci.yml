@@ -44,7 +44,7 @@ jobs:
 
       - name: Cache Typst CLI and brand fonts
         id: cache-typst
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.local/typst
           key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}
@@ -102,10 +102,13 @@ jobs:
       - name: Install test dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install pytest
+          python -m pip install pytest fonttools brotli
 
       - name: Run unit tests
         run: pytest -v
+
+      - name: Verify Material Symbols WOFF2 ligatures
+        run: python scripts/subset_material_symbols.py --check
 
       - name: Verify Typst PDF parity across all brands
         run: python scripts/verify_typst_parity.py
@@ -159,6 +162,46 @@ jobs:
       - name: Verify n8n workflow inventory, schema, secret hygiene, HTTP resilience, and tenant guards
         run: python scripts/check_n8n_drift.py n8n --repo-root .
 
+  zola-site-parity:
+    name: Zola 0.23.6 Site Build & Scrub Parity Gate
+    runs-on: ubuntu-latest
+    env:
+      ZOLA_VERSION: "0.23.6"
+      ZOLA_SOURCE_SHA256: "193db594222cd9c1097387ce17272cbbe672c3a894c263f6f4c436a7fedb379f"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Cache compiled Zola 0.23.6 binary
+        id: cache-zola
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/zola-bin
+          key: zola-${{ runner.os }}-${{ env.ZOLA_VERSION }}-${{ env.ZOLA_SOURCE_SHA256 }}
+
+      - name: Build pinned Zola 0.23.6 from checksum-verified source
+        if: steps.cache-zola.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/zola-bin /tmp/zola-src
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/getzola/zola/archive/refs/tags/v${ZOLA_VERSION}.tar.gz" -o /tmp/zola-src.tar.gz
+          echo "${ZOLA_SOURCE_SHA256}  /tmp/zola-src.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/zola-src.tar.gz -C /tmp/zola-src --strip-components=1
+          cd /tmp/zola-src
+          cargo build --release --locked
+          cp /tmp/zola-src/target/release/zola /tmp/zola-bin/zola
+          chmod +x /tmp/zola-bin/zola
+          /tmp/zola-bin/zola --version
+
+      - name: Run Zola white-label build, scrub, and manifest determinism parity gate
+        run: |
+          ZOLA_BIN=/tmp/zola-bin/zola python scripts/verify_zola_site_parity.py
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest
@@ -175,5 +218,75 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
+          load: true
+          tags: flightdeck-ci-test:local
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Run live Typst tests and parity check in container
+        run: |
+          docker run --rm -i \
+            --entrypoint sh \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -w /workspace \
+            -e PYTHONDONTWRITEBYTECODE=1 \
+            flightdeck-ci-test:local \
+            -es <<'EOF'
+          typst_version="$(typst --version)"
+          echo "Container Typst version: ${typst_version}"
+          case "${typst_version}" in
+            *"0.15.1"*) ;;
+            *)
+              echo "ERROR: Expected Typst 0.15.1, got: ${typst_version}" >&2
+              exit 1
+              ;;
+          esac
+
+          pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
+
+          pytest -v \
+            -o cache_dir=/tmp/pytest_cache \
+            --junitxml=/tmp/typst-junit.xml \
+            tests/test_doc_helpers.py \
+            tests/test_letterhead.py \
+            tests/test_lifecycle_templates.py \
+            tests/test_pdf_determinism.py \
+            tests/test_print_pack_templates.py \
+            tests/test_typst_compile_parity.py \
+            tests/test_typst_determinism.py \
+            tests/test_whitelabel_field_qa_templates.py
+
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          root = ET.parse("/tmp/typst-junit.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.findall("testsuite"))
+          tests = sum(int(s.attrib.get("tests", 0)) for s in suites)
+          skipped = sum(int(s.attrib.get("skipped", 0)) for s in suites)
+          failures = sum(int(s.attrib.get("failures", 0)) for s in suites)
+          errors = sum(int(s.attrib.get("errors", 0)) for s in suites)
+          print(f"Live Typst JUnit summary: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+          assert tests > 0, "No Typst tests were executed"
+          assert skipped == 0, f"Expected 0 skipped tests in Typst container, got {skipped}"
+          assert failures == 0 and errors == 0, f"Typst tests had failures={failures}, errors={errors}"
+          PY
+
+          python3 scripts/verify_typst_parity.py --strict-warnings > /tmp/typst-parity.json
+          cat /tmp/typst-parity.json
+          python3 - <<'PY'
+          import json
+
+          with open("/tmp/typst-parity.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("status") == "PASS", f"Unexpected parity status: {data.get('status')}"
+          fixture_count = int(data.get("fixture_count", 0))
+          deterministic_count = int(data.get("deterministic_count", 0))
+          assert fixture_count >= 10, f"Expected at least 10 fixtures, got {fixture_count}"
+          assert deterministic_count == fixture_count, (
+              f"Expected all {fixture_count} fixtures deterministic, got {deterministic_count}"
+          )
+          total_warnings = sum(int(f.get("warning_count", 0)) for f in (data.get("fixtures") or {}).values())
+          assert total_warnings == 0, f"Expected 0 font/compile warnings, got {total_warnings}"
+          print(f"Parity summary: {data['deterministic_count']}/{data['fixture_count']} deterministic fixtures, {total_warnings} warnings")
+          PY
+          EOF

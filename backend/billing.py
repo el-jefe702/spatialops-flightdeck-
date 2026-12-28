@@ -581,21 +581,9 @@ def handle_webhook(
     tenant_id = _resolve_webhook_tenant(obj)
     payload_sha = hashlib.sha256(bytes(raw_body)).hexdigest()
 
-    idem = db.record_stripe_webhook_event(event_id, event_type, tenant_id, payload_sha)
-    if not idem.get("accepted"):
-        return (
-            409,
-            {
-                "ok": False,
-                "error": "replayed_stripe_event",
-                "event_id": event_id,
-                "first_seen_at": idem.get("first_seen_at"),
-            },
-        )
-
     now_ts = time.time() if now is None else float(now)
     now_iso = _iso_from_unix(now_ts) or db.utc_now()
-    subscription: Optional[Dict[str, Any]] = None
+    subscription_updates: Optional[Dict[str, Any]] = None
     handled = True
 
     if event_type == "checkout.session.completed":
@@ -605,21 +593,20 @@ def handle_webhook(
         cust_id = str(obj.get("customer") or "").strip()
         sub_id = str(obj.get("subscription") or "").strip()
         period_end = _iso_from_unix(obj.get("expires_at")) or _iso_from_unix(now_ts + 30 * 86400)
-        subscription = db.upsert_subscription(
-            tenant_id,
-            plan_id,
-            stripe_customer_id=cust_id or None,
-            stripe_subscription_id=sub_id or None,
-            status="active",
-            seat_count=seat_count,
-            current_period_start=now_iso,
-            current_period_end=period_end,
-            clear_grace_until=True,
-            cancel_at_period_end=False,
-            provisioned=True,
-            last_payment_error="",
-            last_synced_at=now_iso,
-        )
+        subscription_updates = {
+            "plan_id": plan_id,
+            "stripe_customer_id": cust_id or None,
+            "stripe_subscription_id": sub_id or None,
+            "status": "active",
+            "seat_count": seat_count,
+            "current_period_start": now_iso,
+            "current_period_end": period_end,
+            "clear_grace_until": True,
+            "cancel_at_period_end": False,
+            "provisioned": True,
+            "last_payment_error": "",
+            "last_synced_at": now_iso,
+        }
 
     elif event_type in ("customer.subscription.created", "customer.subscription.updated"):
         sub_id = str(obj.get("id") or "").strip()
@@ -634,37 +621,35 @@ def handle_webhook(
         grace_iso = None
         if status == "past_due":
             grace_iso = _iso_from_unix(now_ts + get_offline_grace_hours() * 3600.0)
-        subscription = db.upsert_subscription(
-            tenant_id,
-            plan_id,
-            stripe_customer_id=cust_id or None,
-            stripe_subscription_id=sub_id or None,
-            status=status,
-            seat_count=seat_count,
-            current_period_start=period_start,
-            current_period_end=period_end,
-            grace_until=grace_iso,
-            clear_grace_until=is_active_like,
-            cancel_at_period_end=cancel_at_end,
-            provisioned=True if is_active_like else None,
-            last_payment_error="" if is_active_like else None,
-            last_synced_at=now_iso,
-        )
+        subscription_updates = {
+            "plan_id": plan_id,
+            "stripe_customer_id": cust_id or None,
+            "stripe_subscription_id": sub_id or None,
+            "status": status,
+            "seat_count": seat_count,
+            "current_period_start": period_start,
+            "current_period_end": period_end,
+            "grace_until": grace_iso,
+            "clear_grace_until": is_active_like,
+            "cancel_at_period_end": cancel_at_end,
+            "provisioned": True if is_active_like else None,
+            "last_payment_error": "" if is_active_like else None,
+            "last_synced_at": now_iso,
+        }
 
     elif event_type == "customer.subscription.deleted":
         sub_id = str(obj.get("id") or "").strip()
         cust_id = str(obj.get("customer") or "").strip()
         period_end = _iso_from_unix(obj.get("current_period_end")) or now_iso
-        subscription = db.upsert_subscription(
-            tenant_id,
-            stripe_customer_id=cust_id or None,
-            stripe_subscription_id=sub_id or None,
-            status="canceled",
-            current_period_end=period_end,
-            clear_grace_until=True,
-            cancel_at_period_end=False,
-            last_synced_at=now_iso,
-        )
+        subscription_updates = {
+            "stripe_customer_id": cust_id or None,
+            "stripe_subscription_id": sub_id or None,
+            "status": "canceled",
+            "current_period_end": period_end,
+            "clear_grace_until": True,
+            "cancel_at_period_end": False,
+            "last_synced_at": now_iso,
+        }
 
     elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
         sub_id = str(obj.get("subscription") or "").strip()
@@ -678,17 +663,16 @@ def handle_webhook(
         if not period_end_raw:
             period_end_raw = obj.get("current_period_end") or obj.get("period_end")
         period_end = _iso_from_unix(period_end_raw)
-        subscription = db.upsert_subscription(
-            tenant_id,
-            stripe_customer_id=cust_id or None,
-            stripe_subscription_id=sub_id or None,
-            status="active",
-            current_period_end=period_end,
-            clear_grace_until=True,
-            provisioned=True,
-            last_payment_error="",
-            last_synced_at=now_iso,
-        )
+        subscription_updates = {
+            "stripe_customer_id": cust_id or None,
+            "stripe_subscription_id": sub_id or None,
+            "status": "active",
+            "current_period_end": period_end,
+            "clear_grace_until": True,
+            "provisioned": True,
+            "last_payment_error": "",
+            "last_synced_at": now_iso,
+        }
 
     elif event_type == "invoice.payment_failed":
         sub_id = str(obj.get("subscription") or "").strip()
@@ -699,18 +683,52 @@ def handle_webhook(
             if isinstance(obj.get("last_finalization_error"), dict)
             else obj.get("failure_reason") or "Invoice payment failed."
         )
-        subscription = db.upsert_subscription(
-            tenant_id,
-            stripe_customer_id=cust_id or None,
-            stripe_subscription_id=sub_id or None,
-            status="past_due",
-            grace_until=grace_iso,
-            last_payment_error=err_detail[:240],
-            last_synced_at=now_iso,
-        )
+        subscription_updates = {
+            "stripe_customer_id": cust_id or None,
+            "stripe_subscription_id": sub_id or None,
+            "status": "past_due",
+            "grace_until": grace_iso,
+            "last_payment_error": err_detail[:240],
+            "last_synced_at": now_iso,
+        }
     else:
         handled = False
 
+    try:
+        tx_res = db.apply_stripe_webhook_event(
+            event_id=event_id,
+            event_type=event_type,
+            tenant_id=tenant_id,
+            payload_sha256=payload_sha,
+            subscription_updates=subscription_updates,
+        )
+    except Exception as exc:
+        print(
+            f"[billing] stripe webhook persistence failed for event_id={event_id}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return (
+            500,
+            {
+                "ok": False,
+                "error": "webhook_persistence_failed",
+                "event_id": event_id,
+            },
+        )
+
+    if not tx_res.get("accepted"):
+        return (
+            409,
+            {
+                "ok": False,
+                "error": "replayed_stripe_event",
+                "event_id": event_id,
+                "first_seen_at": tx_res.get("first_seen_at"),
+            },
+        )
+
+    subscription = tx_res.get("subscription")
     return (
         200,
         {

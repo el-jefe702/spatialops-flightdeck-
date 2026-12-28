@@ -43,10 +43,10 @@ def test_single_source_of_truth_for_constants_storage_and_helpers() -> None:
     assert "function buildMatterStatePatch(" in core_js
     assert "function computeTierQuote(" in core_js
 
-    # index.html loads flightdeck-core.js?v=2 before inline script and has no duplicates
-    core_tag_pos = index_html.find('<script src="/assets/flightdeck-core.js?v=2"></script>')
+    # index.html loads flightdeck-core.js?v=3 before inline script and has no duplicates
+    core_tag_pos = index_html.find('<script src="/assets/flightdeck-core.js?v=3"></script>')
     inline_script_pos = index_html.find("<script>\n    (function () {")
-    assert core_tag_pos != -1, "index.html must load /assets/flightdeck-core.js?v=2"
+    assert core_tag_pos != -1, "index.html must load /assets/flightdeck-core.js?v=3"
     assert inline_script_pos != -1 and core_tag_pos < inline_script_pos
     assert "const STORAGE_KEY" not in index_html
     assert "const STAGE_ROUTES" not in index_html
@@ -208,7 +208,7 @@ process.stdout.write(JSON.stringify({{
 }}) + '\\n');
 """
     out = _run_node(script)
-    assert out["emptyDefault"]["matter_id"] == "MAT-20261216-001"
+    assert out["emptyDefault"]["matter_id"] == ""
     assert out["emptyRaw"] == {}
     assert out["emptyOpts"] == {}
     assert out["offlineNick"] == "Pipeline Rail"

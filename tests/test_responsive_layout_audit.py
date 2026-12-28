@@ -98,11 +98,11 @@ def test_stage02_and_stage04_rows_wrap_and_break_long_filenames() -> None:
     assert stage02_html.count('<div class="flex flex-col min-w-0 break-words">') == 5
     assert stage02_html.count("deliv-badge shrink-0 font-mono") == 5
 
-    stage04_html = (DASHBOARD_DIR / "stage_04_drive_catalog_architect" / "code.html").read_text(encoding="utf-8")
-    assert 'id="dossier-row" class="p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm"' in stage04_html
-    assert stage04_html.count("flex flex-wrap items-center justify-between gap-sm") >= 5
-    assert stage04_html.count("min-w-0 break-words") >= 5
-    assert stage04_html.count("shrink-0") >= 5
+    actions_js = (ASSETS_DIR / "flightdeck-actions.js").read_text(encoding="utf-8")
+    assert "p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm" in actions_js
+    assert "p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm" in actions_js
+    assert "hover:underline min-w-0 break-words" in actions_js
+    assert "flex items-center gap-sm shrink-0" in actions_js
 
 
 def test_unified_target_size_tokens_and_stage03_mobile_card_deck() -> None:
@@ -146,6 +146,57 @@ def test_unified_target_size_tokens_and_stage03_mobile_card_deck() -> None:
 
     core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
     assert "setTxt('fd-s03-sticky-total'" in core_js
+
+
+def test_compact_responsive_headers_overflow_menus_and_unified_brand_lockup() -> None:
+    index_html = (DASHBOARD_DIR / "index.html").read_text(encoding="utf-8")
+    assert "function syncLaunchpadNavOverflow(" in index_html
+    assert 'id="lp-more-menu-btn"' in index_html
+    assert 'id="lp-more-menu"' in index_html
+    assert 'id="nav-brand-studio-link"' in index_html
+
+    branding_html = (DASHBOARD_DIR / "branding.html").read_text(encoding="utf-8")
+    assert 'id="branding-more-menu-btn"' in branding_html
+    assert 'id="branding-more-menu"' in branding_html
+    assert "function syncBrandingOverflow(" in branding_html
+
+    branding_css = (ASSETS_DIR / "flightdeck-branding.css").read_text(encoding="utf-8")
+    assert "#saved-tenants-select {" in branding_css
+    assert "padding-right: 2.25rem;" in branding_css
+
+    stage03_html = (DASHBOARD_DIR / "stage_03_rev_invoicer_mode_1_mode_2" / "code.html").read_text(encoding="utf-8")
+    assert "flex flex-wrap items-center gap-sm sm:gap-lg min-w-0" in stage03_html
+    assert "shrink-0 whitespace-nowrap" in stage03_html
+
+    shell_js = (ASSETS_DIR / "flightdeck-shell.js").read_text(encoding="utf-8")
+    assert "function syncStepperFade()" in shell_js
+    assert "fd-stepper-scroll-fade" in shell_js
+    assert "fd-lifecycle-inline" in shell_js
+    assert "if (nickBtn) matterSection.appendChild(nickBtn);" in shell_js
+
+    polish_css = (ASSETS_DIR / "flightdeck-polish.css").read_text(encoding="utf-8")
+    assert ".fd-stepper-scroll-fade {" in polish_css
+    assert ".fd-lifecycle-bar.fd-lifecycle-inline {" in polish_css
+    assert "#fd-header-actions-popover #active-matter-nickname {" in polish_css
+
+    scrubbed_routes = {
+        DASHBOARD_DIR / "index.html",
+        DASHBOARD_DIR / "branding.html",
+    }
+    all_11_routes = [
+        DASHBOARD_DIR / "index.html",
+        DASHBOARD_DIR / "branding.html",
+        DASHBOARD_DIR / "tma.html",
+        DASHBOARD_DIR / "pipeline.html",
+        *sorted(DASHBOARD_DIR.glob("stage_*/code.html")),
+    ]
+    assert len(all_11_routes) == 11
+    for route_path in all_11_routes:
+        text = route_path.read_text(encoding="utf-8")
+        expected_lockup = (
+            "OPERATIONS // FLIGHT DECK" if route_path in scrubbed_routes else "SPATIALOPS // FLIGHT DECK"
+        )
+        assert expected_lockup in text, f"{route_path.name} missing unified brand lockup ({expected_lockup})"
 
 
 def test_stage03_order_column_fits_unobstructed_reorder_buttons() -> None:

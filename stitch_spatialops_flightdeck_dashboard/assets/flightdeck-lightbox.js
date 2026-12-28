@@ -72,6 +72,8 @@
     triggerEl: null,
     textCache: {},
     printPackCatalog: null,
+    printPackLoadError: false,
+    printPackLoading: false,
     selectedTemplate: null,
     compiledPreview: null,
     compiling: false,
@@ -223,10 +225,66 @@
       ppCardModeWrap: document.getElementById('fd-lb-pp-cardmode-wrap'),
       ppCardMode: document.getElementById('fd-lb-pp-cardmode'),
       ppPrintOptsWrap: document.getElementById('fd-lb-pp-print-opts'),
+      ppContentFieldset: document.getElementById('fd-lb-pp-content-fields'),
+      ppTitleInput: document.getElementById('fd-lb-pp-title'),
+      ppSubtitleInput: document.getElementById('fd-lb-pp-subtitle'),
+      ppCardContactsWrap: document.getElementById('fd-lb-pp-card-contacts'),
+      ppPersonNameInput: document.getElementById('fd-lb-pp-person-name'),
+      ppPersonTitleInput: document.getElementById('fd-lb-pp-person-title'),
+      ppEmailInput: document.getElementById('fd-lb-pp-email'),
+      ppPhoneInput: document.getElementById('fd-lb-pp-phone'),
+      lhFieldset: document.getElementById('fd-lb-lh-fields'),
+      lhRecipientNameInput: document.getElementById('fd-lb-lh-recipient-name'),
+      lhRecipientOrgInput: document.getElementById('fd-lb-lh-recipient-org'),
+      lhSubjectInput: document.getElementById('fd-lb-lh-subject'),
+      lhBodyInput: document.getElementById('fd-lb-lh-body'),
+      ppJsonDetails: document.getElementById('fd-lb-pp-json-details'),
+      ppJsonOverrideInput: document.getElementById('fd-lb-pp-json-override'),
       ppCompileBtn: document.getElementById('fd-lb-pp-compile-btn'),
+      ppRetryBtn: document.getElementById('fd-lb-pp-retry-btn'),
       ppStatusEl: document.getElementById('fd-lb-pp-status'),
       ppPreviewWrap: document.getElementById('fd-lb-pp-preview-wrap')
     };
+  }
+
+  function _resetContentInputs() {
+    const els = _getEls();
+    [
+      els.ppTitleInput,
+      els.ppSubtitleInput,
+      els.ppPersonNameInput,
+      els.ppPersonTitleInput,
+      els.ppEmailInput,
+      els.ppPhoneInput,
+      els.lhRecipientNameInput,
+      els.lhRecipientOrgInput,
+      els.lhSubjectInput,
+      els.lhBodyInput,
+      els.ppJsonOverrideInput
+    ].forEach(function (inputEl) {
+      if (inputEl) inputEl.value = '';
+    });
+    if (els.ppJsonDetails) {
+      els.ppJsonDetails.open = false;
+    }
+  }
+
+  function _parseJsonOverride(rawText) {
+    const trimmed = String(rawText || '').trim();
+    if (!trimmed) return { ok: true, value: null };
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, error: 'JSON payload override must be a JSON object.' };
+      }
+      return { ok: true, value: parsed };
+    } catch (err) {
+      console.warn('[flightdeck-lightbox] invalid JSON payload override:', err);
+      return {
+        ok: false,
+        error: 'Invalid JSON in payload override: ' + ((err && err.message) || 'parse error')
+      };
+    }
   }
 
   function _getFocusable(root) {
@@ -575,8 +633,14 @@
       });
     }
     const isPrintPack = tpl.category === 'print_pack';
+    const isCards = isPrintPack && tpl.key === 'cards';
+    const isLetterhead = tpl.category === 'dynamic' && tpl.key === 'letterhead';
     if (els.ppPrintOptsWrap) els.ppPrintOptsWrap.hidden = !isPrintPack;
-    if (els.ppCardModeWrap) els.ppCardModeWrap.hidden = !(isPrintPack && tpl.key === 'cards');
+    if (els.ppCardModeWrap) els.ppCardModeWrap.hidden = !isCards;
+    if (els.ppContentFieldset) els.ppContentFieldset.hidden = !isPrintPack;
+    if (els.ppCardContactsWrap) els.ppCardContactsWrap.hidden = !isCards;
+    if (els.lhFieldset) els.lhFieldset.hidden = !isLetterhead;
+    if (els.ppJsonDetails) els.ppJsonDetails.hidden = !(isPrintPack || isLetterhead);
     if (els.ppCompileBtn) {
       els.ppCompileBtn.disabled = false;
       els.ppCompileBtn.textContent = 'Compile & Preview ' + tpl.title;
@@ -646,8 +710,22 @@
   function _loadPrintPackTemplates() {
     const els = _getEls();
     if (Array.isArray(lbState.printPackCatalog)) {
+      lbState.printPackLoadError = false;
+      if (els.ppRetryBtn) {
+        els.ppRetryBtn.hidden = true;
+        els.ppRetryBtn.disabled = false;
+      }
       _renderPrintPackTemplateCards();
       return Promise.resolve(lbState.printPackCatalog);
+    }
+    if (lbState.printPackLoading) {
+      return Promise.resolve(lbState.printPackCatalog);
+    }
+    lbState.printPackLoading = true;
+    lbState.printPackLoadError = false;
+    if (els.ppRetryBtn) {
+      els.ppRetryBtn.hidden = true;
+      els.ppRetryBtn.disabled = true;
     }
     if (els.ppStatusEl) {
       els.ppStatusEl.textContent = 'Loading print pack templates…';
@@ -660,24 +738,41 @@
 
     return fetcher
       .then(function (res) {
+        lbState.printPackLoading = false;
         if (res && res.ok && res.data && Array.isArray(res.data.templates)) {
           lbState.printPackCatalog = res.data.templates;
+          lbState.printPackLoadError = false;
+          if (els.ppRetryBtn) {
+            els.ppRetryBtn.hidden = true;
+            els.ppRetryBtn.disabled = false;
+          }
           if (els.ppStatusEl) {
             const extraCount = LIFECYCLE_TEMPLATES.length + DYNAMIC_TEMPLATES.length;
             els.ppStatusEl.textContent = res.data.templates.length + ' print pack templates + ' + extraCount + ' lifecycle/dynamic templates ready.';
           }
         } else {
-          lbState.printPackCatalog = [];
+          lbState.printPackCatalog = null;
+          lbState.printPackLoadError = true;
+          if (els.ppRetryBtn) {
+            els.ppRetryBtn.hidden = false;
+            els.ppRetryBtn.disabled = false;
+          }
           if (els.ppStatusEl) {
             els.ppStatusEl.textContent = 'Print pack catalog unavailable; lifecycle & dynamic templates remain ready.';
           }
         }
         _renderPrintPackTemplateCards();
-        return lbState.printPackCatalog;
+        return Array.isArray(lbState.printPackCatalog) ? lbState.printPackCatalog : [];
       })
       .catch(function (err) {
         console.warn('[flightdeck-lightbox] print-pack templates load failed:', err);
-        lbState.printPackCatalog = [];
+        lbState.printPackLoading = false;
+        lbState.printPackCatalog = null;
+        lbState.printPackLoadError = true;
+        if (els.ppRetryBtn) {
+          els.ppRetryBtn.hidden = false;
+          els.ppRetryBtn.disabled = false;
+        }
         if (els.ppStatusEl) {
           els.ppStatusEl.textContent = 'Unable to load print pack catalog; lifecycle & dynamic templates remain ready.';
         }
@@ -746,22 +841,96 @@
       white_label: brandSel.white_label
     };
 
-    if (tpl.category === 'print_pack') {
+    const isPrintPack = tpl.category === 'print_pack';
+    const isLetterhead = tpl.category === 'dynamic' && tpl.key === 'letterhead';
+    let jsonOverride = null;
+    if (isPrintPack || isLetterhead) {
+      const parsedOverride = _parseJsonOverride(els.ppJsonOverrideInput ? els.ppJsonOverrideInput.value : '');
+      if (!parsedOverride.ok) {
+        if (els.ppStatusEl) els.ppStatusEl.textContent = 'Error: ' + parsedOverride.error;
+        _toast(parsedOverride.error, 'error');
+        return Promise.resolve(null);
+      }
+      jsonOverride = parsedOverride.value;
+    }
+
+    if (isPrintPack) {
       payloadBody.template = tpl.key;
       payloadBody.output_mode = els.ppOutputMode ? els.ppOutputMode.value : 'digital';
       payloadBody.page_size = els.ppPageSize ? els.ppPageSize.value : 'us-letter';
-      payloadBody.payload = {
-        title: state.nickname || (mid + ' · ' + tpl.title),
+      const customTitle = els.ppTitleInput ? String(els.ppTitleInput.value || '').trim() : '';
+      const customSubtitle = els.ppSubtitleInput ? String(els.ppSubtitleInput.value || '').trim() : '';
+      const ppPayload = {
+        title: customTitle || state.nickname || (mid + ' · ' + tpl.title),
         matter_id: mid
       };
-      if (tpl.key === 'cards' && els.ppCardMode) {
-        payloadBody.payload.card_mode = els.ppCardMode.value;
+      if (customSubtitle) {
+        ppPayload.subtitle = customSubtitle;
       }
+      if (tpl.key === 'cards') {
+        if (els.ppCardMode) {
+          ppPayload.card_mode = els.ppCardMode.value;
+        }
+        [
+          ['person_name', els.ppPersonNameInput],
+          ['person_title', els.ppPersonTitleInput],
+          ['email', els.ppEmailInput],
+          ['phone', els.ppPhoneInput]
+        ].forEach(function (pair) {
+          const val = pair[1] ? String(pair[1].value || '').trim() : '';
+          if (val) ppPayload[pair[0]] = val;
+        });
+      }
+      if (jsonOverride) {
+        Object.assign(ppPayload, jsonOverride);
+      }
+      payloadBody.payload = ppPayload;
     } else if (tpl.category === 'dynamic') {
       if (tpl.endpoint === '/api/templates/compile') {
         payloadBody.template = tpl.key;
       }
       payloadBody.revision = state.revision || 'v1.1';
+      if (isLetterhead) {
+        const lhPayload = {};
+        const recipient = {};
+        const recName = els.lhRecipientNameInput ? String(els.lhRecipientNameInput.value || '').trim() : '';
+        const recOrg = els.lhRecipientOrgInput ? String(els.lhRecipientOrgInput.value || '').trim() : '';
+        if (recName) recipient.name = recName;
+        if (recOrg) recipient.organization = recOrg;
+        if (Object.keys(recipient).length > 0) {
+          lhPayload.recipient = recipient;
+        }
+        const subject = els.lhSubjectInput ? String(els.lhSubjectInput.value || '').trim() : '';
+        if (subject) {
+          lhPayload.subject = subject;
+        }
+        const rawBody = els.lhBodyInput ? String(els.lhBodyInput.value || '').trim() : '';
+        if (rawBody) {
+          const paragraphs = rawBody
+            .split(/\r?\n\s*\r?\n+/)
+            .map(function (p) { return p.trim(); })
+            .filter(Boolean);
+          if (paragraphs.length > 0) {
+            lhPayload.paragraphs = paragraphs;
+          }
+        }
+        if (jsonOverride) {
+          const overrideRec = jsonOverride.recipient;
+          Object.assign(lhPayload, jsonOverride);
+          if (
+            recipient &&
+            Object.keys(recipient).length > 0 &&
+            overrideRec &&
+            typeof overrideRec === 'object' &&
+            !Array.isArray(overrideRec)
+          ) {
+            lhPayload.recipient = Object.assign({}, recipient, overrideRec);
+          }
+        }
+        if (Object.keys(lhPayload).length > 0) {
+          payloadBody.payload = lhPayload;
+        }
+      }
     } else {
       payloadBody.rev = state.revision || 'v1.1';
     }
@@ -928,6 +1097,14 @@
     lbState.textCache = {};
     lbState.compiledPreview = null;
     lbState.printPackCatalog = null;
+    lbState.printPackLoadError = false;
+    lbState.printPackLoading = false;
+    _resetContentInputs();
+    const els = _getEls();
+    if (els.ppRetryBtn) {
+      els.ppRetryBtn.hidden = true;
+      els.ppRetryBtn.disabled = false;
+    }
     if (lbState.isOpen && targetMid && lbState.matterId && targetMid !== lbState.matterId) {
       lbState.matterId = targetMid;
       lbState.files = [];
@@ -1055,9 +1232,75 @@
             '</label>' +
           '</div>' +
           '<div id="fd-lb-pp-templates" class="fd-lightbox-tpl-grid"></div>' +
+          '<fieldset id="fd-lb-lh-fields" class="fd-lightbox-fieldset" hidden>' +
+            '<legend class="fd-lightbox-fieldset-legend">Letterhead Content (optional — blank fields use defaults)</legend>' +
+            '<div class="fd-lightbox-pp-row">' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Recipient Name</span>' +
+                '<input type="text" id="fd-lb-lh-recipient-name" class="fd-lightbox-input" placeholder="e.g. Jordan Mercer" />' +
+              '</label>' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Recipient Organization</span>' +
+                '<input type="text" id="fd-lb-lh-recipient-org" class="fd-lightbox-input" placeholder="e.g. Acme Industrial" />' +
+              '</label>' +
+            '</div>' +
+            '<div class="fd-lightbox-pp-row">' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Subject</span>' +
+                '<input type="text" id="fd-lb-lh-subject" class="fd-lightbox-input" placeholder="e.g. Milestone Signoff Confirmation" />' +
+              '</label>' +
+            '</div>' +
+            '<div class="fd-lightbox-pp-row">' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Body Text (separate paragraphs with a blank line)</span>' +
+                '<textarea id="fd-lb-lh-body" class="fd-lightbox-textarea" rows="3" placeholder="Enter correspondence paragraphs…"></textarea>' +
+              '</label>' +
+            '</div>' +
+          '</fieldset>' +
+          '<fieldset id="fd-lb-pp-content-fields" class="fd-lightbox-fieldset" hidden>' +
+            '<legend class="fd-lightbox-fieldset-legend">Print Pack Content (optional — blank fields use defaults)</legend>' +
+            '<div class="fd-lightbox-pp-row">' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Document Title</span>' +
+                '<input type="text" id="fd-lb-pp-title" class="fd-lightbox-input" placeholder="Override document title" />' +
+              '</label>' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Subtitle</span>' +
+                '<input type="text" id="fd-lb-pp-subtitle" class="fd-lightbox-input" placeholder="Override document subtitle" />' +
+              '</label>' +
+            '</div>' +
+            '<div id="fd-lb-pp-card-contacts" class="fd-lightbox-pp-row" hidden>' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Person Name</span>' +
+                '<input type="text" id="fd-lb-pp-person-name" class="fd-lightbox-input" placeholder="e.g. Alex Rivera" />' +
+              '</label>' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Person Title</span>' +
+                '<input type="text" id="fd-lb-pp-person-title" class="fd-lightbox-input" placeholder="e.g. Field Systems Lead" />' +
+              '</label>' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Email</span>' +
+                '<input type="email" id="fd-lb-pp-email" class="fd-lightbox-input" placeholder="name@example.com" />' +
+              '</label>' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>Phone</span>' +
+                '<input type="tel" id="fd-lb-pp-phone" class="fd-lightbox-input" placeholder="+1 (801) 555-0148" />' +
+              '</label>' +
+            '</div>' +
+          '</fieldset>' +
+          '<details id="fd-lb-pp-json-details" class="fd-lightbox-pp-details" hidden>' +
+            '<summary class="fd-lightbox-pp-details-summary">Advanced JSON Payload Override (optional)</summary>' +
+            '<div class="fd-lightbox-pp-row">' +
+              '<label class="fd-lightbox-pp-field">' +
+                '<span>JSON Object Override</span>' +
+                '<textarea id="fd-lb-pp-json-override" class="fd-lightbox-textarea" rows="3" placeholder=\'{"doc_code": "DS-2026-02"}\'></textarea>' +
+              '</label>' +
+            '</div>' +
+          '</details>' +
           '<div class="fd-lightbox-pp-actions">' +
             '<button type="button" id="fd-lb-pp-compile-btn" class="fd-lightbox-action-btn fd-lightbox-action-primary">Compile &amp; Preview</button>' +
             '<span id="fd-lb-pp-status" class="fd-lightbox-pp-status" role="status" aria-live="polite"></span>' +
+            '<button type="button" id="fd-lb-pp-retry-btn" class="fd-lightbox-action-btn fd-lightbox-pp-retry-btn" hidden>Retry Catalog</button>' +
           '</div>' +
         '</div>' +
         '<div id="fd-lb-pp-preview-wrap" class="fd-lightbox-pp-preview"></div>' +
@@ -1098,6 +1341,11 @@
     if (els.ppCompileBtn) {
       els.ppCompileBtn.addEventListener('click', function () {
         _compileSelectedTemplate();
+      });
+    }
+    if (els.ppRetryBtn) {
+      els.ppRetryBtn.addEventListener('click', function () {
+        _loadPrintPackTemplates();
       });
     }
     if (els.ppBrandSelect) {

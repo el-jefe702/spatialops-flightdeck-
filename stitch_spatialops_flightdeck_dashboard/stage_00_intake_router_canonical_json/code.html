@@ -12,8 +12,7 @@
   <link href="/assets/fonts/fonts.css?v=2" rel="stylesheet">
   <link href="/assets/flightdeck-polish.css" rel="stylesheet">
   <link href="/brand.css" rel="stylesheet">
-  <script src="/assets/vendor/telegram-web-app.js"></script>
-  <script src="/assets/flightdeck-tma.js" defer></script>
+  <script src="/assets/flightdeck-tma.js?v=3" defer></script>
   <style>
     .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
       display: inline-block;
@@ -49,7 +48,7 @@
         <div class="flex items-center gap-sm">
           <div class="inline-flex items-center gap-xs px-md py-xs rounded bg-surface border border-outline-variant">
             <span class="font-label text-label-sm text-on-surface-variant" data-design-text-token="label-sm">MATTER</span>
-            <span class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">MAT-20261216-001</span>
+            <span id="active-matter-id" class="font-mono text-mono-md text-tertiary tabular-nums" data-design-text-token="mono-md">NO ACTIVE MATTER</span>
           </div>
           <span class="inline-flex items-center px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary font-mono text-mono-sm tabular-nums" data-design-text-token="mono-sm">v1.1</span>
         </div>
@@ -77,53 +76,62 @@
           <span id="classification-label" data-design-text-token="mono-sm">[CLIENT-ISOLATED] · RAG BLOCKED</span>
         </button>
 
-        <div class="inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
+        <button id="fd-health-pill-btn" type="button" aria-haspopup="dialog" class="fd-health-pill inline-flex items-center gap-sm px-md py-xs rounded bg-surface border border-outline-variant">
           <span class="material-symbols-outlined text-body-md text-success" aria-hidden="true">dns</span>
-          <div class="flex items-center gap-xs">
+          <span class="inline-flex items-center gap-xs">
             <span class="font-mono text-mono-sm text-on-surface" data-design-text-token="mono-sm">server726 / n8n</span>
-            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">4 QUEUED</span>
-          </div>
-        </div>
+            <span class="font-mono text-mono-sm text-tertiary tabular-nums" data-design-text-token="mono-sm">0 QUEUED</span>
+          </span>
+        </button>
       </div>
     </header>
 
     <!-- BACKGROUND PIPELINE RAIL + SLIDE-OVER INTAKE DRAWER -->
     <div class="flex-1 flex relative">
 
-      <!-- Muted Pipeline Rail Backdrop (no blur, WCAG AA foreground tokens) -->
+      <!-- Non-text Pipeline Rail Wireframe Backdrop (no blur, no dimmed text) -->
       <div aria-hidden="true" class="hidden lg:flex flex-1 p-2xl pointer-events-none select-none flex-col gap-2xl">
         <div class="flex items-center justify-between pb-md border-b border-outline-variant">
-          <span class="font-headline text-headline-lg text-on-surface">Active Pipeline Rail</span>
-          <span class="font-mono text-mono-sm text-on-surface-variant">STAGE 00 DRAWER OPEN</span>
+          <div class="h-3.5 w-40 rounded bg-outline-variant"></div>
+          <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-lg">
-          <article class="panel-elevation border-2 border-primary rounded-md p-lg flex flex-col gap-md">
-            <header class="flex items-center justify-between">
-              <span class="font-headline text-headline-md text-primary">00</span>
-              <span class="font-mono text-mono-sm text-primary">INSPECTING</span>
-            </header>
-            <h2 class="font-headline text-headline-md text-on-surface">Intake Router</h2>
-            <p class="font-body text-body-sm text-on-surface-variant">Sources: Form · Voice · Webhook · MCP · Chat</p>
-          </article>
+          <div class="panel-elevation border border-primary/60 rounded-md p-lg flex flex-col gap-md">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="h-5 w-8 rounded bg-primary-container border border-primary/60"></div>
+              <div class="h-2 w-28 rounded bg-outline-variant"></div>
+            </div>
+            <div class="h-3.5 w-32 rounded bg-outline-variant"></div>
+            <div class="flex flex-col gap-xs">
+              <div class="h-2 w-full rounded bg-surface-container-low border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
+            </div>
+          </div>
 
-          <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col gap-md">
-            <header class="flex items-center justify-between">
-              <span class="font-headline text-headline-md text-tertiary">01</span>
-              <span class="font-mono text-mono-sm text-on-surface-variant">14 LOCKED</span>
-            </header>
-            <h2 class="font-headline text-headline-md text-on-surface">Build &amp; Solution Planner</h2>
-            <p class="font-body text-body-sm text-on-surface-variant">Pre-Work Lock Gate</p>
-          </article>
+          <div class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col gap-md">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="h-5 w-8 rounded bg-tertiary-container border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-outline-variant"></div>
+            </div>
+            <div class="h-3.5 w-40 rounded bg-outline-variant"></div>
+            <div class="flex flex-col gap-xs">
+              <div class="h-2 w-full rounded bg-surface-container-low border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
+            </div>
+          </div>
 
-          <article class="panel-elevation border border-secondary rounded-md p-lg flex flex-col gap-md">
-            <header class="flex items-center justify-between">
-              <span class="font-headline text-headline-md text-on-secondary-container">03 · M1</span>
-              <span class="font-mono text-mono-sm text-on-secondary-container">QUOTE GATE</span>
-            </header>
-            <h2 class="font-headline text-headline-md text-on-surface">Rev-Invoicer (Pre-Work)</h2>
-            <p class="font-body text-body-sm text-on-surface-variant">Partner -25%: $3,600</p>
-          </article>
+          <div class="panel-elevation border border-secondary/60 rounded-md p-lg flex flex-col gap-md">
+            <div class="flex items-center justify-between gap-sm">
+              <div class="h-5 w-10 rounded bg-secondary-container border border-secondary/60"></div>
+              <div class="h-2 w-28 rounded bg-outline-variant"></div>
+            </div>
+            <div class="h-3.5 w-32 rounded bg-outline-variant"></div>
+            <div class="flex flex-col gap-xs">
+              <div class="h-2 w-full rounded bg-surface-container-low border border-outline-variant"></div>
+              <div class="h-2 w-28 rounded bg-surface-container-low border border-outline-variant"></div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -137,7 +145,7 @@
               <span class="font-headline text-headline-lg text-primary px-sm py-xs rounded bg-primary-container border border-primary tabular-nums shrink-0" data-design-text-token="headline-lg">00</span>
               <div class="flex flex-col min-w-0">
                 <h1 class="font-headline text-headline-lg text-on-surface" data-design-text-token="headline-lg">Intake Router Drawer</h1>
-                <span class="font-mono text-mono-sm text-tertiary truncate" data-design-text-token="mono-sm">MAT-20261216-001 · SCHEMA VALIDATED</span>
+                <span class="font-mono text-mono-sm text-tertiary truncate" data-design-text-token="mono-sm">NO ACTIVE MATTER · PENDING</span>
               </div>
             </div>
 
@@ -198,7 +206,7 @@
               </div>
               <div id="fd-stage00-dropzone-host"></div>
               <pre id="intake-canonical-json" tabindex="0" role="region" aria-label="Canonical intake JSON payload" class="p-lg rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary whitespace-pre-wrap break-words leading-relaxed">{
-  &#34;matter_id&#34;: &#34;MAT-20261216-001&#34;,
+  &#34;matter_id&#34;: null,
   &#34;revision&#34;: &#34;v1.1&#34;,
   &#34;entity&#34;: &#34;SpatialOps, LLC&#34;,
   &#34;trigger_source&#34;: &#34;Webhook&#34;,
@@ -228,7 +236,7 @@
               <div class="p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-md">
                 <div class="flex flex-col">
                   <span class="font-label text-label-lg text-on-surface">Canonical Matter ID</span>
-                  <span class="font-mono text-mono-sm text-tertiary tabular-nums">MAT-20261216-001 · REV v1.1</span>
+                  <span class="font-mono text-mono-sm text-tertiary tabular-nums">NO ACTIVE MATTER · REV v1.1</span>
                 </div>
                 <span class="font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary">LOCKED</span>
               </div>
@@ -312,7 +320,7 @@
             console.warn('[flightdeck-stage00] unable to parse existing canonical JSON:', err);
           }
         }
-        const resolvedMid = mid || (existingPayload && existingPayload.matter_id) || 'MAT-20261216-001';
+        const resolvedMid = mid || (existingPayload && existingPayload.matter_id) || null;
         const resolvedRev = state.revision || (existingPayload && existingPayload.revision) || 'v1.1';
         const resolvedEntity = entityMap[state.entity] || state.entity || (existingPayload && existingPayload.entity) || 'SpatialOps, LLC';
         const isIsolated = typeof state.isolated === 'boolean'
@@ -406,12 +414,11 @@
 
   <div id="fd-shell-live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/assets/flightdeck-core.js?v=2"></script>
-  <script src="/assets/flightdeck-branding.js?v=1"></script>
-  <script src="/assets/flightdeck-lightbox.js?v=2"></script>
-  <script src="/assets/flightdeck-shell.js?v=2"></script>
-  <script src="/assets/flightdeck-stages.js?v=2"></script>
-  <script src="/assets/flightdeck-upload.js?v=2"></script>
-  <script src="/assets/flightdeck-stage02.js?v=2"></script>
-  <script src="/assets/flightdeck-actions.js?v=2"></script>
+  <script src="/assets/flightdeck-core.js?v=3"></script>
+  <script src="/assets/flightdeck-branding.js?v=3"></script>
+  <script src="/assets/flightdeck-lightbox.js?v=3"></script>
+  <script src="/assets/flightdeck-shell.js?v=3"></script>
+  <script src="/assets/flightdeck-stages.js?v=3"></script>
+  <script src="/assets/flightdeck-upload.js?v=3"></script>
+  <script src="/assets/flightdeck-actions.js?v=3"></script>
 </body></html>
