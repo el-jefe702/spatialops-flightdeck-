@@ -3860,6 +3860,16 @@ def update_state(
             _replace_line_items_conn(conn, mid, body["quote_line_items"], now, tenant_id=tid)
 
         if isinstance(body.get("gates"), dict):
+            existing_gates: dict[str, str] = {}
+            if not (allow_protected_gates or allow_quote_approval):
+                gate_rows = conn.execute(
+                    f"SELECT stage_code, verdict FROM stage_gates WHERE tenant_id = {ph} AND matter_id = {ph}",
+                    (tid, mid),
+                ).fetchall()
+                existing_gates = {
+                    str(r["stage_code"]).strip().lower(): str(r["verdict"] or "").strip().upper()
+                    for r in gate_rows
+                }
             for stage_code, verdict in body["gates"].items():
                 code_str = str(stage_code)
                 code_norm = code_str.strip().lower()
@@ -3871,10 +3881,16 @@ def update_state(
                     and not allow_quote_approval
                 ):
                     continue
+                is_clearing_parity_hold = (
+                    code_norm == "02"
+                    and verdict_norm == "FILES_PRODUCED"
+                    and existing_gates.get("02") == "PARITY_HOLD"
+                    and existing_gates.get("03-m1") in _QUOTE_APPROVAL_VERDICTS
+                )
                 if (
                     code_norm in _PROTECTED_DOWNSTREAM_GATES
                     and verdict_norm not in _ALLOWED_CLIENT_HOLD_VERDICTS
-                    and not (allow_protected_gates or allow_quote_approval)
+                    and not (allow_protected_gates or allow_quote_approval or is_clearing_parity_hold)
                 ):
                     continue
                 if is_pg:
