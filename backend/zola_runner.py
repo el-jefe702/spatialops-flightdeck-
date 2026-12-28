@@ -385,53 +385,21 @@ def render_zola_brand_css(
     """Render canonical --fd-brand-* CSS variables from brand.schema.json tokens."""
     slug = str(brand.get("tenant_slug") or brand["entity"])
     if white_label or brand["entity"] == "it_whitelabel":
-        return brand_publisher.render_tenant_brand_css(slug, brand, logo_url=logo_url)
-
-    heading_font = brand_publisher._css_font_token(brand["font_heading"], "sans-serif")
-    body_font = brand_publisher._css_font_token(brand["font_body"], "sans-serif")
-    mono_font = brand_publisher._css_font_token(brand["font_mono"], "monospace")
-    caption_font = brand_publisher._css_font_token(brand["font_caption"], "sans-serif")
-    esc_slug = brand_publisher._css_string_escape(slug)
-    esc_name = brand_publisher._css_string_escape(brand["display_name"])
-    logo_css = f'url("{brand_publisher._css_string_escape(logo_url)}")' if logo_url else "none"
-
-    return (
-        f"/* Pre-rendered brand variables for entity: {slug} */\n"
-        ":root {\n"
-        f"  --fd-bg-canvas: {brand['background']};\n"
-        f"  --fd-bg-panel: {brand['panel']};\n"
-        f"  --fd-accent-cyan: {brand['primary']};\n"
-        f"  --fd-accent-magenta: {brand['accent']};\n"
-        f"  --fd-accent-ice: {brand['rule']};\n"
-        f"  --fd-text-primary: {brand['masthead_text']};\n"
-        f"  --fd-text-muted: {brand['muted']};\n"
-        f"  --fd-brand-primary: {brand['primary']};\n"
-        f"  --fd-brand-bg: {brand['background']};\n"
-        f"  --fd-brand-accent: {brand['accent']};\n"
-        f"  --fd-brand-panel: {brand['panel']};\n"
-        f"  --fd-brand-masthead-text: {brand['masthead_text']};\n"
-        f"  --fd-brand-rule: {brand['rule']};\n"
-        f"  --fd-brand-muted: {brand['muted']};\n"
-        f"  --fd-brand-text: {brand['text']};\n"
-        f"  --fd-font-heading: {heading_font};\n"
-        f"  --fd-font-body: {body_font};\n"
-        f"  --fd-font-mono: {mono_font};\n"
-        f"  --fd-font-caption: {caption_font};\n"
-        f'  --fd-tenant-slug: "{esc_slug}";\n'
-        f'  --fd-tenant-name: "{esc_name}";\n'
-        f"  --fd-tenant-logo-url: {logo_css};\n"
-        "}\n\n"
-        "body {\n"
-        "  background-color: var(--fd-bg-canvas);\n"
-        "  font-family: var(--fd-font-body);\n"
-        "}\n\n"
-        ".font-display,\n"
-        ".fd-hero-title {\n"
-        "  font-family: var(--fd-font-heading);\n"
-        "}\n\n"
-        ".font-mono {\n"
-        "  font-family: var(--fd-font-mono);\n"
-        "}\n"
+        return brand_publisher.render_brand_css(
+            slug,
+            brand,
+            logo_url=logo_url,
+            header_label="Pre-rendered white-label brand variables for tenant",
+            hide_internal_only=True,
+            assert_clean=True,
+        )
+    return brand_publisher.render_brand_css(
+        slug,
+        brand,
+        logo_url=logo_url,
+        header_label="Pre-rendered brand variables for entity",
+        hide_internal_only=False,
+        assert_clean=False,
     )
 
 
@@ -602,16 +570,16 @@ def _render_style_css(brand: dict[str, str]) -> str:
     rule = _safe_css_hex_color(brand.get("rule"), primary)
     muted = _safe_css_hex_color(brand.get("muted"), "#94A3B8")
     text_color = _safe_css_hex_color(brand.get("text"), "#0F172A")
-    font_heading = brand_publisher._css_font_token(
-        brand_publisher._css_string_escape(str(brand.get("font_heading") or "")),
+    font_heading = brand_publisher.css_font_token(
+        brand_publisher.css_string_escape(str(brand.get("font_heading") or "")),
         "system-ui, sans-serif",
     )
-    font_body = brand_publisher._css_font_token(
-        brand_publisher._css_string_escape(str(brand.get("font_body") or "")),
+    font_body = brand_publisher.css_font_token(
+        brand_publisher.css_string_escape(str(brand.get("font_body") or "")),
         "system-ui, sans-serif",
     )
-    font_mono = brand_publisher._css_font_token(
-        brand_publisher._css_string_escape(str(brand.get("font_mono") or "")),
+    font_mono = brand_publisher.css_font_token(
+        brand_publisher.css_string_escape(str(brand.get("font_mono") or "")),
         "ui-monospace, monospace",
     )
     return (

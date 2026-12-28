@@ -251,6 +251,8 @@ def test_zola_token_parity_db_backed_tenant_slug_override(
 
     zola_css = render_zola_brand_css(loaded, white_label=True)
     publisher_css = brand_publisher.render_tenant_brand_css("alpine-signal", loaded)
+    assert zola_css == publisher_css
+    assert '[data-internal-only="true"]' in zola_css
     for schema_key, css_var in _CANONICAL_PUBLISHER_CSS_VARS.items():
         if not schema_key.startswith("font_"):
             expected_decl = f"{css_var}: {loaded[schema_key]};"
@@ -259,6 +261,64 @@ def test_zola_token_parity_db_backed_tenant_slug_override(
         else:
             assert f"'{loaded[schema_key]}'" in zola_css
             assert f"'{loaded[schema_key]}'" in publisher_css
+
+
+@pytest.mark.parametrize(
+    ("entity_label", "expected_canonical"),
+    [
+        ("SpatialOps", "spatialops"),
+        ("SLCreations", "slcreations"),
+        ("Defiant Fungi", "defiant_fungi"),
+    ],
+)
+def test_non_whitelabel_zola_brand_css_uses_entity_header_and_matches_root_vars(
+    entity_label: str,
+    expected_canonical: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_isolated_db(monkeypatch, tmp_path)
+
+    brand = branding.load_brand(entity_label, white_label=False)
+    schema_subset = {k: brand[k] for k in branding._BRAND_SCHEMA_KEYS}
+    validated = branding.validate_brand_config(schema_subset, source=f"zola:{entity_label}")
+
+    logo_url = "/assets/entity-logo.svg"
+    zola_css = render_zola_brand_css(validated, white_label=False, logo_url=logo_url)
+    shared_non_wl_css = brand_publisher.render_brand_css(
+        expected_canonical,
+        validated,
+        logo_url=logo_url,
+        header_label="Pre-rendered brand variables for entity",
+        hide_internal_only=False,
+        assert_clean=False,
+    )
+    shared_wl_shape_css = brand_publisher.render_brand_css(
+        expected_canonical,
+        validated,
+        logo_url=logo_url,
+        hide_internal_only=True,
+        assert_clean=False,
+    )
+
+    assert zola_css == shared_non_wl_css
+    assert zola_css.startswith(f"/* Pre-rendered brand variables for entity: {expected_canonical} */\n")
+    assert '[data-internal-only="true"]' not in zola_css
+    assert zola_css.endswith(".font-mono {\n  font-family: var(--fd-font-mono);\n}\n")
+
+    # Extract the entire :root { ... } block and verify byte-for-byte parity
+    zola_root = zola_css.split(":root {", 1)[1].split("}", 1)[0]
+    wl_root = shared_wl_shape_css.split(":root {", 1)[1].split("}", 1)[0]
+    assert zola_root == wl_root
+
+
+def test_zola_runner_uses_public_brand_css_helpers() -> None:
+    zola_source = (REPO_ROOT / "backend" / "zola_runner.py").read_text(encoding="utf-8")
+    assert "brand_publisher._css_font_token" not in zola_source
+    assert "brand_publisher._css_string_escape" not in zola_source
+    assert brand_publisher.css_font_token("Space Grotesk", "sans-serif") == "'Space Grotesk', sans-serif"
+    assert brand_publisher.css_font_token("Bad;Font", "sans-serif") == "sans-serif"
+    assert brand_publisher.css_string_escape('a\\"b\nc\r') == 'a\\\\\\"b c'
 
 
 # ---------------------------------------------------------------------------
