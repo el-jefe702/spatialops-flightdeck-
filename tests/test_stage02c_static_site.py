@@ -99,7 +99,7 @@ def _mock_typst_and_zola(
             if zola_calls is not None:
                 zola_calls.append(list(cmd))
             if len(cmd) >= 2 and cmd[1] == "--version":
-                return subprocess.CompletedProcess(cmd, 0, stdout="zola 0.19.2\n", stderr="")
+                return subprocess.CompletedProcess(cmd, 0, stdout=f"zola {zola_runner.REQUIRED_ZOLA_VERSION}\n", stderr="")
             if zola_should_fail:
                 return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="Error: simulated zola template failure\n")
             root_idx = cmd.index("--root") + 1
@@ -107,7 +107,14 @@ def _mock_typst_and_zola(
             stage_root = Path(cmd[root_idx])
             out_dir = Path(cmd[out_idx])
             if captured_stage_files is not None:
-                for rel in ("config.toml", "content/_index.md", "templates/index.html", "static/style.css"):
+                for rel in (
+                    "config.toml",
+                    "content/_index.md",
+                    "templates/base.html",
+                    "templates/index.html",
+                    "static/brand.css",
+                    "static/site.css",
+                ):
                     p = stage_root / rel
                     if p.is_file():
                         captured_stage_files[rel] = p.read_text(encoding="utf-8")
@@ -117,12 +124,23 @@ def _mock_typst_and_zola(
                 f"<!DOCTYPE html><html><body><pre>{index_md}</pre></body></html>",
                 encoding="utf-8",
             )
-            (out_dir / "style.css").write_text(
-                (stage_root / "static" / "style.css").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
-            for asset in (stage_root / "static").glob("*.svg"):
-                (out_dir / asset.name).write_bytes(asset.read_bytes())
+            static_dir = stage_root / "static"
+            if static_dir.is_dir():
+                for asset in static_dir.rglob("*"):
+                    if asset.is_file():
+                        rel_asset = asset.relative_to(static_dir)
+                        dst_asset = out_dir / rel_asset
+                        dst_asset.parent.mkdir(parents=True, exist_ok=True)
+                        dst_asset.write_bytes(asset.read_bytes())
+            for md_file in sorted((stage_root / "content").glob("*.md")):
+                if md_file.name == "_index.md":
+                    continue
+                page_dir = out_dir / md_file.stem
+                page_dir.mkdir(parents=True, exist_ok=True)
+                (page_dir / "index.html").write_text(
+                    f"<!DOCTYPE html><html><body><pre>{md_file.read_text(encoding='utf-8')}</pre></body></html>",
+                    encoding="utf-8",
+                )
             return subprocess.CompletedProcess(cmd, 0, stdout="Done in 12ms.\n", stderr="")
         raise AssertionError(f"Unexpected subprocess command: {cmd}")
 
@@ -166,13 +184,13 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     )
 
     gate_when_zola_started: list[str] = []
-    orig_compile_zola = zola_runner.compile_zola_site
+    orig_build_zola = zola_runner.build_zola_site
 
-    def _spy_compile_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+    def _spy_build_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
         gate_when_zola_started.append(db.get_state("internal", mid)["gates"]["02c"])
-        return orig_compile_zola(*args, **kwargs)
+        return orig_build_zola(*args, **kwargs)
 
-    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _spy_compile_zola)
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _spy_build_zola)
 
     h = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
@@ -190,11 +208,13 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     assert site_build["status"] == "PASS"
     assert site_build["exit_code"] == 0
     assert site_build["brand"] == "spatialops"
-    assert site_build["zola_version"] == "zola 0.19.2"
+    assert zola_runner.REQUIRED_ZOLA_VERSION in site_build["zola_version"]
     assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
-    assert site_build["file_count"] == 3  # index.html, style.css, LaserLayout.svg
+    assert site_build["file_count"] >= 4  # index.html, brand.css, site.css, LaserLayout.svg (+ discovery/bom pages)
     assert len(site_build["index_sha256"]) == 64
+    assert len(site_build["manifest_sha256"]) == 64
     assert len(site_build["site_sha256"]) == 64
+    assert site_build["site_manifest"] == f"{mid}_StaticSite_v1.1.site_manifest.json"
 
     zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
     assert zip_bytes is not None
@@ -202,7 +222,13 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     zip_path.write_bytes(zip_bytes)
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
-        assert {"index.html", "style.css", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
+        assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
+
+    # Verify store_matter_site_tree persisted site manifest
+    manifest_raw = doc_helpers.get_matter_text(mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal")
+    assert manifest_raw is not None
+    stored_manifest = json.loads(manifest_raw)
+    assert stored_manifest["file_count"] >= 4
 
     build_log_raw = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
     assert build_log_raw is not None
@@ -309,7 +335,7 @@ def test_stage02c_async_mode_runs_zola_before_state_update_and_fails_closed(
     def _boom(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
         raise zola_runner.ZolaVersionError("Zola binary 'zola' not found.", exit_code=127, stderr="No such file")
 
-    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _boom)
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _boom)
 
     h = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
@@ -356,7 +382,7 @@ def test_stage02c_async_mode_preserves_job_canceled_error_during_zola(
     def _canceled(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
         raise job_runner.JobCanceledError("Canceled during Zola build")
 
-    monkeypatch.setattr(routes_stage02c_04.zola_runner, "compile_zola_site", _canceled)
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _canceled)
 
     h = _FakeHandler()
     routes_stage02c_04.handle_post_stage02c_04(
@@ -539,7 +565,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     # Verify site/<rev>/ objects and manifest exist in matter storage with isolation metadata
     site_objects = doc_helpers.list_matter_site_objects(mid, revision="v1.1", tenant_id="internal")
     relpaths = {obj["relpath"] for obj in site_objects}
-    assert {"index.html", "style.css", f"{mid}_LaserLayout_v1.1.svg"}.issubset(relpaths)
+    assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg", "bom/index.html"}.issubset(relpaths)
 
     manifest_raw = doc_helpers.get_matter_bytes(
         mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal"
@@ -550,7 +576,8 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     assert manifest["matter_id"] == mid
     assert manifest["revision"] == "v1.1"
     assert manifest["classification"] == "CLIENT-ISOLATED"
-    assert manifest["file_count"] == 3
+    assert manifest["file_count"] == len(site_objects)
+    assert manifest["file_count"] >= 5
 
     # Advance gates so Stage 05 bundle export succeeds and verifies deliverables/site/v1.1/
     db.update_state(
@@ -587,8 +614,11 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     with zipfile.ZipFile(io.BytesIO(bh.wfile.getvalue()), "r") as zf:
         names = set(zf.namelist())
         assert "deliverables/site/v1.1/index.html" in names
-        assert "deliverables/site/v1.1/style.css" in names
+        assert "deliverables/site/v1.1/brand.css" in names
+        assert "deliverables/site/v1.1/site.css" in names
+        assert "deliverables/site/v1.1/manifest.json" in names
         assert f"deliverables/site/v1.1/{mid}_LaserLayout_v1.1.svg" in names
+        assert "deliverables/site/v1.1/bom/index.html" in names
 
 
 def test_stage02c_store_matter_site_tree_failure_fails_closed_and_persists_log(

@@ -400,8 +400,8 @@ def check_route_preconditions(
                 actual_verdict = str(gates.get(gate_code) or "PENDING").strip() or "PENDING"
                 if (
                     gate_code == "02"
-                    and requested_verdict == "FILES_PRODUCED"
                     and actual_verdict.upper() == "PARITY_HOLD"
+                    and requested_verdict == "FILES_PRODUCED"
                     and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS
                 ):
                     continue

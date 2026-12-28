@@ -29,6 +29,37 @@
       emblem_style: 'compass-grid',
       backdrop_style: 'coordinate-grid'
     },
+    site: {
+      enabled: false,
+      title: 'Apex Field Systems — Field Services',
+      description: 'Deterministic Field Engineering · Isolated Partner Dispatch',
+      base_url: '',
+      index_body: '## Apex Field Systems\n\nDeterministic field engineering, structured cabling, and verifiable handoff packages.',
+      extra_pages: [
+        {
+          slug: 'services',
+          title: 'Services',
+          description: 'On-site infrastructure dispatch and engineering capabilities.',
+          body: '## Core Field Services\n\n- Structured cabling and rack integration\n- Network cutover and hardware staging\n- As-built verification and handoff packages',
+          enabled: true
+        },
+        {
+          slug: 'contact',
+          title: 'Contact',
+          description: 'Dispatch desk and partner engineering inquiries.',
+          body: '## Dispatch & Support\n\nReach our operations desk at **noc@apexfield.example** for scheduling and dispatch requests.',
+          enabled: true
+        },
+        {
+          slug: 'terms',
+          title: 'Terms',
+          description: 'Service terms, SLA scope, and data isolation policy.',
+          body: '## Terms of Service\n\nAll engagements are governed by the signed Statement of Work and client-isolated artifact retention policies.',
+          enabled: true
+        }
+      ],
+      last_build: null
+    },
     generative: {
       consent: false,
       model: 'gemini-2.5-flash-image',
@@ -74,11 +105,21 @@
   };
   const DEFAULT_ASSET_STATUS = DEFAULT_ASSET_STATUS_LABELS;
 
+  function cloneDefaultSiteState() {
+    return Object.assign({}, DEFAULT_STUDIO_STATE.site, {
+      extra_pages: DEFAULT_STUDIO_STATE.site.extra_pages.map(function (p) {
+        return Object.assign({}, p);
+      }),
+      last_build: null
+    });
+  }
+
   const state = {
     slug: DEFAULT_STUDIO_STATE.slug,
     identity: Object.assign({}, DEFAULT_STUDIO_STATE.identity),
     theme: Object.assign({}, DEFAULT_STUDIO_STATE.theme),
     visuals: Object.assign({}, DEFAULT_STUDIO_STATE.visuals),
+    site: cloneDefaultSiteState(),
     latestKit: null,
     localAssetUrls: {},
     customAssetUrls: {},
@@ -318,6 +359,24 @@
     if (banner) banner.hidden = true;
   }
 
+  function showSiteBuildStatus(msg, isError) {
+    const el = $('site-build-status');
+    if (!el) return;
+    el.hidden = false;
+    el.textContent = msg;
+    el.style.borderColor = isError ? '#FF5449' : '#22C55E';
+    el.style.color = isError ? '#FCA5A5' : '#BBF7D0';
+  }
+
+  function syncWebsiteVisibility() {
+    const toggle = $('toggle-website-enabled');
+    const panel = $('website-fields-panel');
+    const enabled = Boolean(toggle && toggle.checked);
+    state.website.website_enabled = enabled;
+    if (toggle) toggle.setAttribute('aria-expanded', String(enabled));
+    if (panel) panel.hidden = !enabled;
+  }
+
   function buildSubdomainUrl(slug) {
     const clean = String(slug || '').trim().toLowerCase();
     return clean ? ('https://' + clean + '.fieldit.app') : '';
@@ -405,6 +464,33 @@
       emblem_style: (kit.visuals && kit.visuals.emblem_style) || DEFAULT_STUDIO_STATE.visuals.emblem_style,
       backdrop_style: (kit.visuals && kit.visuals.backdrop_style) || DEFAULT_STUDIO_STATE.visuals.backdrop_style
     };
+    if (kit.site && typeof kit.site === 'object') {
+      state.site = Object.assign({
+        enabled: false,
+        title: '',
+        description: '',
+        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
+        index_body: '',
+        extra_pages: cloneDefaultSiteState().extra_pages,
+        last_build: null
+      }, kit.site);
+      if (!state.site.base_url) {
+        state.site.base_url = (kit.website && kit.website.base_url) || kit.base_url || '';
+      }
+      if (!kit.site.last_build) {
+        state.site.last_build = null;
+      }
+    } else {
+      state.site = {
+        enabled: Boolean((kit.website && kit.website.website_enabled) || kit.website_enabled),
+        title: (kit.website && kit.website.site_title) || kit.site_title || '',
+        description: (kit.website && kit.website.site_description) || kit.site_description || '',
+        base_url: (kit.website && kit.website.base_url) || kit.base_url || '',
+        index_body: (kit.website && kit.website.index_body) || kit.index_body || '',
+        extra_pages: cloneDefaultSiteState().extra_pages,
+        last_build: null
+      };
+    }
     state.customAssetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {});
     state.clearedSlots = {};
     writeStateIntoForm();
@@ -423,6 +509,7 @@
     state.identity = Object.assign({}, DEFAULT_STUDIO_STATE.identity);
     state.theme = Object.assign({}, DEFAULT_STUDIO_STATE.theme);
     state.visuals = Object.assign({}, DEFAULT_STUDIO_STATE.visuals);
+    state.site = cloneDefaultSiteState();
     state.latestKit = null;
     state.localAssetUrls = {};
     state.customAssetUrls = {};
@@ -553,13 +640,22 @@
     const idx = WIZARD_STEPS.findIndex(function (s) { return s.id === target; });
     if (idx >= 0) {
       setActiveStep(idx);
+      return;
     }
+    const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
+    tabs.forEach(function (t) {
+      const active = t.dataset.tab === target;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', String(active));
+      const panel = $('panel-' + t.dataset.tab);
+      if (panel) panel.hidden = !active;
+    });
   }
   function wireTabs() {
     const tabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
-    tabs.forEach(function (tab, idx) {
+    tabs.forEach(function (tab) {
       tab.addEventListener('click', function () {
-        setActiveStep(idx);
+        activateTab(tab.dataset.tab);
       });
     });
 
@@ -569,6 +665,21 @@
         activateTab(btn.dataset.stepTarget);
       });
     });
+
+    const pageTabs = Array.from(document.querySelectorAll('[data-site-page]'));
+    pageTabs.forEach(function (ptab) {
+      ptab.addEventListener('click', function () {
+        const targetPage = ptab.dataset.sitePage;
+        pageTabs.forEach(function (pt) {
+          const active = pt.dataset.sitePage === targetPage;
+          pt.classList.toggle('is-active', active);
+          pt.setAttribute('aria-selected', String(active));
+          const panel = $('site-page-panel-' + pt.dataset.sitePage);
+          if (panel) panel.hidden = !active;
+        });
+      });
+    });
+
     const prevBtn = $('btn-step-prev');
     if (prevBtn) {
       prevBtn.addEventListener('click', function () {
@@ -582,6 +693,57 @@
       });
     }
     setActiveStep(0);
+  }
+
+  function containsScriptMarkup(text) {
+    return /<\s*\/?\s*script\b|javascript\s*:/i.test(String(text || ''));
+  }
+
+  function updateSiteToggleUi() {
+    const toggle = $('toggle-site-enabled');
+    const pill = $('site-enabled-pill');
+    const hint = $('site-subdomain-hint');
+    const enabled = Boolean(toggle && toggle.checked);
+    if (pill) {
+      pill.textContent = enabled ? 'ENABLED' : 'DISABLED';
+      pill.className = 'fd-wcag-badge ' + (enabled ? 'is-pass' : 'is-fail');
+    }
+    if (hint) {
+      const slugVal = ($('input-slug') && $('input-slug').value.trim().toLowerCase()) || state.slug || 'partner';
+      hint.textContent = slugVal + '.fieldit.app/site/';
+    }
+  }
+
+  function renderSiteBuildResult(buildInfo, slug) {
+    const box = $('site-build-result');
+    const summary = $('site-build-summary');
+    const meta = $('site-build-meta');
+    const link = $('site-preview-link');
+    if (!box) return;
+    if (!buildInfo) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    const previewUrl = buildInfo.preview_url || ('https://' + (slug || state.slug) + '.fieldit.app/site/');
+    if (link) {
+      link.href = previewUrl;
+      link.textContent = 'Open Live Preview (' + previewUrl + ') →';
+    }
+    if (summary) {
+      summary.textContent = buildInfo.published
+        ? 'Site compiled & atomically published'
+        : 'Site compiled & persisted';
+    }
+    if (meta) {
+      const sha = String(buildInfo.manifest_sha256 || '').slice(0, 16);
+      const pages = Array.isArray(buildInfo.pages) ? buildInfo.pages.join(', ') : '';
+      meta.textContent =
+        'Zola ' + (buildInfo.zola_version || '0.23.6') +
+        ' · ' + (buildInfo.file_count || 0) + ' files' +
+        (sha ? (' · sha256=' + sha + '…') : '') +
+        (pages ? (' · pages: ' + pages) : '');
+    }
   }
 
   function readFormIntoState() {
@@ -598,6 +760,33 @@
     state.theme.surface = ($('hex-surface').value || '#111827').trim().toUpperCase();
     state.theme.font_display = $('select-font-display').value || 'Space Grotesk';
     state.theme.font_body = $('select-font-body').value || 'Inter';
+
+    const toggleEl = $('toggle-site-enabled');
+    if (toggleEl) {
+      state.site.enabled = Boolean(toggleEl.checked);
+    }
+    const titleEl = $('input-site-title');
+    if (titleEl) state.site.title = (titleEl.value || '').trim();
+    const descEl = $('input-site-description');
+    if (descEl) state.site.description = (descEl.value || '').trim();
+    const baseUrlEl = $('input-base-url');
+    if (baseUrlEl) state.site.base_url = (baseUrlEl.value || '').trim();
+    const bodyEl = $('input-site-index-body');
+    if (bodyEl) state.site.index_body = (bodyEl.value || '').trim();
+
+    state.site.extra_pages = ['services', 'contact', 'terms'].map(function (pageSlug) {
+      const enEl = $('site-page-' + pageSlug + '-enabled');
+      const tEl = $('site-page-' + pageSlug + '-title');
+      const dEl = $('site-page-' + pageSlug + '-desc');
+      const bEl = $('site-page-' + pageSlug + '-body');
+      return {
+        slug: pageSlug,
+        enabled: enEl ? Boolean(enEl.checked) : true,
+        title: tEl ? (tEl.value || '').trim() : pageSlug,
+        description: dEl ? (dEl.value || '').trim() : '',
+        body: bEl ? (bEl.value || '').trim() : ''
+      };
+    });
   }
 
   function writeStateIntoForm() {
@@ -616,6 +805,37 @@
 
     $('select-font-display').value = state.theme.font_display || 'Space Grotesk';
     $('select-font-body').value = state.theme.font_body || 'Inter';
+
+    const toggleEl = $('toggle-site-enabled');
+    if (toggleEl) toggleEl.checked = Boolean(state.site && state.site.enabled);
+    const titleEl = $('input-site-title');
+    if (titleEl) titleEl.value = (state.site && state.site.title) || '';
+    const descEl = $('input-site-description');
+    if (descEl) descEl.value = (state.site && state.site.description) || '';
+    const baseUrlEl = $('input-base-url');
+    if (baseUrlEl) baseUrlEl.value = (state.site && state.site.base_url) || '';
+    const bodyEl = $('input-site-index-body');
+    if (bodyEl) bodyEl.value = (state.site && state.site.index_body) || '';
+
+    const pagesBySlug = {};
+    ((state.site && state.site.extra_pages) || []).forEach(function (p) {
+      if (p && p.slug) pagesBySlug[p.slug] = p;
+    });
+    ['services', 'contact', 'terms'].forEach(function (pageSlug) {
+      const p = pagesBySlug[pageSlug];
+      if (!p) return;
+      const enEl = $('site-page-' + pageSlug + '-enabled');
+      const tEl = $('site-page-' + pageSlug + '-title');
+      const dEl = $('site-page-' + pageSlug + '-desc');
+      const bEl = $('site-page-' + pageSlug + '-body');
+      if (enEl) enEl.checked = p.enabled !== false;
+      if (tEl) tEl.value = p.title || '';
+      if (dEl) dEl.value = p.description || '';
+      if (bEl) bEl.value = p.body || '';
+    });
+    updateSiteToggleUi();
+    renderSiteBuildResult(state.site && state.site.last_build, state.slug);
+
     renderStyleChips();
     renderPresetCards();
   }
@@ -1055,8 +1275,96 @@
       slug: state.slug || 'partner-preview',
       identity: Object.assign({}, state.identity),
       theme: Object.assign({}, state.theme),
-      visuals: Object.assign({}, state.visuals)
+      visuals: Object.assign({}, state.visuals),
+      website: {
+        website_enabled: Boolean(state.site.enabled),
+        site_title: state.site.title || '',
+        site_description: state.site.description || '',
+        base_url: state.site.base_url || '',
+        index_body: state.site.index_body || ''
+      },
+      site: {
+        enabled: Boolean(state.site.enabled),
+        title: state.site.title,
+        description: state.site.description,
+        base_url: state.site.base_url || '',
+        index_body: state.site.index_body,
+        extra_pages: state.site.extra_pages.map(function (p) { return Object.assign({}, p); })
+      }
     };
+  }
+
+  function buildAndPublishSite() {
+    const payload = buildRequestPayload();
+    if (!payload.slug) {
+      showStatus('Tenant slug is required before building a static website.', true);
+      return Promise.resolve(null);
+    }
+    if (!payload.site.enabled) {
+      showStatus('Enable the White-Label Static Website toggle before building.', true);
+      return Promise.resolve(null);
+    }
+    const serializedSite = JSON.stringify(payload.site);
+    if (FB.containsParentBrand(serializedSite)) {
+      showStatus('Restricted parent-brand name detected in website copy. Remove parent marks before building.', true);
+      return Promise.resolve(null);
+    }
+    if (containsScriptMarkup(serializedSite)) {
+      showStatus('Raw <script> tags or javascript: URIs are forbidden in static website pages.', true);
+      return Promise.resolve(null);
+    }
+
+    const btn = $('btn-build-site');
+    if (btn) btn.disabled = true;
+    showStatus('Saving brand kit and compiling Zola 0.23.6 site for "' + payload.slug + '"…', false);
+
+    return saveBrandKit()
+      .then(function (savedKit) {
+        if (!savedKit) return null;
+        return apiFetch('/api/tenants/' + encodeURIComponent(payload.slug) + '/site/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ site: payload.site, publish: true })
+        });
+      })
+      .then(function (res) {
+        if (!res) return null;
+        if (!res.ok) {
+          showStatus(
+            (res.data && res.data.message) || res.errorMessage || 'Static site build failed.',
+            true
+          );
+          return null;
+        }
+        const data = res.data || {};
+        if (data.site) {
+          state.site = Object.assign({}, state.site, data.site);
+        }
+        renderSiteBuildResult(
+          (data.site && data.site.last_build) || {
+            zola_version: data.zola_version,
+            manifest_sha256: data.manifest_sha256,
+            file_count: data.file_count,
+            pages: data.pages,
+            published: Boolean(data.published && data.published.site_published),
+            preview_url: data.preview_url
+          },
+          payload.slug
+        );
+        showStatus(
+          'Compiled & published static site for "' + payload.slug + '" (' + (data.file_count || 0) + ' files · Zola ' + (data.zola_version || '0.23.6') + ').',
+          false
+        );
+        return data;
+      })
+      .catch(function (err) {
+        console.warn('[branding-ui] site build failed:', err);
+        showStatus('Unable to reach backend API to compile static site.', true);
+        return null;
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
   }
 
   function buildDraftSnapshot(payload) {
@@ -1071,7 +1379,11 @@
   function fetchPreview(opts) {
     const preserveStatus = Boolean(opts && opts.preserveStatus);
     const payload = buildRequestPayload();
-    if (FB.containsParentBrand(JSON.stringify(payload.identity)) || FB.containsParentBrand(payload.slug)) {
+    if (
+      FB.containsParentBrand(JSON.stringify(payload.identity)) ||
+      FB.containsParentBrand(JSON.stringify(payload.website)) ||
+      FB.containsParentBrand(payload.slug)
+    ) {
       showStatus('Restricted parent-brand name detected. White-label tenants must use independent brand names.', true);
       return;
     }
@@ -1168,6 +1480,65 @@
     );
   }
 
+  function buildTenantSite() {
+    const payload = buildRequestPayload();
+    if (!payload.slug) {
+      showStatus('Tenant slug is required before building a static site.', true);
+      return Promise.resolve(null);
+    }
+    if (!payload.website.website_enabled) {
+      showSiteBuildStatus('Enable the Static Website toggle before triggering a site build.', true);
+      return Promise.resolve(null);
+    }
+    const btn = $('btn-build-site');
+    if (btn) btn.disabled = true;
+    showSiteBuildStatus('Saving brand kit and compiling Zola 0.23.6 site…', false);
+
+    return saveBrandKit()
+      .then(function (kit) {
+        if (!kit) {
+          showSiteBuildStatus('Site build aborted: save brand kit failed validation.', true);
+          return null;
+        }
+        return apiFetch('/api/tenants/' + encodeURIComponent(kit.slug) + '/site/build', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ website: payload.website })
+        }).then(function (res) {
+          if (!res || !res.ok) {
+            const data = (res && res.data) || {};
+            const statusTag = data.status ? '[' + data.status + '] ' : '';
+            const detail = data.error || data.message || (res && res.errorMessage) || 'Static site build failed.';
+            const hint = data.hint ? ' — ' + data.hint : '';
+            showSiteBuildStatus(statusTag + detail + hint, true);
+            showStatus(statusTag + detail, true);
+            return null;
+          }
+          const d = res.data || {};
+          const shaShort = d.manifest_sha256 ? String(d.manifest_sha256).slice(0, 16) + '…' : 'n/a';
+          const summary =
+            'VERIFIED · ' +
+            (d.file_count || 0) +
+            ' files (' +
+            (d.total_bytes || 0) +
+            ' B) · Zola ' +
+            (d.zola_version || '0.23.6') +
+            ' · manifest sha256: ' +
+            shaShort;
+          showSiteBuildStatus(summary, false);
+          showStatus('Compiled verified static site for "' + kit.slug + '" (' + (d.file_count || 0) + ' files).', false);
+          return d;
+        });
+      })
+      .catch(function () {
+        showSiteBuildStatus('Unable to reach backend API for static site build.', true);
+        return null;
+      })
+      .finally(function () {
+        if (btn) btn.disabled = false;
+      });
+  }
+
   function publishSubdomain() {
     readFormIntoState();
     const slug = state.slug;
@@ -1180,7 +1551,7 @@
     }
     state.publish.publishing = true;
     renderPublishStatus(state.publish, slug);
-    showStatus('Publishing static subdomain bundle for "' + slug + '"â€¦', false);
+    showStatus('Publishing static subdomain bundle for "' + slug + '"…', false);
 
     return apiFetch('/api/tenants/' + encodeURIComponent(slug) + '/brand/publish', {
       method: 'POST',
@@ -1848,7 +2219,8 @@
     [
       'input-brand-name', 'input-slug', 'input-workspace-title',
       'input-domain', 'input-tagline', 'input-footer-label', 'input-support-label',
-      'select-font-display', 'select-font-body'
+      'select-font-display', 'select-font-body',
+      'input-site-title', 'input-site-description', 'input-base-url', 'input-index-body'
     ].forEach(function (id) {
       const el = $(id);
       if (el) {
@@ -1924,6 +2296,20 @@
     $('btn-save-kit').addEventListener('click', function () {
       saveBrandKit();
     });
+
+    const toggleSite = $('toggle-site-enabled');
+    if (toggleSite) {
+      toggleSite.addEventListener('change', updateSiteToggleUi);
+    }
+    if (slugEl) {
+      slugEl.addEventListener('input', updateSiteToggleUi);
+    }
+    const buildSiteBtn = $('btn-build-site');
+    if (buildSiteBtn) {
+      buildSiteBtn.addEventListener('click', function () {
+        buildAndPublishSite();
+      });
+    }
 
     const publishBtn = $('btn-publish-subdomain');
     if (publishBtn) {

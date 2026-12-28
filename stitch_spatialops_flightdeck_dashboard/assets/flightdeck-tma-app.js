@@ -423,7 +423,11 @@
     document.querySelectorAll('.tma-tab[data-view]').forEach(function (btn) {
       var active = btn.dataset.view === normalized;
       btn.classList.toggle('is-active', active);
-      btn.setAttribute('aria-selected', String(active));
+      if (active) {
+        btn.setAttribute('aria-current', 'page');
+      } else {
+        btn.removeAttribute('aria-current');
+      }
     });
 
     if (!o.silent) haptic('light');
