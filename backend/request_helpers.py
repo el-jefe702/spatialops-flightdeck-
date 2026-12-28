@@ -41,10 +41,16 @@ def resolve_tenant_or_400(
         return None
 
 
-def request_tenant_slug(handler: Any) -> str | None:
-    """Extract normalized lowercase X-Tenant-Slug header from handler, or None if absent."""
+def request_tenant_slug(handler: Any, body: dict[str, Any] | None = None) -> str | None:
+    """Extract normalized lowercase X-Tenant-Slug header (or optional body.tenant_slug), or None if absent."""
     slug = db.get_header_ci(getattr(handler, "headers", None), "X-Tenant-Slug").lower()
-    return slug or None
+    if slug:
+        return slug
+    if isinstance(body, dict):
+        raw_body = str(body.get("tenant_slug") or "").strip().lower()
+        if raw_body:
+            return raw_body
+    return None
 
 
 def resolve_brand_tenant_scope(
@@ -53,12 +59,12 @@ def resolve_brand_tenant_scope(
 ) -> tuple[bool, str | None, str | None]:
     """Resolve (ok, tenant_slug, brand_tenant_id) bound to the authenticated principal for non-admins.
 
-    For non-admin callers, any mismatched X-Tenant-Slug header or body.tenant_id is rejected
+    For non-admin callers, any mismatched X-Tenant-Slug header, body.tenant_slug, or body.tenant_id is rejected
     with HTTP 403 FORBIDDEN_TENANT_SCOPE, and tenant_slug/brand_tenant_id are derived
     exclusively from principal.tenant_id.
     """
     principal = db.get_handler_principal(handler)
-    raw_slug = request_tenant_slug(handler)
+    raw_slug = request_tenant_slug(handler, body)
     raw_body_tid = (
         str(body.get("tenant_id") or "").strip()
         if isinstance(body, dict) and body.get("tenant_id") is not None

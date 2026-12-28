@@ -158,6 +158,9 @@
           <button type="button" role="tab" id="tab-website" aria-selected="false" aria-controls="panel-website" data-tab="website" class="fd-brand-tab">
             4. Static Website
           </button>
+          <button type="button" role="tab" id="tab-templates" aria-selected="false" aria-controls="panel-templates" data-tab="templates" class="fd-brand-tab">
+            5. Templates &amp; PDF Preview
+          </button>
         </div>
 
         <!-- STEP 1: BUSINESS PROFILE -->
@@ -675,6 +678,71 @@ All engagements are governed by the signed Statement of Work and client-isolated
               </a>
             </div>
             <div id="site-build-meta" class="text-[11px] text-[#94A3B8]"></div>
+          </div>
+        </div>
+
+        <!-- PANEL 5: TYPST TEMPLATES, JSON SCHEMA DEFAULTS & LIVE PDF PREVIEW -->
+        <div id="panel-templates" role="tabpanel" aria-labelledby="tab-templates" hidden class="flex flex-col gap-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+            <label class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Typst 0.15.1 Template (11 Renderable)</span>
+              <select id="template-select" aria-label="Select Typst template" class="fd-input px-3 py-2 font-mono text-xs text-[#F8FAFC]">
+                <option value="">Loading templates…</option>
+              </select>
+            </label>
+            <div class="flex items-center justify-between gap-2 px-3 py-2 rounded bg-[#0B0A10] fd-hairline-border">
+              <label class="flex items-center gap-2 font-mono text-xs text-[#F8FAFC] cursor-pointer">
+                <input id="template-enabled-toggle" type="checkbox" checked class="accent-[#00F2FF]" />
+                <span>Enabled for Tenant</span>
+              </label>
+              <span id="template-schema-badge" class="font-mono text-[10px] text-[#7DD3FC]">Draft-07 Schema</span>
+            </div>
+          </div>
+
+          <p id="template-description" class="font-mono text-[11px] text-[#94A3B8]">
+            Select any template to configure validated per-template defaults and compile a deterministic white-label PDF preview.
+          </p>
+
+          <div id="template-validation-summary" role="alert" hidden class="px-3 py-2 rounded fd-hairline-border bg-[#1F1215] font-mono text-[11px] text-[#FCA5A5]"></div>
+
+          <!-- Schema-Driven Dynamic Form -->
+          <div id="template-schema-form" class="fd-tpl-schema-grid"></div>
+
+          <!-- Template Actions -->
+          <div class="flex flex-wrap items-center gap-2 pt-2 fd-hairline-t">
+            <button id="btn-save-template-defaults" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+              Save Template Defaults
+            </button>
+            <button id="btn-preview-template-pdf" type="button" class="fd-btn-secondary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
+              Preview PDF
+            </button>
+            <button id="btn-reset-template-defaults" type="button" class="fd-btn px-3 py-1.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-xs text-[#CBD5E1] hover:border-[#7DD3FC] hover:text-[#F8FAFC] cursor-pointer">
+              Reset Defaults
+            </button>
+          </div>
+
+          <!-- Inline Compiled PDF Preview & SHA-256 Verification -->
+          <div id="template-pdf-preview-panel" hidden class="fd-tpl-pdf-card">
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-2 fd-hairline-b">
+              <div class="flex items-center gap-2">
+                <span class="fd-live-dot bg-[#22C55E]" aria-hidden="true"></span>
+                <span class="font-display text-xs font-bold uppercase tracking-wider text-[#F8FAFC]">Deterministic Typst 0.15.1 Preview</span>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <span id="template-preview-warnings" class="fd-wcag-badge is-pass">0 WARNINGS</span>
+                <a id="template-preview-download" href="#" download="preview.pdf" class="fd-btn px-2 py-0.5 rounded bg-[#0F172A] fd-hairline-border font-mono text-[10px] text-[#7DD3FC] hover:border-[#00F2FF]">
+                  Download PDF
+                </a>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-[#94A3B8]">SHA-256:</span>
+                <code id="template-preview-sha256" class="fd-tpl-sha-badge truncate">—</code>
+              </div>
+              <span id="template-preview-meta" class="text-[#94A3B8]"></span>
+            </div>
+            <iframe id="template-preview-iframe" title="Compiled Typst PDF Preview" class="fd-tpl-pdf-frame"></iframe>
           </div>
         </div>
 
