@@ -107,7 +107,14 @@ def _mock_typst_and_zola(
             stage_root = Path(cmd[root_idx])
             out_dir = Path(cmd[out_idx])
             if captured_stage_files is not None:
-                for rel in ("config.toml", "content/_index.md", "templates/index.html", "static/brand.css", "static/site.css"):
+                for rel in (
+                    "config.toml",
+                    "content/_index.md",
+                    "templates/base.html",
+                    "templates/index.html",
+                    "static/brand.css",
+                    "static/site.css",
+                ):
                     p = stage_root / rel
                     if p.is_file():
                         captured_stage_files[rel] = p.read_text(encoding="utf-8")
@@ -117,10 +124,14 @@ def _mock_typst_and_zola(
                 f"<!DOCTYPE html><html><body><pre>{index_md}</pre></body></html>",
                 encoding="utf-8",
             )
-            for css_name in ("brand.css", "site.css"):
-                css_src = stage_root / "static" / css_name
-                if css_src.is_file():
-                    (out_dir / css_name).write_text(css_src.read_text(encoding="utf-8"), encoding="utf-8")
+            static_dir = stage_root / "static"
+            if static_dir.is_dir():
+                for asset in static_dir.rglob("*"):
+                    if asset.is_file():
+                        rel_asset = asset.relative_to(static_dir)
+                        dst_asset = out_dir / rel_asset
+                        dst_asset.parent.mkdir(parents=True, exist_ok=True)
+                        dst_asset.write_bytes(asset.read_bytes())
             for md_file in sorted((stage_root / "content").glob("*.md")):
                 if md_file.name == "_index.md":
                     continue
@@ -199,10 +210,10 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     assert site_build["brand"] == "spatialops"
     assert zola_runner.REQUIRED_ZOLA_VERSION in site_build["zola_version"]
     assert site_build["site_file"] == f"{mid}_Site_v1.1.zip"
-    assert site_build["file_count"] >= 3  # index.html, brand.css, site.css (+ discovery/bom pages)
+    assert site_build["file_count"] >= 4  # index.html, brand.css, site.css, LaserLayout.svg (+ discovery/bom pages)
     assert len(site_build["index_sha256"]) == 64
-    assert len(site_build["site_sha256"]) == 64
     assert len(site_build["manifest_sha256"]) == 64
+    assert len(site_build["site_sha256"]) == 64
     assert site_build["site_manifest"] == f"{mid}_StaticSite_v1.1.site_manifest.json"
 
     zip_bytes = doc_helpers.get_matter_bytes(mid, f"{mid}_Site_v1.1.zip", tenant_id="internal")
@@ -211,13 +222,13 @@ def test_stage02c_include_static_site_runs_before_state_update_and_returns_site_
     zip_path.write_bytes(zip_bytes)
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
-        assert {"index.html", "brand.css", "site.css"}.issubset(names)
+        assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg"}.issubset(names)
 
     # Verify store_matter_site_tree persisted site manifest
     manifest_raw = doc_helpers.get_matter_text(mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal")
     assert manifest_raw is not None
     stored_manifest = json.loads(manifest_raw)
-    assert stored_manifest["file_count"] >= 3
+    assert stored_manifest["file_count"] >= 4
 
     build_log_raw = doc_helpers.get_matter_text(mid, f"{mid}_Site_v1.1_build_log.json", tenant_id="internal")
     assert build_log_raw is not None
@@ -554,7 +565,7 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     # Verify site/<rev>/ objects and manifest exist in matter storage with isolation metadata
     site_objects = doc_helpers.list_matter_site_objects(mid, revision="v1.1", tenant_id="internal")
     relpaths = {obj["relpath"] for obj in site_objects}
-    assert {"index.html", "brand.css", "site.css", "bom/index.html"}.issubset(relpaths)
+    assert {"index.html", "brand.css", "site.css", "manifest.json", f"{mid}_LaserLayout_v1.1.svg", "bom/index.html"}.issubset(relpaths)
 
     manifest_raw = doc_helpers.get_matter_bytes(
         mid, f"{mid}_StaticSite_v1.1.site_manifest.json", tenant_id="internal"
@@ -565,7 +576,8 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
     assert manifest["matter_id"] == mid
     assert manifest["revision"] == "v1.1"
     assert manifest["classification"] == "CLIENT-ISOLATED"
-    assert manifest["file_count"] >= 4
+    assert manifest["file_count"] == len(site_objects)
+    assert manifest["file_count"] >= 5
 
     # Advance gates so Stage 05 bundle export succeeds and verifies deliverables/site/v1.1/
     db.update_state(
@@ -604,6 +616,8 @@ def test_stage02c_static_site_persists_site_tree_and_passes_stage05_bundle(
         assert "deliverables/site/v1.1/index.html" in names
         assert "deliverables/site/v1.1/brand.css" in names
         assert "deliverables/site/v1.1/site.css" in names
+        assert "deliverables/site/v1.1/manifest.json" in names
+        assert f"deliverables/site/v1.1/{mid}_LaserLayout_v1.1.svg" in names
         assert "deliverables/site/v1.1/bom/index.html" in names
 
 
