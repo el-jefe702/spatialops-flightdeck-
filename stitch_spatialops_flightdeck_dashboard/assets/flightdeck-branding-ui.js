@@ -4079,7 +4079,8 @@
   }
 
   function resolveTemplateDefaultsTenantId(explicitSlug) {
-    const slugVal = (explicitSlug || ($('input-slug') && $('input-slug').value) || state.slug || '').trim().toLowerCase();
+    const active = typeof getActiveTenantId === 'function' ? getActiveTenantId() : '';
+    const slugVal = (explicitSlug || ($('input-slug') && $('input-slug').value) || state.slug || active || '').trim().toLowerCase();
     return slugVal;
   }
 
@@ -4127,8 +4128,9 @@
       shared_defaults: Object.assign({}, state.sharedDefaults)
     };
     if (tid) payload.tenant_id = tid;
+    const url = '/api/tenant/template-defaults' + (tid ? ('?tenant_id=' + encodeURIComponent(tid)) : '');
 
-    return apiFetch('/api/tenant/template-defaults', {
+    return apiFetch(url, {
       method: 'PUT',
       headers: headers,
       body: JSON.stringify(payload)

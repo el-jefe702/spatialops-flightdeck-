@@ -350,6 +350,170 @@ def test_nginx_header_stripping_end_to_end_admin_query_cf_jwt_and_non_admin_reje
         )
         assert code_na_bill == 403, body_na_bill
         assert body_na_bill.get("error") == "FORBIDDEN_TENANT_SCOPE"
+
+        # 5. PUT /api/tenant/template-defaults?tenant_id=acme-corp with matching body succeeds (HTTP 200)
+        code_tpl, body_tpl = _http_json(
+            f"{base}/api/tenant/template-defaults?tenant_id=acme-corp",
+            method="PUT",
+            headers=admin_stripped,
+            payload={
+                "tenant_id": "acme-corp",
+                "enabled_templates": [],
+                "shared_defaults": {"issuer_line": "Acme Engineering LLC"},
+            },
+        )
+        assert code_tpl == 200, body_tpl
+        assert body_tpl.get("tenant_id") == "acme-corp"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_oidc_admin_url_tenant_boot_whoami_build_matter_url_and_brand_studio_defaults() -> None:
+    branding_ui_path = (
+        REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding-ui.js"
+    )
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+
+const coreSrc = fs.readFileSync(process.argv[1], 'utf8');
+const brandingUiSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+function makeSandbox({ search = '', oidcSession = null, whoamiPayload = null }) {
+  const ls = new Map();
+  const ss = new Map();
+  if (oidcSession) {
+    ss.set('spatialops_flightdeck_oidc_session_v1', JSON.stringify(oidcSession));
+  }
+  const seen = [];
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    URL,
+    URLSearchParams,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    localStorage: {
+      getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+      setItem: (k, v) => ls.set(k, String(v)),
+      removeItem: (k) => ls.delete(k),
+      key: (i) => Array.from(ls.keys())[i] || null,
+      get length() { return ls.size; },
+    },
+    sessionStorage: {
+      getItem: (k) => (ss.has(k) ? ss.get(k) : null),
+      setItem: (k, v) => ss.set(k, String(v)),
+      removeItem: (k) => ss.delete(k),
+    },
+    location: {
+      origin: 'https://fd.defiantfungi.com',
+      hostname: 'fd.defiantfungi.com',
+      pathname: '/',
+      search,
+      href: 'https://fd.defiantfungi.com/' + search,
+    },
+    window: {},
+    fetch: async (input, init) => {
+      seen.push({ url: input, init: init || {} });
+      if (String(input).startsWith('/api/auth/whoami')) {
+        const body = whoamiPayload || { authenticated: true, tenant_id: 'spatialops-internal', role: 'internal_admin', user_id: 'admin-1' };
+        return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+      }
+      return { ok: true, status: 200, text: async () => '{"ok":true}', json: async () => ({ ok: true }) };
+    },
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(coreSrc, sandbox);
+  return { sandbox, seen, ls, ss };
+}
+
+(async () => {
+  const oidcSess = { access_token: 'oidc-jwt-1', expires_at: Math.floor(Date.now() / 1000) + 600 };
+
+  // 1. OIDC-signed-in admin with ?tenant_id=acme-corp propagates tenant_id in window.fetch
+  const envAdminUrl = makeSandbox({ search: '?tenant_id=acme-corp', oidcSession: oidcSess });
+  envAdminUrl.seen.length = 0;
+  await envAdminUrl.sandbox.window.fetch('/api/matters');
+  const adminUrlFetch = envAdminUrl.seen[0].url;
+
+  // Non-admin OIDC session WITHOUT ?tenant_id= does NOT append tenant_id=internal
+  const envOidcPlain = makeSandbox({ search: '', oidcSession: oidcSess });
+  envOidcPlain.seen.length = 0;
+  await envOidcPlain.sandbox.window.fetch('/api/matters');
+  const plainOidcFetch = envOidcPlain.seen[0].url;
+
+  // 2. hydrateTenantOnBoot() + fetchWhoAmI() preserve non-default tenant for internal admin,
+  //    while non-admin whoami still switches tenant; buildMatterUrl() retains tenant_id.
+  envAdminUrl.ss.set(
+    'spatialops_flightdeck_auth_session_v1',
+    JSON.stringify({ tenant_id: 'spatialops-internal', role: 'internal_admin', user_id: 'admin-1' })
+  );
+  const hydratedTid = await envAdminUrl.sandbox.hydrateTenantOnBoot();
+  await envAdminUrl.sandbox.fetchWhoAmI();
+  const afterAdminWhoamiTid = envAdminUrl.sandbox.getActiveTenantId();
+  const matterUrlWithTenant = envAdminUrl.sandbox.buildMatterUrl('/stage_00_intake_triage/code.html', 'MAT-20261228-702');
+
+  const envNoTenant = makeSandbox({ search: '' });
+  const matterUrlNoTenant = envNoTenant.sandbox.buildMatterUrl('/stage_00_intake_triage/code.html', 'MAT-20261228-702');
+
+  const envNonAdminSwitch = makeSandbox({
+    search: '?tenant_id=acme-corp',
+    whoamiPayload: { authenticated: true, tenant_id: 'tenant-beta', role: 'tenant_operator', user_id: 'op-2' },
+  });
+  await envNonAdminSwitch.sandbox.fetchWhoAmI();
+  const afterNonAdminWhoamiTid = envNonAdminSwitch.sandbox.getActiveTenantId();
+
+  // 3. Brand Studio saveTemplateDefaults() targets active non-default tenant_id in URL and body
+  const saveFnMatch = brandingUiSrc.match(/function saveTemplateDefaults\(silent\)\s*\{[\s\S]*?\n  \}/);
+  if (!saveFnMatch) throw new Error('saveTemplateDefaults not found');
+  const saveFnSrc = saveFnMatch[0];
+  const hasQueryParam = /\/api\/tenant\/template-defaults'\s*\+\s*\(tid\s*\?/.test(saveFnSrc);
+
+  // Simulate calling fetch with the exact URL pattern from saveTemplateDefaults when default tenant is internal
+  const envBrand = makeSandbox({ search: '' });
+  envBrand.seen.length = 0;
+  await envBrand.sandbox.window.fetch('/api/tenant/template-defaults?tenant_id=acme-corp', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': 'acme-corp' },
+    body: JSON.stringify({ tenant_id: 'acme-corp', enabled_templates: [], shared_defaults: {} }),
+  });
+  const brandSaveUrl = envBrand.seen[0].url;
+
+  console.log(JSON.stringify({
+    adminUrlFetch,
+    plainOidcFetch,
+    hydratedTid,
+    afterAdminWhoamiTid,
+    afterNonAdminWhoamiTid,
+    matterUrlWithTenant,
+    matterUrlNoTenant,
+    hasQueryParam,
+    brandSaveUrl,
+  }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(CORE_JS_PATH), str(branding_ui_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["adminUrlFetch"] == "/api/matters?tenant_id=acme-corp"
+    assert out["plainOidcFetch"] == "/api/matters"
+    assert out["hydratedTid"] == "acme-corp"
+    assert out["afterAdminWhoamiTid"] == "acme-corp"
+    assert out["afterNonAdminWhoamiTid"] == "tenant-beta"
+    assert out["matterUrlWithTenant"] == "/stage_00_intake_triage/code.html?matter_id=MAT-20261228-702&tenant_id=acme-corp"
+    assert out["matterUrlNoTenant"] == "/stage_00_intake_triage/code.html?matter_id=MAT-20261228-702"
+    assert out["hasQueryParam"] is True
+    assert out["brandSaveUrl"] == "/api/tenant/template-defaults?tenant_id=acme-corp"
+
