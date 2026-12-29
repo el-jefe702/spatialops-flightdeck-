@@ -6,8 +6,8 @@
   <meta name="theme-color" content="{{ config.extra.brand.background }}" />
   <title>{% block title %}{{ config.title }} — {{ config.extra.brand.display_name }}{% endblock title %}</title>
   <meta name="description" content="{{ config.description }}" />
-  <link rel="stylesheet" href="{{ get_url(path='brand.css') }}" />
-  <link rel="stylesheet" href="{{ get_url(path='site.css') }}" />
+  <link rel="stylesheet" href="{% block asset_prefix %}{% endblock asset_prefix %}brand.css" />
+  <link rel="stylesheet" href="{% block asset_prefix_site %}{% endblock asset_prefix_site %}site.css" />
 </head>
 <body class="fd-zola-body">
   <a class="fd-skip-link" href="#main-content">Skip to main content</a>
@@ -16,7 +16,7 @@
       <div class="fd-brand-lockup">
         {% if config.extra.brand.logo_url %}
         <img
-          src="{{ get_url(path=config.extra.brand.logo_url) }}"
+          src="{% block asset_prefix_logo %}{% endblock asset_prefix_logo %}{{ config.extra.brand.logo_url }}"
           alt="{{ config.extra.brand.display_name }}"
           class="fd-brand-logo"
           width="48"
@@ -24,7 +24,7 @@
         />
         {% endif %}
         <div class="fd-brand-copy">
-          <a href="{{ config.base_url }}" class="fd-brand-name font-display">{{ config.extra.brand.display_name }}</a>
+          <a href="{% block home_href %}./{% endblock home_href %}" class="fd-brand-name font-display">{{ config.extra.brand.display_name }}</a>
           {% if config.extra.brand.tagline %}
           <p class="fd-brand-tagline">{{ config.extra.brand.tagline }}</p>
           {% endif %}

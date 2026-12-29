@@ -1,10 +1,14 @@
 {% extends "base.html" %}
+{% block asset_prefix %}../{% endblock asset_prefix %}
+{% block asset_prefix_site %}../{% endblock asset_prefix_site %}
+{% block asset_prefix_logo %}../{% endblock asset_prefix_logo %}
+{% block home_href %}../{% endblock home_href %}
 
 {% block title %}{{ page.title }} — {{ config.extra.brand.display_name }}{% endblock title %}
 
 {% block content %}
 <nav class="fd-breadcrumb font-mono" aria-label="Breadcrumb">
-  <a href="{{ config.base_url }}"><span aria-hidden="true">&larr;</span> Back to {{ config.title }}</a>
+  <a href="../"><span aria-hidden="true">&larr;</span> Back to {{ config.title }}</a>
 </nav>
 
 <article class="fd-panel fd-prose">
