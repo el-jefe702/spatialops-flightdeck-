@@ -3423,13 +3423,13 @@ function flushOutbox(matterId, options) {
     emitSyncStatusChange();
     return step();
    }
-   if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+   if (res.status === 409 && res.data && (res.data.error === 'QUOTE_BRAKE_ENGAGED' || res.data.error === 'STAGE_PRECONDITION_FAILED')) {
     _removeOutboxEntryById(mid, head.id);
     if (mid === activeMatterId()) {
      const reverted = head.previousSelectedStage !== undefined ? saveLocalOnly({ selectedStage: head.previousSelectedStage }) : loadState();
      if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(reverted);
     }
-    if (typeof document !== 'undefined') showToast((res.data && res.data.message) || res.errorMessage, 'error');
+    if (res.data.error === 'QUOTE_BRAKE_ENGAGED' && typeof document !== 'undefined') showToast((res.data && res.data.message) || res.errorMessage, 'error');
     emitSyncStatusChange();
     return step();
    }
