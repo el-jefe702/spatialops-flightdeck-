@@ -749,4 +749,3 @@ def test_postgres_rls_brand_routes_and_logo_upload_canonical_fieldit(
     assert (assets_dir / "acme-msp" / "logo.svg").is_file()
     assert pg_sim.brands["acme-msp"]["logo_path"] == "acme-msp/logo.svg"
     assert pg_sim.brands["acme-msp"]["tenant_id"] == "tenant-fieldit-acme-msp"
-
