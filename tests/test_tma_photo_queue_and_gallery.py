@@ -430,7 +430,7 @@ def test_playwright_tma_multi_upload_preview_modal_delete_and_offline_queue(
                 page_errors: list[str] = []
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
                 page.route(
-                    "https://telegram.org/js/telegram-web-app.js",
+                    "**/assets/vendor/telegram-web-app.js",
                     lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* mocked */"),
                 )
                 page.add_init_script(f"""

@@ -106,7 +106,7 @@ def test_tma_routes_serve_valid_html_and_expected_buttons(
                 assert resp.status == 200
                 html = resp.read().decode("utf-8")
             assert "<!DOCTYPE html>" in html
-            assert "/assets/vendor/telegram-web-app.js" in html
+            assert '<script src="/assets/vendor/telegram-web-app.js" defer></script>' in html
             assert "https://telegram.org/js/telegram-web-app.js" not in html
             assert "/assets/flightdeck-tma-app.js" in html
             assert "/assets/flightdeck-tma.css" in html
@@ -552,12 +552,13 @@ def test_playwright_full_window_flow_and_mobile_tma(
                 ctx = browser.new_context(viewport={"width": 1280, "height": 900})
                 page = ctx.new_page()
                 page_errors: list[str] = []
+                external_tg_requests: list[str] = []
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
-                # Intercept external telegram.org SDK to return vendored local copy in offline sandbox
-                vendored_sdk = (ASSETS_DIR / "vendor" / "telegram-web-app.js").read_text(encoding="utf-8")
-                page.route(
-                    "https://telegram.org/js/telegram-web-app.js",
-                    lambda route: route.fulfill(status=200, content_type="application/javascript", body=vendored_sdk),
+                page.on(
+                    "request",
+                    lambda req: external_tg_requests.append(req.url)
+                    if "telegram.org" in req.url
+                    else None,
                 )
 
                 flow_urls = [
@@ -585,6 +586,7 @@ def test_playwright_full_window_flow_and_mobile_tma(
                         assert seed_mid in hub_href, f"{rel_url} hub link lost matter ID: {hub_href}"
 
                 assert not page_errors, f"Desktop flow page errors: {page_errors}"
+                assert not external_tg_requests, f"Unexpected external telegram.org requests: {external_tg_requests}"
                 ctx.close()
 
                 # 2. Mobile 390x844 TMA verification with mocked window.Telegram.WebApp
@@ -593,7 +595,7 @@ def test_playwright_full_window_flow_and_mobile_tma(
                 mob_errors: list[str] = []
                 mob_page.on("pageerror", lambda e: mob_errors.append(str(e)))
                 mob_page.route(
-                    "https://telegram.org/js/telegram-web-app.js",
+                    "**/assets/vendor/telegram-web-app.js",
                     lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* mocked */"),
                 )
                 mob_page.add_init_script(f"""

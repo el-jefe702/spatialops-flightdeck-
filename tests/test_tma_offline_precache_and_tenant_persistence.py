@@ -40,8 +40,8 @@ def test_tma_html_loads_vendored_telegram_sdk_synchronously_without_cdn() -> Non
     assert "<title>SpatialOps FlightDeck — Telegram Mini App</title>" in html
     assert 'data-tma-app="true"' in html
 
-    sdk_match = re.search(r'<script\s+src="/assets/vendor/telegram-web-app\.js"\s*></script>', html)
-    assert sdk_match is not None, "tma.html must load /assets/vendor/telegram-web-app.js synchronously"
+    sdk_match = re.search(r'<script\s+src="/assets/vendor/telegram-web-app\.js"\s+defer\s*></script>', html)
+    assert sdk_match is not None, "tma.html must load /assets/vendor/telegram-web-app.js with defer"
 
     for deferred_script in (
         "/assets/flightdeck-tma.js",
