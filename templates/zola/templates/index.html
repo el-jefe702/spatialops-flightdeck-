@@ -23,7 +23,7 @@
     {% for page in section.pages %}
     <article class="fd-card">
       <h3 class="fd-card-title font-display">
-        <a href="{{ page.permalink }}">{{ page.title }}</a>
+        <a href="{{ page.path | trim_start_matches(pat='/') }}">{{ page.title }}</a>
       </h3>
       {% if page.description %}
       <p class="fd-card-desc">{{ page.description }}</p>
