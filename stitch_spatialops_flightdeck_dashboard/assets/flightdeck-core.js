@@ -2142,7 +2142,7 @@ function _mountAuthNotificationSlot() {
  const copy = mk('div', 'fd-auth-bar-copy fd-auth-banner-content');
  if (typeof document.createElementNS === 'function') {
   const ns = (t, a) => { const n = document.createElementNS('http://www.w3.org/2000/svg', t); Object.keys(a).forEach((k) => n.setAttribute(k, a[k])); return n; };
-  const svg = ns('svg', { class: 'fd-auth-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' });
+  const svg = ns('svg', { class: 'fd-auth-icon', width: '16', height: '16', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'aria-hidden': 'true' });
   svg.appendChild(ns('path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' }));
   svg.appendChild(ns('line', { x1: '12', y1: '9', x2: '12', y2: '13' }));
   svg.appendChild(ns('line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }));

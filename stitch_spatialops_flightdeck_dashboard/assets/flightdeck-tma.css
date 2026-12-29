@@ -34,8 +34,72 @@ html.fd-tma-light {
   --tma-warn: #B45309;
   --tma-danger: #B91C1C;
   --fd-accent-cyan: var(--tma-accent);
+  --fd-bg-canvas: var(--tma-bg);
+  --fd-bg-panel: var(--tma-surface);
+  --fd-border-hairline: var(--tma-border);
+  --fd-border-hover: var(--tma-border-strong);
+  --fd-text-primary: var(--tma-text);
+  --fd-text-secondary: var(--tma-text);
+  --fd-text-muted: var(--tma-muted);
+  --fd-accent-error: var(--tma-danger);
   --tma-border: rgba(15, 23, 42, 0.16);
   --tma-border-strong: rgba(3, 105, 161, 0.55);
+}
+
+html.fd-tma-light .fd-auth-bar,
+html.fd-tma-light .fd-auth-banner {
+  background-color: var(--tma-surface);
+  border-color: var(--tma-border);
+  border-left-color: var(--tma-danger);
+  color: var(--tma-text);
+}
+
+html.fd-tma-light .fd-auth-icon,
+html.fd-tma-light .fd-auth-banner-tag {
+  color: var(--tma-danger);
+}
+
+html.fd-tma-light .fd-auth-banner-msg {
+  color: var(--tma-text);
+}
+
+html.fd-tma-light .fd-auth-drawer {
+  background-color: var(--tma-surface);
+  border-color: var(--tma-border);
+  border-left-color: var(--tma-accent);
+  color: var(--tma-text);
+}
+
+html.fd-tma-light .fd-auth-drawer-label {
+  color: var(--tma-muted);
+}
+
+html.fd-tma-light .fd-auth-token-input {
+  background-color: var(--tma-surface);
+  color: var(--tma-text);
+  border-color: var(--tma-border);
+}
+
+html.fd-tma-light .fd-auth-token-input::placeholder {
+  color: var(--tma-muted);
+}
+
+html.fd-tma-light .fd-auth-btn--accent {
+  background: rgba(3, 105, 161, 0.10);
+  border-color: var(--tma-accent);
+  color: var(--tma-accent);
+}
+
+html.fd-tma-light .fd-auth-btn--ghost,
+html.fd-tma-light .fd-auth-banner-dismiss {
+  border-color: var(--tma-border);
+  color: var(--tma-text);
+}
+
+html.fd-tma-light .fd-auth-btn--solid {
+  background: var(--tma-accent);
+  border-color: var(--tma-accent);
+  color: var(--tma-accent-text);
 }
 
 *,
