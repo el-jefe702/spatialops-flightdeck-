@@ -1248,3 +1248,341 @@ def test_backend_reconciles_conflicting_site_and_website_keys(
     assert kit2["website"]["enabled"] is False
     assert kit2["website"]["website_enabled"] is False
     assert kit2["website_enabled"] is False
+
+
+def test_step5_render_review_summary_dedup_and_isolation_pill() -> None:
+    import re as _re
+    import shutil
+    import subprocess
+
+    branding_ui_path = (DASHBOARD_DIR / "assets" / "flightdeck-branding-ui.js").resolve()
+    branding_js_path = (DASHBOARD_DIR / "assets" / "flightdeck-branding.js").resolve()
+    branding_ui_js = branding_ui_path.read_text(encoding="utf-8")
+
+    # 1. Exactly one renderReviewSummary declaration and zero .innerHTML writes
+    decls = _re.findall(r"\bfunction\s+renderReviewSummary\b", branding_ui_js)
+    assert len(decls) == 1, f"Expected exactly 1 renderReviewSummary declaration, found {len(decls)}"
+    assert ".innerHTML" not in branding_ui_js
+    assert "review-summary-grid" not in branding_ui_js
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not installed")
+
+    harness = f"""
+const fs = require('fs');
+const vm = require('vm');
+
+const brandingSrc = fs.readFileSync({json.dumps(str(branding_js_path))}, 'utf8');
+const brandingUiSrc = fs.readFileSync({json.dumps(str(branding_ui_path))}, 'utf8');
+
+function makeClassList(el) {{
+  const set = new Set();
+  return {{
+    add(...cls) {{ cls.forEach(c => set.add(c)); el.className = Array.from(set).join(' '); }},
+    remove(...cls) {{ cls.forEach(c => set.delete(c)); el.className = Array.from(set).join(' '); }},
+    toggle(c, force) {{
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c); else set.delete(c);
+      el.className = Array.from(set).join(' ');
+      return next;
+    }},
+    contains(c) {{ return set.has(c); }}
+  }};
+}}
+
+function createEl(tag, id, init) {{
+  const listeners = {{}};
+  const attrs = {{}};
+  let _text = '';
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id: id || '',
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    className: '',
+    dataset: {{}},
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+    children: [],
+    options: [],
+    get textContent() {{
+      if (this.children.length === 0) return _text;
+      return this.children.map(c => c.textContent).join(' ');
+    }},
+    set textContent(v) {{
+      _text = String(v);
+      this.children = [];
+    }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; }},
+    removeAttribute(k) {{ delete attrs[k]; }},
+    hasAttribute(k) {{ return Object.prototype.hasOwnProperty.call(attrs, k); }},
+    appendChild(child) {{ this.children.push(child); return child; }},
+    addEventListener(type, fn) {{ (listeners[type] = listeners[type] || []).push(fn); }},
+    dispatch(type, extra) {{
+      const ev = Object.assign({{ type, target: el, preventDefault() {{}} }}, extra || {{}});
+      (listeners[type] || []).forEach(fn => fn(ev));
+    }},
+    click() {{ this.dispatch('click'); }},
+    focus() {{}},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }}
+  }};
+  el.classList = makeClassList(el);
+  if (init) Object.assign(el, init);
+  return el;
+}}
+
+function flushMicrotasks() {{
+  return new Promise(r => setImmediate(r)).then(() => new Promise(r => setImmediate(r)));
+}}
+
+function buildHarness(minimalFB) {{
+  const byId = {{}};
+  const add = (tag, id, init) => (byId[id] = createEl(tag, id, init));
+
+  const stepTabs = [
+    add('button', 'tab-identity', {{ dataset: {{ tab: 'identity', step: '1' }} }}),
+    add('button', 'tab-visuals', {{ dataset: {{ tab: 'visuals', step: '2' }} }}),
+    add('button', 'tab-theme', {{ dataset: {{ tab: 'theme', step: '3' }} }}),
+    add('button', 'tab-schemas', {{ dataset: {{ tab: 'schemas', step: '4' }} }}),
+    add('button', 'tab-review', {{ dataset: {{ tab: 'review', step: '5' }} }})
+  ];
+  const stepPanels = [
+    add('div', 'panel-identity', {{ dataset: {{ stepPanel: '1' }}, hidden: false }}),
+    add('div', 'panel-visuals', {{ dataset: {{ stepPanel: '2' }}, hidden: true }}),
+    add('div', 'panel-theme', {{ dataset: {{ stepPanel: '3' }}, hidden: true }}),
+    add('div', 'panel-schemas', {{ dataset: {{ stepPanel: '4' }}, hidden: true }}),
+    add('div', 'panel-review', {{ dataset: {{ stepPanel: '5' }}, hidden: true }})
+  ];
+
+  add('select', 'saved-tenants-select', {{ value: '' }});
+  add('input', 'input-brand-name', {{ value: 'Apex Field Systems' }});
+  add('input', 'input-slug', {{ value: 'apex-field' }});
+  add('input', 'input-workspace-title', {{ value: 'OPERATIONS COMMAND' }});
+  add('input', 'input-domain', {{ value: 'ops.apexfield.example' }});
+  add('input', 'input-tagline', {{ value: 'Deterministic Field Engineering' }});
+  add('input', 'input-footer-label', {{ value: 'Apex Field Systems · Private Workspace' }});
+  add('input', 'input-support-label', {{ value: 'noc@apexfield.example' }});
+  add('input', 'hex-primary', {{ value: '#38BDF8' }});
+  add('input', 'hex-secondary', {{ value: '#818CF8' }});
+  add('input', 'hex-canvas', {{ value: '#0B0D14' }});
+  add('input', 'hex-surface', {{ value: '#111827' }});
+  add('div', 'wizard-review-summary');
+  add('span', 'review-isolation-pill', {{ textContent: 'ZERO PARENT MARKS', className: 'fd-wcag-badge is-pass' }});
+  add('button', 'btn-reset-draft', {{ textContent: 'Reset Draft' }});
+
+  const storage = {{}};
+  const makeStorage = () => ({{
+    getItem(k) {{ return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; }},
+    setItem(k, v) {{ storage[k] = String(v); }},
+    removeItem(k) {{ delete storage[k]; }}
+  }});
+
+  const ctx = {{
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    Promise,
+    Date,
+    Math,
+    JSON,
+    encodeURIComponent,
+    decodeURIComponent,
+    localStorage: makeStorage(),
+    sessionStorage: makeStorage(),
+    document: {{
+      readyState: 'complete',
+      body: {{ dataset: {{ brandingStudio: 'true' }}, appendChild() {{}} }},
+      documentElement: {{ dataset: {{}}, style: {{ setProperty() {{}} }} }},
+      getElementById(id) {{ return byId[id] || null; }},
+      createElement(tag) {{ return createEl(tag, ''); }},
+      querySelector() {{ return null; }},
+      querySelectorAll(sel) {{
+        if (sel === '.fd-brand-tab[data-step]') return stepTabs;
+        if (sel === '.fd-brand-tab[data-tab]') return stepTabs;
+        if (sel === '[data-step-panel]') return stepPanels;
+        return [];
+      }},
+      addEventListener() {{}}
+    }},
+    window: {{
+      location: {{ pathname: '/branding.html', href: 'http://localhost/branding.html', search: '', hash: '' }},
+      addEventListener() {{}},
+      FlightDeckCore: {{
+        apiFetch(url, opts) {{
+          if (url === '/api/tenants/preview') {{
+            const body = opts && opts.body ? JSON.parse(opts.body) : {{}};
+            return Promise.resolve({{
+              ok: true,
+              status: 200,
+              data: {{
+                brand_kit: {{
+                  slug: body.slug || 'apex-field',
+                  identity: body.identity || {{}},
+                  theme: body.theme || {{}},
+                  visuals: body.visuals || {{}},
+                  wcag_contrast: null
+                }}
+              }}
+            }});
+          }}
+          return Promise.resolve({{ ok: true, status: 200, data: {{}} }});
+        }}
+      }}
+    }}
+  }};
+  ctx.window.document = ctx.document;
+  ctx.window.localStorage = ctx.localStorage;
+  ctx.window.sessionStorage = ctx.sessionStorage;
+  ctx.apiFetch = ctx.window.FlightDeckCore.apiFetch;
+  ctx.window.apiFetch = ctx.apiFetch;
+  ctx.self = ctx.window;
+
+  vm.createContext(ctx);
+  if (minimalFB) {{
+    ctx.window.FlightDeckBranding = {{
+      getActiveTenantSlug() {{ return ''; }},
+      setActiveTenantSlug() {{}},
+      loadLocalDraft() {{ return null; }},
+      saveLocalDraft() {{}},
+      clearLocalDraft() {{}},
+      applyBrandKit() {{}},
+      hydrateBrandingStudioChrome() {{}},
+      getDefaultKit() {{ return null; }}
+    }};
+  }} else {{
+    vm.runInContext(brandingSrc, ctx);
+  }}
+  vm.runInContext(brandingUiSrc, ctx);
+  return {{ byId, ctx }};
+}}
+
+async function run() {{
+  const {{ byId }} = buildHarness(false);
+  await flushMicrotasks();
+
+  // 1. Enter Step 5 with clean payload (preview kit has wcag_contrast: null -> PENDING PREVIEW)
+  byId['tab-review'].click();
+  await flushMicrotasks();
+  const host = byId['wizard-review-summary'];
+  const pill = byId['review-isolation-pill'];
+
+  const cleanStep5 = {{
+    cardCount: host.children.length,
+    cardTitles: host.children.map(c => c.children[0].textContent),
+    identityText: host.children[0] ? host.children[0].textContent : '',
+    themeText: host.children[1] ? host.children[1].textContent : '',
+    pillText: pill.textContent,
+    pillClass: pill.className
+  }};
+
+  // 2. Inject parent-brand term while on Step 5 and re-render
+  byId['input-brand-name'].value = 'Apex Powered by FlightDeck';
+  byId['tab-review'].click();
+  await flushMicrotasks();
+  const leakedStep5 = {{
+    cardCount: host.children.length,
+    identityText: host.children[0] ? host.children[0].textContent : '',
+    pillText: pill.textContent,
+    pillClass: pill.className
+  }};
+
+  // 3. Restore clean payload and re-render
+  byId['input-brand-name'].value = 'Apex Field Systems';
+  byId['tab-review'].click();
+  await flushMicrotasks();
+  const restoredStep5 = {{
+    pillText: pill.textContent,
+    pillClass: pill.className
+  }};
+
+  // 4. Partial DOM: #wizard-review-summary absent -> #review-isolation-pill still updates
+  delete byId['wizard-review-summary'];
+  byId['input-tagline'].value = 'Managed by FieldIT Operations';
+  byId['tab-review'].click();
+  await flushMicrotasks();
+  const pillOnlyPartial = {{
+    pillText: pill.textContent,
+    pillClass: pill.className
+  }};
+
+  // 5. Partial DOM: #review-isolation-pill absent -> #wizard-review-summary still populates
+  byId['wizard-review-summary'] = host;
+  delete byId['review-isolation-pill'];
+  byId['input-brand-name'].value = 'Cascade Telemetry';
+  byId['input-tagline'].value = 'Deterministic Field Engineering';
+  byId['tab-review'].click();
+  await flushMicrotasks();
+  const hostOnlyPartial = {{
+    cardCount: host.children.length,
+    identityText: host.children[0] ? host.children[0].textContent : ''
+  }};
+
+  // 6. Missing FB.containsParentBrand at render time does not throw and still renders cards
+  const minimal = buildHarness(false);
+  await flushMicrotasks();
+  minimal.byId['tab-review'].click();
+  await flushMicrotasks();
+  delete minimal.ctx.window.FlightDeckBranding.containsParentBrand;
+  minimal.byId['input-brand-name'].value = 'Minimal Harness Ops';
+  minimal.byId['tab-review'].click();
+  await flushMicrotasks();
+  const minimalHarnessStep5 = {{
+    cardCount: minimal.byId['wizard-review-summary'].children.length,
+    identityText: minimal.byId['wizard-review-summary'].children[0]
+      ? minimal.byId['wizard-review-summary'].children[0].textContent
+      : '',
+    themeText: minimal.byId['wizard-review-summary'].children[1]
+      ? minimal.byId['wizard-review-summary'].children[1].textContent
+      : ''
+  }};
+
+  console.log(JSON.stringify({{
+    cleanStep5,
+    leakedStep5,
+    restoredStep5,
+    pillOnlyPartial,
+    hostOnlyPartial,
+    minimalHarnessStep5
+  }}));
+}}
+
+run().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+    res = subprocess.run([node_bin, "-e", harness], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node harness failed: {res.stderr or res.stdout}"
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+
+    assert out["cleanStep5"]["cardCount"] == 4
+    assert out["cleanStep5"]["cardTitles"] == [
+        "Identity & Dossier",
+        "Theme & Typography",
+        "Brand Kit & Assets",
+        "Website & Schemas",
+    ]
+    assert "Apex Field Systems" in out["cleanStep5"]["identityText"]
+    assert "PENDING PREVIEW" in out["cleanStep5"]["themeText"]
+    assert out["cleanStep5"]["pillText"] == "ZERO PARENT MARKS"
+    assert out["cleanStep5"]["pillClass"] == "fd-wcag-badge is-pass"
+
+    assert out["leakedStep5"]["cardCount"] == 4
+    assert "Apex Powered by FlightDeck" in out["leakedStep5"]["identityText"]
+    assert out["leakedStep5"]["pillText"] == "PARENT BRAND DETECTED"
+    assert out["leakedStep5"]["pillClass"] == "fd-wcag-badge is-fail"
+
+    assert out["restoredStep5"]["pillText"] == "ZERO PARENT MARKS"
+    assert out["restoredStep5"]["pillClass"] == "fd-wcag-badge is-pass"
+
+    assert out["pillOnlyPartial"]["pillText"] == "PARENT BRAND DETECTED"
+    assert out["pillOnlyPartial"]["pillClass"] == "fd-wcag-badge is-fail"
+
+    assert out["hostOnlyPartial"]["cardCount"] == 4
+    assert "Cascade Telemetry" in out["hostOnlyPartial"]["identityText"]
+
+    assert out["minimalHarnessStep5"]["cardCount"] == 4
+    assert "Minimal Harness Ops" in out["minimalHarnessStep5"]["identityText"]
+    assert "PENDING PREVIEW" in out["minimalHarnessStep5"]["themeText"]
