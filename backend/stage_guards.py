@@ -857,10 +857,12 @@ def check_route_artifact_preconditions(
     expected_brand = str(current_state.get("entity") or "").strip() or None
 
     dh = _get_doc_helpers()
+    flat_objects = dh.list_matter_objects(mid, tenant_id=tenant_id)
     ok, verified_records, failure = dh.verify_matter_pdf_sidecars(
         mid,
         tenant_id=tenant_id,
         expected_brand=expected_brand,
+        objects=flat_objects,
     )
     if not ok:
         fail_info = failure if isinstance(failure, dict) else {}
@@ -892,4 +894,7 @@ def check_route_artifact_preconditions(
             },
         )
 
-    return True, 200, {"pdf_verifications": verified_records}
+    return True, 200, {
+        "pdf_verifications": verified_records,
+        "flat_objects": flat_objects,
+    }
