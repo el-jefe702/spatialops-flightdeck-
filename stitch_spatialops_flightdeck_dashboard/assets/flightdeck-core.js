@@ -92,7 +92,7 @@ function getActiveTenantId() {
      if (fromMeta) return fromMeta;
     }
    } catch (err) {
-    console.warn('[flightdeck] meta tenant lookup failed:', err);
+    console.warn('[flightdeck]', err);
    }
   }
  }
@@ -104,7 +104,7 @@ function getActiveTenantId() {
     return hostMatch[1];
    }
   } catch (err) {
-   console.warn('[flightdeck] hostname tenant lookup failed:', err);
+   console.warn('[flightdeck]', err);
   }
  }
  return '';
@@ -133,7 +133,8 @@ function getTenantSyncMetaStorageKey(tenantId) {
  return tid ? (SYNC_META_STORAGE_KEY + ':' + tid) : SYNC_META_STORAGE_KEY;
 }
 function hydrateTenantOnBoot() {
- const syncTid = getActiveTenantId();
+ const reqTid = getRequestTenantId();
+ const syncTid = getActiveTenantId() || (reqTid !== 'internal' ? reqTid : '');
  if (syncTid) {
   setActiveTenantId(syncTid);
   return Promise.resolve(syncTid);
@@ -149,7 +150,7 @@ function hydrateTenantOnBoot() {
    return Promise.resolve(sessTid);
   }
  } catch (err) {
-  console.warn('[flightdeck] session tenant boot hydration failed:', err);
+  console.warn('[flightdeck]', err);
  }
  if (isBrowserOffline() || typeof fetch !== 'function' || typeof fetchWhoAmI !== 'function') {
   return Promise.resolve('');
@@ -159,7 +160,7 @@ function hydrateTenantOnBoot() {
    return getActiveTenantId();
   })
   .catch(function (err) {
-   console.warn('[flightdeck] whoami tenant boot hydration failed:', err);
+   console.warn('[flightdeck]', err);
    return getActiveTenantId();
   });
 }
@@ -172,7 +173,7 @@ function getIndexedDBRef() {
    return indexedDB;
   }
  } catch (err) {
-  console.warn('[flightdeck] indexedDB unavailable:', err);
+  console.warn('[flightdeck]', err);
  }
  return null;
 }
@@ -183,7 +184,7 @@ function isBrowserOffline() {
   }
   return typeof navigator !== 'undefined' && navigator !== null && navigator.onLine === false;
  } catch (err) {
-  console.warn('[flightdeck] navigator.onLine check failed:', err);
+  console.warn('[flightdeck]', err);
   return false;
  }
 }
@@ -197,7 +198,7 @@ function emitQueueUpdatedEvent(tenantId, count) {
    window.dispatchEvent(evt);
   }
  } catch (err) {
-  console.warn('[flightdeck] queue-updated event dispatch failed:', err);
+  console.warn('[flightdeck]', err);
  }
 }
 function emitQueueDropEvent(tenantId, status, item) {
@@ -216,7 +217,7 @@ function emitQueueDropEvent(tenantId, status, item) {
    window.dispatchEvent(evt);
   }
  } catch (err) {
-  console.warn('[flightdeck] queue-dropped event dispatch failed:', err);
+  console.warn('[flightdeck]', err);
  }
 }
 function emitAuthRequiredEvent(status, url) {
@@ -229,7 +230,7 @@ function emitAuthRequiredEvent(status, url) {
    window.dispatchEvent(evt);
   }
  } catch (err) {
-  console.warn('[flightdeck] auth-required event dispatch failed:', err);
+  console.warn('[flightdeck]', err);
  }
 }
 function openOfflineQueueDb(tenantId) {
@@ -384,7 +385,7 @@ function generateIdempotencyKey() {
    return 'fd-' + crypto.randomUUID();
   }
  } catch (err) {
-  console.warn('[flightdeck] crypto.randomUUID failed:', err);
+  console.warn('[flightdeck]', err);
  }
  _idemSeq += 1;
  return 'fd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10) + '-' + _idemSeq;
@@ -469,7 +470,7 @@ function clearTenantState(tenantId) {
    });
   }
  } catch (err) {
-  console.warn('[flightdeck] clearTenantState localStorage failed:', err);
+  console.warn('[flightdeck]', err);
  }
  try {
   const nav = (typeof navigator !== 'undefined' && navigator)
@@ -482,7 +483,7 @@ function clearTenantState(tenantId) {
    });
   }
  } catch (err) {
-  console.warn('[flightdeck] clearTenantState service worker notify failed:', err);
+  console.warn('[flightdeck]', err);
  }
  return clearOfflineQueue(tid);
 }
@@ -505,7 +506,7 @@ function _parseJsonStringSafe(raw) {
   const parsed = JSON.parse(trimmed);
   return parsed && typeof parsed === 'object' ? parsed : null;
  } catch (err) {
-  console.warn('[flightdeck] JSON parse skipped for offline mutation payload:', err);
+  console.warn('[flightdeck]', err);
   return null;
  }
 }
@@ -529,7 +530,7 @@ function _extractOfflineMutationMatterId(item, parsedData) {
    try {
     return decodeURIComponent(qMatch[1]).trim();
    } catch (err) {
-    console.warn('[flightdeck] decodeURIComponent failed for offline mutation URL:', err);
+    console.warn('[flightdeck]', err);
     return qMatch[1].trim();
    }
   }
@@ -573,7 +574,7 @@ function _clearOfflineMutationsForMatter(matterId, linkedMutationId, tenantId) {
    });
   })
   .catch(function (err) {
-   console.warn('[flightdeck] _clearOfflineMutationsForMatter failed:', err);
+   console.warn('[flightdeck]', err);
    return 0;
   });
 }
@@ -791,11 +792,11 @@ function registerFlightdeckServiceWorker() {
    return Promise.resolve(null);
   }
   return navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function (err) {
-   console.warn('[flightdeck] ServiceWorker registration failed:', err);
+   console.warn('[flightdeck]', err);
    return null;
   });
  } catch (err) {
-  console.warn('[flightdeck] ServiceWorker unavailable:', err);
+  console.warn('[flightdeck]', err);
   return Promise.resolve(null);
  }
 }
@@ -1092,7 +1093,7 @@ function detectStage03Mode() {
    if (mode === '1' || mode === 'm1' || mode === 'mode-1') return '1';
   }
  } catch (err) {
-  console.warn('[flightdeck] stage03 mode query parse failed, falling back to hash:', err);
+  console.warn('[flightdeck]', err);
  }
  const h = ((window.location && window.location.hash) || '').trim().toLowerCase();
  return h === '#mode-2' ? '2' : '1';
@@ -1347,15 +1348,21 @@ function buildMatterUrl(route, matterId) {
  const qIdx = beforeHash.indexOf('?');
  const pathPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash;
  const queryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : '';
+ let tid = '';
+ try {
+  tid = ((typeof URLSearchParams === 'function' && typeof window !== 'undefined' && window.location && new URLSearchParams(window.location.search || '').get('tenant_id')) || (typeof localStorage !== 'undefined' && localStorage.getItem(TENANT_STORAGE_KEY)) || '').trim().toLowerCase();
+ } catch (err) { console.warn('[flightdeck]', err); }
  if (typeof URLSearchParams === 'function') {
   const params = new URLSearchParams(queryPart);
   params.set('matter_id', mid);
+  if (tid && tid !== 'internal' && !params.has('tenant_id')) params.set('tenant_id', tid);
   return pathPart + '?' + params.toString() + hashPart;
  }
  const pairs = queryPart
   ? queryPart.split('&').filter(function (p) { return p && !p.startsWith('matter_id='); })
   : [];
  pairs.push('matter_id=' + encodeURIComponent(mid));
+ if (tid && tid !== 'internal' && !pairs.some((p) => p.startsWith('tenant_id='))) pairs.push('tenant_id=' + encodeURIComponent(tid));
  return pathPart + '?' + pairs.join('&') + hashPart;
 }
 function loadState(options) {
@@ -1376,7 +1383,7 @@ function loadState(options) {
     }
    }
   } catch (err) {
-   console.warn('[flightdeck] loadState fallback:', err);
+   console.warn('[flightdeck]', err);
    stored = _inMemoryState || null;
   }
  }
@@ -1443,7 +1450,7 @@ function resetMatterState(patch) {
   window.localStorage.setItem(storageKey, JSON.stringify(next));
   _inMemoryState = null;
  } catch (err) {
-  console.warn('[flightdeck] resetMatterState localStorage unavailable:', err);
+  console.warn('[flightdeck]', err);
   _inMemoryState = next;
  }
  emitSyncStatusChange();
@@ -1464,7 +1471,7 @@ function saveLocalOnly(patch) {
   window.localStorage.setItem(storageKey, JSON.stringify(next));
   _inMemoryState = null;
  } catch (err) {
-  console.warn('[flightdeck] saveLocalOnly localStorage unavailable:', err);
+  console.warn('[flightdeck]', err);
   _inMemoryState = next;
  }
  return next;
@@ -1485,7 +1492,7 @@ function saveDraft(matterId, scope, payload) {
   }));
   return true;
  } catch (err) {
-  console.warn('[flightdeck] saveDraft failed:', err);
+  console.warn('[flightdeck]', err);
   return false;
  }
 }
@@ -1501,7 +1508,7 @@ function loadDraft(matterId, scope) {
   }
   return parsed;
  } catch (err) {
-  console.warn('[flightdeck] loadDraft failed:', err);
+  console.warn('[flightdeck]', err);
   return null;
  }
 }
@@ -1512,7 +1519,7 @@ function clearDraft(matterId, scope) {
   window.localStorage.removeItem(key);
   return true;
  } catch (err) {
-  console.warn('[flightdeck] clearDraft failed:', err);
+  console.warn('[flightdeck]', err);
   return false;
  }
 }
@@ -1522,7 +1529,7 @@ function hasUnsavedChanges() {
   try {
    if (_dirtyGuards[i]()) return true;
   } catch (err) {
-   console.warn('[flightdeck] dirty guard error:', err);
+   console.warn('[flightdeck]', err);
   }
  }
  if (
@@ -1670,7 +1677,7 @@ if (typeof window !== 'undefined') {
    if (typeof url === 'string' && url.startsWith('/api/')) {
     const nextInit = Object.assign({}, init || {});
     nextInit.headers = withTenantHeaders(nextInit.headers);
-    return _origFetch(isStr && !url.startsWith('/api/auth/') && (getActiveTenantId() || !getOidcSession()) ? withTenantUrl(url) : input, nextInit);
+    return _origFetch(isStr && !url.startsWith('/api/auth/') && (getRequestTenantId() !== 'internal' || !getOidcSession()) ? withTenantUrl(url) : input, nextInit);
    }
    return _origFetch(input, init);
   };
@@ -2506,8 +2513,10 @@ function _resumePreservedQueuesAfterAuth(tenantId) {
 function fetchWhoAmI() {
  return apiFetch('/api/auth/whoami').then((res) => {
   if (!res || !res.ok || !res.data || typeof res.data !== 'object') return res;
-  const { tid: resolvedTid, uid: resolvedUserId } = _normWhoAmI(res.data);
+  const { tid: rawTid, uid: resolvedUserId } = _normWhoAmI(res.data);
   const prevTid = getActiveTenantId();
+  const reqTid = getRequestTenantId();
+  const resolvedTid = (rawTid === 'internal' && (prevTid || (reqTid !== 'internal' ? reqTid : ''))) || rawTid;
   const prevOwner = getStoredAuthOwner(prevTid || resolvedTid);
   const hasPrev = Boolean(prevOwner && (prevOwner.tenant_id || prevOwner.user_id));
   const mismatch = Boolean(hasPrev && ((prevOwner.tenant_id && resolvedTid && prevOwner.tenant_id !== resolvedTid) || ((prevOwner.user_id || resolvedUserId) && prevOwner.user_id !== resolvedUserId)));

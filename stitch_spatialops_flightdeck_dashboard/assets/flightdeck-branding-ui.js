@@ -4113,7 +4113,8 @@
   function saveTemplateDefaults(silent) {
     readFormIntoState();
     readTemplateDefaultsIntoState();
-    const tid = resolveTemplateDefaultsTenantId();
+    const activeTid = typeof getRequestTenantId === 'function' ? getRequestTenantId() : '';
+    const tid = resolveTemplateDefaultsTenantId() || (activeTid && activeTid !== 'internal' ? activeTid : '');
     if (FB.containsParentBrand(JSON.stringify(state.sharedDefaults))) {
       if (!silent) {
         showStatus('Restricted parent-brand name detected in document defaults. White-label defaults must use independent brand values.', true);
@@ -4128,7 +4129,7 @@
     };
     if (tid) payload.tenant_id = tid;
 
-    return apiFetch('/api/tenant/template-defaults', {
+    return apiFetch('/api/tenant/template-defaults' + (tid && tid !== 'internal' ? ('?tenant_id=' + encodeURIComponent(tid)) : ''), {
       method: 'PUT',
       headers: headers,
       body: JSON.stringify(payload)
