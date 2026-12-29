@@ -3095,8 +3095,8 @@ def seed_demo_matter(tenant_id: str | None = None, entity: str = "SpatialOps") -
 
     def _run(conn: Any) -> dict[str, Any]:
         existing = conn.execute(
-            f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1 ORDER BY updated_at DESC LIMIT 1",
-            (tid,),
+            f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1 AND entity = {ph} ORDER BY updated_at DESC LIMIT 1",
+            (tid, target_entity),
         ).fetchone()
         if existing:
             return _read_state(conn, tid, existing["matter_id"])
@@ -3127,18 +3127,36 @@ def seed_demo_matter(tenant_id: str | None = None, entity: str = "SpatialOps") -
         return _run(conn)
 
 
-def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
-    """Delete all flagged demo matters (is_demo = 1) and return updated active state."""
+def clear_demo_matters(
+    tenant_id: str | None = None,
+    allowed_avenues: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Delete flagged demo matters (is_demo = 1) within allowed avenues and return updated active state."""
     tid = _resolve_tenant(tenant_id)
     _ensure_initialized()
     is_pg = is_postgres_enabled()
     ph = "%s" if is_pg else "?"
+    effective_allowed = _expand_allowed_entities(allowed_avenues)
+
+    if effective_allowed is not None and not effective_allowed:
+        return {
+            "cleared_count": 0,
+            "cleared_matter_ids": [],
+            "active_matter": empty_state(tenant_id=tid),
+        }
 
     def _run(conn: Any) -> dict[str, Any]:
-        rows = conn.execute(
-            f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1",
-            (tid,),
-        ).fetchall()
+        if effective_allowed is not None:
+            placeholders = ", ".join(ph for _ in effective_allowed)
+            rows = conn.execute(
+                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1 AND entity IN ({placeholders})",
+                (tid, *effective_allowed),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND is_demo = 1",
+                (tid,),
+            ).fetchall()
         demo_ids = [r["matter_id"] for r in rows]
         for mid in demo_ids:
             conn.execute(
@@ -3149,10 +3167,23 @@ def clear_demo_matters(tenant_id: str | None = None) -> dict[str, Any]:
                 f"DELETE FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
                 (tid, mid),
             )
+        if effective_allowed is not None:
+            placeholders = ", ".join(ph for _ in effective_allowed)
+            next_row = conn.execute(
+                f"SELECT matter_id FROM matters WHERE tenant_id = {ph} AND entity IN ({placeholders}) ORDER BY updated_at DESC LIMIT 1",
+                (tid, *effective_allowed),
+            ).fetchone()
+            active_matter = (
+                _read_state(conn, tid, next_row["matter_id"])
+                if next_row
+                else empty_state(tenant_id=tid)
+            )
+        else:
+            active_matter = _read_state(conn, tid, None)
         return {
             "cleared_count": len(demo_ids),
             "cleared_matter_ids": demo_ids,
-            "active_matter": _read_state(conn, tid, None),
+            "active_matter": active_matter,
         }
 
     if is_pg:

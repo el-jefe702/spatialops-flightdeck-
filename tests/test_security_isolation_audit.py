@@ -1732,3 +1732,186 @@ def test_n8n_dispatch_fallback_stamps_external_and_isolated_matter_guards(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_demo_clear_and_seed_enforce_avenue_scope_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression tests for CWE-863 on POST /api/matters/demo/clear and db.seed_demo_matter:
+    - A FieldIT-WhiteLabel-only operator cannot delete an admin-seeded SpatialOps demo matter
+      and does not receive cross-avenue matters in active_matter.
+    - A restricted operator with empty (or unmatched) allowed_avenues receives HTTP 403 FORBIDDEN_AVENUE.
+    - When both SpatialOps and FieldIT-WhiteLabel demo matters exist, clear deletes only the permitted avenue.
+    - seed_demo_matter does not return an existing SpatialOps demo matter to a FieldIT-WhiteLabel operator.
+    - Admin and wildcard callers continue to clear all tenant demo matters.
+    """
+    import http.client
+    import http.server
+    import socketserver
+    import threading
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db.reset_init_state()
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    db.init_db()
+
+    admin_token = "admin-token-demo-avenue-scope-01"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
+    monkeypatch.delenv("REQUIRE_CF_ACCESS_JWT", raising=False)
+
+    tenant_id = "acme-whitelabel"
+    db.upsert_subscription(tenant_id, "fieldit_pro", status="active", provisioned=True)
+    op_key = db.create_tenant_api_key(
+        tenant_id=tenant_id,
+        role="tenant_operator",
+        allowed_avenues=["FieldIT-WhiteLabel"],
+        label="fieldit-whitelabel-only-op",
+    )["api_key"]
+    wildcard_key = db.create_tenant_api_key(
+        tenant_id=tenant_id,
+        role="tenant_operator",
+        allowed_avenues=["*"],
+        label="wildcard-op",
+    )["api_key"]
+    empty_avenue_key = db.create_tenant_api_key(
+        tenant_id=tenant_id,
+        role="tenant_operator",
+        allowed_avenues=[],
+        label="empty-avenue-op",
+    )["api_key"]
+    unmatched_avenue_key = db.create_tenant_api_key(
+        tenant_id=tenant_id,
+        role="tenant_operator",
+        allowed_avenues=["NonExistentBrand"],
+        label="unmatched-avenue-op",
+    )["api_key"]
+
+    class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    server = _ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def _req(
+        method: str,
+        path: str,
+        token: str,
+        body: dict[str, Any] | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs: dict[str, str] = {"Authorization": f"Bearer {token}"}
+        raw: bytes | None = None
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Length"] = str(len(raw))
+        try:
+            conn.request(method, path, body=raw, headers=hdrs)
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    try:
+        # 1. Admin seeds a SpatialOps demo matter in acme-whitelabel
+        code_admin_seed, body_admin_seed = _req(
+            "POST",
+            "/api/matters/demo/seed",
+            admin_token,
+            {"tenant_id": tenant_id, "entity": "SpatialOps"},
+        )
+        assert code_admin_seed == 201
+        spatialops_demo_mid = body_admin_seed["matter_id"]
+        assert body_admin_seed["matter"]["entity"] == "SpatialOps"
+
+        # 2. FieldIT-WhiteLabel-only operator cannot clear the SpatialOps demo matter
+        #    and does not receive the SpatialOps matter in active_matter.
+        code_clear_1, body_clear_1 = _req("POST", "/api/matters/demo/clear", op_key, {})
+        assert code_clear_1 == 200
+        assert body_clear_1["cleared_count"] == 0
+        assert spatialops_demo_mid not in (body_clear_1.get("cleared_matter_ids") or [])
+        assert body_clear_1["active_matter"].get("matter_id") != spatialops_demo_mid
+        assert body_clear_1["active_matter"].get("matter_id") in ("", None)
+        # SpatialOps demo matter must still exist in DB
+        assert db.get_state(tenant_id, spatialops_demo_mid)["matter_id"] == spatialops_demo_mid
+
+        # 3. Restricted operator with empty or unmatched allowed_avenues gets HTTP 403 FORBIDDEN_AVENUE
+        code_empty, body_empty = _req("POST", "/api/matters/demo/clear", empty_avenue_key, {})
+        assert code_empty == 403
+        assert body_empty["error"] == "FORBIDDEN_AVENUE"
+
+        code_unmatched, body_unmatched = _req("POST", "/api/matters/demo/clear", unmatched_avenue_key, {})
+        assert code_unmatched == 403
+        assert body_unmatched["error"] == "FORBIDDEN_AVENUE"
+
+        # Direct db.clear_demo_matters with empty allowed_avenues deletes nothing and returns empty_state
+        direct_empty = db.clear_demo_matters(tenant_id, allowed_avenues=[])
+        assert direct_empty["cleared_count"] == 0
+        assert direct_empty["cleared_matter_ids"] == []
+        assert direct_empty["active_matter"].get("matter_id") in ("", None)
+        assert db.get_state(tenant_id, spatialops_demo_mid)["matter_id"] == spatialops_demo_mid
+
+        # 4. FieldIT-WhiteLabel operator calling seed_demo_matter does NOT receive the existing
+        #    SpatialOps demo matter; gets a new FieldIT-WhiteLabel demo matter idempotently.
+        code_op_seed, body_op_seed = _req("POST", "/api/matters/demo/seed", op_key, {})
+        assert code_op_seed == 201
+        fieldit_demo_mid = body_op_seed["matter_id"]
+        assert fieldit_demo_mid != spatialops_demo_mid
+        assert body_op_seed["matter"]["entity"] == "FieldIT-WhiteLabel"
+
+        # Repeat seed call for FieldIT-WhiteLabel is idempotent
+        code_op_seed_2, body_op_seed_2 = _req("POST", "/api/matters/demo/seed", op_key, {})
+        assert code_op_seed_2 == 201
+        assert body_op_seed_2["matter_id"] == fieldit_demo_mid
+
+        # Also create a non-demo FieldIT-WhiteLabel matter to verify fallback active_matter selection
+        non_demo_mid = db.create_matter(
+            tenant_id,
+            "MAT-20261229-701",
+            entity="FieldIT-WhiteLabel",
+            isolated=True,
+            intake_summary="Permitted non-demo matter",
+        )["matter_id"]
+
+        # 5. When both SpatialOps and FieldIT-WhiteLabel demo matters exist, FieldIT-WhiteLabel
+        #    clear deletes ONLY the FieldIT-WhiteLabel demo matter and returns the permitted fallback.
+        code_clear_2, body_clear_2 = _req("POST", "/api/matters/demo/clear", op_key, {})
+        assert code_clear_2 == 200
+        assert body_clear_2["cleared_count"] == 1
+        assert body_clear_2["cleared_matter_ids"] == [fieldit_demo_mid]
+        assert spatialops_demo_mid not in body_clear_2["cleared_matter_ids"]
+        assert body_clear_2["active_matter"]["matter_id"] == non_demo_mid
+        assert body_clear_2["active_matter"]["entity"] == "FieldIT-WhiteLabel"
+        # SpatialOps demo matter is still untouched
+        assert db.get_state(tenant_id, spatialops_demo_mid)["matter_id"] == spatialops_demo_mid
+
+        # 6. Re-seed FieldIT-WhiteLabel demo matter and verify wildcard operator clears all demo matters
+        fieldit_demo_mid_2 = db.seed_demo_matter(tenant_id, entity="FieldIT-WhiteLabel")["matter_id"]
+        assert fieldit_demo_mid_2 != spatialops_demo_mid
+        code_wild, body_wild = _req("POST", "/api/matters/demo/clear", wildcard_key, {})
+        assert code_wild == 200
+        assert set(body_wild["cleared_matter_ids"]) == {spatialops_demo_mid, fieldit_demo_mid_2}
+        assert body_wild["cleared_count"] == 2
+
+        # 7. Re-seed both avenues and verify admin clears all tenant demo matters
+        admin_so_mid = db.seed_demo_matter(tenant_id, entity="SpatialOps")["matter_id"]
+        admin_fi_mid = db.seed_demo_matter(tenant_id, entity="FieldIT-WhiteLabel")["matter_id"]
+        assert admin_so_mid != admin_fi_mid
+        code_admin_clear, body_admin_clear = _req(
+            "POST",
+            "/api/matters/demo/clear",
+            admin_token,
+            {"tenant_id": tenant_id},
+        )
+        assert code_admin_clear == 200
+        assert set(body_admin_clear["cleared_matter_ids"]) == {admin_so_mid, admin_fi_mid}
+        assert body_admin_clear["cleared_count"] == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

@@ -361,11 +361,21 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/matters/demo/clear":
         if not db.require_write(self):
             return True
+        principal = db.get_handler_principal(self)
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
             return True
+        allowed_avenues: tuple[str, ...] | None
+        if principal.is_admin() or "*" in principal.allowed_avenues:
+            allowed_avenues = None
+        else:
+            allowed_ents = principal.allowed_entity_names(sorted(db.ALLOWED_ENTITIES))
+            if not principal.allowed_avenues or not allowed_ents:
+                db.require_avenue_access(self, "")
+                return True
+            allowed_avenues = principal.allowed_avenues
         with STATE_LOCK:
-            result = db.clear_demo_matters(tenant_id)
+            result = db.clear_demo_matters(tenant_id, allowed_avenues=allowed_avenues)
         self._send_json(200, {"status": "cleared", "tenant_id": tenant_id, **result})
         return True
 
