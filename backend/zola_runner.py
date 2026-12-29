@@ -42,11 +42,16 @@ _DANGEROUS_EMBED_TAG_RE = re.compile(
     r"<\s*(?:iframe|object|embed)\b",
     flags=re.IGNORECASE,
 )
+_INVALID_URL_RE = re.compile(
+    r"https?://[a-z0-9.-]+\.invalid(?::\d+)?(?![a-z0-9.-])",
+    flags=re.IGNORECASE,
+)
 _MD_BLOCKQUOTE_PREFIX_RE = re.compile(r"^([ \t]*(?:>[ \t]*)+)(.*)$")
 _TRUTHY_VALUES = {"1", "true", "yes", "on"}
 _FALSY_VALUES = {"0", "false", "no", "off"}
 _JS_EXTENSIONS = frozenset({".js", ".mjs", ".cjs"})
 _HTML_EXTENSIONS = frozenset({".html", ".htm", ".svg"})
+_URL_CHECK_EXTENSIONS = frozenset({".html", ".htm", ".css"})
 _TEXT_EXTENSIONS = frozenset(
     {".html", ".htm", ".css", ".xml", ".txt", ".json", ".svg", ".webmanifest"}
 )
@@ -419,6 +424,7 @@ def stage_zola_project(
     site_description: str | None = None,
     index_body: str = "",
     base_url: str = "https://example.invalid",
+    portable_urls: bool = False,
     extra_pages: list[dict[str, str]] | None = None,
     extra_static_files: dict[str, bytes] | None = None,
     tenant_id: str | None = None,
@@ -467,7 +473,7 @@ def stage_zola_project(
     brand_css = render_zola_brand_css(
         loaded_brand,
         white_label=effective_white_label,
-        logo_url=f"/{logo_url}" if logo_url else "",
+        logo_url=logo_url,
     )
     with open(os.path.join(stage_dir, "static", "brand.css"), "w", encoding="utf-8") as fh:
         fh.write(brand_css)
@@ -503,6 +509,9 @@ def stage_zola_project(
         "build_search_index = false",
         "minify_html = false",
         "generate_feeds = false",
+        "",
+        "[extra]",
+        f"portable_urls = {'true' if portable_urls else 'false'}",
         "",
         "[extra.brand]",
         f"entity = {_toml_quote(loaded_brand['entity'])}",
@@ -571,6 +580,7 @@ def stage_zola_project(
     return {
         "brand": loaded_brand,
         "white_label": effective_white_label,
+        "portable_urls": bool(portable_urls),
         "stage_dir": stage_dir,
     }
 
@@ -624,6 +634,10 @@ def validate_compiled_site(output_dir: str, *, white_label: bool = False) -> lis
                         violations.append(
                             f"Forbidden embedded tag (<iframe>/<object>/<embed>) detected in {rel_path}"
                         )
+                if ext in _URL_CHECK_EXTENSIONS and _INVALID_URL_RE.search(content):
+                    violations.append(
+                        f"Forbidden unresolvable .invalid URL detected in {rel_path}"
+                    )
                 if white_label and branding.contains_parent_brand(scrub_tenant_hosting_urls(content)):
                     violations.append(
                         f"Forbidden parent-brand mark detected in white-label output: {rel_path}"
@@ -707,6 +721,7 @@ def build_zola_site(
     site_description: str | None = None,
     index_body: str = "",
     base_url: str = "https://example.invalid",
+    portable_urls: bool = False,
     extra_pages: list[dict[str, str]] | None = None,
     extra_static_files: dict[str, bytes] | None = None,
     build_log_path: str | None = None,
@@ -790,6 +805,7 @@ def build_zola_site(
                 site_description=site_description,
                 index_body=index_body,
                 base_url=base_url,
+                portable_urls=bool(portable_urls),
                 extra_pages=extra_pages,
                 extra_static_files=extra_static_files,
                 tenant_id=tenant_id,

@@ -1457,3 +1457,364 @@ def test_stage02c_non_default_tenant_empty_namespace_does_not_bleed_and_falls_ba
         names = set(zf.namelist())
     assert "bom/index.html" not in names
     assert f"{mid}_LaserLayout_v1.1.svg" not in names
+
+
+def _render_zola_tera_subset(
+    template_text: str,
+    context: dict[str, Any],
+    *,
+    templates_dir: Path,
+) -> str:
+    """Minimal deterministic Tera renderer for templates/zola/templates/{base,index,page}.html."""
+    import re as _re
+
+    def _lookup(expr: str, scope: dict[str, Any]) -> Any:
+        val: Any = scope
+        for part in expr.strip().split("."):
+            if isinstance(val, dict) and part in val:
+                val = val[part]
+            else:
+                return None
+        return val
+
+    def _eval_expr(raw: str, scope: dict[str, Any]) -> Any:
+        parts = [p.strip() for p in raw.split("|")]
+        val = _lookup(parts[0], scope)
+        for flt in parts[1:]:
+            if flt == "safe":
+                continue
+            m_def = _re.match(r"^default\(value=(.+)\)$", flt)
+            if m_def:
+                arg = m_def.group(1).strip()
+                if val is None or val == "":
+                    if arg == "false":
+                        val = False
+                    elif arg == "true":
+                        val = True
+                    elif (arg.startswith("'") and arg.endswith("'")) or (arg.startswith('"') and arg.endswith('"')):
+                        val = arg[1:-1]
+                    else:
+                        val = _lookup(arg, scope)
+                continue
+            m_trim = _re.match(r"^trim_start\(pat=(['\"])(.+?)\1\)$", flt)
+            if m_trim:
+                pat = m_trim.group(2)
+                s = str(val or "")
+                while s.startswith(pat):
+                    s = s[len(pat):]
+                val = s
+                continue
+            raise AssertionError(f"Unsupported Tera filter in test renderer: {flt!r}")
+        return val
+
+    def _eval_body(text: str, scope: dict[str, Any]) -> str:
+        # 1. Expand {% for var in iter %}...{% endfor %}
+        for_re = _re.compile(r"\{%\s*for\s+(\w+)\s+in\s+([^\s%]+)\s*%\}(.*?)\{%\s*endfor\s*%\}", _re.DOTALL)
+        while True:
+            m = for_re.search(text)
+            if not m:
+                break
+            var_name, iter_expr, body = m.group(1), m.group(2), m.group(3)
+            items = _lookup(iter_expr, scope) or []
+            rendered = []
+            for item in items:
+                child_scope = dict(scope)
+                child_scope[var_name] = item
+                rendered.append(_eval_body(body, child_scope))
+            text = text[: m.start()] + "".join(rendered) + text[m.end() :]
+
+        # 2. Expand innermost {% if ... %}...{% else %}...{% endif %}
+        if_re = _re.compile(
+            r"\{%\s*if\s+([^%]+?)\s*%\}(?:(?!\{%\s*if\b).)*?\{%\s*endif\s*%\}",
+            _re.DOTALL,
+        )
+        while True:
+            m = if_re.search(text)
+            if not m:
+                break
+            full = m.group(0)
+            cond_expr = m.group(1).strip()
+            inner = full[full.index("%}") + 2 : full.rindex("{%")]
+            else_parts = _re.split(r"\{%\s*else\s*%\}", inner, maxsplit=1)
+            truthy_branch = else_parts[0]
+            falsy_branch = else_parts[1] if len(else_parts) > 1 else ""
+            chosen = truthy_branch if bool(_eval_expr(cond_expr, scope)) else falsy_branch
+            text = text[: m.start()] + chosen + text[m.end() :]
+
+        # 3. Expand {{ expr }}
+        var_re = _re.compile(r"\{\{\s*(.+?)\s*\}\}")
+        return var_re.sub(lambda vm: str(_eval_expr(vm.group(1), scope) or ""), text)
+
+    ext_m = _re.match(r'^\s*\{%\s*extends\s+"([^"]+)"\s*%\}', template_text)
+    if ext_m:
+        parent_text = (templates_dir / ext_m.group(1)).read_text(encoding="utf-8")
+        child_blocks: dict[str, str] = {}
+        for bm in _re.finditer(
+            r"\{%\s*block\s+(\w+)\s*%\}(.*?)\{%\s*endblock\s+\1\s*%\}",
+            template_text,
+            _re.DOTALL,
+        ):
+            child_blocks[bm.group(1)] = bm.group(2)
+
+        def _replace_block(pm: _re.Match[str]) -> str:
+            bname = pm.group(1)
+            return child_blocks.get(bname, pm.group(2))
+
+        merged = _re.sub(
+            r"\{%\s*block\s+(\w+)\s*%\}(.*?)\{%\s*endblock\s+\1\s*%\}",
+            _replace_block,
+            parent_text,
+            flags=_re.DOTALL,
+        )
+        return _eval_body(merged, context)
+
+    stripped = _re.sub(
+        r"\{%\s*block\s+(\w+)\s*%\}(.*?)\{%\s*endblock\s+\1\s*%\}",
+        lambda m: m.group(2),
+        template_text,
+        flags=_re.DOTALL,
+    )
+    return _eval_body(stripped, context)
+
+
+def test_stage02c_passes_portable_urls_true_and_stages_relative_brand_css_logo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_db(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_typst_and_zola(monkeypatch, captured_stage_files=captured_stage)
+
+    seen_portable_flags: list[Any] = []
+    orig_build_zola = zola_runner.build_zola_site
+
+    def _spy_build_zola(*args: Any, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        seen_portable_flags.append(kwargs.get("portable_urls"))
+        return orig_build_zola(*args, **kwargs)
+
+    monkeypatch.setattr(routes_stage02c_04.zola_runner, "build_zola_site", _spy_build_zola)
+
+    mid = "MAT-20261229-301"
+    _seed_ready_matter(mid, entity="SpatialOps")
+
+    h = _FakeHandler()
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "include_static_site": True},
+    )
+    assert h.status_code == 200
+    assert h.payload["site_build"]["status"] == "PASS"
+    assert seen_portable_flags == [True]
+
+    assert "[extra]\nportable_urls = true\n" in captured_stage["config.toml"]
+    brand_css = captured_stage["static/brand.css"]
+    assert '--fd-tenant-logo-url: url("brand/logo.' in brand_css
+    assert 'url("/brand/logo.' not in brand_css
+
+    # Hosted default (portable_urls=False) writes portable_urls = false and keeps relative logo_url
+    hosted_stage = tmp_path / "hosted_stage"
+    info = zola_runner.stage_zola_project(
+        str(hosted_stage),
+        "spatialops",
+        base_url="https://ops.example.com/site",
+    )
+    assert info["portable_urls"] is False
+    hosted_toml = (hosted_stage / "config.toml").read_text(encoding="utf-8")
+    assert "[extra]\nportable_urls = false\n" in hosted_toml
+    hosted_css = (hosted_stage / "static" / "brand.css").read_text(encoding="utf-8")
+    assert '--fd-tenant-logo-url: url("brand/logo.' in hosted_css
+    assert 'url("/brand/logo.' not in hosted_css
+
+
+def test_validate_compiled_site_rejects_invalid_urls_without_false_positive_on_tenant_hosting(
+    tmp_path: Path,
+) -> None:
+    # 1. Rejects https://deliverable.invalid in HTML
+    bad_html_dir = tmp_path / "bad_html"
+    bad_html_dir.mkdir()
+    (bad_html_dir / "index.html").write_text(
+        '<!DOCTYPE html><html><head><link rel="stylesheet" href="https://deliverable.invalid/brand.css" /></head><body>OK</body></html>',
+        encoding="utf-8",
+    )
+    violations = zola_runner.validate_compiled_site(str(bad_html_dir))
+    assert any(".invalid" in v for v in violations)
+
+    # 2. Rejects http://example.invalid in HTML
+    bad_http_dir = tmp_path / "bad_http"
+    bad_http_dir.mkdir()
+    (bad_http_dir / "index.html").write_text(
+        '<!DOCTYPE html><html><body><a href="http://example.invalid/discovery/">Discovery</a></body></html>',
+        encoding="utf-8",
+    )
+    violations_http = zola_runner.validate_compiled_site(str(bad_http_dir))
+    assert any(".invalid" in v for v in violations_http)
+
+    # 3. Rejects https://deliverable.invalid in CSS
+    bad_css_dir = tmp_path / "bad_css"
+    bad_css_dir.mkdir()
+    (bad_css_dir / "index.html").write_text("<!DOCTYPE html><html><body>OK</body></html>", encoding="utf-8")
+    (bad_css_dir / "brand.css").write_text(
+        ':root { --fd-tenant-logo-url: url("https://deliverable.invalid/brand/logo.png"); }\n',
+        encoding="utf-8",
+    )
+    violations_css = zola_runner.validate_compiled_site(str(bad_css_dir))
+    assert any("brand.css" in v and ".invalid" in v for v in violations_css)
+
+    # 4. Allows hosted *.fieldit.app in white-label mode (scrub_tenant_hosting_urls does not false-positive)
+    hosted_dir = tmp_path / "hosted_ok"
+    hosted_dir.mkdir()
+    (hosted_dir / "index.html").write_text(
+        '<!DOCTYPE html><html><body><a href="https://meridian.fieldit.app/site">Meridian Portal</a></body></html>',
+        encoding="utf-8",
+    )
+    (hosted_dir / "brand.css").write_text(
+        ':root { --fd-tenant-logo-url: url("brand/logo.png"); }\n',
+        encoding="utf-8",
+    )
+    assert zola_runner.validate_compiled_site(str(hosted_dir), white_label=True) == []
+
+    # 5. Allows clean portable relative HTML + CSS
+    portable_dir = tmp_path / "portable_ok"
+    (portable_dir / "discovery").mkdir(parents=True)
+    (portable_dir / "index.html").write_text(
+        '<!DOCTYPE html><html><head><link rel="stylesheet" href="brand.css" /></head>'
+        '<body><a href="discovery/index.html">Discovery</a></body></html>',
+        encoding="utf-8",
+    )
+    (portable_dir / "discovery" / "index.html").write_text(
+        '<!DOCTYPE html><html><head><link rel="stylesheet" href="../brand.css" /></head>'
+        '<body><a href="../index.html">Back</a></body></html>',
+        encoding="utf-8",
+    )
+    (portable_dir / "brand.css").write_text(
+        ':root { --fd-tenant-logo-url: url("brand/logo.png"); }\n',
+        encoding="utf-8",
+    )
+    assert zola_runner.validate_compiled_site(str(portable_dir), white_label=False) == []
+
+
+def test_zola_templates_render_portable_and_hosted_modes_without_invalid_urls(
+    tmp_path: Path,
+) -> None:
+    templates_dir = REPO_ROOT / "templates" / "zola" / "templates"
+    index_tpl = (templates_dir / "index.html").read_text(encoding="utf-8")
+    page_tpl = (templates_dir / "page.html").read_text(encoding="utf-8")
+
+    pages = [
+        {
+            "title": "Discovery Record",
+            "description": "Locked discovery parameters",
+            "date": "2026-12-29",
+            "path": "/discovery/",
+            "components": ["discovery"],
+            "content": "<p>Discovery body</p>",
+        },
+        {
+            "title": "Bill of Materials",
+            "description": "Itemized BOM",
+            "date": "2026-12-29",
+            "path": "/bom/",
+            "components": ["bom"],
+            "content": "<p>BOM body</p>",
+        },
+    ]
+    deep_page = {
+        "title": "Nested Detail",
+        "description": "Depth 2 page",
+        "date": "2026-12-29",
+        "path": "/sections/deep/",
+        "components": ["sections", "deep"],
+        "content": "<p>Deep body</p>",
+    }
+
+    def _ctx(portable: bool, *, page_obj: dict[str, Any] | None = None) -> dict[str, Any]:
+        base = {
+            "config": {
+                "title": "Telemetry Console Deliverable",
+                "description": "Portable engineering package",
+                "base_url": "https://deliverable.invalid" if portable else "https://meridian.fieldit.app/site",
+                "extra": {
+                    "portable_urls": portable,
+                    "brand": {
+                        "entity": "spatialops" if portable else "it_whitelabel",
+                        "display_name": "Meridian Ops",
+                        "tagline": "Deterministic Engineering",
+                        "issuer_line": "Meridian Ops LLC",
+                        "background": "#0B0D14",
+                        "logo_url": "brand/logo.png",
+                    },
+                },
+            },
+            "section": {
+                "title": "Telemetry Console Deliverable",
+                "description": "Summary",
+                "content": "<p>Overview</p>",
+                "pages": pages,
+            },
+        }
+        if page_obj is not None:
+            base["page"] = page_obj
+        return base
+
+    # 1. Portable mode (portable_urls=True)
+    portable_out = tmp_path / "portable_rendered"
+    portable_out.mkdir()
+    root_html = _render_zola_tera_subset(index_tpl, _ctx(True), templates_dir=templates_dir)
+    (portable_out / "index.html").write_text(root_html, encoding="utf-8")
+    assert 'href="brand.css"' in root_html
+    assert 'href="site.css"' in root_html
+    assert 'src="brand/logo.png"' in root_html
+    assert 'href="index.html"' in root_html
+    assert 'href="discovery/index.html"' in root_html
+    assert 'href="bom/index.html"' in root_html
+    assert ".invalid" not in root_html
+    assert "<script" not in root_html.lower()
+
+    for pg in pages:
+        sub_html = _render_zola_tera_subset(page_tpl, _ctx(True, page_obj=pg), templates_dir=templates_dir)
+        slug = pg["components"][0]
+        sub_dir = portable_out / slug
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        (sub_dir / "index.html").write_text(sub_html, encoding="utf-8")
+        assert 'href="../brand.css"' in sub_html
+        assert 'href="../site.css"' in sub_html
+        assert 'src="../brand/logo.png"' in sub_html
+        assert 'href="../index.html"' in sub_html
+        assert ".invalid" not in sub_html
+
+    deep_html = _render_zola_tera_subset(page_tpl, _ctx(True, page_obj=deep_page), templates_dir=templates_dir)
+    assert 'href="../../brand.css"' in deep_html
+    assert 'href="../../site.css"' in deep_html
+    assert 'src="../../brand/logo.png"' in deep_html
+    assert 'href="../../index.html"' in deep_html
+    assert ".invalid" not in deep_html
+
+    (portable_out / "brand.css").write_text(
+        ':root { --fd-tenant-logo-url: url("brand/logo.png"); }\n',
+        encoding="utf-8",
+    )
+    assert zola_runner.validate_compiled_site(str(portable_out), white_label=False) == []
+
+    # 2. Hosted mode (portable_urls=False)
+    hosted_out = tmp_path / "hosted_rendered"
+    hosted_out.mkdir()
+    hosted_root = _render_zola_tera_subset(index_tpl, _ctx(False), templates_dir=templates_dir)
+    (hosted_out / "index.html").write_text(hosted_root, encoding="utf-8")
+    assert 'href="brand.css"' in hosted_root
+    assert 'href="site.css"' in hosted_root
+    assert 'src="brand/logo.png"' in hosted_root
+    assert 'href="./"' in hosted_root
+    assert 'href="discovery/"' in hosted_root
+    assert 'href="bom/"' in hosted_root
+    assert ".invalid" not in hosted_root
+
+    hosted_sub = _render_zola_tera_subset(page_tpl, _ctx(False, page_obj=pages[0]), templates_dir=templates_dir)
+    (hosted_out / "discovery").mkdir()
+    (hosted_out / "discovery" / "index.html").write_text(hosted_sub, encoding="utf-8")
+    assert 'href="../brand.css"' in hosted_sub
+    assert 'href="../site.css"' in hosted_sub
+    assert 'src="../brand/logo.png"' in hosted_sub
+    assert 'href="../"' in hosted_sub
+    assert ".invalid" not in hosted_sub
+
+    assert zola_runner.validate_compiled_site(str(hosted_out), white_label=True) == []
