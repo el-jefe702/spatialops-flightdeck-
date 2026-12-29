@@ -516,4 +516,3 @@ function makeSandbox({ search = '', oidcSession = null, whoamiPayload = null }) 
     assert out["matterUrlNoTenant"] == "/stage_00_intake_triage/code.html?matter_id=MAT-20261228-702"
     assert out["hasQueryParam"] is True
     assert out["brandSaveUrl"] == "/api/tenant/template-defaults?tenant_id=acme-corp"
-
