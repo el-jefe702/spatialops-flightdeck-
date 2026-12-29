@@ -163,7 +163,8 @@ def test_smoke_test_with_tenant_query_appends_only_to_api_paths(monkeypatch: pyt
 
 def test_resolve_request_tenant_id_query_precedence_and_non_admin_pinning() -> None:
     from backend import app as backend_app
-    from backend import db
+
+    db = backend_app.db
 
     admin_principal = backend_app.AuthPrincipal(
         user_id="admin-1",
@@ -220,7 +221,9 @@ def test_nginx_header_stripping_end_to_end_admin_query_cf_jwt_and_non_admin_reje
     data_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DB_PATH", str(db_path))
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FLIGHTDECK_DB_PATH", str(db_path))
     monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(tmp_path / "tenant_assets"))
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "admin-secret-token")
     monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
     monkeypatch.delenv("OIDC_ISSUER", raising=False)

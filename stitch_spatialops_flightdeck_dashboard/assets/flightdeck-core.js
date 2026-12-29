@@ -5573,9 +5573,7 @@ function refreshStage03PricingUI(state) {
  }
  refreshStage03Mode2GateUI(s);
 }
-/* =========================================================================
- Truthful Health Telemetry Hydration (Header Pill + Stage 02c Colab Card)
- ========================================================================= */
+// Health telemetry hydration
 function normalizeHealthStatus(raw) {
  const s = String(raw || 'unknown').toLowerCase();
  if (s === 'ok' || s === 'degraded' || s === 'offline' || s === 'unconfigured') return s;
@@ -5684,9 +5682,7 @@ function applyHealthTelemetryToUI(health) {
   }
  }
 }
-/* =========================================================================
- Shared Live Step Timeline & Async Job Runner (Stages 02, 02c, 04, 05)
- ========================================================================= */
+// Shared live step timeline & async job runner
 const _ACTIVE_STAGE_JOBS = {};
 function _fmtElapsed(ms) {
  const secs = Math.max(0, Number(ms || 0)) / 1000;
