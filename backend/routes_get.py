@@ -26,7 +26,11 @@ import health_diagnostics
 import job_runner
 import quality_gates
 import recursive_self_improve as rsi
-from request_helpers import matches_principal_tenant_slug, resolve_tenant_or_400
+from request_helpers import (
+    extract_canonical_tenant_slug,
+    matches_principal_tenant_slug,
+    resolve_tenant_or_400,
+)
 import stage_guards
 import svg_sanitizer
 from whitelabel import routes as routes_branding
@@ -1204,8 +1208,22 @@ def _find_parent_brand_fields(payload: dict[str, Any]) -> list[str]:
     return bad
 
 
+def _resolve_canonical_brand_slug(tenant_id: str) -> str:
+    """Return the bare canonical subdomain slug for FieldIT tenant IDs, or tenant_id unchanged."""
+    return extract_canonical_tenant_slug(tenant_id) or tenant_id
+
+
+def _resolve_tenant_logo_for_brand(logo_rel: str, tenant_id: str, canonical_slug: str) -> str:
+    """Resolve a tenant logo path under canonical_slug first, falling back to tenant_id."""
+    resolved = branding.resolve_tenant_logo_path(logo_rel, tenant_id=canonical_slug)
+    if not resolved and canonical_slug != tenant_id:
+        resolved = branding.resolve_tenant_logo_path(logo_rel, tenant_id=tenant_id)
+    return resolved
+
+
 def _build_brand_payload(tenant_id: str, record: dict[str, Any] | None) -> dict[str, Any]:
     """Build the GET /api/tenant/brand JSON response payload."""
+    canonical_slug = _resolve_canonical_brand_slug(tenant_id)
     base = branding.load_static_brand_defaults("it_whitelabel")
     configured = record is not None
     if record is not None:
@@ -1218,7 +1236,7 @@ def _build_brand_payload(tenant_id: str, record: dict[str, Any] | None) -> dict[
         merged = dict(base)
         updated_at = None
 
-    has_logo = bool(branding.resolve_tenant_logo_path(merged.get("logo_path", ""), tenant_id=tenant_id))
+    has_logo = bool(_resolve_tenant_logo_for_brand(merged.get("logo_path", ""), tenant_id, canonical_slug))
     logo_url = f"/api/tenant/brand/logo?tenant_id={urllib.parse.quote(tenant_id)}" if has_logo else ""
     white_label = configured or _is_whitelabel_env_enabled()
 
@@ -1315,14 +1333,15 @@ def _parse_json_logo(
 
 def _try_publish_tenant_brand(tenant_slug: str) -> dict[str, Any]:
     """Publish a tenant's static Nginx bundle outside STATE_LOCK, logging and surfacing errors without failing saves."""
+    slug = _resolve_canonical_brand_slug(tenant_slug)
     try:
-        return brand_publisher.publish_tenant_brand(tenant_slug)
+        return brand_publisher.publish_tenant_brand(slug)
     except (LookupError, ValueError, OSError) as exc:
-        _LOGGER.warning("Failed to publish tenant brand bundle for %r: %s", tenant_slug, exc)
+        _LOGGER.warning("Failed to publish tenant brand bundle for %r: %s", slug, exc)
         return {
             "status": "publish_failed",
             "published": False,
-            "subdomain_slug": str(tenant_slug),
+            "subdomain_slug": str(slug),
             "error": str(exc),
         }
 
@@ -1374,9 +1393,10 @@ def _validate_and_store_logo(
             return 422, {"error": "parent_brand_forbidden_in_logo"}
         data = clean_svg.encode("utf-8")
 
+    canonical_slug = _resolve_canonical_brand_slug(tenant_id)
     assets_root = branding.get_tenant_assets_dir()
     os.makedirs(assets_root, exist_ok=True)
-    tenant_dir = safe_join(assets_root, tenant_id)
+    tenant_dir = safe_join(assets_root, canonical_slug)
     os.makedirs(tenant_dir, exist_ok=True)
 
     target_name = f"logo{ext}"
@@ -1391,18 +1411,35 @@ def _validate_and_store_logo(
     with open(target_path, "wb") as fh:
         fh.write(data)
 
-    rel_logo_path = f"{tenant_id}/{target_name}"
+    rel_logo_path = f"{canonical_slug}/{target_name}"
     with STATE_LOCK:
-        existing = db.get_tenant_brand(tenant_id)
+        existing = db.get_tenant_brand(canonical_slug)
         if existing is None:
             defaults = branding.load_static_brand_defaults("it_whitelabel")
             defaults["logo_path"] = rel_logo_path
-            branding.validate_brand_config(defaults, source=f"tenant:{tenant_id}")
-            record = db.upsert_tenant_brand(tenant_id, defaults)
+            branding.validate_brand_config(defaults, source=f"tenant:{canonical_slug}")
+            record = db.upsert_tenant_brand(
+                canonical_slug,
+                defaults,
+                logo_mime=media_type,
+                tenant_id=tenant_id,
+            )
+        elif existing.get("subdomain_slug") != canonical_slug or (
+            db.is_postgres_enabled() and str(existing.get("tenant_id") or "").strip() != canonical_slug
+        ):
+            updated_cfg = dict(existing)
+            updated_cfg["logo_path"] = rel_logo_path
+            eff_tid = str(existing.get("tenant_id") or tenant_id).strip() or tenant_id
+            record = db.upsert_tenant_brand(
+                canonical_slug,
+                updated_cfg,
+                logo_mime=media_type,
+                tenant_id=eff_tid,
+            )
         else:
-            record = db.update_tenant_brand_logo(tenant_id, rel_logo_path, media_type)
+            record = db.update_tenant_brand_logo(canonical_slug, rel_logo_path, media_type)
 
-    pub_info = _try_publish_tenant_brand(tenant_id)
+    pub_info = _try_publish_tenant_brand(canonical_slug)
     payload = _build_brand_payload(tenant_id, record)
     payload["ok"] = True
     payload["bytes"] = len(data)
@@ -1426,17 +1463,19 @@ def handle_get_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], send
         self._send_json(400, {"error": "invalid_tenant_id", "detail": str(exc)}, send_body=send_body)
         return True
 
+    canonical_slug = _resolve_canonical_brand_slug(tenant_id)
+
     if path == "/api/tenant/brand":
         with STATE_LOCK:
-            record = db.get_tenant_brand(tenant_id)
+            record = db.get_tenant_brand(canonical_slug)
         self._send_json(200, _build_brand_payload(tenant_id, record), send_body=send_body)
         return True
 
     if path == "/api/tenant/brand/logo":
         with STATE_LOCK:
-            record = db.get_tenant_brand(tenant_id)
+            record = db.get_tenant_brand(canonical_slug)
         logo_rel = record.get("logo_path", "") if record else ""
-        logo_path = branding.resolve_tenant_logo_path(logo_rel, tenant_id=tenant_id)
+        logo_path = _resolve_tenant_logo_for_brand(logo_rel, tenant_id, canonical_slug)
         if not logo_path or not os.path.isfile(logo_path):
             self._send_json(404, {"error": "tenant_logo_not_found", "tenant_id": tenant_id}, send_body=send_body)
             return True
@@ -1458,7 +1497,7 @@ def handle_get_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], send
 
     # GET /api/tenant/manifest -> dynamic site.webmanifest
     with STATE_LOCK:
-        record = db.get_tenant_brand(tenant_id)
+        record = db.get_tenant_brand(canonical_slug)
     brand_payload = _build_brand_payload(tenant_id, record)
     display_name = str(brand_payload.get("display_name") or "White-Label Operations")
     bg_color = str(brand_payload.get("background") or "#0F172A")
@@ -1527,9 +1566,11 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
         )
         return True
 
+    canonical_slug = _resolve_canonical_brand_slug(tenant_id)
+
     if "logo_path" not in candidate or candidate["logo_path"] is None:
         with STATE_LOCK:
-            existing = db.get_tenant_brand(tenant_id)
+            existing = db.get_tenant_brand(canonical_slug)
         candidate["logo_path"] = existing.get("logo_path", "") if existing else ""
 
     bad_fields = _find_parent_brand_fields(candidate)
@@ -1545,20 +1586,20 @@ def handle_put_tenant_brand(self: Any, path: str, qs: dict[str, list[str]], body
         return True
 
     try:
-        validated = branding.validate_brand_config(candidate, source=f"PUT /api/tenant/brand ({tenant_id})")
+        validated = branding.validate_brand_config(candidate, source=f"PUT /api/tenant/brand ({canonical_slug})")
         validated["logo_path"] = branding.validate_tenant_logo_path(
-            tenant_id,
+            canonical_slug,
             validated.get("logo_path", ""),
-            source=f"PUT /api/tenant/brand ({tenant_id})",
+            source=f"PUT /api/tenant/brand ({canonical_slug})",
         )
     except ValueError as exc:
         self._send_json(422, {"error": "invalid_brand_config", "detail": str(exc)})
         return True
 
     with STATE_LOCK:
-        saved = db.upsert_tenant_brand(tenant_id, validated)
+        saved = db.upsert_tenant_brand(canonical_slug, validated, tenant_id=tenant_id)
 
-    pub_info = _try_publish_tenant_brand(tenant_id)
+    pub_info = _try_publish_tenant_brand(canonical_slug)
     payload = _build_brand_payload(tenant_id, saved)
     payload["ok"] = True
     payload["publish_status"] = pub_info["status"]

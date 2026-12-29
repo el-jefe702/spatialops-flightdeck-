@@ -32,6 +32,10 @@ if _SCRIPT_DIR not in sys.path:
 
 import branding  # noqa: E402
 import db  # noqa: E402
+try:
+    from request_helpers import extract_canonical_tenant_slug
+except ImportError:
+    from backend.request_helpers import extract_canonical_tenant_slug  # type: ignore[no-redef]
 import zola_runner  # noqa: E402
 
 DEFAULT_TENANTS_OUTPUT_DIR = os.environ.get(
@@ -118,9 +122,10 @@ def _build_public_meta(
     site_published: bool = False,
 ) -> dict[str, Any]:
     """Build the canonical brand.json public metadata dict for a tenant."""
+    public_slug = extract_canonical_tenant_slug(slug) or slug
     return {
-        "subdomain_slug": slug,
-        "tenant_id": slug,
+        "subdomain_slug": public_slug,
+        "tenant_id": public_slug,
         "entity": "it_whitelabel",
         "white_label": True,
         "display_name": validated["display_name"],
@@ -766,7 +771,8 @@ def render_tenant_html(
     page_name: str = "index.html",
 ) -> str:
     """Pre-render any portal HTML page for a tenant subdomain with zero parent-brand marks."""
-    esc_slug = html.escape(slug, quote=True)
+    public_slug = extract_canonical_tenant_slug(slug) or slug
+    esc_slug = html.escape(public_slug, quote=True)
     esc_tid = esc_slug
     esc_name = html.escape(brand["display_name"], quote=True)
     esc_upper_name = html.escape(brand["display_name"].upper(), quote=True)
@@ -1152,7 +1158,7 @@ def publish_tenant_brand(
     site_source_dir: str | None = None,
 ) -> dict[str, Any]:
     """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
-    slug = db.validate_tenant_slug(subdomain_slug)
+    slug = db.validate_tenant_slug(extract_canonical_tenant_slug(subdomain_slug) or subdomain_slug)
     with tenant_lock(slug):
         with db.STATE_LOCK:
             row = db.get_tenant_brand(slug)
@@ -1327,7 +1333,7 @@ def get_tenant_publish_status(
     output_dir: str | None = None,
 ) -> dict[str, Any]:
     """Inspect the published Nginx bundle for a tenant and compare against SQLite state."""
-    slug = db.validate_tenant_slug(subdomain_slug)
+    slug = db.validate_tenant_slug(extract_canonical_tenant_slug(subdomain_slug) or subdomain_slug)
     subdomain_url = build_subdomain_url(slug)
     tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
     target_path = os.path.join(tenants_root, slug)

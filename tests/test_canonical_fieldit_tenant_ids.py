@@ -11,6 +11,7 @@ for:
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import sys
 from pathlib import Path
@@ -19,13 +20,14 @@ from typing import Any, Iterator
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-for _p in (REPO_ROOT, REPO_ROOT / "backend"):
+for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
 import brand_publisher
 import branding
 import db
+import routes_get
 import template_schemas
 from whitelabel import engine as tb
 from whitelabel import routes as whitelabel_routes
@@ -514,3 +516,237 @@ def test_postgres_rls_canonical_fieldit_tenant_scoping(
     assert meta["tenant_id"] == "acme"
     assert not branding.contains_parent_brand(json.dumps(meta))
     assert tb.load_tenant_brand("acme")["identity"]["brand_name"] == "Acme PG Ops"
+
+
+class _BrandRouteHandler(_DummyHandler):
+    """Handler stub supporting both JSON responses and raw binary logo responses."""
+
+    def __init__(
+        self,
+        path: str = "/",
+        *,
+        headers: dict[str, str] | None = None,
+        principal: db.AuthPrincipal | None = None,
+    ) -> None:
+        super().__init__(path=path, headers=headers, principal=principal)
+        self.response_headers: dict[str, str] = {}
+        self.wfile = io.BytesIO()
+
+    def send_response(self, status: int) -> None:
+        self.status_code = status
+
+    def send_header(self, key: str, value: str) -> None:
+        self.response_headers[key] = value
+
+    def end_headers(self) -> None:
+        pass
+
+
+_SAFE_SVG_LOGO = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="12" fill="#10B981"/>'
+    '<circle cx="32" cy="32" r="16" fill="#0B1120"/>'
+    "</svg>"
+)
+
+
+def test_canonical_fieldit_tenant_brand_routes_and_logo_publish_e2e(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End-to-end regression: PUT /api/tenant/brand, logo upload, GET, and publish for tenant-fieldit-acme-msp."""
+    _data_dir, assets_dir, pub_dir = _setup_sqlite_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(brand_publisher, "DEFAULT_TENANTS_OUTPUT_DIR", str(pub_dir))
+
+    partner = db.AuthPrincipal(
+        user_id="acme-msp-admin",
+        tenant_id="tenant-fieldit-acme-msp",
+        role=db.ROLE_TENANT_ADMIN,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # 1. PUT /api/tenant/brand saves under subdomain_slug='acme-msp', tenant_id='tenant-fieldit-acme-msp'
+    h_put = _BrandRouteHandler("/api/tenant/brand", principal=partner)
+    assert (
+        routes_get.handle_put_tenant_brand(
+            h_put,
+            "/api/tenant/brand",
+            {},
+            _brand_config("Acme MSP Ops", primary="#10B981"),
+        )
+        is True
+    )
+    assert h_put.status_code == 200
+    assert h_put.json_body["ok"] is True
+    assert h_put.json_body["tenant_id"] == "tenant-fieldit-acme-msp"
+    assert h_put.json_body["publish_status"] == "published"
+    assert h_put.json_body["publish"]["subdomain_slug"] == "acme-msp"
+
+    row = db.get_tenant_brand("acme-msp")
+    assert row is not None
+    assert row["subdomain_slug"] == "acme-msp"
+    assert row["tenant_id"] == "tenant-fieldit-acme-msp"
+
+    # 2. POST /api/tenant/brand/logo stores under <assets_dir>/acme-msp/logo.svg and publishes cleanly
+    h_logo = _BrandRouteHandler("/api/tenant/brand/logo", principal=partner)
+    routes_get.handle_upload_tenant_logo(
+        h_logo,
+        "/api/tenant/brand/logo",
+        {},
+        json_body={
+            "filename": "acme.svg",
+            "content_type": "image/svg+xml",
+            "content": _SAFE_SVG_LOGO,
+        },
+    )
+    assert h_logo.status_code == 200
+    assert h_logo.json_body["ok"] is True
+    assert h_logo.json_body["has_logo"] is True
+    assert h_logo.json_body["logo_path"] == "acme-msp/logo.svg"
+    assert h_logo.json_body["publish_status"] == "published"
+    assert (assets_dir / "acme-msp" / "logo.svg").is_file()
+    assert not (assets_dir / "tenant-fieldit-acme-msp").exists()
+
+    # 3. GET /api/tenant/brand and GET /api/tenant/brand/logo resolve the canonical slug row and asset
+    h_get = _BrandRouteHandler("/api/tenant/brand", principal=partner)
+    assert routes_get.handle_get_tenant_brand(h_get, "/api/tenant/brand", {}) is True
+    assert h_get.status_code == 200
+    assert h_get.json_body["configured"] is True
+    assert h_get.json_body["has_logo"] is True
+    assert h_get.json_body["display_name"] == "Acme MSP Ops"
+    assert h_get.json_body["tenant_id"] == "tenant-fieldit-acme-msp"
+
+    h_get_logo = _BrandRouteHandler("/api/tenant/brand/logo", principal=partner)
+    assert routes_get.handle_get_tenant_brand(h_get_logo, "/api/tenant/brand/logo", {}) is True
+    assert h_get_logo.status_code == 200
+    assert h_get_logo.response_headers["Content-Type"] == "image/svg+xml"
+    assert b"<svg" in h_get_logo.wfile.getvalue()
+
+    # 4. Subsequent PUT /api/tenant/brand omitting logo_path preserves 'acme-msp/logo.svg' and republishes
+    put_body_no_logo = _brand_config("Acme MSP Ops v2", primary="#0EA5E9")
+    put_body_no_logo.pop("logo_path")
+    h_put2 = _BrandRouteHandler("/api/tenant/brand", principal=partner)
+    assert routes_get.handle_put_tenant_brand(h_put2, "/api/tenant/brand", {}, put_body_no_logo) is True
+    assert h_put2.status_code == 200
+    assert h_put2.json_body["logo_path"] == "acme-msp/logo.svg"
+    assert h_put2.json_body["publish_status"] == "published"
+
+    # 5. publish_tenant_brand and get_tenant_publish_status work with both bare slug and canonical tenant_id
+    for ident in ("acme-msp", "tenant-fieldit-acme-msp"):
+        pub = brand_publisher.publish_tenant_brand(ident, output_dir=str(pub_dir))
+        assert pub["status"] == "published"
+        assert pub["subdomain_slug"] == "acme-msp"
+        status = brand_publisher.get_tenant_publish_status(ident, output_dir=str(pub_dir))
+        assert status["status"] == "published"
+        assert status["subdomain_slug"] == "acme-msp"
+
+    # 6. Verify brand.json and all 11 rendered HTML pages emit bare slug and zero parent-brand leaks
+    bundle_dir = pub_dir / "acme-msp"
+    assert not (pub_dir / "tenant-fieldit-acme-msp").exists()
+    brand_json_text = (bundle_dir / "brand.json").read_text(encoding="utf-8")
+    brand_json = json.loads(brand_json_text)
+    assert brand_json["subdomain_slug"] == "acme-msp"
+    assert brand_json["tenant_id"] == "acme-msp"
+    assert "fieldit" not in brand_json_text.lower()
+    assert not branding.contains_parent_brand(brand_json_text)
+
+    for rel_page in brand_publisher.TENANT_HTML_PAGES:
+        page_html = (bundle_dir / rel_page).read_text(encoding="utf-8")
+        assert 'data-tenant-slug="acme-msp"' in page_html
+        assert 'data-tenant-id="acme-msp"' in page_html
+        assert "tenant-fieldit-acme-msp" not in page_html
+        brand_publisher._assert_clean_output(page_html, f"acme-msp/{rel_page}", html_mode=True)
+
+    # 7. Principal authorization remains strict: cross-tenant scope is rejected with 403
+    h_cross = _BrandRouteHandler(
+        "/api/tenant/brand",
+        headers={"X-Tenant-Slug": "beta-net"},
+        principal=partner,
+    )
+    assert (
+        routes_get.handle_put_tenant_brand(
+            h_cross,
+            "/api/tenant/brand",
+            {},
+            _brand_config("Spoofed", primary="#10B981"),
+        )
+        is True
+    )
+    assert h_cross.status_code == 403
+    assert h_cross.json_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+
+    # 8. Non-prefixed tenant slug remains backwards compatible
+    legacy_partner = db.AuthPrincipal(
+        user_id="alpha-admin",
+        tenant_id="alpha-net",
+        role=db.ROLE_TENANT_ADMIN,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+    h_alpha = _BrandRouteHandler("/api/tenant/brand", principal=legacy_partner)
+    assert (
+        routes_get.handle_put_tenant_brand(
+            h_alpha,
+            "/api/tenant/brand",
+            {},
+            _brand_config("Alpha Net", primary="#22C55E"),
+        )
+        is True
+    )
+    assert h_alpha.status_code == 200
+    assert h_alpha.json_body["publish_status"] == "published"
+    assert h_alpha.json_body["tenant_id"] == "alpha-net"
+    assert db.get_tenant_brand("alpha-net")["subdomain_slug"] == "alpha-net"
+
+
+def test_postgres_rls_brand_routes_and_logo_upload_canonical_fieldit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PUT /api/tenant/brand and logo upload preserve canonical tenant_id under PostgreSQL FORCE RLS."""
+    _data_dir, assets_dir, pub_dir = _setup_sqlite_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(brand_publisher, "DEFAULT_TENANTS_OUTPUT_DIR", str(pub_dir))
+    pg_sim = _RlsPgSimulator()
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", pg_sim.pg_transaction)
+
+    partner = db.AuthPrincipal(
+        user_id="acme-msp-admin",
+        tenant_id="tenant-fieldit-acme-msp",
+        role=db.ROLE_TENANT_ADMIN,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    h_put = _BrandRouteHandler("/api/tenant/brand", principal=partner)
+    assert (
+        routes_get.handle_put_tenant_brand(
+            h_put,
+            "/api/tenant/brand",
+            {},
+            _brand_config("Acme PG MSP", primary="#10B981"),
+        )
+        is True
+    )
+    assert h_put.status_code == 200
+    assert h_put.json_body["publish_status"] == "published"
+    assert pg_sim.brands["acme-msp"]["tenant_id"] == "tenant-fieldit-acme-msp"
+
+    h_logo = _BrandRouteHandler("/api/tenant/brand/logo", principal=partner)
+    routes_get.handle_upload_tenant_logo(
+        h_logo,
+        "/api/tenant/brand/logo",
+        {},
+        json_body={
+            "filename": "acme.svg",
+            "content_type": "image/svg+xml",
+            "content": _SAFE_SVG_LOGO,
+        },
+    )
+    assert h_logo.status_code == 200
+    assert h_logo.json_body["publish_status"] == "published"
+    assert h_logo.json_body["has_logo"] is True
+    assert (assets_dir / "acme-msp" / "logo.svg").is_file()
+    assert pg_sim.brands["acme-msp"]["logo_path"] == "acme-msp/logo.svg"
+    assert pg_sim.brands["acme-msp"]["tenant_id"] == "tenant-fieldit-acme-msp"
+
