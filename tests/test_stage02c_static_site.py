@@ -417,10 +417,9 @@ def test_zola_runner_missing_binary_raises_version_error(monkeypatch: pytest.Mon
     monkeypatch.setattr(subprocess, "run", _missing)
     log_path = str(tmp_path / "zola_err.json")
     with pytest.raises(zola_runner.ZolaVersionError) as exc_info:
-        zola_runner.compile_zola_site(
-            {"matter_id": "MAT-20261226-106"},
-            {"entity": "spatialops"},
+        zola_runner.build_zola_site(
             str(tmp_path / "public"),
+            "spatialops",
             build_log_path=log_path,
         )
     assert exc_info.value.exit_code == 127
