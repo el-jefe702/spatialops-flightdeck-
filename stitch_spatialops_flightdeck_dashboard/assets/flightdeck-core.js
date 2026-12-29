@@ -6258,9 +6258,11 @@ if (typeof window !== 'undefined' && window) {
   listUnifiedOfflineQueue, retryOfflineQueueItem, retryAllOfflineQueueItems, discardOfflineQueueItem, openOfflineQueueDrawer,
   flushOfflineQueue, getSyncBadgeState, activeMatterId, getPendingOutboxCount, getSyncStatus, subscribeSyncStatus,
   getMatterConflict, flushOutbox, clearMatterOutbox, applyRemoteHydration, openFlightdeckModal, getFocusableElements,
-  trapTabFocus, createAccessibleDialog, initAccessibleMenu, initAccessibleTablists, computeConflictFieldDiff,
-  openConflictResolutionModal, registerFlightdeckServiceWorker
+  trapTabFocus, computeConflictFieldDiff, openConflictResolutionModal, registerFlightdeckServiceWorker
  });
+ window.createAccessibleDialog = createAccessibleDialog;
+ window.initAccessibleMenu = initAccessibleMenu;
+ window.initAccessibleTablists = initAccessibleTablists;
  const _bootTid = getActiveTenantId();
  if (_bootTid) setActiveTenantId(_bootTid);
  const _doc = typeof document !== 'undefined' && document;
