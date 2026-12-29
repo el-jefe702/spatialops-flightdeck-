@@ -670,4 +670,3 @@ function runUploadTest() {{
     assert "isTenantSubdomainHost" in stage02_src
     actions_src = actions_js.read_text(encoding="utf-8")
     assert "_fdActionsIsTenantHost()" in actions_src
-
