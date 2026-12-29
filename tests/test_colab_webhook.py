@@ -31,7 +31,7 @@ class _DummyResp:
     def __enter__(self): return self
     def __exit__(self, *a): return False
 def test_notify_n8n_webhook_headers_and_payload(monkeypatch):
-    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.spatialops.llc/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
     calls = []
     def _fake_urlopen(req, timeout=10):
         calls.append({"url": req.full_url, "auth": req.get_header("Authorization"), "user_agent": req.get_header("User-agent"), "body": json.loads(req.data.decode("utf-8"))})
@@ -41,7 +41,7 @@ def test_notify_n8n_webhook_headers_and_payload(monkeypatch):
     mod.notify_n8n_webhook("https://demo-tunnel.trycloudflare.com")
     assert len(calls) == 1 and calls[0]["auth"] == "Bearer tok-123" and calls[0]["user_agent"] == "flightdeck/1.0" and calls[0]["body"]["service"] == "flightdeck-cad"
 def test_notify_n8n_webhook_retries_on_failure(monkeypatch):
-    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.spatialops.llc/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
     attempts, sleeps = {"count": 0}, []
     def _flaky_urlopen(req, timeout=10):
         attempts["count"] += 1
@@ -52,7 +52,7 @@ def test_notify_n8n_webhook_retries_on_failure(monkeypatch):
     mod.notify_n8n_webhook("https://retry-tunnel.trycloudflare.com")
     assert attempts["count"] == 3 and sleeps == [2, 4]
 def test_notify_n8n_webhook_does_not_retry_http_403(monkeypatch, capsys):
-    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
+    mod = _load_colab_module_with_stubs(monkeypatch, {"FLIGHTDECK_N8N_WEBHOOK_URL": "https://n8n.spatialops.llc/webhook/flightdeck-colab-url", "FLIGHTDECK_N8N_WEBHOOK_TOKEN": "tok-123"})
     attempts = {"count": 0}
     def _forbidden(req, timeout=10):
         attempts["count"] += 1

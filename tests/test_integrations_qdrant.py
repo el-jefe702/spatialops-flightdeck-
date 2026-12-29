@@ -1270,7 +1270,7 @@ def test_centralized_isolation_blocks_all_four_egress_guards_with_zero_network_c
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
     monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
     monkeypatch.setenv("QDRANT_API_KEY", "live-qdrant-key")
-    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.spatialops.llc/webhook/push")
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "live-webhook-token")
 
     network_calls: list[str] = []

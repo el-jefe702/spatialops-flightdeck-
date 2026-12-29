@@ -524,7 +524,7 @@ def test_create_gmail_draft_and_sync_drive_catalog_enforce_isolation_guards(
 
     monkeypatch.setenv("GMAIL_ACCESS_TOKEN", "live-gmail-token")
     monkeypatch.setenv("GDRIVE_ACCESS_TOKEN", "live-gdrive-token")
-    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.spatialops.llc/webhook/push")
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "live-webhook-token")
 
     urlopen_calls: list[Any] = []
@@ -604,7 +604,7 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "wh-secret-token-999")
     for bad_url in (
         "https://evil.example.com/webhook/push",
-        "http://n8n.defiantfungi.com/webhook/push",
+        "http://n8n.spatialops.llc/webhook/push",
         "https://127.0.0.1/webhook/push",
         "https://169.254.169.254/latest/meta-data/",
     ):
@@ -616,7 +616,7 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
     assert sent_requests == []
 
     # 2. Missing bearer tokens -> fails closed
-    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.spatialops.llc/webhook/push")
     monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
     monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
     monkeypatch.delenv("N8N_OIDC_TOKEN_URL", raising=False)
@@ -640,7 +640,7 @@ def test_post_n8n_webhook_enforces_allowlist_bearer_auth_and_error_redaction(
     assert res_ok["mode"] == "n8n_webhook"
     assert res_ok["status"] == 200
     assert len(sent_requests) == 1
-    assert sent_requests[0].full_url == "https://n8n.defiantfungi.com/webhook/push"
+    assert sent_requests[0].full_url == "https://n8n.spatialops.llc/webhook/push"
     assert sent_requests[0].get_header("Authorization") == "Bearer primary-webhook-secret-726"
 
     # 4. Custom N8N_WEBHOOK_ALLOWED_HOSTS + only FLIGHTDECK_API_TOKEN -> fails closed (no fallback)
@@ -720,7 +720,7 @@ def test_n8n_dispatch_api_blocks_inbound_token_exposure_for_tenant_operator(
 
     inbound_admin_token = "sentinel-inbound-admin-token-verify-01"
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", inbound_admin_token)
-    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.spatialops.llc/webhook/push")
     monkeypatch.delenv("N8N_WEBHOOK_ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
     monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
@@ -1575,7 +1575,7 @@ def test_n8n_dispatch_fallback_stamps_external_and_isolated_matter_guards(
 
     admin_token = "inbound-admin-token-fallback-01"
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
-    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/push")
+    monkeypatch.setenv("N8N_PUSH_WEBHOOK_URL", "https://n8n.spatialops.llc/webhook/push")
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "dedicated-n8n-webhook-token-fallback-02")
     for env_key in (
         "N8N_INTERNAL_SERVICE_TOKEN",

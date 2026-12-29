@@ -40,17 +40,17 @@ def test_sync_colab_url_derives_get_endpoint_and_syncs(monkeypatch):
     def _fake_urlopen(req, timeout=10.0):
         captured.update({"url": req.full_url, "auth": req.get_header("Authorization"), "custom": req.get_header("X-flightdeck-webhook-token"), "user_agent": req.get_header("User-agent")})
         return _FakeResponse({"status": "ok", "url": "https://new-tunnel.trycloudflare.com", "models": ["cad-fast", "cad-14b"]})
-    monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url")
+    monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url")
     monkeypatch.delenv("FLIGHTDECK_N8N_GET_URL", raising=False); monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "secret-token")
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
     out = mcp_server.sync_colab_url()
     assert out["status"] == "synced" and captured["url"].endswith("-get") and captured["auth"] == "Bearer secret-token" and captured["user_agent"] == "flightdeck/1.0"
 def test_sync_colab_url_missing_token_fails_closed(monkeypatch):
-    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
+    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get")
     monkeypatch.delenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", raising=False)
     assert mcp_server.sync_colab_url()["status"] == "error"
 def test_sync_colab_url_http_error(monkeypatch):
-    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
+    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get")
     monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "bad-token")
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10.0: (_ for _ in ()).throw(urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b""))))
     assert mcp_server.sync_colab_url()["http_status"] == 401
@@ -261,19 +261,19 @@ def test_sync_colab_url_rejects_mismatched_get_url_origin_without_outbound_reque
     monkeypatch.setattr(urllib.request, "urlopen", _fail_urlopen)
     monkeypatch.delenv("FLIGHTDECK_N8N_ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_N8N_HTTP", raising=False)
-    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
-    monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_URL", "https://other.defiantfungi.com/webhook/flightdeck-colab-url")
+    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get")
+    monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_URL", "https://other.spatialops.llc/webhook/flightdeck-colab-url")
     monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "canary-n8n-token-marker")
 
     # Different port on same configured host must be rejected
     res_port = mcp_server.sync_colab_url(
-        get_url="https://n8n.defiantfungi.com:8443/webhook/flightdeck-colab-url-get"
+        get_url="https://n8n.spatialops.llc:8443/webhook/flightdeck-colab-url-get"
     )
     assert res_port["status"] == "error"
 
     # Different host (even if present in FLIGHTDECK_N8N_WEBHOOK_URL) must be rejected
     res_host = mcp_server.sync_colab_url(
-        get_url="https://other.defiantfungi.com/webhook/flightdeck-colab-url-get"
+        get_url="https://other.spatialops.llc/webhook/flightdeck-colab-url-get"
     )
     assert res_host["status"] == "error"
 
@@ -290,7 +290,7 @@ def test_sync_colab_url_rejects_mismatched_get_url_origin_without_outbound_reque
 def test_sync_colab_url_rejects_non_trycloudflare_response_without_mutating_state(monkeypatch):
     monkeypatch.setenv("FLIGHTDECK_COLAB_URL", "https://keep-me.trycloudflare.com")
     monkeypatch.setattr(mcp_server.cad_client, "COLAB_URL", "https://keep-me.trycloudflare.com", raising=False)
-    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
+    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get")
     monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "canary-n8n-token-marker")
     monkeypatch.delenv("FLIGHTDECK_COLAB_ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_COLAB_HTTP", raising=False)
@@ -437,12 +437,12 @@ def test_sync_colab_url_rejects_caller_get_url_origin_mismatch(monkeypatch):
     monkeypatch.delenv("FLIGHTDECK_N8N_ALLOWED_HOSTS", raising=False)
     monkeypatch.delenv("FLIGHTDECK_ALLOW_LOCAL_N8N_HTTP", raising=False)
     monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "secret-origin-token")
-    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
+    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get")
     monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
 
     # Different port on same hostname must be rejected
     port_mismatch = mcp_server.sync_colab_url(
-        get_url="https://n8n.defiantfungi.com:8443/webhook/flightdeck-colab-url-get"
+        get_url="https://n8n.spatialops.llc:8443/webhook/flightdeck-colab-url-get"
     )
     assert port_mismatch["status"] == "error"
     assert called_urls == []
@@ -455,7 +455,7 @@ def test_sync_colab_url_rejects_caller_get_url_origin_mismatch(monkeypatch):
 
     # Same origin (including explicit default :443 port) is accepted
     same_origin = mcp_server.sync_colab_url(
-        get_url="https://n8n.defiantfungi.com:443/webhook/flightdeck-colab-url-get"
+        get_url="https://n8n.spatialops.llc:443/webhook/flightdeck-colab-url-get"
     )
     assert same_origin["status"] == "synced"
     assert len(called_urls) == 1
@@ -489,7 +489,7 @@ def test_sync_colab_url_rejects_caller_get_url_origin_mismatch(monkeypatch):
 
 
 def test_sync_colab_url_does_not_reflect_error_payload(monkeypatch):
-    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get")
+    monkeypatch.setenv("FLIGHTDECK_N8N_GET_URL", "https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get")
     monkeypatch.setenv("FLIGHTDECK_N8N_WEBHOOK_TOKEN", "secret-token")
     monkeypatch.setattr(
         urllib.request,

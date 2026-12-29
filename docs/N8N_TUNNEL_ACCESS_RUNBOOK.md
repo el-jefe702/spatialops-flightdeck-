@@ -1,12 +1,12 @@
 # n8n Origin Tunnel & Cloudflare Access Service Auth Runbook
 
-This runbook documents how to recover the `server726` n8n origin (`https://n8n.defiantfungi.com`), configure Cloudflare Zero Trust **Access Service Auth** policies for automated machine routes, mint and rotate `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, and handle third-party Stripe webhooks safely without weakening edge security.
+This runbook documents how to recover the `server726` n8n origin (`https://n8n.spatialops.llc`), configure Cloudflare Zero Trust **Access Service Auth** policies for automated machine routes, mint and rotate `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`, and handle third-party Stripe webhooks safely without weakening edge security.
 
 ---
 
 ## 1. Failure Modes & Architecture
 
-Production traffic to `https://n8n.defiantfungi.com` traverses two layers before reaching `n8n` on `server726`:
+Production traffic to `https://n8n.spatialops.llc` traverses two layers before reaching `n8n` on `server726`:
 
 1. **Cloudflare Zero Trust Access (Edge Auth):**
    - **Human editor UI** (`/`, `/workflow/*`, `/rest/*`, etc.) enforces interactive Cloudflare Access login.
@@ -42,7 +42,7 @@ N8N_LOCAL_URL=http://127.0.0.1:5678 \
   ./deploy/server726-recover-n8n-tunnel.sh /opt/spatialops-flightdeck
 ```
 
-- Set `SKIP_EXTERNAL_PREFLIGHT=true` to verify only local `n8n` and `cloudflared` status without probing `https://n8n.defiantfungi.com`.
+- Set `SKIP_EXTERNAL_PREFLIGHT=true` to verify only local `n8n` and `cloudflared` status without probing `https://n8n.spatialops.llc`.
 - The script reads `.env` safely without sourcing it and never prints secret values.
 
 ### Manual Fallback Inspection
@@ -63,20 +63,20 @@ systemctl status n8n cloudflared --no-pager
 
 ## 3. Cloudflare Zero Trust Access Service Auth Policy
 
-Keep the root Self-Hosted Access Application for `n8n.defiantfungi.com` configured with **interactive human login** (Allow policy for authorized operator identities) so human browser sessions to the n8n editor UI remain protected.
+Keep the root Self-Hosted Access Application for `n8n.spatialops.llc` configured with **interactive human login** (Allow policy for authorized operator identities) so human browser sessions to the n8n editor UI remain protected.
 
 Create dedicated path-scoped Self-Hosted Access Applications (Cloudflare evaluates the most specific path first) for the three machine routes:
 
 | Application Name | Domain + Path | Policy Action | Include Rule | App Launcher Visible |
 | :--- | :--- | :--- | :--- | :--- |
-| `n8n Webhooks (Service Auth)` | `n8n.defiantfungi.com/webhook/*` | **Service Auth** (`non_identity`) | Service Token: `SpatialOps FlightDeck Automation` | Off |
-| `n8n Healthz (Service Auth)` | `n8n.defiantfungi.com/healthz` | **Service Auth** (`non_identity`) | Service Token: `SpatialOps FlightDeck Automation` | Off |
-| `n8n MCP HTTP (Service Auth)` | `n8n.defiantfungi.com/mcp-server/http` | **Service Auth** (`non_identity`) | Service Token: `SpatialOps FlightDeck Automation` | Off |
+| `n8n Webhooks (Service Auth)` | `n8n.spatialops.llc/webhook/*` | **Service Auth** (`non_identity`) | Service Token: `SpatialOps FlightDeck Automation` | Off |
+| `n8n Healthz (Service Auth)` | `n8n.spatialops.llc/healthz` | **Service Auth** (`non_identity`) | Service Token: `SpatialOps FlightDeck Automation` | Off |
+| `n8n MCP HTTP (Service Auth)` | `n8n.spatialops.llc/mcp-server/http` | **Service Auth** (`non_identity`) | Service Token: `SpatialOps FlightDeck Automation` | Off |
 
 ### Security Guardrails
 
 - **Fail-closed default:** Do **not** attach a broad `Bypass -> Everyone` policy to `/webhook/*`, `/healthz`, or `/mcp-server/http`. With `Service Auth`, requests lacking valid `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers continue to fail closed at the Cloudflare edge.
-- **Editor UI isolation:** Human browser sessions to `https://n8n.defiantfungi.com/` must continue to trigger interactive Cloudflare Access login.
+- **Editor UI isolation:** Human browser sessions to `https://n8n.spatialops.llc/` must continue to trigger interactive Cloudflare Access login.
 - **Origin gates preserved:** Every n8n webhook workflow retains its `headerAuth` credential check, and FlightDeck retains `Cf-Access-Jwt-Assertion` and `FLIGHTDECK_API_TOKEN` enforcement.
 
 ---
@@ -89,9 +89,9 @@ Stripe's hosted webhook delivery servers **cannot** send custom `CF-Access-Clien
    - Point the Stripe Dashboard webhook endpoint directly to FlightDeck's `/api/billing/webhook` route behind `flightdeck-tunnel`.
    - Apply the existing narrowly path-scoped Access Bypass manifest in [`deploy/cloudflare/access-stripe-webhook-bypass.json`](../deploy/cloudflare/access-stripe-webhook-bypass.json) (see [`deploy/cloudflare/README.md`](../deploy/cloudflare/README.md)), paired with a WAF Custom Rule blocking non-`POST` methods and origin HMAC-SHA256 `Stripe-Signature` verification in `backend/billing.py`.
 2. **Option B — Path-Scoped Access Bypass on n8n:**
-   - If Stripe delivers to `https://n8n.defiantfungi.com/webhook/stripe-billing-webhook`, create a dedicated Self-Hosted Access Application scoped **exclusively** to `n8n.defiantfungi.com/webhook/stripe-billing-webhook` with Action `Bypass` (`Include: Everyone`), paired with a Cloudflare WAF Custom Rule blocking non-`POST` requests:
+   - If Stripe delivers to `https://n8n.spatialops.llc/webhook/stripe-billing-webhook`, create a dedicated Self-Hosted Access Application scoped **exclusively** to `n8n.spatialops.llc/webhook/stripe-billing-webhook` with Action `Bypass` (`Include: Everyone`), paired with a Cloudflare WAF Custom Rule blocking non-`POST` requests:
      ```text
-     (http.host eq "n8n.defiantfungi.com" and http.request.uri.path eq "/webhook/stripe-billing-webhook" and http.request.method ne "POST")
+     (http.host eq "n8n.spatialops.llc" and http.request.uri.path eq "/webhook/stripe-billing-webhook" and http.request.method ne "POST")
      ```
    - Origin integrity is enforced by fail-closed `Stripe-Signature` HMAC verification inside `WF_Billing_Stripe_Webhook.json`.
 
@@ -109,9 +109,9 @@ Stripe's hosted webhook delivery servers **cannot** send custom `CF-Access-Clien
    - **Duration:** `1 year` (or shorter per rotation policy).
 3. Copy the generated **Client ID** (`CF_ACCESS_CLIENT_ID`) and **Client Secret** (`CF_ACCESS_CLIENT_SECRET`) immediately (the secret is shown once).
 4. Attach the token to the **Service Auth** policies for:
-   - `n8n.defiantfungi.com/webhook/*`
-   - `n8n.defiantfungi.com/healthz`
-   - `n8n.defiantfungi.com/mcp-server/http`
+   - `n8n.spatialops.llc/webhook/*`
+   - `n8n.spatialops.llc/healthz`
+   - `n8n.spatialops.llc/mcp-server/http`
 5. Store the credentials securely:
    - On `server726`: add `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` to `/opt/spatialops-flightdeck/.env` (`chmod 600`).
    - In CI / automation runners: update the encrypted repository or runner secrets.
@@ -136,7 +136,7 @@ export CF_ACCESS_CLIENT_SECRET="<client-secret>"
 
 python3 scripts/n8n_webhook_smoke_test.py \
   --check-origin \
-  --base-url https://n8n.defiantfungi.com
+  --base-url https://n8n.spatialops.llc
 ```
 
 Expected: exits `0` with `[PASS]` for `/mcp-server/http`, `/healthz`, and `/webhook/nonexistent-probe-readonly`.
@@ -150,7 +150,7 @@ Expected: exits `0` with `[PASS]` for `/mcp-server/http`, `/healthz`, and `/webh
 export N8N_WEBHOOK_AUTH_TOKEN="<header-auth-value>"
 
 python3 scripts/n8n_webhook_smoke_test.py \
-  --base-url https://n8n.defiantfungi.com
+  --base-url https://n8n.spatialops.llc
 ```
 
 Expected: exits `0` and reports `12/12 endpoints passed` with zero HTTP `302`, `406`, or `502` errors.
@@ -159,10 +159,10 @@ Expected: exits `0` and reports `12/12 endpoints passed` with zero HTTP `302`, `
 
 ```bash
 # Without Cloudflare Access service-token headers, /healthz must fail closed (HTTP 302 to Access login)
-curl -i https://n8n.defiantfungi.com/healthz
+curl -i https://n8n.spatialops.llc/healthz
 
 # With valid Access headers but without n8n headerAuth, protected webhooks must return HTTP 401/403
-curl -i -X POST https://n8n.defiantfungi.com/webhook/wf-00-intake \
+curl -i -X POST https://n8n.spatialops.llc/webhook/wf-00-intake \
   -H "CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}" \
   -H "CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}" \
   -H "Content-Type: application/json" \

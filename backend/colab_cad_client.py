@@ -31,7 +31,7 @@ CAD_SYSTEM_PROMPT = (
 )
 
 DEFAULT_COLAB_ALLOWED_HOSTS = ("*.trycloudflare.com",)
-DEFAULT_N8N_ALLOWED_HOSTS = ("n8n.defiantfungi.com",)
+DEFAULT_N8N_ALLOWED_HOSTS = ("n8n.spatialops.llc",)
 _BLOCKED_INTERNAL_HOSTNAMES = {
     "localhost",
     "localhost.localdomain",

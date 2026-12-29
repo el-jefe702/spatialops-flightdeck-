@@ -726,7 +726,7 @@ def test_api_n8n_dispatch_enforces_tenant_isolation_and_blocks_static_credential
         ],
     )
     monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "server-side-token-only")
-    monkeypatch.setenv("N8N_BASE_URL", "https://n8n.defiantfungi.com")
+    monkeypatch.setenv("N8N_BASE_URL", "https://n8n.spatialops.llc")
 
     sent: list[urllib.request.Request] = []
 
@@ -778,7 +778,7 @@ def test_api_n8n_dispatch_enforces_tenant_isolation_and_blocks_static_credential
     assert resp["ok"] is True
     assert resp["is_external_tenant"] is True
     assert len(sent) == 1
-    assert sent[0].full_url == "https://n8n.defiantfungi.com/webhook/wf-03-quote"
+    assert sent[0].full_url == "https://n8n.spatialops.llc/webhook/wf-03-quote"
     assert sent[0].get_header("X-flightdeck-proxy") == "authenticated-api"
     assert sent[0].get_header("X-tenant-id") == "tenant-fieldit-55"
     dispatched_body = json.loads(sent[0].data.decode("utf-8"))

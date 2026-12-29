@@ -660,7 +660,7 @@ def _make_http_error(
 def test_no_redirect_handler_disables_automatic_redirects() -> None:
     mod = _load_smoke_module()
     handler = mod._NoRedirectHandler()
-    req = mod.urllib.request.Request("https://n8n.defiantfungi.com/webhook/wf-00-intake")
+    req = mod.urllib.request.Request("https://n8n.spatialops.llc/webhook/wf-00-intake")
     result = handler.redirect_request(
         req,
         io.BytesIO(b""),
@@ -677,7 +677,7 @@ def test_send_probe_detects_302_cloudflare_access_redirect_without_following(
 ) -> None:
     mod = _load_smoke_module()
     captured_requests: list[Any] = []
-    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.spatialops.llc"
 
     class _FakeOpener:
         def open(self, req: Any, timeout: float = 20.0) -> Any:
@@ -693,7 +693,7 @@ def test_send_probe_detects_302_cloudflare_access_redirect_without_following(
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
 
     res = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/webhook/wf-00-intake",
         body_bytes=b'{"summary":"probe"}',
         auth_token="Bearer test-token",
@@ -728,7 +728,7 @@ def test_send_probe_reports_non_access_redirects(
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
 
     res = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/webhook/wf-00-intake",
         body_bytes=b"{}",
     )
@@ -763,7 +763,7 @@ def test_send_probe_reports_origin_5xx_errors(
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
 
     res = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/mcp-server/http",
         body_bytes=None,
         method="GET",
@@ -793,7 +793,7 @@ def test_send_probe_flags_unexpected_html_on_json_webhook(
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
 
     res = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/webhook/wf-00-intake",
         body_bytes=b"{}",
         expect_json=True,
@@ -825,7 +825,7 @@ def test_send_probe_preserves_cloudflare_access_and_auth_headers(
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _FakeOpener())
 
     res = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/webhook/wf-05-audit",
         body_bytes=b'{"matter_id":"MAT-20261225-010"}',
         auth_token="Bearer fd-token",
@@ -876,7 +876,7 @@ def test_check_origin_cli_exits_zero_when_healthy_without_auth_token(
 
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _HealthyOpener())
 
-    rc = mod.main(["--check-origin", "--base-url", "https://n8n.defiantfungi.com"])
+    rc = mod.main(["--check-origin", "--base-url", "https://n8n.spatialops.llc"])
     out = capsys.readouterr().out
     assert rc == 0
     assert "N8N ORIGIN PRE-FLIGHT PASSED" in out
@@ -890,7 +890,7 @@ def test_check_origin_cli_exits_nonzero_on_502_origin_and_302_access_redirect(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     mod = _load_smoke_module()
-    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.spatialops.llc"
 
     class _OutageOpener:
         def open(self, req: Any, timeout: float = 20.0) -> Any:
@@ -922,7 +922,7 @@ def test_check_origin_cli_exits_nonzero_on_502_origin_and_302_access_redirect(
 
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _OutageOpener())
 
-    rc = mod.main(["--check-origin", "--base-url", "https://n8n.defiantfungi.com"])
+    rc = mod.main(["--check-origin", "--base-url", "https://n8n.spatialops.llc"])
     out = capsys.readouterr().out
     assert rc == 1
     assert "N8N ORIGIN PRE-FLIGHT FAILED" in out
@@ -938,7 +938,7 @@ def test_check_origin_fails_when_healthz_fails_alone(
     healthz_status: int,
 ) -> None:
     mod = _load_smoke_module()
-    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.spatialops.llc"
 
     class _HealthzOnlyFailureOpener:
         def open(self, req: Any, timeout: float = 20.0) -> Any:
@@ -977,7 +977,7 @@ def test_check_origin_fails_when_healthz_fails_alone(
 
     monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _HealthzOnlyFailureOpener())
 
-    ok, failures = mod.check_origin("https://n8n.defiantfungi.com", timeout=5.0)
+    ok, failures = mod.check_origin("https://n8n.spatialops.llc", timeout=5.0)
     assert ok is False
     assert len(failures) == 1
     assert "/healthz" in failures[0]
@@ -988,7 +988,7 @@ def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     mod = _load_smoke_module()
-    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.spatialops.llc"
 
     class _Access302Opener:
         def open(self, req: Any, timeout: float = 20.0) -> Any:
@@ -1005,7 +1005,7 @@ def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy
     for key in ("CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CF_ACCESS_JWT"):
         monkeypatch.delenv(key, raising=False)
     res_missing = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/healthz",
         method="GET",
         expect_json=True,
@@ -1019,7 +1019,7 @@ def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy
     monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cid-only-value")
     monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
     res_missing_secret = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/webhook/nonexistent-probe-readonly",
         method="GET",
         expect_json=True,
@@ -1032,7 +1032,7 @@ def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy
     monkeypatch.delenv("CF_ACCESS_CLIENT_ID", raising=False)
     monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "csec-only-secret")
     res_missing_id = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/webhook/nonexistent-probe-readonly",
         method="GET",
         expect_json=True,
@@ -1045,7 +1045,7 @@ def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy
     monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cid-sent-value")
     monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "csec-sent-secret")
     res_rejected = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/healthz",
         method="GET",
         expect_json=True,
@@ -1061,7 +1061,7 @@ def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy
     monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("CF_ACCESS_JWT", "super-secret-jwt-value")
     res_jwt_rejected = mod.send_probe(
-        "https://n8n.defiantfungi.com",
+        "https://n8n.spatialops.llc",
         "/healthz",
         method="GET",
         expect_json=True,
@@ -1240,13 +1240,13 @@ def test_full_suite_aborts_on_preflight_failure_unless_skipped(
         lambda base_url, timeout=20.0: (False, ["Pre-flight GET /mcp-server/http (status=502)"]),
     )
 
-    rc_abort = mod.main(["--base-url", "https://n8n.defiantfungi.com"])
+    rc_abort = mod.main(["--base-url", "https://n8n.spatialops.llc"])
     out_abort = capsys.readouterr().out
     assert rc_abort == 1
     assert suite_called is False
     assert "aborting 12-endpoint smoke suite" in out_abort
 
-    rc_skip = mod.main(["--skip-preflight", "--base-url", "https://n8n.defiantfungi.com"])
+    rc_skip = mod.main(["--skip-preflight", "--base-url", "https://n8n.spatialops.llc"])
     out_skip = capsys.readouterr().out
     assert rc_skip == 0
     assert suite_called is True

@@ -585,7 +585,7 @@ def dispatch_tenant_n8n_workflow(
         avenue=avenue,
     )
 
-    base_url = (os.environ.get("N8N_BASE_URL") or "https://n8n.defiantfungi.com").strip().rstrip("/")
+    base_url = (os.environ.get("N8N_BASE_URL") or "https://n8n.spatialops.llc").strip().rstrip("/")
     target_url = f"{base_url}/webhook/{slug}"
     return _post_n8n_webhook(
         body,

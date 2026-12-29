@@ -36,7 +36,7 @@ OIDC_JWKS_URL=https://your-idp.example.com/realms/spatialops-flightdeck/protocol
 OIDC_CLIENT_ID=flightdeck-spa
 OIDC_AUTHORIZE_URL=https://your-idp.example.com/realms/spatialops-flightdeck/protocol/openid-connect/auth
 OIDC_TOKEN_URL=https://your-idp.example.com/realms/spatialops-flightdeck/protocol/openid-connect/token
-OIDC_REDIRECT_URI=https://fd.defiantfungi.com/
+OIDC_REDIRECT_URI=https://fd.spatialops.llc/
 OIDC_SCOPES="openid profile email offline_access"
 OIDC_MAX_TOKEN_LIFETIME=900
 ```
@@ -47,7 +47,7 @@ For self-hosted Keycloak, import `deploy/oidc/keycloak-realm-flightdeck.json`.
 
 ### MCP Stdio Server (`mcp/server.py`)
 ```bash
-export FLIGHTDECK_URL=https://fd.defiantfungi.com
+export FLIGHTDECK_URL=https://fd.spatialops.llc
 export OIDC_TOKEN_URL=https://your-idp.example.com/oauth/token
 export OIDC_CLIENT_ID=flightdeck-m2m-worker
 export OIDC_CLIENT_SECRET=<secret>
@@ -57,5 +57,5 @@ export OIDC_AUDIENCE=https://api.flightdeck.spatialops.io
 
 ### n8n Webhook Migration (Replacing Static Credential `gXO4TxzGWO2SBo5R`)
 - Tracked workflow triggers (`n8n/WF_01_Lock_Gate_Planner.json`, `n8n/WF_03_Rev_Invoicer.json`, `n8n/WF_05_RSI_Audit.json`) use `"authentication": "jwtAuth"` instead of static `"headerAuth"`.
-- Configure an n8n **JWT Auth** credential pointing to your OIDC provider's RS256 JWKS / public key and bind it to all live webhook triggers on `n8n.defiantfungi.com`, or route external tenant webhooks through FlightDeck's OIDC-protected `POST /api/webhook/intake`.
+- Configure an n8n **JWT Auth** credential pointing to your OIDC provider's RS256 JWKS / public key and bind it to all live webhook triggers on `n8n.spatialops.llc`, or route external tenant webhooks through FlightDeck's OIDC-protected `POST /api/webhook/intake`.
 - Outbound FlightDeck-to-n8n requests (`backend/integrations.py`) automatically use OAuth2 `client_credentials` when `N8N_OIDC_TOKEN_URL` / `OIDC_TOKEN_URL`, `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET` are configured.

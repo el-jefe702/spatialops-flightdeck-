@@ -971,6 +971,8 @@ def render_tenant_html(
     out = out.replace("FlightDeck API", "Operations API")
     out = out.replace("<strong>/flightdeck</strong>", "<strong>/portal</strong>")
     out = out.replace("FieldIT Work Order (00b)", "Field Work Order (00b)")
+    out = out.replace("https://fd.spatialops.llc/tma", "/tma")
+    out = out.replace("https://flightdeck.spatialops.llc/tma", "/tma")
     out = out.replace("https://fd.defiantfungi.com/tma", "/tma")
     out = out.replace("https://flightdeck.defiantfungi.com/tma", "/tma")
     out = out.replace("Workspace Onboarding &amp; FieldIT Billing", "Workspace Onboarding &amp; Billing")

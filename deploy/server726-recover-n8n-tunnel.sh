@@ -29,7 +29,7 @@ Environment overrides:
   CLOUDFLARED_CONTAINER_NAME   Docker container name for cloudflared (default: spatialops-flightdeck-tunnel)
   CLOUDFLARED_COMPOSE_SERVICE  Compose service name for cloudflared (default: flightdeck-tunnel)
   CLOUDFLARED_SYSTEMD_SERVICE  Systemd unit name for cloudflared (default: cloudflared)
-  N8N_PUBLIC_URL               Public n8n URL for pre-flight probe (default: https://n8n.defiantfungi.com)
+  N8N_PUBLIC_URL               Public n8n URL for pre-flight probe (default: https://n8n.spatialops.llc)
   HEALTH_TIMEOUT_SECONDS       Readiness wait timeout in seconds (default: 60)
   HEALTH_INTERVAL_SECONDS      Polling interval in seconds (default: 2)
   SKIP_EXTERNAL_PREFLIGHT      Set to "true" to skip public --check-origin verification
@@ -59,7 +59,7 @@ N8N_COMPOSE_SERVICE="${N8N_COMPOSE_SERVICE:-n8n}"
 CLOUDFLARED_CONTAINER_NAME="${CLOUDFLARED_CONTAINER_NAME:-spatialops-flightdeck-tunnel}"
 CLOUDFLARED_COMPOSE_SERVICE="${CLOUDFLARED_COMPOSE_SERVICE:-flightdeck-tunnel}"
 CLOUDFLARED_SYSTEMD_SERVICE="${CLOUDFLARED_SYSTEMD_SERVICE:-cloudflared}"
-N8N_PUBLIC_URL="${N8N_PUBLIC_URL:-https://n8n.defiantfungi.com}"
+N8N_PUBLIC_URL="${N8N_PUBLIC_URL:-https://n8n.spatialops.llc}"
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-60}"
 HEALTH_INTERVAL_SECONDS="${HEALTH_INTERVAL_SECONDS:-2}"
 SKIP_EXTERNAL_PREFLIGHT="${SKIP_EXTERNAL_PREFLIGHT:-false}"
