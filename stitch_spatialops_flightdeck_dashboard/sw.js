@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE_VERSION = 'v4';
+const CACHE_VERSION = 'v5';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STATIC_CACHE = CACHE_NAME;
@@ -48,7 +48,12 @@ const TMA_PRECACHE_URLS = [
 
 const ALL_PRECACHE_URLS = PRECACHE_URLS.concat(TMA_PRECACHE_URLS);
 
+const OPTIONAL_PRECACHE_URLS = [
+  '/brand.json'
+];
+
 const TENANT_BRAND_PATHS = new Set([
+  '/brand.json',
   '/brand.css',
   '/site.webmanifest',
   '/favicon.svg'
@@ -64,7 +69,8 @@ const ROOT_STATIC_PATHS = new Set([
 function precacheIndividually(cache, urls) {
   return Promise.all(
     (urls || ALL_PRECACHE_URLS).map(function (url) {
-      return fetch(new Request(url, { cache: 'reload' }))
+      const req = typeof Request === 'function' ? new Request(url, { cache: 'reload' }) : url;
+      return fetch(req)
         .then(function (response) {
           if (response && response.ok) {
             return cache.put(url, response);
@@ -82,15 +88,20 @@ self.addEventListener('install', function (event) {
   event.waitUntil(
     caches.open(STATIC_CACHE)
       .then(function (cache) {
+        let corePromise;
         if (typeof cache.addAll === 'function') {
-          return cache.addAll(ALL_PRECACHE_URLS).catch(function (err) {
+          corePromise = cache.addAll(ALL_PRECACHE_URLS).catch(function (err) {
             if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
               console.warn('[flightdeck-sw] cache.addAll fallback to per-URL precache:', err);
             }
             return precacheIndividually(cache, ALL_PRECACHE_URLS);
           });
+        } else {
+          corePromise = precacheIndividually(cache, ALL_PRECACHE_URLS);
         }
-        return precacheIndividually(cache, ALL_PRECACHE_URLS);
+        return corePromise.then(function () {
+          return precacheIndividually(cache, OPTIONAL_PRECACHE_URLS);
+        });
       })
       .then(function () {
         if (typeof self.skipWaiting === 'function') {
@@ -209,7 +220,11 @@ function isTenantBrandPath(pathname) {
 
 function isStaticAsset(url) {
   const pathname = url.pathname;
-  if (pathname === '/brand' || pathname.startsWith('/brand/')) {
+  if (
+    pathname === '/brand' ||
+    pathname.startsWith('/brand/') ||
+    pathname.startsWith('/assets/brand/spatialops-')
+  ) {
     return false;
   }
   return (
@@ -241,6 +256,69 @@ function cachePutSafe(cacheKey, response) {
     });
 }
 
+function buildOfflineNavigationResponse() {
+  const html = [
+    '<!DOCTYPE html>',
+    '<html lang="en">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<title>Offline — Page Unavailable</title>',
+    '<style>',
+    '*{box-sizing:border-box;margin:0;padding:0}',
+    'body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#0B0F1A;color:#F8FAFC;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}',
+    '.card{max-width:460px;width:100%;background:#111827;border:1px solid #1F2937;border-radius:12px;padding:28px;text-align:left}',
+    '.eyebrow{font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#38BDF8;margin-bottom:10px}',
+    'h1{font-size:22px;line-height:1.3;margin-bottom:10px;color:#F8FAFC}',
+    'p{font-size:14px;line-height:1.55;color:#CBD5E1;margin-bottom:22px}',
+    '.actions{display:flex;flex-wrap:wrap;gap:12px}',
+    '.btn{display:inline-flex;align-items:center;justify-content:center;padding:10px 16px;border-radius:8px;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;border:1px solid transparent}',
+    '.btn-primary{background:#0284C7;color:#FFFFFF}',
+    '.btn-primary:hover{background:#0369A1}',
+    '.btn-secondary{background:transparent;color:#E2E8F0;border-color:#334155}',
+    '.btn-secondary:hover{background:#1E293B}',
+    '.btn:focus-visible{outline:2px solid #38BDF8;outline-offset:2px}',
+    '</style>',
+    '</head>',
+    '<body>',
+    '<main class="card" role="main">',
+    '<div class="eyebrow">Offline Mode</div>',
+    '<h1>Page Unavailable Offline</h1>',
+    '<p>This route has not been cached on this device yet. Reconnect to the network and retry, or return to the Launchpad.</p>',
+    '<div class="actions">',
+    '<button type="button" class="btn btn-primary" onclick="window.location.reload()">Retry</button>',
+    '<a class="btn btn-secondary" href="/">Return to Launchpad</a>',
+    '</div>',
+    '</main>',
+    '</body>',
+    '</html>'
+  ].join('');
+
+  const headers = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store'
+  };
+
+  if (typeof Response === 'function') {
+    return new Response(html, {
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: headers
+    });
+  }
+
+  return {
+    ok: false,
+    status: 503,
+    statusText: 'Service Unavailable',
+    headers: headers,
+    body: html,
+    text: function () {
+      return Promise.resolve(html);
+    }
+  };
+}
+
 function matchNavigationFallback(request, url) {
   return caches.open(STATIC_CACHE).then(function (cache) {
     return cache.match(request, { ignoreSearch: true }).then(function (hit) {
@@ -254,21 +332,12 @@ function matchNavigationFallback(request, url) {
         return cache.match('/');
       }
       if (url.pathname === '/tma' || url.pathname === '/tma/') {
-        return cache.match('/tma.html').then(function (tmaHit) {
-          return tmaHit || cache.match('/');
-        });
+        return cache.match('/tma.html');
       }
       if (url.pathname.endsWith('/')) {
-        return cache.match(url.pathname + 'code.html').then(function (stageHit) {
-          return stageHit || cache.match('/');
-        });
+        return cache.match(url.pathname + 'code.html');
       }
-      return cache.match(url.pathname, { ignoreSearch: true }).then(function (byPath) {
-        if (byPath) {
-          return byPath;
-        }
-        return cache.match('/');
-      });
+      return cache.match(url.pathname, { ignoreSearch: true });
     });
   });
 }
@@ -302,8 +371,8 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  /* Do not serve sw.js itself from the app-shell cache */
-  if (url.pathname === '/sw.js') {
+  /* Do not serve sw.js or parent-brand PNGs from the app-shell cache */
+  if (url.pathname === '/sw.js' || url.pathname.startsWith('/assets/brand/spatialops-')) {
     return;
   }
 
@@ -320,12 +389,12 @@ self.addEventListener('fetch', function (event) {
           }
           return networkResponse;
         })
-        .catch(function (err) {
+        .catch(function () {
           return matchNavigationFallback(request, url).then(function (cached) {
             if (cached) {
               return cached;
             }
-            throw err;
+            return buildOfflineNavigationResponse();
           });
         })
     );
@@ -369,28 +438,38 @@ self.addEventListener('fetch', function (event) {
     return;
   }
 
-  /* Cache-first for /assets/ and static icon/manifest/font files */
+  /* Cache-first for /assets/ and static icon/manifest/font files, keyed by pathname + search */
   if (isStaticAsset(url)) {
+    const assetCacheKey = url.pathname + url.search;
     event.respondWith(
       caches.open(STATIC_CACHE).then(function (cache) {
-        return cache.match(request).then(function (exact) {
+        return cache.match(assetCacheKey).then(function (exact) {
           if (exact) {
             return exact;
           }
-          return cache.match(request, { ignoreSearch: true }).then(function (cached) {
-            if (cached) {
-              return cached;
-            }
-            return fetch(request).then(function (networkResponse) {
+          return fetch(request)
+            .then(function (networkResponse) {
               if (networkResponse && (networkResponse.ok || networkResponse.status === 200) && (!networkResponse.type || networkResponse.type === 'basic')) {
-                const putPromise = cachePutSafe(url.pathname, networkResponse);
+                const putPromise = cachePutSafe(assetCacheKey, networkResponse);
                 if (typeof event.waitUntil === 'function') {
                   event.waitUntil(putPromise);
                 }
               }
               return networkResponse;
+            })
+            .catch(function (err) {
+              return cache.match(request, { ignoreSearch: true }).then(function (fallback) {
+                if (fallback) {
+                  return fallback;
+                }
+                return cache.match(url.pathname, { ignoreSearch: true }).then(function (byPath) {
+                  if (byPath) {
+                    return byPath;
+                  }
+                  throw err;
+                });
+              });
             });
-          });
         });
       })
     );

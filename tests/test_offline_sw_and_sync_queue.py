@@ -103,6 +103,7 @@ cacheStorage.set('flightdeck-app-shell-v0', new Map([['/old.html', {{ status: 20
 cacheStorage.set('flightdeck-static-v1', new Map([['/legacy.html', {{ status: 200, body: 'legacy-v1' }}]]));
 cacheStorage.set('flightdeck-static-v2', new Map([['/legacy-v2.html', {{ status: 200, body: 'legacy-v2' }}]]));
 cacheStorage.set('flightdeck-static-v3', new Map([['/legacy-v3.html', {{ status: 200, body: 'legacy-v3' }}]]));
+cacheStorage.set('flightdeck-static-v4', new Map([['/legacy-v4.html', {{ status: 200, body: 'legacy-v4' }}]]));
 cacheStorage.set('unrelated-cache', new Map([['/keep.txt', {{ status: 200, body: 'keep' }}]]));
 
 function makeCacheObj(name) {{
@@ -119,7 +120,13 @@ function makeCacheObj(name) {{
       const u = key.startsWith('http') ? new URL(key) : new URL(key, 'http://localhost');
       const exactKey = u.pathname + u.search;
       if (store.has(exactKey)) return store.get(exactKey);
-      if (opts && opts.ignoreSearch && store.has(u.pathname)) return store.get(u.pathname);
+      if (opts && opts.ignoreSearch) {{
+        if (store.has(u.pathname)) return store.get(u.pathname);
+        for (const [k, v] of store.entries()) {{
+          const ku = k.startsWith('http') ? new URL(k) : new URL(k, 'http://localhost');
+          if (ku.pathname === u.pathname) return v;
+        }}
+      }}
       return undefined;
     }}
   }};
@@ -146,8 +153,8 @@ const swSandbox = {{
     return {{
       ok: true,
       status: 200,
-      body: 'live:' + u.pathname,
-      clone() {{ return {{ ok: true, status: 200, body: 'cached:' + u.pathname }}; }}
+      body: 'live:' + u.pathname + u.search,
+      clone() {{ return {{ ok: true, status: 200, body: 'cached:' + u.pathname + u.search }}; }}
     }};
   }},
   caches: {{
@@ -177,7 +184,7 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v4').keys());
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v5').keys());
   const precachedSecondaryStages = stageRoutePaths.filter(p => p !== '/' && p !== '/tma.html' && activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
@@ -194,19 +201,43 @@ vm.runInContext(swCode, swSandbox);
     respondWith() {{ swIntercepted = true; }}
   }});
 
-  // 5. Core /assets/ cache-first with ?v=3 query string hits precache without network
+  // 5. Query-keyed /assets/ cache-first: ?v=3 fetches & caches by pathname+search, ?v=4 fetches fresh online
   networkCalls = [];
-  let assetPromise;
+  let pendingWaits = [];
+  let assetV3Promise1;
   listeners.fetch({{
     request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=3', mode: 'no-cors' }},
-    respondWith(p) {{ assetPromise = p; }}
+    respondWith(p) {{ assetV3Promise1 = p; }},
+    waitUntil(p) {{ pendingWaits.push(p); }}
   }});
-  const assetResp = await assetPromise;
-  const assetNetworkCalls = networkCalls.slice();
+  const assetV3Resp1 = await assetV3Promise1;
+  await Promise.all(pendingWaits);
+  const assetV3FirstCalls = networkCalls.slice();
+
+  networkCalls = [];
+  let assetV3Promise2;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=3', mode: 'no-cors' }},
+    respondWith(p) {{ assetV3Promise2 = p; }}
+  }});
+  const assetV3Resp2 = await assetV3Promise2;
+  const assetV3SecondCalls = networkCalls.slice();
+
+  networkCalls = [];
+  pendingWaits = [];
+  let assetV4Promise;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=4', mode: 'no-cors' }},
+    respondWith(p) {{ assetV4Promise = p; }},
+    waitUntil(p) {{ pendingWaits.push(p); }}
+  }});
+  const assetV4Resp = await assetV4Promise;
+  await Promise.all(pendingWaits);
+  const assetV4Calls = networkCalls.slice();
 
   // 6. Runtime on-demand caching of secondary JS module & non-preloaded font
   networkCalls = [];
-  let pendingWaits = [];
+  pendingWaits = [];
   let secondaryJsPromise1;
   listeners.fetch({{
     request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-stages.js', mode: 'no-cors' }},
@@ -245,7 +276,7 @@ vm.runInContext(swCode, swSandbox);
   }});
   const navOfflineResp = await navPromise;
 
-  // 8. Offline navigation to unvisited route and /index.html falls back to precached '/'
+  // 8. Offline navigation to unvisited route returns neutral 503 offline HTML; /index.html falls back to precached '/'
   let unvisitedNavPromise;
   listeners.fetch({{
     request: {{ method: 'GET', url: 'http://localhost/stage_05_self_improvement_architect/code.html', mode: 'navigate' }},
@@ -260,6 +291,14 @@ vm.runInContext(swCode, swSandbox);
   }});
   const indexAliasOfflineResp = await indexAliasPromise;
 
+  // 9. Offline request for uncached query-busted static asset falls back via ignoreSearch to cached version
+  let assetV5OfflinePromise;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'http://localhost/assets/flightdeck-core.js?v=5', mode: 'no-cors' }},
+    respondWith(p) {{ assetV5OfflinePromise = p; }}
+  }});
+  const assetV5OfflineResp = await assetV5OfflinePromise;
+
   process.stdout.write(JSON.stringify({{
     skipWaitingCalled,
     clientsClaimCalled,
@@ -267,17 +306,24 @@ vm.runInContext(swCode, swSandbox);
     legacyV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
     legacyV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
     legacyV3Deleted: !cacheStorage.has('flightdeck-static-v3'),
+    legacyV4Deleted: !cacheStorage.has('flightdeck-static-v4'),
     unrelatedCacheKept: cacheStorage.has('unrelated-cache'),
     precacheCount: activeCacheKeys.length,
     precachedSecondaryStages,
     apiIntercepted,
     swIntercepted,
-    assetBody: assetResp && assetResp.body,
-    assetNetworkCalls,
+    assetV3Body1: assetV3Resp1 && assetV3Resp1.body,
+    assetV3FirstCalls,
+    assetV3Body2: assetV3Resp2 && assetV3Resp2.body,
+    assetV3SecondCalls,
+    assetV4Body: assetV4Resp && assetV4Resp.body,
+    assetV4Calls,
+    assetV5OfflineBody: assetV5OfflineResp && assetV5OfflineResp.body,
     secondaryFirstCalls,
     secondarySecondCalls,
     secondaryCachedBody: secondaryJsResp2 && secondaryJsResp2.body,
     navOfflineBody: navOfflineResp && navOfflineResp.body,
+    unvisitedOfflineStatus: unvisitedOfflineResp && unvisitedOfflineResp.status,
     unvisitedOfflineBody: unvisitedOfflineResp && unvisitedOfflineResp.body,
     indexAliasOfflineBody: indexAliasOfflineResp && indexAliasOfflineResp.body
   }}) + '\\n');
@@ -290,18 +336,33 @@ vm.runInContext(swCode, swSandbox);
     assert out["legacyV1Deleted"] is True
     assert out["legacyV2Deleted"] is True
     assert out["legacyV3Deleted"] is True
+    assert out["legacyV4Deleted"] is True
     assert out["unrelatedCacheKept"] is True
-    assert out["precacheCount"] == 18
+    assert out["precacheCount"] == 19
     assert out["precachedSecondaryStages"] == []
     assert out["apiIntercepted"] is False
     assert out["swIntercepted"] is False
-    assert out["assetBody"] == "live:/assets/flightdeck-core.js"
-    assert out["assetNetworkCalls"] == []
+    assert out["assetV3Body1"] == "live:/assets/flightdeck-core.js?v=3"
+    assert out["assetV3FirstCalls"] == ["/assets/flightdeck-core.js?v=3"]
+    assert out["assetV3Body2"] == "cached:/assets/flightdeck-core.js?v=3"
+    assert out["assetV3SecondCalls"] == []
+    assert out["assetV4Body"] == "live:/assets/flightdeck-core.js?v=4"
+    assert out["assetV4Calls"] == ["/assets/flightdeck-core.js?v=4"]
+    assert out["assetV5OfflineBody"] in (
+        "live:/assets/flightdeck-core.js",
+        "cached:/assets/flightdeck-core.js?v=3",
+        "cached:/assets/flightdeck-core.js?v=4",
+    )
     assert out["secondaryFirstCalls"] == ["/assets/flightdeck-stages.js"]
     assert out["secondarySecondCalls"] == []
     assert out["secondaryCachedBody"] == "cached:/assets/flightdeck-stages.js"
     assert out["navOfflineBody"] == "cached:/stage_03_rev_invoicer_mode_1_mode_2/code.html"
-    assert out["unvisitedOfflineBody"] == "live:/"
+    assert out["unvisitedOfflineStatus"] == 503
+    assert "Page Unavailable Offline" in out["unvisitedOfflineBody"]
+    assert "Retry" in out["unvisitedOfflineBody"]
+    assert 'href="/"' in out["unvisitedOfflineBody"]
+    for forbidden in ("SpatialOps", "FlightDeck", "FieldIT", "SLCreations", "Defiant Fungi"):
+        assert forbidden.lower() not in out["unvisitedOfflineBody"].lower()
     assert out["indexAliasOfflineBody"] == "live:/"
 
 
@@ -635,7 +696,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 """async () => {
                     const reg = await navigator.serviceWorker.ready;
                     const cacheNames = await caches.keys();
-                    const shellCache = await caches.open('flightdeck-static-v4');
+                    const shellCache = await caches.open('flightdeck-static-v5');
                     const reqs = await shellCache.keys();
                     return {
                         activeScript: reg.active ? reg.active.scriptURL : null,
@@ -645,7 +706,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 }"""
             )
             assert sw_info["activeScript"] and sw_info["activeScript"].endswith("/sw.js")
-            assert "flightdeck-static-v4" in sw_info["cacheNames"]
+            assert "flightdeck-static-v5" in sw_info["cacheNames"]
             for expected_path in (
                 "/",
                 "/assets/flightdeck-core.js",

@@ -58,7 +58,7 @@ def test_tma_html_loads_vendored_telegram_sdk_synchronously_without_cdn() -> Non
 
 def test_sw_declares_tma_precache_urls_and_all_exist_on_disk() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v4';" in sw_src
+    assert "const CACHE_VERSION = 'v5';" in sw_src
 
     match = re.search(r"const\s+TMA_PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None, "TMA_PRECACHE_URLS array not found in sw.js"
@@ -79,6 +79,7 @@ const vm = require('vm');
 const swCode = fs.readFileSync({json.dumps(str(SW_PATH))}, 'utf8');
 const cacheStorage = new Map();
 cacheStorage.set('flightdeck-static-v3', new Map([['/stale', {{ status: 200, body: 'v3' }}]]));
+cacheStorage.set('flightdeck-static-v4', new Map([['/stale-v4', {{ status: 200, body: 'v4' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -119,8 +120,8 @@ const swSandbox = {{
   fetch: async (req) => {{
     const rawUrl = typeof req === 'string' ? req : req.url;
     const u = rawUrl.startsWith('http') ? new URL(rawUrl) : new URL(rawUrl, 'https://flightdeck.spatialops.llc');
-    networkHits.push(u.pathname + u.search);
     if (!online) throw new Error('offline');
+    networkHits.push(u.pathname + u.search);
     const body = u.pathname === '/tma.html'
       ? '<title>SpatialOps FlightDeck — Telegram Mini App</title><body data-tma-app="true"></body>'
       : ('asset:' + u.pathname);
@@ -205,7 +206,8 @@ vm.runInContext(swCode, swSandbox, {{ filename: 'sw.js' }});
 
   process.stdout.write(JSON.stringify({{
     v3Purged: !cacheStorage.has('flightdeck-static-v3'),
-    v4Exists: cacheStorage.has('flightdeck-static-v4'),
+    v4Purged: !cacheStorage.has('flightdeck-static-v4'),
+    v5Exists: cacheStorage.has('flightdeck-static-v5'),
     tmaBody: tmaResp && tmaResp.body,
     tmaSlashBody: tmaSlashResp && tmaSlashResp.body,
     tmaQueryBody: tmaQueryResp && tmaQueryResp.body,
@@ -218,7 +220,8 @@ vm.runInContext(swCode, swSandbox, {{ filename: 'sw.js' }});
 """
     out = _run_node(script)
     assert out["v3Purged"] is True
-    assert out["v4Exists"] is True
+    assert out["v4Purged"] is True
+    assert out["v5Exists"] is True
     for key in ("tmaBody", "tmaSlashBody", "tmaQueryBody", "tmaHtmlBody"):
         assert 'data-tma-app="true"' in out[key], f"{key} did not serve cached /tma.html"
         assert "Telegram Mini App" in out[key]
