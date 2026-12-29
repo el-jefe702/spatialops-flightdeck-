@@ -32,22 +32,35 @@ const _bootSyncPromises = {};
 const _readCacheInvalidationListeners = [];
 const _idbQueueCache = Object.create(null);
 const _authPausedByTenant = Object.create(null);
-function _emptyIdbCounts() { return { pending: 0, authPaused: 0, failed: 0, total: 0 }; }
+function _emptyIdbCounts() { return { pending: 0, authPaused: 0, failed: 0, conflict: 0, total: 0 }; }
 function _getIdbQueueCounts(tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
  return (tid && _idbQueueCache[tid]) ? _idbQueueCache[tid] : _emptyIdbCounts();
 }
 function _summarizeIdbItems(items, tid) {
- let pending = 0, authPaused = 0, failed = 0;
+ let pending = 0, authPaused = 0, failed = 0, conflict = 0;
  (Array.isArray(items) ? items : []).forEach((it) => {
   if (!it || typeof it !== 'object') return;
   if (it.status === 'failed') failed += 1;
   else {
    pending += 1;
-   if (it.status === 'auth_paused' || (tid && _authPausedByTenant[tid])) authPaused += 1;
+   if (it.status === 'conflict') conflict += 1;
+   else if (it.status === 'auth_paused' || (tid && _authPausedByTenant[tid])) authPaused += 1;
   }
  });
- return { pending, authPaused, failed, total: pending + failed };
+ return { pending, authPaused, failed, conflict, total: pending + failed };
+}
+function _isQuotaError(e) {
+ return Boolean(e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22 || e.code === 1014 || /quota/i.test(String(e.message || ''))));
+}
+function _showBodyToast(msg, tone, opts) {
+ if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) showToast(msg, tone, opts);
+}
+function _notifyStorageQuota(ctx, err) {
+ const msg = 'Device storage full (' + ctx + ') — free browser storage and retry.';
+ console.warn('[fd] quota:', ctx, err);
+ _showBodyToast(msg, 'error', { persist: true });
+ return msg;
 }
 function _setIdbQueueCounts(tid, counts) {
  if (!tid) return;
@@ -188,50 +201,21 @@ function isBrowserOffline() {
   return false;
  }
 }
-function emitQueueUpdatedEvent(tenantId, count) {
+function _emitFdEvent(type, detail) {
  try {
   if (typeof window !== 'undefined' && window && typeof window.dispatchEvent === 'function') {
-   const detail = { tenantId: tenantId || '', count: Number(count) || 0 };
-   const evt = typeof CustomEvent === 'function'
-    ? new CustomEvent('flightdeck:queue-updated', { detail: detail })
-    : { type: 'flightdeck:queue-updated', detail: detail };
-   window.dispatchEvent(evt);
+   window.dispatchEvent(typeof CustomEvent === 'function' ? new CustomEvent(type, { detail }) : { type, detail });
   }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ } catch (err) { console.warn('[fd]', err); }
+}
+function emitQueueUpdatedEvent(tenantId, count) {
+ _emitFdEvent('flightdeck:queue-updated', { tenantId: tenantId || '', count: Number(count) || 0 });
 }
 function emitQueueDropEvent(tenantId, status, item) {
- try {
-  if (typeof window !== 'undefined' && window && typeof window.dispatchEvent === 'function') {
-   const detail = {
-    tenantId: tenantId || '',
-    status: Number(status) || 0,
-    url: (item && item.url) || '',
-    method: (item && item.method) || 'POST',
-    idempotencyKey: (item && item.idempotencyKey) || ''
-   };
-   const evt = typeof CustomEvent === 'function'
-    ? new CustomEvent('flightdeck:queue-dropped', { detail: detail })
-    : { type: 'flightdeck:queue-dropped', detail: detail };
-   window.dispatchEvent(evt);
-  }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ _emitFdEvent('flightdeck:queue-dropped', { tenantId: tenantId || '', status: Number(status) || 0, url: (item && item.url) || '', method: (item && item.method) || 'POST', idempotencyKey: (item && item.idempotencyKey) || '' });
 }
 function emitAuthRequiredEvent(status, url) {
- try {
-  if (typeof window !== 'undefined' && window && typeof window.dispatchEvent === 'function') {
-   const detail = { status: status, url: url || '' };
-   const evt = typeof CustomEvent === 'function'
-    ? new CustomEvent('flightdeck:auth-required', { detail: detail })
-    : { type: 'flightdeck:auth-required', detail: detail };
-   window.dispatchEvent(evt);
-  }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ _emitFdEvent('flightdeck:auth-required', { status, url: url || '' });
 }
 function openOfflineQueueDb(tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
@@ -264,17 +248,31 @@ function openOfflineQueueDb(tenantId) {
   };
  });
 }
+function _idbTx(db, fn) {
+ return new Promise((resolve, reject) => {
+  let done = false, res;
+  const ok = (v) => { if (!done) { done = true; _closeIdb(db); resolve(v); } };
+  const fail = (e, fb) => { if (!done) { done = true; _closeIdb(db); reject(e || new Error(fb)); } };
+  try {
+   const tx = db.transaction(OFFLINE_STORE_NAME, 'readwrite');
+   const hasTx = Boolean(tx && 'oncomplete' in tx);
+   if (hasTx) {
+    tx.oncomplete = () => ok(res);
+    tx.onabort = () => fail(tx.error, 'IndexedDB transaction aborted');
+    tx.onerror = () => fail(tx.error, 'IndexedDB transaction failed');
+   }
+   fn(tx.objectStore(OFFLINE_STORE_NAME), (v) => { res = v; if (!hasTx) ok(v); }, fail, hasTx ? tx : null, ok);
+  } catch (err) { fail(err, 'IndexedDB transaction failed'); }
+ });
+}
 function enqueueOfflineMutation(record, tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
  if (!tid) return Promise.reject(new Error('Tenant ID required for offline queue'));
- return openOfflineQueueDb(tid).then((db) => new Promise((resolve, reject) => {
-  try {
-   const store = db.transaction(OFFLINE_STORE_NAME, 'readwrite').objectStore(OFFLINE_STORE_NAME);
-   const item = Object.assign({ status: 'pending' }, record, { tenant_id: tid, createdAt: Date.now() });
-   const addReq = store.add(item);
-   addReq.onsuccess = () => { _closeIdb(db); resolve(Object.assign({}, item, { id: addReq.result })); };
-   addReq.onerror = () => { _closeIdb(db); reject(addReq.error || new Error('IndexedDB add failed')); };
-  } catch (err) { _closeIdb(db); reject(err); }
+ const item = Object.assign({ status: 'pending' }, record, { tenant_id: tid, createdAt: Date.now() });
+ return openOfflineQueueDb(tid).then((db) => _idbTx(db, (store, setRes, fail) => {
+  const req = store.add(item);
+  req.onsuccess = () => setRes(Object.assign({}, item, { id: req.result }));
+  req.onerror = () => fail(req.error, 'IndexedDB add failed');
  })).then((saved) => refreshIdbQueueCache(tid).then((c) => {
   emitQueueUpdatedEvent(tid, c.pending);
   return saved;
@@ -283,24 +281,23 @@ function enqueueOfflineMutation(record, tenantId) {
 function updateOfflineMutation(record, tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
  if (!tid || !record || record.id == null || !getIndexedDBRef()) return Promise.resolve(record || null);
- return openOfflineQueueDb(tid).then((db) => new Promise((resolve, reject) => {
-  try {
-   const store = db.transaction(OFFLINE_STORE_NAME, 'readwrite').objectStore(OFFLINE_STORE_NAME);
-   const next = Object.assign({}, record, { tenant_id: tid });
-   if (typeof store.put === 'function') {
-    const req = store.put(next);
-    req.onsuccess = () => { _closeIdb(db); resolve(next); };
-    req.onerror = () => { _closeIdb(db); reject(req.error || new Error('IndexedDB put failed')); };
-   } else {
-    const delReq = store.delete(next.id);
-    delReq.onsuccess = () => {
-     const addReq = store.add(Object.assign({}, next, { _fifoOrder: next._fifoOrder != null ? next._fifoOrder : next.id }));
-     addReq.onsuccess = () => { _closeIdb(db); resolve(Object.assign({}, next, { id: addReq.result })); };
-     addReq.onerror = () => { _closeIdb(db); reject(addReq.error || new Error('IndexedDB add failed')); };
-    };
-    delReq.onerror = () => { _closeIdb(db); reject(delReq.error || new Error('IndexedDB delete failed')); };
-   }
-  } catch (err) { _closeIdb(db); reject(err); }
+ const next = Object.assign({}, record, { tenant_id: tid });
+ return openOfflineQueueDb(tid).then((db) => _idbTx(db, (store, setRes, fail, tx, ok) => {
+  if (typeof store.put === 'function') {
+   const req = store.put(next);
+   req.onsuccess = () => setRes(next);
+   req.onerror = () => fail(req.error, 'IndexedDB put failed');
+  } else {
+   let savedRec = next, addDone = false;
+   if (tx) tx.oncomplete = () => { if (addDone) ok(savedRec); };
+   const delReq = store.delete(next.id);
+   delReq.onsuccess = () => {
+    const addReq = store.add(Object.assign({}, next, { _fifoOrder: next._fifoOrder != null ? next._fifoOrder : next.id }));
+    addReq.onsuccess = () => { addDone = true; savedRec = Object.assign({}, next, { id: addReq.result }); setRes(savedRec); };
+    addReq.onerror = () => fail(addReq.error, 'IndexedDB add failed');
+   };
+   delReq.onerror = () => fail(delReq.error, 'IndexedDB delete failed');
+  }
  })).then((saved) => refreshIdbQueueCache(tid).then((c) => {
   emitQueueUpdatedEvent(tid, c.pending);
   return saved;
@@ -341,12 +338,10 @@ function refreshIdbQueueCache(tenantId) {
 function deleteOfflineMutation(id, tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
  if (!tid || !getIndexedDBRef()) return Promise.resolve();
- return openOfflineQueueDb(tid).then((db) => new Promise((resolve, reject) => {
-  try {
-   const delReq = db.transaction(OFFLINE_STORE_NAME, 'readwrite').objectStore(OFFLINE_STORE_NAME).delete(id);
-   delReq.onsuccess = () => { _closeIdb(db); resolve(); };
-   delReq.onerror = () => { _closeIdb(db); reject(delReq.error || new Error('IndexedDB delete failed')); };
-  } catch (err) { _closeIdb(db); reject(err); }
+ return openOfflineQueueDb(tid).then((db) => _idbTx(db, (store, setRes, fail) => {
+  const req = store.delete(id);
+  req.onsuccess = () => setRes();
+  req.onerror = () => fail(req.error, 'IndexedDB delete failed');
  })).then(() => refreshIdbQueueCache(tid));
 }
 function clearOfflineQueue(tenantId) {
@@ -579,91 +574,44 @@ function _clearOfflineMutationsForMatter(matterId, linkedMutationId, tenantId) {
   });
 }
 function _retryOfflineMutationForce(matterId, conflict) {
- const mid = matterId || activeMatterId();
- const c = conflict || getMatterConflict(mid);
- const tid = (c && c.offlineTenantId) || getActiveTenantId();
- const linkedId = c && c.offlineMutationId !== undefined ? c.offlineMutationId : null;
- const fallbackMut = c && c.offlineMutation ? c.offlineMutation : null;
- const lookupPromise = (linkedId !== null && tid && getIndexedDBRef())
-  ? readOfflineMutations(tid).then(function (items) {
-    const found = items.find(function (it) { return it && it.id === linkedId; });
-    return found || fallbackMut;
-   })
-  : Promise.resolve(fallbackMut);
- return lookupPromise.then(function (mut) {
-  if (!mut || !mut.url) {
-   setMatterConflict(mid, null);
-   emitSyncStatusChange();
-   return { status: 'synced', remaining: 0, lastResponse: null };
-  }
+ const mid = matterId || activeMatterId(), c = conflict || getMatterConflict(mid), tid = (c && c.offlineTenantId) || getActiveTenantId();
+ const linkedId = c && c.offlineMutationId !== undefined ? c.offlineMutationId : null, fallbackMut = c && c.offlineMutation ? c.offlineMutation : null;
+ const lookup = (linkedId !== null && tid && getIndexedDBRef()) ? readOfflineMutations(tid).then((items) => items.find((it) => it && it.id === linkedId) || fallbackMut) : Promise.resolve(fallbackMut);
+ return lookup.then((mut) => {
+  if (!mut || !mut.url) { setMatterConflict(mid, null); emitSyncStatusChange(); return { status: 'synced', remaining: 0, lastResponse: null }; }
   const headers = _stripStaleAuthHeaders(mut.headers || {});
-  const headerKeys = Object.keys(headers);
-  for (let i = 0; i < headerKeys.length; i++) {
-   if (headerKeys[i].toLowerCase() === 'idempotency-key') {
-    delete headers[headerKeys[i]];
-   }
-  }
+  Object.keys(headers).forEach((k) => { if (k.toLowerCase() === 'idempotency-key') delete headers[k]; });
   headers['Idempotency-Key'] = generateIdempotencyKey();
   let nextBody = mut.body;
   const bodyObj = typeof mut.body === 'string' ? _parseJsonStringSafe(mut.body) : null;
-  if (bodyObj && !Array.isArray(bodyObj)) {
-   const cloned = Object.assign({}, bodyObj);
-   delete cloned.base_updated_at;
-   nextBody = JSON.stringify(cloned);
-  }
-  const reqOpts = {
-   method: mut.method || 'POST',
-   headers: headers,
-   skipOfflineQueue: true
-  };
-  if (nextBody !== undefined) {
-   reqOpts.body = nextBody;
-  }
-  return apiFetch(mut.url, reqOpts).then(function (res) {
-   const status = Number(res && res.status) || 0;
-   const data = res ? res.data : null;
+  if (bodyObj && !Array.isArray(bodyObj)) { const cloned = Object.assign({}, bodyObj); delete cloned.base_updated_at; nextBody = JSON.stringify(cloned); }
+  const reqOpts = { method: mut.method || 'POST', headers, skipOfflineQueue: true };
+  if (nextBody !== undefined) reqOpts.body = nextBody;
+  return apiFetch(mut.url, reqOpts).then((res) => {
+   const status = Number(res && res.status) || 0, data = res ? res.data : null;
    if (res && res.ok) {
-    const delPromise = (mut.id !== undefined && mut.id !== null && tid && getIndexedDBRef())
-     ? deleteOfflineMutation(mut.id, tid)
-     : Promise.resolve();
-    return delPromise.then(function () {
+    const delP = (mut.id != null && tid && getIndexedDBRef()) ? deleteOfflineMutation(mut.id, tid) : Promise.resolve();
+    return delP.then(() => {
      setMatterConflict(mid, null);
      const srvTs = data && (data.updated_at || (data.state && data.state.updated_at));
-     if (srvTs) {
-      setMatterUpdatedAt(mid, srvTs);
-      if (mid === activeMatterId()) {
-       saveLocalOnly({ updated_at: srvTs });
-      }
-     }
+     if (srvTs) { setMatterUpdatedAt(mid, srvTs); if (mid === activeMatterId()) saveLocalOnly({ updated_at: srvTs }); }
      emitSyncStatusChange();
-     return getPendingMutationCount(tid).then(function (remaining) {
-      emitQueueUpdatedEvent(tid, remaining);
-      return { status: 'synced', remaining: remaining, lastResponse: { ok: true, status: status, data: data } };
-     });
+     return getPendingMutationCount(tid).then((remaining) => { emitQueueUpdatedEvent(tid, remaining); return { status: 'synced', remaining, lastResponse: { ok: true, status, data } }; });
     });
    }
    if (status === 409) {
     const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
     setMatterConflict(mid, {
-     message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.',
-     serverState: serverState,
+     message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while retrying offline edit.', serverState,
      baseUpdatedAt: (data && data.base_updated_at) || (c && c.baseUpdatedAt) || getMatterSyncMeta(mid).updated_at || null,
      serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
-     source: 'indexeddb',
-     offlineMutationId: mut.id !== undefined ? mut.id : linkedId,
-     offlineTenantId: tid,
+     source: 'indexeddb', offlineMutationId: mut.id !== undefined ? mut.id : linkedId, offlineTenantId: tid,
      offlineMutation: Object.assign({}, mut, { patch: bodyObj || (fallbackMut && fallbackMut.patch) || null })
     });
     emitSyncStatusChange();
-    return {
-     status: 'conflict',
-     lastResponse: { ok: false, status: 409, data: data, errorMessage: (res && res.errorMessage) || 'HTTP 409' }
-    };
+    return { status: 'conflict', lastResponse: { ok: false, status: 409, data, errorMessage: (res && res.errorMessage) || 'HTTP 409' } };
    }
-   return {
-    status: 'error',
-    lastResponse: { ok: false, status: status, data: data, errorMessage: (res && res.errorMessage) || ('HTTP ' + status) }
-   };
+   return { status: 'error', lastResponse: { ok: false, status, data, errorMessage: (res && res.errorMessage) || ('HTTP ' + status) } };
   });
  });
 }
@@ -684,6 +632,10 @@ function replayOfflineQueue(tenantId) {
     chain = chain.then(function () {
      if (stopped || !item || item.status === 'failed') return undefined;
      const itemMatterKey = _extractOfflineMutationMatterId(item, null);
+     if (item.status === 'conflict') {
+      if (itemMatterKey) haltedMatters[itemMatterKey] = true;
+      return undefined;
+     }
      if (itemMatterKey && haltedMatters[itemMatterKey]) return undefined;
      const reqOpts = { method: item.method || 'POST', headers: _stripStaleAuthHeaders(item.headers || {}), skipOfflineQueue: true };
      if (item.body !== undefined) reqOpts.body = item.body;
@@ -714,25 +666,30 @@ function replayOfflineQueue(tenantId) {
         const itemBodyObj = typeof item.body === 'string' ? _parseJsonStringSafe(item.body) : null;
         const resolvedMid = _extractOfflineMutationMatterId(item, data) || activeMatterId();
         const serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+        const conflictMsg = (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.';
         conflicts += 1;
         if (!conflictMatterId && resolvedMid) conflictMatterId = resolvedMid;
         if (resolvedMid) haltedMatters[resolvedMid] = true;
         if (itemMatterKey) haltedMatters[itemMatterKey] = true;
-        setMatterConflict(resolvedMid, {
-         message: (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) while replaying offline changes.',
-         serverState: serverState,
-         baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
-         serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
-         source: 'indexeddb',
-         offlineMutationId: item.id,
-         offlineTenantId: tid,
-         offlineMutation: { id: item.id, url: item.url, method: item.method || 'POST', headers: item.headers || {}, body: item.body, patch: itemBodyObj }
+        return updateOfflineMutation(Object.assign({}, item, {
+         status: 'conflict',
+         errorStatus: 409,
+         errorMessage: conflictMsg
+        }), tid).then(function (saved) {
+         const savedId = (saved && saved.id != null) ? saved.id : item.id;
+         setMatterConflict(resolvedMid, {
+          message: conflictMsg,
+          serverState: serverState,
+          baseUpdatedAt: (data && data.base_updated_at) || (itemBodyObj && itemBodyObj.base_updated_at) || getMatterSyncMeta(resolvedMid).updated_at || null,
+          serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+          source: 'indexeddb',
+          offlineMutationId: savedId,
+          offlineTenantId: tid,
+          offlineMutation: { id: savedId, url: item.url, method: item.method || 'POST', headers: item.headers || {}, body: item.body, patch: itemBodyObj }
+         });
+         emitSyncStatusChange();
+         _showBodyToast('Sync conflict · click Review Conflict to compare changes', 'error');
         });
-        emitSyncStatusChange();
-        if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
-         showToast('Sync conflict · click Review Conflict to compare changes', 'error');
-        }
-        return undefined;
        }
        if (status >= 400 && status < 500) {
         failedClientError += 1;
@@ -744,9 +701,7 @@ function replayOfflineQueue(tenantId) {
          failedAt: Date.now()
         }), tid).then(function () {
          const actionLabel = (item && item.method ? item.method + ' ' : '') + ((item && item.url) || 'offline action');
-         if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) {
-          showToast('Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — open Sync Queue to retry or discard.', 'error', { persist: true });
-         }
+         _showBodyToast('Offline change rejected (HTTP ' + status + ') for ' + actionLabel + ' — open Sync Queue to retry or discard.', 'error', { persist: true });
          emitQueueDropEvent(tid, status, item);
         });
        }
@@ -1492,7 +1447,8 @@ function saveDraft(matterId, scope, payload) {
   }));
   return true;
  } catch (err) {
-  console.warn('[flightdeck]', err);
+  if (_isQuotaError(err)) _notifyStorageQuota('draft save', err);
+  else console.warn('[flightdeck]', err);
   return false;
  }
 }
@@ -2775,6 +2731,10 @@ function apiFetch(url, options) {
     errorMessage: reason ? ('Offline · queued for sync (' + reason + ')') : 'Offline · queued for sync'
    };
   }).catch(function (idbErr) {
+   if (_isQuotaError(idbErr)) {
+    const msg = _notifyStorageQuota('offline queue', idbErr);
+    return { ok: false, status: 0, queued: false, quotaExceeded: true, data: null, errorMessage: msg };
+   }
    console.warn('[flightdeck] offline queue unavailable, degrading to direct fetch error:', idbErr);
    return null;
   });
@@ -3201,28 +3161,30 @@ function getSyncStatus(matterId) {
  if (!mid) {
   const authPaused = Boolean((_authPausedByTenant[tid] || idb.authPaused > 0) && idb.pending > 0);
   let state = 'no_matter';
-  if (_replayingQueue) state = 'syncing';
+  if (idb.conflict > 0) state = 'conflict';
+  else if (_replayingQueue) state = 'syncing';
   else if (authPaused) state = 'auth_paused';
-  else if (idb.failed > 0 && idb.pending === 0) state = 'failed';
+  else if (idb.failed > 0) state = 'failed';
   else if (idb.pending > 0) state = offline ? 'offline' : 'pending';
-  return { matter_id: '', state, pendingCount: idb.pending, failedCount: idb.failed, authPaused, offline, conflict: null };
+  return { matter_id: '', state, pendingCount: idb.pending, failedCount: idb.failed, conflictCount: idb.conflict, authPaused, offline, conflict: null };
  }
  if (_matterNotFoundMap[mid]) {
-  return { matter_id: mid, state: 'not_found', pendingCount: 0, failedCount: 0, authPaused: false, offline, conflict: null };
+  return { matter_id: mid, state: 'not_found', pendingCount: 0, failedCount: 0, conflictCount: 0, authPaused: false, offline, conflict: null };
  }
  const ob = _getOutboxCounts(mid);
  const pendingCount = ob.pending + idb.pending;
  const failedCount = ob.failed + idb.failed;
  const authPaused = Boolean((_authPausedByTenant[tid] || ob.authPaused > 0 || idb.authPaused > 0) && pendingCount > 0);
  const conflict = getMatterConflict(mid);
+ const conflictCount = Math.max(idb.conflict, conflict ? 1 : 0);
  let state = 'synced';
- if (conflict) state = 'conflict';
+ if (conflict || idb.conflict > 0) state = 'conflict';
  else if (_activeSyncing[mid] || _replayingQueue) state = 'syncing';
  else if (authPaused) state = 'auth_paused';
- else if (failedCount > 0 && pendingCount === 0) state = 'failed';
+ else if (failedCount > 0) state = 'failed';
  else if (offline) state = 'offline';
  else if (pendingCount > 0) state = 'pending';
- return { matter_id: mid, state, pendingCount, failedCount, authPaused, offline, conflict };
+ return { matter_id: mid, state, pendingCount, failedCount, conflictCount, authPaused, offline, conflict };
 }
 function subscribeSyncStatus(listener) {
  if (typeof listener !== 'function') return function () {};
@@ -3392,29 +3354,39 @@ function flushOutbox(matterId, options) {
    delete _retryTimers[mid];
   }
  }
+ const existingQueue = getOutboxForMatter(mid);
+ if (existingQueue[0] && existingQueue[0].status === 'failed') {
+  emitSyncStatusChange();
+  return Promise.resolve({ status: 'failed', remaining: getPendingOutboxCount(mid), flushed: 0, lastResponse: null });
+ }
  if (getPendingOutboxCount(mid) === 0) {
   emitSyncStatusChange();
-  return Promise.resolve({ status: 'synced', remaining: 0, lastResponse: null });
+  return Promise.resolve({ status: 'synced', remaining: 0, flushed: 0, lastResponse: null });
  }
  if (getMatterConflict(mid) && !opts.force) {
   emitSyncStatusChange();
-  return Promise.resolve({ status: 'conflict', remaining: getPendingOutboxCount(mid), lastResponse: null });
+  return Promise.resolve({ status: 'conflict', remaining: getPendingOutboxCount(mid), flushed: 0, lastResponse: null });
  }
  if (isBrowserOffline() && !opts.force) {
   emitSyncStatusChange();
-  return Promise.resolve({ status: 'offline', remaining: getPendingOutboxCount(mid), lastResponse: null });
+  return Promise.resolve({ status: 'offline', remaining: getPendingOutboxCount(mid), flushed: 0, lastResponse: null });
  }
  _activeSyncing[mid] = true;
  emitSyncStatusChange();
  let lastResponse = null;
  let finalStatus = 'synced';
+ let flushed = 0;
  function step() {
-  const queue = getOutboxForMatter(mid).filter((e) => e && e.status !== 'failed');
+  const queue = getOutboxForMatter(mid);
   if (!queue.length) {
    finalStatus = 'synced';
    return Promise.resolve();
   }
   const head = queue[0];
+  if (head && head.status === 'failed') {
+   finalStatus = 'failed';
+   return Promise.resolve();
+  }
   if (!head || head.matter_id !== mid) {
    if (head) _removeOutboxEntryById(mid, head.id);
    return step();
@@ -3440,31 +3412,24 @@ function flushOutbox(matterId, options) {
    lastResponse = res;
    delete _inFlightEntryId[mid];
    if (res.ok) {
+    flushed += 1;
     _removeOutboxEntryById(mid, head.id);
     setMatterConflict(mid, null);
     invalidateMatterReadCache(mid, head.preserveRailInspectorCache ? { preserveRailInspectorCache: true } : undefined);
     if (res.data && res.data.updated_at) {
      setMatterUpdatedAt(mid, res.data.updated_at);
-     if (mid === activeMatterId()) {
-      saveLocalOnly({ updated_at: res.data.updated_at });
-     }
+     if (mid === activeMatterId()) saveLocalOnly({ updated_at: res.data.updated_at });
     }
     emitSyncStatusChange();
     return step();
    }
-   if (res.status === 409 && res.data && res.data.error === 'QUOTE_BRAKE_ENGAGED') {
+   if (res.status === 409 && res.data && (res.data.error === 'QUOTE_BRAKE_ENGAGED' || res.data.error === 'STAGE_PRECONDITION_FAILED')) {
     _removeOutboxEntryById(mid, head.id);
     if (mid === activeMatterId()) {
-     const reverted = head.previousSelectedStage !== undefined
-      ? saveLocalOnly({ selectedStage: head.previousSelectedStage })
-      : loadState();
-     if (typeof refreshStepperVisuals === 'function') {
-      refreshStepperVisuals(reverted);
-     }
+     const reverted = head.previousSelectedStage !== undefined ? saveLocalOnly({ selectedStage: head.previousSelectedStage }) : loadState();
+     if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(reverted);
     }
-    if (typeof document !== 'undefined') {
-     showToast((res.data && res.data.message) || res.errorMessage, 'error');
-    }
+    if (res.data.error === 'QUOTE_BRAKE_ENGAGED' && typeof document !== 'undefined') showToast((res.data && res.data.message) || res.errorMessage, 'error');
     emitSyncStatusChange();
     return step();
    }
@@ -3476,28 +3441,24 @@ function flushOutbox(matterId, options) {
      const srvTs = res.data.server_updated_at || serverState.updated_at;
      if (srvTs) {
       setMatterUpdatedAt(mid, srvTs);
-      if (mid === activeMatterId()) {
-       saveLocalOnly({ updated_at: srvTs });
-      }
+      if (mid === activeMatterId()) saveLocalOnly({ updated_at: srvTs });
      }
      emitSyncStatusChange();
      return step();
     }
     setMatterConflict(mid, {
      message: (res.data && res.data.message) || res.errorMessage,
-     serverState: serverState,
+     serverState,
      baseUpdatedAt: (res.data && res.data.base_updated_at) || payload.base_updated_at || getMatterSyncMeta(mid).updated_at || null,
      serverUpdatedAt: (res.data && res.data.server_updated_at) || (serverState && serverState.updated_at) || null
     });
-    if (typeof document !== 'undefined') {
-     showToast('Sync conflict · click Review Conflict to compare changes', 'error');
-    }
+    if (typeof document !== 'undefined') showToast('Sync conflict · click Review Conflict to compare changes', 'error');
     finalStatus = 'conflict';
     return Promise.resolve();
    }
    if (res.status === 0 || res.status >= 500) {
     const attempts = _incrementOutboxEntryAttempts(mid, head.id);
-    console.warn('[flightdeck] /api/state sync failed (queued for retry):', res.status, res.errorMessage);
+    console.warn('[fd] /api/state retry:', res.status, res.errorMessage);
     _scheduleOutboxBackoff(mid, attempts);
     finalStatus = (isBrowserOffline() || res.status === 0) ? 'offline' : 'pending';
     return Promise.resolve();
@@ -3514,36 +3475,17 @@ function flushOutbox(matterId, options) {
     emitSyncStatusChange();
     return Promise.resolve();
    }
-   _updateOutboxEntryById(mid, head.id, {
-    status: 'failed',
-    errorStatus: res.status,
-    errorMessage: res.errorMessage || ('HTTP ' + res.status),
-    failedAt: Date.now()
-   });
-   console.warn('[fd] /api/state rejected mutation (retained):', res.status, res.errorMessage);
+   const errMsg = res.errorMessage || ('HTTP ' + res.status);
+   _updateOutboxEntryById(mid, head.id, { status: 'failed', errorStatus: res.status, errorMessage: errMsg, failedAt: Date.now() });
+   console.warn('[fd] /api/state rejected (halted):', res.status, errMsg);
+   _showBodyToast('Sync rejected (HTTP ' + res.status + '): ' + errMsg + ' — open Sync Queue to retry or discard.', 'error', { persist: true });
+   finalStatus = 'failed';
    emitSyncStatusChange();
-   return step();
+   return Promise.resolve();
   });
  }
- const promise = Promise.resolve()
-  .then(step)
-  .then(function () {
-   delete _activeSyncing[mid];
-   delete _inFlightEntryId[mid];
-   delete _inFlightFlush[mid];
-   emitSyncStatusChange();
-   return {
-    status: finalStatus,
-    remaining: getPendingOutboxCount(mid),
-    lastResponse: lastResponse
-   };
-  }, function (err) {
-   delete _activeSyncing[mid];
-   delete _inFlightEntryId[mid];
-   delete _inFlightFlush[mid];
-   emitSyncStatusChange();
-   throw err;
-  });
+ const _endFlush = () => { delete _activeSyncing[mid]; delete _inFlightEntryId[mid]; delete _inFlightFlush[mid]; emitSyncStatusChange(); };
+ const promise = Promise.resolve().then(step).then(() => { _endFlush(); return { status: finalStatus, remaining: getPendingOutboxCount(mid), flushed, lastResponse }; }, (err) => { _endFlush(); throw err; });
  _inFlightFlush[mid] = promise;
  return promise;
 }
@@ -3577,14 +3519,16 @@ function getSyncBadgeState() {
  const idb = _getIdbQueueCounts(tid);
  const pendingCount = ob.pending + idb.pending;
  const failedCount = ob.failed + idb.failed;
+ const conflictCount = Math.max(idb.conflict, getMatterConflict(mid) ? 1 : 0);
  const authPaused = Boolean((_authPausedByTenant[tid] || ob.authPaused > 0 || idb.authPaused > 0) && pendingCount > 0);
  const anySyncing = _replayingQueue || Object.keys(_activeSyncing).some((k) => Boolean(_activeSyncing[k]));
  let status = 'online';
  if (anySyncing) status = 'syncing';
+ else if (conflictCount > 0) status = 'conflict';
  else if (authPaused) status = 'auth_paused';
  else if (!online) status = 'offline';
- else if (failedCount > 0 && pendingCount === 0) status = 'failed';
- return { status, pendingCount, failedCount, authPaused, online };
+ else if (failedCount > 0) status = 'failed';
+ return { status, pendingCount, failedCount, conflictCount, authPaused, online };
 }
 function notifySyncStatusChange() {
  if (!_syncBadgeListeners.length) return;
@@ -3639,100 +3583,67 @@ function flushOfflineQueue(options) {
   mids.splice(mids.indexOf(activeMid), 1);
   mids.unshift(activeMid);
  }
- const beforeOutbox = _getOutboxCounts('', tid).pending;
+ let obFlushed = 0;
  let hadError = false;
  let pausedAuth = false;
  let chain = Promise.resolve();
  mids.forEach((mid) => {
   chain = chain.then(() => flushOutbox(mid, { bypassBackoff: true }).then((res) => {
+   obFlushed += Number(res && res.flushed) || 0;
    if (res && res.status === 'auth_required') { pausedAuth = true; hadError = true; }
    else if (res && res.status !== 'synced') hadError = true;
   }));
  });
  return chain.then(() => {
-  if (pausedAuth || !tid || !getIndexedDBRef()) return { replayed: 0, pausedAuth, remaining: _getIdbQueueCounts(tid).pending, failed: _getIdbQueueCounts(tid).failed, failedClientError: 0 };
+  if (pausedAuth || !tid || !getIndexedDBRef()) return { replayed: 0, pausedAuth, remaining: _getIdbQueueCounts(tid).pending, failed: _getIdbQueueCounts(tid).failed, failedClientError: 0, conflicts: _getIdbQueueCounts(tid).conflict };
   return replayOfflineQueue(tid);
  }).then((idbRes) => {
   const afterOb = _getOutboxCounts('', tid);
   const idbCounts = _getIdbQueueCounts(tid);
   const remaining = afterOb.pending + idbCounts.pending;
   const failed = afterOb.failed + idbCounts.failed;
+  const conflicts = Math.max(Number(idbRes && idbRes.conflicts) || 0, idbCounts.conflict);
   if (idbRes && idbRes.pausedAuth) { pausedAuth = true; hadError = true; }
-  if (idbRes && (idbRes.failedClientError > 0 || idbRes.conflicts > 0 || idbRes.remaining > 0)) hadError = true;
-  const flushed = Math.max(0, beforeOutbox - afterOb.pending) + (Number(idbRes && idbRes.replayed) || 0);
+  if (afterOb.failed > 0 || idbCounts.failed > 0 || conflicts > 0 || (idbRes && (idbRes.failedClientError > 0 || idbRes.conflicts > 0 || idbRes.remaining > 0))) hadError = true;
+  const flushed = obFlushed + (Number(idbRes && idbRes.replayed) || 0);
   emitSyncStatusChange();
-  return { flushed, remaining, failed, pausedAuth, hadError, replay: idbRes };
+  return { flushed, remaining, failed, conflicts, pausedAuth, hadError, replay: idbRes };
  });
 }
 function syncRemoteState(patch, eventMessage, previousSelectedStage, options) {
- const current = loadState();
- const mid = String((patch && patch.matter_id) || current.matter_id || '').trim();
- if (!mid) {
-  return Promise.resolve({
-   ok: false,
-   status: 0,
-   queued: false,
-   data: null,
-   errorMessage: 'No active matter selected'
-  });
- }
- const prevStage = previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage;
+ const current = loadState(), mid = String((patch && patch.matter_id) || current.matter_id || '').trim();
+ if (!mid) return Promise.resolve({ ok: false, status: 0, queued: false, data: null, errorMessage: 'No active matter selected' });
  recordMatterLocalEditAt(mid, new Date().toISOString());
- enqueueOutboxMutation(mid, patch, eventMessage, prevStage, options);
- return flushOutbox(mid).then(function (result) {
-  return result.lastResponse || {
-   ok: result.status === 'synced',
-   status: result.status === 'synced' ? 200 : 0,
-   queued: result.remaining > 0,
-   data: null,
-   errorMessage: ''
-  };
- });
+ enqueueOutboxMutation(mid, patch, eventMessage, previousSelectedStage !== undefined ? previousSelectedStage : current.selectedStage, options);
+ return flushOutbox(mid).then((r) => r.lastResponse || { ok: r.status === 'synced', status: r.status === 'synced' ? 200 : 0, queued: r.remaining > 0, data: null, errorMessage: '' });
 }
 function saveState(patch, eventMessage, options) {
- const opts = options && typeof options === 'object' ? options : {};
- const previous = loadState();
- const next = saveLocalOnly(patch);
- if (typeof invalidateMatterReadCache === 'function') {
-  invalidateMatterReadCache(next.matter_id, options);
- }
- const syncPromise = syncRemoteState(patch, eventMessage, previous.selectedStage, options);
+ const opts = options && typeof options === 'object' ? options : {}, previous = loadState(), next = saveLocalOnly(patch);
+ if (typeof invalidateMatterReadCache === 'function') invalidateMatterReadCache(next.matter_id, options);
+ const syncP = syncRemoteState(patch, eventMessage, previous.selectedStage, options);
  if (typeof opts.onSuccess === 'function' || typeof opts.onError === 'function') {
-  syncPromise.then(function (res) {
-   if (res && (res.ok || res.queued)) {
-    if (typeof opts.onSuccess === 'function') opts.onSuccess(res, next);
-   } else if (typeof opts.onError === 'function') {
-    opts.onError(res || { ok: false, status: 0, errorMessage: 'State save failed' }, previous);
-   }
-  }).catch(function (err) {
-   console.warn('[flightdeck] saveState remote sync error:', err);
-   if (typeof opts.onError === 'function') {
-    opts.onError({ ok: false, status: 0, errorMessage: (err && err.message) || 'State save failed' }, previous);
-   }
+  syncP.then((res) => {
+   if (res && (res.ok || res.queued)) { if (typeof opts.onSuccess === 'function') opts.onSuccess(res, next); }
+   else if (typeof opts.onError === 'function') opts.onError(res || { ok: false, status: 0, errorMessage: 'State save failed' }, previous);
+  }).catch((err) => {
+   console.warn('[fd] saveState sync error:', err);
+   if (typeof opts.onError === 'function') opts.onError({ ok: false, status: 0, errorMessage: (err && err.message) || 'State save failed' }, previous);
   });
  }
- if (typeof refreshStepperVisuals === 'function') {
-  refreshStepperVisuals(next);
- }
- if (typeof refreshStage02ParityGuardUI === 'function') {
-  refreshStage02ParityGuardUI(next);
- }
- if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') {
-  window.__fdRefreshLifecycleBar(next);
- }
+ if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(next);
+ if (typeof refreshStage02ParityGuardUI === 'function') refreshStage02ParityGuardUI(next);
+ if (typeof window !== 'undefined' && typeof window.__fdRefreshLifecycleBar === 'function') window.__fdRefreshLifecycleBar(next);
  return next;
 }
 function applyServerStateLocal(serverState) {
  if (!serverState || typeof serverState !== 'object') return loadState();
- const next = saveLocalOnly(serverState);
- const mid = String(serverState.matter_id || next.matter_id || activeMatterId() || '').trim();
+ const next = saveLocalOnly(serverState), mid = String(serverState.matter_id || next.matter_id || activeMatterId() || '').trim();
  if (mid && serverState.updated_at) setMatterUpdatedAt(mid, serverState.updated_at);
  return next;
 }
 function advanceSelectedStage(nextStage, eventMessage, options) {
- const opts = options && typeof options === 'object' ? options : {};
- const cur = loadState();
- const finish = function (res) {
+ const opts = options && typeof options === 'object' ? options : {}, cur = loadState();
+ const finish = (res) => {
   const next = saveLocalOnly({ selectedStage: nextStage });
   if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(next);
   if (typeof opts.onSuccess === 'function') opts.onSuccess(next, res);
@@ -3740,7 +3651,7 @@ function advanceSelectedStage(nextStage, eventMessage, options) {
   return res;
  };
  if (!String(cur.matter_id || '').trim()) return Promise.resolve(finish({ ok: true, status: 200, data: null }));
- return syncRemoteState({ selectedStage: nextStage }, eventMessage, cur.selectedStage, opts).then(function (res) {
+ return syncRemoteState({ selectedStage: nextStage }, eventMessage, cur.selectedStage, opts).then((res) => {
   if (!res || !res.ok) {
    const handled409 = res && res.status === 409 && res.data && (res.data.error === 'QUOTE_BRAKE_ENGAGED' || res.data.error === 'STATE_CONFLICT');
    if (!handled409) showToast((res && res.errorMessage) || opts.errorMessage || 'Failed to advance stage', 'error');
@@ -3807,7 +3718,10 @@ function listUnifiedOfflineQueue(tenantId) {
     timestamp: Number(it.failedAt || it.createdAt) || Date.now(), errorStatus: it.errorStatus || null, errorMessage: it.errorMessage || '', failedAt: it.failedAt || null
    });
   });
-  return out.sort((a, b) => (a.status === 'failed' ? -1 : 0) - (b.status === 'failed' ? -1 : 0) || (a.timestamp - b.timestamp));
+  return out.sort((a, b) => {
+   const r = (s) => (s === 'conflict' ? -2 : (s === 'failed' ? -1 : 0));
+   return (r(a.status) - r(b.status)) || (a.timestamp - b.timestamp);
+  });
  });
 }
 function _resetEntryPending(e) {
@@ -3860,25 +3774,37 @@ function openOfflineQueueDrawer(options) {
    body.textContent = '';
    if (!items.length) { body.appendChild(_fdEl('p', 'font-mono text-mono-sm text-on-surface-variant', 'All queued offline edits are synced.')); return; }
    items.forEach((it) => {
-    const isFail = it.status === 'failed', isAuth = it.status === 'auth_paused';
-    const row = _fdEl('div', 'fd-queue-item p-sm rounded border bg-surface flex flex-col gap-xs ' + (isFail ? 'border-error' : (isAuth ? 'border-warning' : 'border-outline-variant')));
+    const isConflict = it.status === 'conflict', isFail = it.status === 'failed', isAuth = it.status === 'auth_paused';
+    const row = _fdEl('div', 'fd-queue-item p-sm rounded border bg-surface flex flex-col gap-xs ' + ((isFail || isConflict) ? 'border-error' : (isAuth ? 'border-warning' : 'border-outline-variant')));
     row.dataset.queueStore = it.store; row.dataset.queueStatus = it.status;
     const top = _fdEl('div', 'flex items-center justify-between gap-xs');
     top.appendChild(_fdEl('span', 'font-mono text-mono-sm text-on-surface truncate', it.label));
-    top.appendChild(_fdEl('span', 'font-mono text-mono-xs px-xs py-0.5 rounded uppercase ' + (isFail ? 'bg-error text-on-error' : (isAuth ? 'bg-warning text-on-surface' : 'bg-secondary-container text-on-secondary-container')), isAuth ? 'AUTH PAUSED' : it.status.toUpperCase()));
+    top.appendChild(_fdEl('span', 'fd-queue-status-badge font-mono text-mono-xs px-xs py-0.5 rounded uppercase ' + ((isFail || isConflict) ? 'bg-error text-on-error' : (isAuth ? 'bg-warning text-on-surface' : 'bg-secondary-container text-on-secondary-container')), isAuth ? 'AUTH PAUSED' : it.status.toUpperCase()));
     row.appendChild(top);
     row.appendChild(_fdEl('div', 'font-mono text-mono-xs text-on-surface-variant', (it.store === 'indexeddb' ? 'Offline Queue' : 'State Outbox') + ' · ' + new Date(it.timestamp).toLocaleTimeString()));
     if (it.errorMessage || it.errorStatus) {
      row.appendChild(_fdEl('div', 'fd-queue-item-error font-mono text-mono-xs text-error', (it.errorStatus ? 'HTTP ' + it.errorStatus + ': ' : '') + (it.errorMessage || 'Rejected by server')));
     }
     const acts = _fdEl('div', 'flex items-center justify-end gap-xs pt-xs');
-    const rBtn = _fdEl('button', 'fd-queue-retry-btn px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-xs cursor-pointer', 'Retry');
-    rBtn.type = 'button';
-    rBtn.addEventListener('click', () => retryOfflineQueueItem(it.store, it.id, it.matter_id, tid).then(() => { if (opts.onUpdated) opts.onUpdated(); return renderItems(); }));
+    if (isConflict) {
+     const cBtn = _fdEl('button', 'fd-queue-review-conflict-btn px-xs py-0.5 rounded bg-error text-on-error border border-error font-mono text-mono-xs cursor-pointer', 'Review Conflict');
+     cBtn.type = 'button';
+     cBtn.addEventListener('click', () => {
+      if (typeof openConflictResolutionModal === 'function') {
+       openConflictResolutionModal({ matterId: it.matter_id || activeMatterId(), triggerEl: cBtn, onResolved: () => { if (opts.onUpdated) opts.onUpdated(); return renderItems(); } });
+      }
+     });
+     acts.appendChild(cBtn);
+    } else {
+     const rBtn = _fdEl('button', 'fd-queue-retry-btn px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary font-mono text-mono-xs cursor-pointer', 'Retry');
+     rBtn.type = 'button';
+     rBtn.addEventListener('click', () => retryOfflineQueueItem(it.store, it.id, it.matter_id, tid).then(() => { if (opts.onUpdated) opts.onUpdated(); return renderItems(); }));
+     acts.appendChild(rBtn);
+    }
     const dBtn = _fdEl('button', 'fd-queue-discard-btn px-xs py-0.5 rounded bg-surface text-error border border-error font-mono text-mono-xs cursor-pointer', 'Discard');
     dBtn.type = 'button';
     dBtn.addEventListener('click', () => discardOfflineQueueItem(it.store, it.id, it.matter_id, tid).then(() => { if (opts.onUpdated) opts.onUpdated(); return renderItems(); }));
-    acts.appendChild(rBtn); acts.appendChild(dBtn); row.appendChild(acts);
+    acts.appendChild(dBtn); row.appendChild(acts);
     body.appendChild(row);
    });
   });
@@ -3921,70 +3847,41 @@ function showToast(message, tone, options) {
  }
  let host = document.getElementById('flightdeck-toast');
  if (!host) {
-  host = document.createElement('div');
+  host = _fdEl('div');
   host.id = 'flightdeck-toast';
-  host.setAttribute('role', 'status');
-  host.setAttribute('aria-live', 'polite');
+  host.setAttribute('role', 'status'); host.setAttribute('aria-live', 'polite');
   document.body.appendChild(host);
  }
- const persist = Boolean(opts.persist);
- const duration = typeof opts.duration === 'number' && opts.duration > 0 ? opts.duration : 4500;
+ const persist = Boolean(opts.persist), duration = typeof opts.duration === 'number' && opts.duration > 0 ? opts.duration : 4500;
  host.setAttribute('role', isError ? 'alert' : 'status');
  host.setAttribute('aria-live', isError ? 'assertive' : 'polite');
- host.dataset.tone = tone || 'ok';
- host.dataset.persist = String(persist);
- let toneClass = 'fd-toast--ok border-primary bg-surface-container text-on-surface';
- if (isError) {
-  toneClass = 'fd-toast--error border-error bg-surface-container text-error';
- } else if (tone === 'hold') {
-  toneClass = 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container';
- }
+ host.dataset.tone = tone || 'ok'; host.dataset.persist = String(persist);
+ const toneClass = isError ? 'fd-toast--error border-error bg-surface-container text-error' : (tone === 'hold' ? 'fd-toast--hold border-secondary bg-surface-container text-on-secondary-container' : 'fd-toast--ok border-primary bg-surface-container text-on-surface');
  host.className = 'fd-toast ' + toneClass;
  if (host.style) host.style.zIndex = '60';
- const toastToken = (host._toastToken || 0) + 1;
- host._toastToken = toastToken;
+ const toastToken = (host._toastToken || 0) + 1; host._toastToken = toastToken;
  host.textContent = String(message == null ? '' : message);
  const actionLabel = typeof opts.actionLabel === 'string' ? opts.actionLabel.trim() : '';
  if (actionLabel && typeof opts.onAction === 'function') {
-  const actionBtn = document.createElement('button');
-  actionBtn.type = 'button';
-  actionBtn.className = 'fd-toast-action';
-  actionBtn.textContent = actionLabel;
+  const actionBtn = _fdEl('button', 'fd-toast-action', actionLabel); actionBtn.type = 'button';
   let actionFired = false;
-  actionBtn.addEventListener('click', function () {
+  actionBtn.addEventListener('click', () => {
    if (actionFired) return;
    actionFired = true;
-   try {
-    opts.onAction();
-   } finally {
-    if (host._toastToken === toastToken) {
-     hideToast();
-    }
-   }
+   try { opts.onAction(); } finally { if (host._toastToken === toastToken) hideToast(); }
   });
   host.appendChild(actionBtn);
  }
- const dismissBtn = document.createElement('button');
- dismissBtn.type = 'button';
- dismissBtn.className = 'fd-toast-dismiss';
+ const dismissBtn = _fdEl('button', 'fd-toast-dismiss', '×'); dismissBtn.type = 'button';
  dismissBtn.setAttribute('aria-label', 'Dismiss notification');
- dismissBtn.textContent = '×';
- dismissBtn.addEventListener('click', function () {
-  hideToast();
- });
+ dismissBtn.addEventListener('click', hideToast);
  host.appendChild(dismissBtn);
  host.hidden = false;
- clearTimeout(host._timer);
- clearTimeout(host._leaveTimer);
- host._timer = null;
- host._leaveTimer = null;
+ clearTimeout(host._timer); clearTimeout(host._leaveTimer); host._timer = null; host._leaveTimer = null;
  if (!persist) {
-  host._timer = setTimeout(function () {
+  host._timer = setTimeout(() => {
    host.classList.add('fd-toast--leaving');
-   host._leaveTimer = setTimeout(function () {
-    host.hidden = true;
-    host.classList.remove('fd-toast--leaving');
-   }, 180);
+   host._leaveTimer = setTimeout(() => { host.hidden = true; host.classList.remove('fd-toast--leaving'); }, 180);
   }, duration);
  }
 }
@@ -3995,40 +3892,25 @@ function replayPendingToast() {
   if (!raw) return;
   window.sessionStorage.removeItem(PENDING_TOAST_KEY);
   const parsed = JSON.parse(raw);
-  if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
-   showToast(parsed.message, parsed.tone || 'ok');
-  }
- } catch (_) {
-  console.warn('[flightdeck] replayPendingToast failed:', _);
- }
+  if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) showToast(parsed.message, parsed.tone || 'ok');
+ } catch (_) { console.warn('[fd] replayPendingToast:', _); }
 }
 function navigateTo(route, toastMessage, toneOrOptions, matterIdArg) {
  if (!route) return;
- let tone = 'ok';
- let matterId = matterIdArg;
+ let tone = 'ok', matterId = matterIdArg;
  if (toneOrOptions && typeof toneOrOptions === 'object') {
   if (toneOrOptions.tone) tone = toneOrOptions.tone;
   if (toneOrOptions.matterId != null) matterId = toneOrOptions.matterId;
  } else if (typeof toneOrOptions === 'string' && toneOrOptions.trim()) {
   const val = toneOrOptions.trim();
-  if (val === 'ok' || val === 'hold' || val === 'err' || val === 'warn' || val === 'info') {
-   tone = val;
-  } else if (matterId == null) {
-   matterId = val;
-  }
+  if (val === 'ok' || val === 'hold' || val === 'err' || val === 'warn' || val === 'info') tone = val;
+  else if (matterId == null) matterId = val;
  }
  const target = buildMatterUrl(route, matterId);
  if (toastMessage) {
   try {
-   if (window.sessionStorage) {
-    window.sessionStorage.setItem(
-     PENDING_TOAST_KEY,
-     JSON.stringify({ message: String(toastMessage), tone: tone || 'ok', ts: Date.now() })
-    );
-   }
-  } catch (_) {
-   console.warn('[flightdeck] sessionStorage unavailable for pending toast:', _);
-  }
+   if (window.sessionStorage) window.sessionStorage.setItem(PENDING_TOAST_KEY, JSON.stringify({ message: String(toastMessage), tone: tone || 'ok', ts: Date.now() }));
+  } catch (_) { console.warn('[fd] pending toast:', _); }
  }
  window.location.href = target;
 }
@@ -4107,145 +3989,66 @@ function withPendingButton(button, options, asyncFn) {
   });
 }
 function openFlightdeckModal(options) {
- const opts = options && typeof options === 'object' ? options : {};
- const previousFocus = opts.triggerEl || (document && document.activeElement) || null;
- const tone = opts.tone || 'primary';
- let panelBorderClass = 'border-primary';
- let confirmBtnClass = 'px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer inline-flex items-center gap-xs';
- if (tone === 'error') {
-  panelBorderClass = 'border-error';
-  confirmBtnClass = 'px-lg py-sm rounded bg-error text-on-error border border-error font-label text-label-lg hover:opacity-90 cursor-pointer inline-flex items-center gap-xs';
- } else if (tone === 'secondary') {
-  panelBorderClass = 'border-secondary';
-  confirmBtnClass = 'px-lg py-sm rounded bg-secondary-container text-on-secondary-container border border-secondary font-label text-label-lg hover:opacity-90 cursor-pointer inline-flex items-center gap-xs';
- }
- const existing = document.getElementById(opts.id || 'fd-shared-modal');
- if (existing && existing.parentElement && typeof existing.parentElement.removeChild === 'function') {
-  existing.parentElement.removeChild(existing);
- }
- return new Promise(function (resolve) {
+ const opts = options && typeof options === 'object' ? options : {}, previousFocus = opts.triggerEl || (document && document.activeElement) || null;
+ const tone = opts.tone || 'primary', btnBase = 'px-lg py-sm rounded border font-label text-label-lg cursor-pointer inline-flex items-center gap-xs ';
+ const panelBorderClass = tone === 'error' ? 'border-error' : (tone === 'secondary' ? 'border-secondary' : 'border-primary');
+ const confirmBtnClass = btnBase + (tone === 'error' ? 'bg-error text-on-error border-error hover:opacity-90' : (tone === 'secondary' ? 'bg-secondary-container text-on-secondary-container border-secondary hover:opacity-90' : 'bg-primary text-on-primary border-primary hover:bg-on-primary-container'));
+ const modalId = opts.id || 'fd-shared-modal', existing = document.getElementById(modalId);
+ if (existing && existing.parentElement && typeof existing.parentElement.removeChild === 'function') existing.parentElement.removeChild(existing);
+ return new Promise((resolve) => {
   let settled = false;
-  const modalId = opts.id || 'fd-shared-modal';
-  const titleId = modalId + '-title';
-  const overlay = document.createElement('div');
-  overlay.id = modalId;
-  overlay.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
-  overlay.setAttribute('role', 'dialog');
-  overlay.setAttribute('aria-modal', 'true');
-  overlay.setAttribute('aria-labelledby', titleId);
-  const panel = document.createElement('div');
-  panel.className = 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg fd-modal-panel';
-  const header = document.createElement('div');
-  header.className = 'flex items-center justify-between pb-sm border-b border-outline-variant gap-sm';
-  const titleEl = document.createElement('h2');
-  titleEl.id = titleId;
-  titleEl.className = 'font-headline text-headline-md text-on-surface';
-  titleEl.textContent = opts.title || 'Confirm Action';
-  const closeBtn = document.createElement('button');
-  closeBtn.type = 'button';
-  closeBtn.className = 'text-on-surface-variant hover:text-primary cursor-pointer fd-modal-close';
-  closeBtn.setAttribute('aria-label', 'Close dialog');
-  const closeIcon = document.createElement('span');
-  closeIcon.className = 'material-symbols-outlined';
+  const titleId = modalId + '-title', overlay = _fdEl('div', 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop');
+  overlay.id = modalId; overlay.setAttribute('role', 'dialog'); overlay.setAttribute('aria-modal', 'true'); overlay.setAttribute('aria-labelledby', titleId);
+  const panel = _fdEl('div', 'w-full max-w-md rounded-md bg-surface-container border-2 ' + panelBorderClass + ' p-xl flex flex-col gap-lg fd-modal-panel');
+  const header = _fdEl('div', 'flex items-center justify-between pb-sm border-b border-outline-variant gap-sm');
+  const titleEl = _fdEl('h2', 'font-headline text-headline-md text-on-surface', opts.title || 'Confirm Action'); titleEl.id = titleId;
+  const closeBtn = _fdEl('button', 'text-on-surface-variant hover:text-primary cursor-pointer fd-modal-close');
+  closeBtn.type = 'button'; closeBtn.setAttribute('aria-label', 'Close dialog');
+  const closeIcon = _fdEl('span', 'material-symbols-outlined', 'close');
   closeIcon.setAttribute('aria-hidden', 'true');
-  closeIcon.textContent = 'close';
   closeBtn.appendChild(closeIcon);
-  header.appendChild(titleEl);
-  header.appendChild(closeBtn);
-  panel.appendChild(header);
-  const body = document.createElement('div');
-  body.className = 'flex flex-col gap-md fd-modal-body';
-  if (opts.message) {
-   const msgEl = document.createElement('p');
-   msgEl.className = 'font-body text-body-md text-on-surface-variant leading-relaxed';
-   msgEl.textContent = String(opts.message);
-   body.appendChild(msgEl);
-  }
-  if (opts.bodyNode) {
-   body.appendChild(opts.bodyNode);
-  }
+  header.appendChild(titleEl); header.appendChild(closeBtn); panel.appendChild(header);
+  const body = _fdEl('div', 'flex flex-col gap-md fd-modal-body');
+  if (opts.message) body.appendChild(_fdEl('p', 'font-body text-body-md text-on-surface-variant leading-relaxed', String(opts.message)));
+  if (opts.bodyNode) body.appendChild(opts.bodyNode);
   panel.appendChild(body);
-  const footer = document.createElement('div');
-  footer.className = 'flex items-center justify-end gap-sm pt-sm border-t border-outline-variant';
+  const footer = _fdEl('div', 'flex items-center justify-end gap-sm pt-sm border-t border-outline-variant');
   let cancelBtn = null;
   if (opts.cancelLabel !== null) {
-   cancelBtn = document.createElement('button');
-   cancelBtn.type = 'button';
-   cancelBtn.className = 'px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer fd-modal-cancel';
-   cancelBtn.textContent = opts.cancelLabel || 'Cancel';
-   footer.appendChild(cancelBtn);
+   cancelBtn = _fdEl('button', 'px-md py-sm rounded bg-surface text-on-surface-variant border border-outline-variant font-label text-label-lg hover:border-outline cursor-pointer fd-modal-cancel', opts.cancelLabel || 'Cancel');
+   cancelBtn.type = 'button'; footer.appendChild(cancelBtn);
   }
   let confirmBtn = null;
   if (!opts.hideConfirm) {
-   confirmBtn = document.createElement('button');
-   confirmBtn.type = 'button';
-   confirmBtn.className = confirmBtnClass + ' fd-modal-confirm';
-   confirmBtn.textContent = opts.confirmLabel || 'Confirm';
-   footer.appendChild(confirmBtn);
+   confirmBtn = _fdEl('button', confirmBtnClass + ' fd-modal-confirm', opts.confirmLabel || 'Confirm');
+   confirmBtn.type = 'button'; footer.appendChild(confirmBtn);
   }
-  panel.appendChild(footer);
-  overlay.appendChild(panel);
-  document.body.appendChild(overlay);
+  panel.appendChild(footer); overlay.appendChild(panel); document.body.appendChild(overlay);
   function finish(value) {
    if (settled) return;
    settled = true;
-   if (typeof document.removeEventListener === 'function') {
-    document.removeEventListener('keydown', onKeyDown, true);
-   }
-   if (overlay.parentElement && typeof overlay.parentElement.removeChild === 'function') {
-    overlay.parentElement.removeChild(overlay);
-   } else {
-    overlay.hidden = true;
-   }
+   if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onKeyDown, true);
+   if (overlay.parentElement && typeof overlay.parentElement.removeChild === 'function') overlay.parentElement.removeChild(overlay);
+   else overlay.hidden = true;
    if (previousFocus && typeof previousFocus.focus === 'function') {
-    try {
-     previousFocus.focus();
-    } catch (err) {
-     if (typeof console !== 'undefined' && console.warn) {
-      console.warn('[flightdeck-core] Unable to restore modal trigger focus:', err);
-     }
-    }
+    try { previousFocus.focus(); } catch (err) { console.warn('[fd] modal focus:', err); }
    }
    resolve(value);
   }
-  const ctx = {
-   overlay: overlay,
-   panel: panel,
-   body: body,
-   confirmBtn: confirmBtn,
-   cancelBtn: cancelBtn,
-   closeBtn: closeBtn,
-   close: finish
-  };
-  function handleCancel() {
-   finish(opts.cancelValue !== undefined ? opts.cancelValue : null);
-  }
+  const ctx = { overlay, panel, body, confirmBtn, cancelBtn, closeBtn, close: finish };
+  const handleCancel = () => finish(opts.cancelValue !== undefined ? opts.cancelValue : null);
   function handleConfirm() {
    if (typeof opts.onConfirm === 'function') {
     const res = opts.onConfirm(ctx);
     if (res === false) return;
-    if (res && typeof res.then === 'function') {
-     res.then(function (resolvedVal) {
-      if (resolvedVal !== false) finish(resolvedVal);
-     });
-     return;
-    }
+    if (res && typeof res.then === 'function') { res.then((v) => { if (v !== false) finish(v); }); return; }
     finish(res);
-   } else {
-    finish(true);
-   }
+   } else finish(true);
   }
   function onKeyDown(e) {
    if (settled) return;
-   if (e.key === 'Escape') {
-    e.preventDefault();
-    if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    handleCancel();
-    return;
-   }
-   if (e.key === 'Tab') {
-    trapTabFocus(e, panel);
-   }
+   if (e.key === 'Escape') { e.preventDefault(); if (typeof e.stopPropagation === 'function') e.stopPropagation(); handleCancel(); return; }
+   if (e.key === 'Tab') trapTabFocus(e, panel);
   }
   closeBtn.addEventListener('click', handleCancel);
   if (cancelBtn) cancelBtn.addEventListener('click', handleCancel);
@@ -4373,216 +4176,89 @@ function openPromptModal(options) {
   }
  });
 }
-const _CONFLICT_FIELD_LABELS = {
- nickname: 'Callsign / Nickname',
- intake_summary: 'Intake Summary',
- entity: 'Entity / Brand',
- isolated: 'Client Isolation',
- selectedStage: 'Selected Stage',
- frozenRelease: 'Frozen Release',
- archived: 'Archived',
- pricing_tier: 'Pricing Tier',
- full_value_usd: 'Full Value (USD)',
- overhead_floor_usd: 'Overhead Floor (USD)',
- quote_usd: 'Quote (USD)',
- quote_breakdown: 'Quote Breakdown',
- discovery_json: 'Discovery JSON',
- webhookQueueCount: 'Webhook Queue Count'
-};
-const _CONFLICT_FIELD_ORDER = [
- 'nickname',
- 'entity',
- 'isolated',
- 'selectedStage',
- 'intake_summary',
- 'pricing_tier',
- 'full_value_usd',
- 'overhead_floor_usd',
- 'quote_usd',
- 'quote_breakdown',
- 'discovery_json',
- 'frozenRelease',
- 'archived',
- 'webhookQueueCount'
-];
-const _CONFLICT_IGNORED_KEYS = {
- matter_id: true,
- base_updated_at: true,
- updated_at: true,
- force: true,
- event: true
-};
+const _CONFLICT_FIELD_LABELS = { nickname: 'Callsign / Nickname', intake_summary: 'Intake Summary', entity: 'Entity / Brand', isolated: 'Client Isolation', selectedStage: 'Selected Stage', frozenRelease: 'Frozen Release', archived: 'Archived', pricing_tier: 'Pricing Tier', full_value_usd: 'Full Value (USD)', overhead_floor_usd: 'Overhead Floor (USD)', quote_usd: 'Quote (USD)', quote_breakdown: 'Quote Breakdown', discovery_json: 'Discovery JSON', webhookQueueCount: 'Webhook Queue Count' };
+const _CONFLICT_FIELD_ORDER = ['nickname', 'entity', 'isolated', 'selectedStage', 'intake_summary', 'pricing_tier', 'full_value_usd', 'overhead_floor_usd', 'quote_usd', 'quote_breakdown', 'discovery_json', 'frozenRelease', 'archived', 'webhookQueueCount'];
+const _CONFLICT_IGNORED_KEYS = { matter_id: true, base_updated_at: true, updated_at: true, force: true, event: true };
 const _CONFLICT_TRUNCATE_LIMIT = 90;
 function _humanizeConflictFieldLabel(key) {
- if (Object.prototype.hasOwnProperty.call(_CONFLICT_FIELD_LABELS, key)) {
-  return _CONFLICT_FIELD_LABELS[key];
- }
- if (String(key).indexOf('gates.') === 0) {
-  return 'Gate ' + String(key).slice(6).toUpperCase();
- }
- return String(key || '')
-  .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-  .replace(/[_-]+/g, ' ')
-  .replace(/\b\w/g, function (ch) { return ch.toUpperCase(); });
+ if (Object.prototype.hasOwnProperty.call(_CONFLICT_FIELD_LABELS, key)) return _CONFLICT_FIELD_LABELS[key];
+ if (String(key).indexOf('gates.') === 0) return 'Gate ' + String(key).slice(6).toUpperCase();
+ return String(key || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 function _formatConflictTimestamp(iso) {
- if (!iso) return 'Unknown';
- const raw = String(iso).trim();
+ const raw = String(iso || '').trim();
  if (!raw) return 'Unknown';
  const parsed = new Date(raw);
  if (isNaN(parsed.getTime())) return raw;
- try {
-  return parsed.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC');
- } catch (err) {
-  console.warn('[flightdeck-core] Failed to format conflict timestamp:', err);
-  return raw;
- }
+ try { return parsed.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC').replace(/Z$/, ' UTC'); }
+ catch (err) { console.warn('[fd] conflict ts:', err); return raw; }
 }
 function _formatConflictValue(fieldKey, value) {
- if (value === null || value === undefined || value === '') {
-  return { full: '—', display: '—', truncated: false };
- }
+ if (value === null || value === undefined || value === '') return { full: '—', display: '—', truncated: false };
  let full;
- if (fieldKey === 'isolated' && typeof value === 'boolean') {
-  full = value ? 'CLIENT-ISOLATED' : 'INTERNAL';
- } else if (typeof value === 'boolean') {
-  full = value ? 'Yes' : 'No';
- } else if (typeof value === 'number' && /_usd$/.test(fieldKey)) {
-  full = '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
- } else if (typeof value === 'object') {
-  try {
-   full = JSON.stringify(value, null, 2);
-  } catch (err) {
-   console.warn('[flightdeck-core] Failed to stringify conflict value:', err);
-   full = String(value);
-  }
- } else {
-  full = String(value);
- }
+ if (fieldKey === 'isolated' && typeof value === 'boolean') full = value ? 'CLIENT-ISOLATED' : 'INTERNAL';
+ else if (typeof value === 'boolean') full = value ? 'Yes' : 'No';
+ else if (typeof value === 'number' && /_usd$/.test(fieldKey)) full = '$' + value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+ else if (typeof value === 'object') {
+  try { full = JSON.stringify(value, null, 2); }
+  catch (err) { console.warn('[fd] conflict val:', err); full = String(value); }
+ } else full = String(value);
  const singleLine = full.replace(/\s+/g, ' ').trim();
- if (singleLine.length > _CONFLICT_TRUNCATE_LIMIT) {
-  return {
-   full: full,
-   display: singleLine.slice(0, _CONFLICT_TRUNCATE_LIMIT - 3) + '...',
-   truncated: true
-  };
- }
- return {
-  full: full,
-  display: full,
-  truncated: false
- };
+ return singleLine.length > _CONFLICT_TRUNCATE_LIMIT
+  ? { full, display: singleLine.slice(0, _CONFLICT_TRUNCATE_LIMIT - 3) + '...', truncated: true }
+  : { full, display: full, truncated: false };
 }
-function _conflictValuesDiffer(localVal, serverVal) {
- if (typeof localVal === 'number' && typeof serverVal === 'number') {
-  return Math.abs(localVal - serverVal) >= 1e-6;
+function _conflictValuesDiffer(a, b) {
+ if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) >= 1e-6;
+ if (typeof a === 'boolean' && typeof b === 'boolean') return a !== b;
+ if ((a && typeof a === 'object') || (b && typeof b === 'object')) {
+  try { return JSON.stringify(a == null ? null : a) !== JSON.stringify(b == null ? null : b); }
+  catch (err) { console.warn('[fd] conflict diff:', err); return String(a) !== String(b); }
  }
- if (typeof localVal === 'boolean' && typeof serverVal === 'boolean') {
-  return localVal !== serverVal;
- }
- if ((localVal && typeof localVal === 'object') || (serverVal && typeof serverVal === 'object')) {
-  try {
-   return JSON.stringify(localVal == null ? null : localVal) !== JSON.stringify(serverVal == null ? null : serverVal);
-  } catch (err) {
-   console.warn('[flightdeck-core] Failed to compare object conflict values:', err);
-   return String(localVal) !== String(serverVal);
-  }
- }
- return String(localVal == null ? '' : localVal) !== String(serverVal == null ? '' : serverVal);
+ return String(a == null ? '' : a) !== String(b == null ? '' : b);
 }
 function computeConflictFieldDiff(matterId, conflictOverride) {
- const mid = matterId || activeMatterId();
- const meta = getMatterSyncMeta(mid);
+ const mid = matterId || activeMatterId(), meta = getMatterSyncMeta(mid);
  const conflict = conflictOverride !== undefined ? conflictOverride : (meta && meta.conflict ? meta.conflict : null);
  const queue = getOutboxForMatter(mid);
- const serverState = (conflict && conflict.serverState && typeof conflict.serverState === 'object')
-  ? conflict.serverState
-  : {};
- const mergedPatch = {};
- const mergedGates = {};
+ const serverState = (conflict && conflict.serverState && typeof conflict.serverState === 'object') ? conflict.serverState : {};
+ const mergedPatch = {}, mergedGates = {};
  let hasMergedGates = false;
- function _mergePatchObject(patchObj) {
-  if (!patchObj || typeof patchObj !== 'object') return;
-  Object.keys(patchObj).forEach(function (k) {
+ const mergeObj = (p) => {
+  if (!p || typeof p !== 'object') return;
+  Object.keys(p).forEach((k) => {
    if (_CONFLICT_IGNORED_KEYS[k]) return;
-   if (k === 'gates' && patchObj.gates && typeof patchObj.gates === 'object') {
-    Object.keys(patchObj.gates).forEach(function (gk) {
-     mergedGates[gk] = patchObj.gates[gk];
-     hasMergedGates = true;
-    });
-   } else {
-    mergedPatch[k] = patchObj[k];
-   }
+   if (k === 'gates' && p.gates && typeof p.gates === 'object') {
+    Object.keys(p.gates).forEach((gk) => { mergedGates[gk] = p.gates[gk]; hasMergedGates = true; });
+   } else mergedPatch[k] = p[k];
   });
- }
- if (conflict && conflict.offlineMutation && conflict.offlineMutation.patch && typeof conflict.offlineMutation.patch === 'object') {
-  _mergePatchObject(conflict.offlineMutation.patch);
- }
- queue.forEach(function (entry) {
-  if (!entry || !entry.patch || typeof entry.patch !== 'object') return;
-  if (entry.matter_id && entry.matter_id !== mid) return;
-  _mergePatchObject(entry.patch);
- });
- const topKeys = Object.keys(mergedPatch).sort(function (a, b) {
-  const ia = _CONFLICT_FIELD_ORDER.indexOf(a);
-  const ib = _CONFLICT_FIELD_ORDER.indexOf(b);
-  if (ia >= 0 && ib >= 0) return ia - ib;
-  if (ia >= 0) return -1;
-  if (ib >= 0) return 1;
-  return a.localeCompare(b);
+ };
+ if (conflict && conflict.offlineMutation && conflict.offlineMutation.patch) mergeObj(conflict.offlineMutation.patch);
+ queue.forEach((e) => { if (e && e.patch && (!e.matter_id || e.matter_id === mid)) mergeObj(e.patch); });
+ const topKeys = Object.keys(mergedPatch).sort((a, b) => {
+  const ia = _CONFLICT_FIELD_ORDER.indexOf(a), ib = _CONFLICT_FIELD_ORDER.indexOf(b);
+  return (ia >= 0 && ib >= 0) ? ia - ib : ia >= 0 ? -1 : ib >= 0 ? 1 : a.localeCompare(b);
  });
  const diffs = [];
- topKeys.forEach(function (k) {
-  const localVal = mergedPatch[k];
-  const serverVal = serverState[k];
-  if (!_conflictValuesDiffer(localVal, serverVal)) return;
-  const localFmt = _formatConflictValue(k, localVal);
-  const serverFmt = _formatConflictValue(k, serverVal);
-  diffs.push({
-   key: k,
-   label: _humanizeConflictFieldLabel(k),
-   localRaw: localVal,
-   serverRaw: serverVal,
-   localDisplay: localFmt.display,
-   serverDisplay: serverFmt.display,
-   localFull: localFmt.full,
-   serverFull: serverFmt.full,
-   localTruncated: localFmt.truncated,
-   serverTruncated: serverFmt.truncated
-  });
- });
+ const pushDiff = (key, localRaw, serverRaw) => {
+  if (!_conflictValuesDiffer(localRaw, serverRaw)) return;
+  const lf = _formatConflictValue(key, localRaw), sf = _formatConflictValue(key, serverRaw);
+  diffs.push({ key, label: _humanizeConflictFieldLabel(key), localRaw, serverRaw, localDisplay: lf.display, serverDisplay: sf.display, localFull: lf.full, serverFull: sf.full, localTruncated: lf.truncated, serverTruncated: sf.truncated });
+ };
+ topKeys.forEach((k) => pushDiff(k, mergedPatch[k], serverState[k]));
  if (hasMergedGates) {
   const srvGates = (serverState.gates && typeof serverState.gates === 'object') ? serverState.gates : {};
-  Object.keys(mergedGates).sort().forEach(function (gk) {
-   const localGate = mergedGates[gk];
-   const serverGate = srvGates[gk];
-   if (!_conflictValuesDiffer(localGate, serverGate)) return;
-   const gateKey = 'gates.' + gk;
-   const localFmt = _formatConflictValue(gateKey, localGate);
-   const serverFmt = _formatConflictValue(gateKey, serverGate);
-   diffs.push({
-    key: gateKey,
-    label: _humanizeConflictFieldLabel(gateKey),
-    localRaw: localGate,
-    serverRaw: serverGate,
-    localDisplay: localFmt.display,
-    serverDisplay: serverFmt.display,
-    localFull: localFmt.full,
-    serverFull: serverFmt.full,
-    localTruncated: localFmt.truncated,
-    serverTruncated: serverFmt.truncated
-   });
-  });
+  Object.keys(mergedGates).sort().forEach((gk) => pushDiff('gates.' + gk, mergedGates[gk], srvGates[gk]));
  }
- const hasLinkedOffline = Boolean(conflict && (conflict.offlineMutationId !== undefined && conflict.offlineMutationId !== null));
+ const hasLinkedOffline = Boolean(conflict && conflict.offlineMutationId != null);
  return {
   matterId: mid,
   baseUpdatedAt: (conflict && conflict.baseUpdatedAt) || (meta && meta.updated_at) || '',
   serverUpdatedAt: (conflict && (conflict.serverUpdatedAt || (conflict.serverState && conflict.serverState.updated_at))) || '',
   message: (conflict && conflict.message) || 'Matter state was updated by another session since your last sync.',
   pendingCount: queue.length + (hasLinkedOffline && queue.length === 0 ? 1 : 0),
-  serverState: serverState,
-  diffs: diffs
+  serverState,
+  diffs
  };
 }
 function _normalizeServerSnapshotForHydration(remote) {
@@ -4607,86 +4283,38 @@ function _normalizeServerSnapshotForHydration(remote) {
  };
 }
 function _buildConflictValueCell(displayText, fullText, isTruncated, toneClass) {
- const td = document.createElement('td');
- td.className = 'fd-conflict-cell ' + toneClass;
- const preview = document.createElement('span');
- preview.className = 'fd-conflict-val-text';
- preview.textContent = displayText;
- td.appendChild(preview);
+ const td = _fdEl('td', 'fd-conflict-cell ' + toneClass);
+ td.appendChild(_fdEl('span', 'fd-conflict-val-text', displayText));
  if (isTruncated) {
-  const details = document.createElement('details');
-  details.className = 'fd-conflict-expand';
-  const summary = document.createElement('summary');
-  summary.textContent = 'Show full';
-  const pre = document.createElement('pre');
-  pre.className = 'fd-conflict-full-pre';
-  pre.textContent = fullText;
-  details.appendChild(summary);
-  details.appendChild(pre);
-  td.appendChild(details);
+  const d = _fdEl('details', 'fd-conflict-expand');
+  d.appendChild(_fdEl('summary', '', 'Show full'));
+  d.appendChild(_fdEl('pre', 'fd-conflict-full-pre', fullText));
+  td.appendChild(d);
  }
  return td;
 }
 function openConflictResolutionModal(options) {
- const opts = options && typeof options === 'object' ? options : {};
- const mid = opts.matterId || activeMatterId();
- const bodyWrap = document.createElement('div');
- bodyWrap.className = 'fd-conflict-body';
- const errorBanner = document.createElement('div');
- errorBanner.id = 'fd-conflict-modal-error';
- errorBanner.className = 'fd-conflict-error';
- errorBanner.setAttribute('role', 'alert');
- errorBanner.hidden = true;
- bodyWrap.appendChild(errorBanner);
- const metaWrap = document.createElement('div');
- metaWrap.id = 'fd-conflict-meta';
- metaWrap.className = 'fd-conflict-meta';
- bodyWrap.appendChild(metaWrap);
- const diffContainer = document.createElement('div');
- diffContainer.id = 'fd-conflict-diff-container';
- diffContainer.className = 'fd-conflict-table-wrap';
- bodyWrap.appendChild(diffContainer);
+ const opts = options && typeof options === 'object' ? options : {}, mid = opts.matterId || activeMatterId();
+ const bodyWrap = _fdEl('div', 'fd-conflict-body'), errorBanner = _fdEl('div', 'fd-conflict-error');
+ errorBanner.id = 'fd-conflict-modal-error'; errorBanner.setAttribute('role', 'alert'); errorBanner.hidden = true;
+ const metaWrap = _fdEl('div', 'fd-conflict-meta'); metaWrap.id = 'fd-conflict-meta';
+ const diffContainer = _fdEl('div', 'fd-conflict-table-wrap'); diffContainer.id = 'fd-conflict-diff-container';
+ bodyWrap.appendChild(errorBanner); bodyWrap.appendChild(metaWrap); bodyWrap.appendChild(diffContainer);
  function renderDiffContent() {
   const report = computeConflictFieldDiff(mid);
   metaWrap.textContent = '';
-  const matterBadge = document.createElement('div');
-  matterBadge.className = 'fd-conflict-meta-item';
-  const matterKey = document.createElement('span');
-  matterKey.className = 'fd-conflict-meta-key';
-  matterKey.textContent = 'Matter';
-  const matterVal = document.createElement('span');
-  matterVal.id = 'fd-conflict-matter-id';
-  matterVal.className = 'fd-conflict-meta-val';
-  matterVal.textContent = report.matterId;
-  matterBadge.appendChild(matterKey);
-  matterBadge.appendChild(matterVal);
-  metaWrap.appendChild(matterBadge);
-  const localTsItem = document.createElement('div');
-  localTsItem.className = 'fd-conflict-meta-item';
-  const localTsKey = document.createElement('span');
-  localTsKey.className = 'fd-conflict-meta-key';
-  localTsKey.textContent = 'Local Base Sync';
-  const localTsVal = document.createElement('span');
-  localTsVal.id = 'fd-conflict-base-ts';
-  localTsVal.className = 'fd-conflict-meta-val';
-  localTsVal.title = report.baseUpdatedAt || '';
-  localTsVal.textContent = _formatConflictTimestamp(report.baseUpdatedAt);
-  localTsItem.appendChild(localTsKey);
-  localTsItem.appendChild(localTsVal);
-  metaWrap.appendChild(localTsItem);
-  const srvTsItem = document.createElement('div');
-  srvTsItem.className = 'fd-conflict-meta-item';
-  const srvTsKey = document.createElement('span');
-  srvTsKey.className = 'fd-conflict-meta-key';
-  srvTsKey.textContent = 'Server Updated';
-  const srvTsVal = document.createElement('span');
-  srvTsVal.id = 'fd-conflict-server-ts';
-  srvTsVal.className = 'fd-conflict-meta-val';
-  srvTsVal.title = report.serverUpdatedAt || '';
-  srvTsVal.textContent = _formatConflictTimestamp(report.serverUpdatedAt);
-  srvTsItem.appendChild(srvTsKey);
-  srvTsItem.appendChild(srvTsVal);
-  metaWrap.appendChild(srvTsItem);
+  const addMeta = (k, id, v, title) => {
+   const box = _fdEl('div', 'fd-conflict-meta-item');
+   box.appendChild(_fdEl('span', 'fd-conflict-meta-key', k));
+   const val = _fdEl('span', 'fd-conflict-meta-val', v);
+   val.id = id;
+   if (title !== undefined) val.title = title;
+   box.appendChild(val);
+   metaWrap.appendChild(box);
+  };
+  addMeta('Matter', 'fd-conflict-matter-id', report.matterId);
+  addMeta('Local Base Sync', 'fd-conflict-base-ts', _formatConflictTimestamp(report.baseUpdatedAt), report.baseUpdatedAt || '');
+  addMeta('Server Updated', 'fd-conflict-server-ts', _formatConflictTimestamp(report.serverUpdatedAt), report.serverUpdatedAt || '');
   diffContainer.textContent = '';
   if (!report.diffs.length) {
    const emptyNote = document.createElement('p');
@@ -4697,173 +4325,78 @@ function openConflictResolutionModal(options) {
    diffContainer.appendChild(emptyNote);
    return report;
   }
-  const table = document.createElement('table');
+  const table = _fdEl('table', 'fd-conflict-diff-table'), thead = _fdEl('thead'), headRow = _fdEl('tr');
   table.id = 'fd-conflict-diff-table';
-  table.className = 'fd-conflict-diff-table';
-  const thead = document.createElement('thead');
-  const headRow = document.createElement('tr');
-  ['Field', 'Your Local Edit', 'Server Value'].forEach(function (col) {
-   const th = document.createElement('th');
-   th.setAttribute('scope', 'col');
-   th.textContent = col;
-   headRow.appendChild(th);
-  });
-  thead.appendChild(headRow);
-  table.appendChild(thead);
-  const tbody = document.createElement('tbody');
-  report.diffs.forEach(function (row) {
-   const tr = document.createElement('tr');
-   tr.className = 'fd-conflict-diff-row';
-   tr.dataset.fieldKey = row.key;
-   const labelCell = document.createElement('td');
-   labelCell.className = 'fd-conflict-cell fd-conflict-field-label';
-   labelCell.textContent = row.label;
-   tr.appendChild(labelCell);
-   const localCell = _buildConflictValueCell(row.localDisplay, row.localFull, row.localTruncated, 'fd-conflict-val-local');
-   localCell.dataset.colLabel = 'Your Local Edit';
-   tr.appendChild(localCell);
-   const serverCell = _buildConflictValueCell(row.serverDisplay, row.serverFull, row.serverTruncated, 'fd-conflict-val-server');
-   serverCell.dataset.colLabel = 'Server Value';
-   tr.appendChild(serverCell);
+  ['Field', 'Your Local Edit', 'Server Value'].forEach((col) => { const th = _fdEl('th', '', col); th.setAttribute('scope', 'col'); headRow.appendChild(th); });
+  thead.appendChild(headRow); table.appendChild(thead);
+  const tbody = _fdEl('tbody');
+  report.diffs.forEach((row) => {
+   const tr = _fdEl('tr', 'fd-conflict-diff-row'); tr.dataset.fieldKey = row.key;
+   tr.appendChild(_fdEl('td', 'fd-conflict-cell fd-conflict-field-label', row.label));
+   const localCell = _buildConflictValueCell(row.localDisplay, row.localFull, row.localTruncated, 'fd-conflict-val-local'); localCell.dataset.colLabel = 'Your Local Edit'; tr.appendChild(localCell);
+   const serverCell = _buildConflictValueCell(row.serverDisplay, row.serverFull, row.serverTruncated, 'fd-conflict-val-server'); serverCell.dataset.colLabel = 'Server Value'; tr.appendChild(serverCell);
    tbody.appendChild(tr);
   });
-  table.appendChild(tbody);
-  diffContainer.appendChild(table);
+  table.appendChild(tbody); diffContainer.appendChild(table);
   return report;
  }
  renderDiffContent();
  return openFlightdeckModal({
-  id: opts.id || 'fd-conflict-modal',
-  title: opts.title || 'Sync Conflict — Review Changes',
+  id: opts.id || 'fd-conflict-modal', title: opts.title || 'Sync Conflict — Review Changes',
   message: 'Another session updated this matter while your edits were queued. Compare diverged fields before overwriting or discarding.',
-  bodyNode: bodyWrap,
-  hideConfirm: true,
-  cancelLabel: 'Cancel',
-  cancelValue: { action: 'cancel', matterId: mid },
-  tone: 'error',
-  triggerEl: opts.triggerEl || null,
-  onOpen: function (ctx) {
+  bodyNode: bodyWrap, hideConfirm: true, cancelLabel: 'Cancel', cancelValue: { action: 'cancel', matterId: mid },
+  tone: 'error', triggerEl: opts.triggerEl || null,
+  onOpen: (ctx) => {
    ctx.panel.classList.add('fd-conflict-panel');
    const footer = ctx.cancelBtn && ctx.cancelBtn.parentElement ? ctx.cancelBtn.parentElement : null;
    if (!footer) return;
    footer.classList.add('fd-conflict-footer');
-   const acceptServerBtn = document.createElement('button');
-   acceptServerBtn.type = 'button';
-   acceptServerBtn.id = 'fd-conflict-accept-server-btn';
-   acceptServerBtn.className = 'px-md py-sm rounded bg-surface-container text-on-surface border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary cursor-pointer fd-conflict-btn-server';
-   acceptServerBtn.textContent = 'Accept Server';
-   const keepMineBtn = document.createElement('button');
-   keepMineBtn.type = 'button';
-   keepMineBtn.id = 'fd-conflict-keep-mine-btn';
-   keepMineBtn.className = 'px-lg py-sm rounded bg-error text-on-error border border-error font-label text-label-lg hover:opacity-90 cursor-pointer fd-conflict-btn-mine';
-   keepMineBtn.textContent = 'Keep Mine';
-   footer.appendChild(acceptServerBtn);
-   footer.appendChild(keepMineBtn);
+   const acceptServerBtn = _fdEl('button', 'px-md py-sm rounded bg-surface-container text-on-surface border border-outline-variant font-label text-label-lg hover:border-primary hover:text-primary cursor-pointer fd-conflict-btn-server', 'Accept Server');
+   acceptServerBtn.type = 'button'; acceptServerBtn.id = 'fd-conflict-accept-server-btn';
+   const keepMineBtn = _fdEl('button', 'px-lg py-sm rounded bg-error text-on-error border border-error font-label text-label-lg hover:opacity-90 cursor-pointer fd-conflict-btn-mine', 'Keep Mine');
+   keepMineBtn.type = 'button'; keepMineBtn.id = 'fd-conflict-keep-mine-btn';
+   footer.appendChild(acceptServerBtn); footer.appendChild(keepMineBtn);
    let busy = false;
-   function setBusy(nextBusy) {
-    busy = Boolean(nextBusy);
-    acceptServerBtn.disabled = busy;
-    keepMineBtn.disabled = busy;
-    if (ctx.cancelBtn) ctx.cancelBtn.disabled = busy;
-    if (ctx.closeBtn) ctx.closeBtn.disabled = busy;
-   }
-   function showModalError(msg) {
-    errorBanner.textContent = String(msg || 'Unable to complete conflict resolution.');
-    errorBanner.hidden = false;
-   }
-   function clearModalError() {
-    errorBanner.textContent = '';
-    errorBanner.hidden = true;
-   }
-   keepMineBtn.addEventListener('click', function () {
+   const setBusy = (v) => { busy = Boolean(v); acceptServerBtn.disabled = busy; keepMineBtn.disabled = busy; if (ctx.cancelBtn) ctx.cancelBtn.disabled = busy; if (ctx.closeBtn) ctx.closeBtn.disabled = busy; };
+   const showModalError = (msg) => { errorBanner.textContent = String(msg || 'Unable to complete conflict resolution.'); errorBanner.hidden = false; };
+   const clearModalError = () => { errorBanner.textContent = ''; errorBanner.hidden = true; };
+   keepMineBtn.addEventListener('click', () => {
     if (busy) return;
-    clearModalError();
-    setBusy(true);
-    const currentConflict = getMatterConflict(mid);
-    const hasLinkedIdb = Boolean(
-     currentConflict &&
-     (currentConflict.source === 'indexeddb' ||
-      (currentConflict.offlineMutationId !== undefined && currentConflict.offlineMutationId !== null))
-    );
-    const hasOutbox = getPendingOutboxCount(mid) > 0;
-    let retryChain;
-    if (hasOutbox) {
-     retryChain = flushOutbox(mid, { force: true, bypassBackoff: true }).then(function (outboxRes) {
-      if (outboxRes && outboxRes.status === 'synced' && hasLinkedIdb) {
-       return _retryOfflineMutationForce(mid, currentConflict);
-      }
-      return outboxRes;
-     });
-    } else if (hasLinkedIdb) {
-     retryChain = _retryOfflineMutationForce(mid, currentConflict);
-    } else {
-     retryChain = flushOutbox(mid, { force: true, bypassBackoff: true });
-    }
-    retryChain
-     .then(function (res) {
-      if (res && res.status === 'synced') {
-       if (typeof opts.onResolved === 'function') {
-        opts.onResolved({ action: 'keep_mine', matterId: mid, result: res });
-       }
-       if (typeof showToast === 'function' && typeof document !== 'undefined') {
-        showToast('Local edits force-synced to server', 'ok');
-       }
-       ctx.close({ action: 'keep_mine', matterId: mid, result: res });
-       return;
-      }
-      setBusy(false);
-      if (res && res.status === 'conflict') {
-       renderDiffContent();
-       showModalError('Server state changed again while reviewing. The diff has been refreshed — review the updated server values before retrying.');
-       return;
-      }
-      const errMsg = (res && res.lastResponse && res.lastResponse.errorMessage)
-       ? ('Sync failed: ' + res.lastResponse.errorMessage)
-       : 'Network or server error while syncing local edits. Your queued changes are preserved.';
-      showModalError(errMsg);
-     })
-     .catch(function (err) {
-      console.warn('[flightdeck-core] Keep Mine failed:', err);
-      setBusy(false);
-      showModalError('Sync failed: ' + (err && err.message ? err.message : 'network error'));
-     });
+    clearModalError(); setBusy(true);
+    const cur = getMatterConflict(mid);
+    const hasIdb = Boolean(cur && (cur.source === 'indexeddb' || cur.offlineMutationId != null));
+    const retryChain = getPendingOutboxCount(mid) > 0
+     ? flushOutbox(mid, { force: true, bypassBackoff: true }).then((r) => (r && r.status === 'synced' && hasIdb) ? _retryOfflineMutationForce(mid, cur) : r)
+     : (hasIdb ? _retryOfflineMutationForce(mid, cur) : flushOutbox(mid, { force: true, bypassBackoff: true }));
+    retryChain.then((res) => {
+     if (res && res.status === 'synced') {
+      if (typeof opts.onResolved === 'function') opts.onResolved({ action: 'keep_mine', matterId: mid, result: res });
+      if (typeof showToast === 'function' && typeof document !== 'undefined') showToast('Local edits force-synced to server', 'ok');
+      ctx.close({ action: 'keep_mine', matterId: mid, result: res });
+      return;
+     }
+     setBusy(false);
+     if (res && res.status === 'conflict') { renderDiffContent(); showModalError('Server state changed again while reviewing. The diff has been refreshed — review the updated server values before retrying.'); return; }
+     showModalError((res && res.lastResponse && res.lastResponse.errorMessage) ? ('Sync failed: ' + res.lastResponse.errorMessage) : 'Network or server error while syncing local edits. Your queued changes are preserved.');
+    }).catch((err) => { console.warn('[fd] Keep Mine failed:', err); setBusy(false); showModalError('Sync failed: ' + (err && err.message ? err.message : 'network error')); });
    });
-   acceptServerBtn.addEventListener('click', function () {
+   acceptServerBtn.addEventListener('click', () => {
     if (busy) return;
-    clearModalError();
-    setBusy(true);
-    const currentConflict = getMatterConflict(mid);
-    const linkedIdbId = (currentConflict && currentConflict.offlineMutationId !== undefined)
-     ? currentConflict.offlineMutationId
-     : null;
-    const linkedIdbTid = (currentConflict && currentConflict.offlineTenantId) || getActiveTenantId();
-    const snapshotPromise = (currentConflict && currentConflict.serverState && currentConflict.serverState.matter_id === mid)
-     ? Promise.resolve(currentConflict.serverState)
-     : apiFetch('/api/state?matter_id=' + encodeURIComponent(mid))
-       .then(function (res) {
-        if (!res || !res.ok) {
-         throw new Error((res && res.errorMessage) || ('HTTP ' + (res ? res.status : 'network')));
-        }
-        return res.data;
-       });
-    snapshotPromise
-     .then(function (remote) {
-      if (!remote || remote.matter_id !== mid) {
-       throw new Error('Server snapshot unavailable for ' + mid);
-      }
-      clearMatterOutbox(mid);
-      return _clearOfflineMutationsForMatter(mid, linkedIdbId, linkedIdbTid).then(function () {
-       setMatterConflict(mid, null);
-       emitSyncStatusChange();
-       const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
-       if (typeof opts.onResolved === 'function') {
-        opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
-       }
-       if (typeof showToast === 'function' && typeof document !== 'undefined') {
-        showToast('Reloaded authoritative server state', 'ok');
-       }
-       ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote: remote });
-      });
+    clearModalError(); setBusy(true);
+    const cur = getMatterConflict(mid), linkedIdbId = cur && cur.offlineMutationId !== undefined ? cur.offlineMutationId : null, linkedIdbTid = (cur && cur.offlineTenantId) || getActiveTenantId();
+    const snapP = (cur && cur.serverState && cur.serverState.matter_id === mid)
+     ? Promise.resolve(cur.serverState)
+     : apiFetch('/api/state?matter_id=' + encodeURIComponent(mid)).then((res) => { if (!res || !res.ok) throw new Error((res && res.errorMessage) || ('HTTP ' + (res ? res.status : 'network'))); return res.data; });
+    snapP.then((remote) => {
+     if (!remote || remote.matter_id !== mid) throw new Error('Server snapshot unavailable for ' + mid);
+     clearMatterOutbox(mid);
+     return _clearOfflineMutationsForMatter(mid, linkedIdbId, linkedIdbTid).then(() => {
+      setMatterConflict(mid, null); emitSyncStatusChange();
+      const merged = applyRemoteHydration(_normalizeServerSnapshotForHydration(remote));
+      if (typeof opts.onResolved === 'function') opts.onResolved({ action: 'accept_server', matterId: mid, state: merged, remote });
+      if (typeof showToast === 'function' && typeof document !== 'undefined') showToast('Reloaded authoritative server state', 'ok');
+      ctx.close({ action: 'accept_server', matterId: mid, state: merged, remote });
+     });
      })
      .catch(function (err) {
       console.warn('[flightdeck-core] Accept Server failed:', err);
@@ -5996,8 +5529,11 @@ function writeLocalDraft(matterId, stage, target, value) {
  };
  try {
   window.localStorage.setItem(fdDraftKey(mid, stage, target), JSON.stringify(record));
- } catch (_) {
-  console.warn('[flightdeck] failed to write local draft', _);
+ } catch (err) {
+  if (_isQuotaError(err)) {
+   return Object.assign(record, { quotaExceeded: true, errorMessage: _notifyStorageQuota('local draft', err) });
+  }
+  console.warn('[flightdeck] failed to write local draft', err);
  }
  return record;
 }
@@ -6715,46 +6251,18 @@ function initAccessibleTablists(root) {
  });
 }
 if (typeof window !== 'undefined' && window) {
- window.getActiveTenantId = getActiveTenantId;
- window.setActiveTenantId = setActiveTenantId;
- window.getTenantStorageKey = getTenantStorageKey;
- window.getTenantOutboxStorageKey = getTenantOutboxStorageKey;
- window.getTenantSyncMetaStorageKey = getTenantSyncMetaStorageKey;
- window.hydrateTenantOnBoot = hydrateTenantOnBoot;
- window.clearTenantState = clearTenantState;
- window.switchTenant = switchTenant;
- window.authFetch = authFetch;
- window.apiFetch = apiFetch;
- window.downloadAuthenticatedBundle = downloadAuthenticatedBundle;
- window.bindBundleDownloadButton = bindBundleDownloadButton;
- window.generateIdempotencyKey = generateIdempotencyKey;
- window.getPendingMutationCount = getPendingMutationCount;
- window.replayOfflineQueue = replayOfflineQueue;
- window.refreshIdbQueueCache = refreshIdbQueueCache;
- window.listUnifiedOfflineQueue = listUnifiedOfflineQueue;
- window.retryOfflineQueueItem = retryOfflineQueueItem;
- window.retryAllOfflineQueueItems = retryAllOfflineQueueItems;
- window.discardOfflineQueueItem = discardOfflineQueueItem;
- window.openOfflineQueueDrawer = openOfflineQueueDrawer;
- window.flushOfflineQueue = flushOfflineQueue;
- window.getSyncBadgeState = getSyncBadgeState;
- window.activeMatterId = activeMatterId;
- window.getPendingOutboxCount = getPendingOutboxCount;
- window.getSyncStatus = getSyncStatus;
- window.subscribeSyncStatus = subscribeSyncStatus;
- window.getMatterConflict = getMatterConflict;
- window.flushOutbox = flushOutbox;
- window.clearMatterOutbox = clearMatterOutbox;
- window.applyRemoteHydration = applyRemoteHydration;
- window.openFlightdeckModal = openFlightdeckModal;
- window.getFocusableElements = getFocusableElements;
- window.trapTabFocus = trapTabFocus;
+ Object.assign(window, {
+  getActiveTenantId, setActiveTenantId, getTenantStorageKey, getTenantOutboxStorageKey, getTenantSyncMetaStorageKey,
+  hydrateTenantOnBoot, clearTenantState, switchTenant, authFetch, apiFetch, downloadAuthenticatedBundle,
+  bindBundleDownloadButton, generateIdempotencyKey, getPendingMutationCount, replayOfflineQueue, refreshIdbQueueCache,
+  listUnifiedOfflineQueue, retryOfflineQueueItem, retryAllOfflineQueueItems, discardOfflineQueueItem, openOfflineQueueDrawer,
+  flushOfflineQueue, getSyncBadgeState, activeMatterId, getPendingOutboxCount, getSyncStatus, subscribeSyncStatus,
+  getMatterConflict, flushOutbox, clearMatterOutbox, applyRemoteHydration, openFlightdeckModal, getFocusableElements,
+  trapTabFocus, computeConflictFieldDiff, openConflictResolutionModal, registerFlightdeckServiceWorker
+ });
  window.createAccessibleDialog = createAccessibleDialog;
  window.initAccessibleMenu = initAccessibleMenu;
  window.initAccessibleTablists = initAccessibleTablists;
- window.computeConflictFieldDiff = computeConflictFieldDiff;
- window.openConflictResolutionModal = openConflictResolutionModal;
- window.registerFlightdeckServiceWorker = registerFlightdeckServiceWorker;
  const _bootTid = getActiveTenantId();
  if (_bootTid) setActiveTenantId(_bootTid);
  const _doc = typeof document !== 'undefined' && document;

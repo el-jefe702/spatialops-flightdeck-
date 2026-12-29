@@ -467,9 +467,9 @@ def test_4xx_dead_letter_retention_skip_on_auto_replay_and_drawer_actions() -> N
   env.sandbox.mountHeaderSyncPill(null);
   env.sandbox.mountSyncStatusBadge();
 
-  // Enqueue 1 bad outbox + 1 valid outbox + 1 bad IDB + 1 valid IDB
+  // Enqueue 1 bad outbox + 1 valid outbox (on separate matter so same-matter FIFO halt does not block it) + 1 bad IDB + 1 valid IDB
   env.sandbox.enqueueOutboxMutation('MAT-20261228-003', { nickname: 'bad_outbox' }, 'bad_evt');
-  env.sandbox.enqueueOutboxMutation('MAT-20261228-003', { nickname: 'good_outbox' }, 'good_evt');
+  env.sandbox.enqueueOutboxMutation('MAT-20261228-003B', { nickname: 'good_outbox' }, 'good_evt');
   env.win.navigator.onLine = false;
   await env.sandbox.apiFetch('/api/bad-write', { method: 'POST', body: JSON.stringify({ matter_id: 'MAT-20261228-003' }) });
   await env.sandbox.apiFetch('/api/good-write', { method: 'POST', body: JSON.stringify({ matter_id: 'MAT-20261228-003' }) });

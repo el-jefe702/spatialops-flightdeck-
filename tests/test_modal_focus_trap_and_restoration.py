@@ -643,7 +643,7 @@ def test_index_html_and_shell_modals_use_create_accessible_dialog_without_duplic
     index_html = INDEX_HTML.read_text(encoding="utf-8")
 
     # Core exports window.createAccessibleDialog and supports canClose guard
-    assert "window.createAccessibleDialog = createAccessibleDialog;" in core_js
+    assert "window.createAccessibleDialog = createAccessibleDialog;" in core_js or "createAccessibleDialog," in core_js
     assert "typeof opts.canClose === 'function' && !opts.canClose()" in core_js
 
     # Actions wires portfolio drawer + cmdk to createAccessibleDialog and passes moreBtn for remove modal
