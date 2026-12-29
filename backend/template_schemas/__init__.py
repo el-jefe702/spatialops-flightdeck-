@@ -21,6 +21,7 @@ try:
     import font_manifest
     import typst_runner
     from request_helpers import (
+        FIELDIT_TENANT_ID_PREFIX,
         is_white_label_locked,
         resolve_brand_tenant_scope,
         resolve_effective_white_label,
@@ -29,6 +30,7 @@ except ImportError:  # pragma: no cover - package-style import fallback
     from backend import font_manifest  # type: ignore[no-redef]
     from backend import typst_runner  # type: ignore[no-redef]
     from backend.request_helpers import (  # type: ignore[no-redef]
+        FIELDIT_TENANT_ID_PREFIX,
         is_white_label_locked,
         resolve_brand_tenant_scope,
         resolve_effective_white_label,
@@ -961,7 +963,12 @@ def _resolve_defaults_tenant_scope(
     principal = db.get_handler_principal(handler)
     if principal.is_admin():
         if validated_slug:
-            return True, validated_slug, validated_slug
+            existing_brand = db.get_tenant_brand(validated_slug)
+            if existing_brand is not None and str(existing_brand.get("tenant_id") or "").strip():
+                return True, str(existing_brand["tenant_id"]).strip(), validated_slug
+            if validated_slug.startswith("tenant-"):
+                return True, validated_slug, validated_slug
+            return True, f"{FIELDIT_TENANT_ID_PREFIX}{validated_slug}", validated_slug
         resolved_tid = str(db.resolve_request_tenant_id(handler, query=qs, body=body))
         return True, resolved_tid, None
 

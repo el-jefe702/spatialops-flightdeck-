@@ -514,6 +514,8 @@ def _resolve_logo_path(
             return resolved
         # 3. External tenant assets fallback
         tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=partition_key)
+        if not tenant_resolved and partition_key != slug:
+            tenant_resolved = resolve_tenant_logo_path(logo, tenant_id=slug)
         if tenant_resolved:
             return tenant_resolved
         # 4. White-label assets directory: data/tenants/<slug>/assets/
@@ -666,15 +668,36 @@ def load_brand(
     if key == "it_whitelabel":
         db_mod = _get_db_module()
         eff_tid = db_mod.resolve_brand_tenant_id(tenant_id)
+        try:
+            from request_helpers import extract_canonical_tenant_slug
+        except ImportError:
+            from backend.request_helpers import extract_canonical_tenant_slug  # type: ignore[no-redef]
+        canonical_slug = extract_canonical_tenant_slug(eff_tid)
         row = db_mod.get_tenant_brand(eff_tid)
+        if row is None and canonical_slug is not None:
+            row = db_mod.get_tenant_brand(canonical_slug)
         if row is not None:
+            row_slug = str(row.get("subdomain_slug") or "").strip().lower()
+            resolved_slug: str | None = None
+            for cand in (row_slug, canonical_slug):
+                if cand:
+                    try:
+                        resolved_slug = db_mod.validate_tenant_slug(cand)
+                        break
+                    except ValueError:
+                        continue
+            val_target = resolved_slug or eff_tid
             validated = validate_tenant_brand_config(
-                eff_tid,
+                val_target,
                 row,
-                source=f"tenant_brands:{eff_tid}",
-                validate_slug=False,
+                source=f"tenant_brands:{val_target}",
+                validate_slug=resolved_slug is not None,
             )
-            logo = _resolve_logo_path(validated["logo_path"], tenant_id=eff_tid)
+            logo = _resolve_logo_path(
+                validated["logo_path"],
+                tenant_id=eff_tid,
+                tenant_slug=resolved_slug,
+            )
             return {
                 "entity": key,
                 "display_name": validated["display_name"],
@@ -719,6 +742,9 @@ def load_brand(
         "font_mono": validated["font_mono"],
         "font_caption": validated["font_caption"],
     }
+
+
+resolve_brand = load_brand
 
 
 def typst_template_import_path(root: str | None = None) -> str:

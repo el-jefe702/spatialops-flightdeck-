@@ -162,10 +162,11 @@ def test_studio_save_and_logo_upload_unify_on_tenant_brands_and_canonical_assets
     # No legacy brand.json file written on local disk
     assert not (data_dir / "tenants" / "northwind-it" / "brand.json").exists()
 
-    # Persisted directly in db.tenant_brands with tenant_id and studio_kit_json
+    # Persisted directly in db.tenant_brands with canonical tenant_id and studio_kit_json
     row = db.get_tenant_brand("northwind-it")
     assert row is not None
-    assert row["tenant_id"] == "northwind-it"
+    assert row["subdomain_slug"] == "northwind-it"
+    assert row["tenant_id"] == "tenant-fieldit-northwind-it"
     assert row["display_name"] == "Northwind Field IT"
     assert row["primary"] == "#34D399"
     assert row["studio_kit_json"]
