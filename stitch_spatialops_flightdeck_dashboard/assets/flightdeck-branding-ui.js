@@ -1771,7 +1771,7 @@
       try {
         previewAbortController.abort();
       } catch (_err) {
-        // Ignore abort errors from already-settled controllers.
+        console.debug('Preview abort ignored:', _err);
       }
       previewAbortController = null;
     }
