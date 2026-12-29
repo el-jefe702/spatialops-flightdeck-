@@ -1140,6 +1140,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     stage="02c",
                     steps=steps,
                     finalize_fn=_finalize_02c,
+                    tenant_id=tenant_id,
                 )
             except job_runner.JobCapacityError as exc:
                 self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
@@ -1323,6 +1324,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     stage="02c-site",
                     steps=steps,
                     finalize_fn=_finalize_02c_site,
+                    tenant_id=tenant_id,
                 )
             except job_runner.JobCapacityError as exc:
                 self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})
@@ -2371,6 +2373,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     stage="04",
                     steps=steps,
                     finalize_fn=_finalize_04,
+                    tenant_id=tenant_id,
                 )
             except job_runner.JobCapacityError as exc:
                 self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})

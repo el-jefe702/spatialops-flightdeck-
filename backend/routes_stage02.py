@@ -720,6 +720,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     steps=steps,
                     finalize_fn=_finalize_stage02,
                     initial_data={"generated": [], "cad_archetype_used": None},
+                    tenant_id=tenant_id,
                 )
             except job_runner.JobCapacityError as exc:
                 self._send_json(exc.http_status, {"error": exc.code, "message": str(exc)})

@@ -60,6 +60,7 @@ def test_run_subprocess_cancellable_drains_large_stdout_and_stderr() -> None:
             matter_id="MAT-20261227-001",
             stage="02c",
             steps=[("large_io", "Emit large stdout/stderr", step_large_output)],
+            tenant_id="internal",
             finalize_fn=lambda ctx: {
                 "rc": ctx.data.get("rc"),
                 "out_len": ctx.data.get("out_len"),
@@ -110,6 +111,7 @@ def test_cancel_followed_by_immediate_retry_prevents_concurrent_workers() -> Non
             matter_id="MAT-20261227-002",
             stage="02",
             steps=[("slow", "Slow Step", slow_step)],
+            tenant_id="internal",
         )
         job_id = snap["job_id"]
         assert step_entered.wait(timeout=2.0)
@@ -164,11 +166,13 @@ def test_max_jobs_capacity_never_evicts_active_jobs_and_rejects_new_submissions(
             matter_id="MAT-20261227-010",
             stage="02",
             steps=[("s1", "S1", make_blocker(started_1))],
+            tenant_id="internal",
         )
         j2 = runner.start_job(
             matter_id="MAT-20261227-011",
             stage="02",
             steps=[("s1", "S1", make_blocker(started_2))],
+            tenant_id="internal",
         )
         assert started_1.wait(timeout=2.0)
         assert started_2.wait(timeout=2.0)
@@ -178,6 +182,7 @@ def test_max_jobs_capacity_never_evicts_active_jobs_and_rejects_new_submissions(
                 matter_id="MAT-20261227-012",
                 stage="02",
                 steps=[("s1", "S1", lambda ctx: "ok")],
+                tenant_id="internal",
             )
         assert exc_info.value.http_status == 429
         assert exc_info.value.code == "job_runner_at_capacity"
@@ -215,6 +220,7 @@ def test_max_jobs_capacity_never_evicts_active_jobs_and_rejects_new_submissions(
             matter_id="MAT-20261227-013",
             stage="02",
             steps=[("s1", "S1", lambda ctx: "ok")],
+            tenant_id="internal",
         )
         _wait_for_condition(
             lambda: (runner.get_job(j3["job_id"]) or {}).get("status") == "succeeded",
@@ -253,6 +259,7 @@ def test_job_runner_and_http_routes_enforce_tenant_isolation(
             matter_id="MAT-20261227-020",
             stage="02",
             steps=[("hold", "Hold Step", hold_step)],
+            tenant_id="tenant-alpha",
         )
     job_id = snap["job_id"]
     assert started.wait(timeout=2.0)
@@ -388,6 +395,7 @@ def test_main_shutdown_drains_jobs_and_closes_pg_pools(
                 matter_id="MAT-20261227-030",
                 stage="02c",
                 steps=[("sleep", "Sleep Subproc", slow_subproc)],
+                tenant_id="internal",
             )
             assert subproc_started.wait(timeout=2.0)
             time.sleep(0.1)
@@ -417,6 +425,7 @@ def test_main_shutdown_drains_jobs_and_closes_pg_pools(
                 matter_id="MAT-20261227-031",
                 stage="02",
                 steps=[("noop", "Noop", lambda ctx: "ok")],
+                tenant_id="internal",
             )
         assert exc_info.value.http_status == 503
         assert exc_info.value.code == "job_runner_shutting_down"
@@ -439,6 +448,7 @@ def test_canceled_step_raising_runtime_error_preserves_canceled_status() -> None
             matter_id="MAT-20261227-040",
             stage="02c",
             steps=[("compile", "Compile Step", failing_on_cancel_step)],
+            tenant_id="internal",
         )
         job_id = snap["job_id"]
         assert step_entered.wait(timeout=2.0)
@@ -477,6 +487,7 @@ def test_canceled_finalizer_raising_runtime_error_preserves_canceled_status() ->
             stage="02c",
             steps=[("prep", "Prep Step", lambda ctx: "ok")],
             finalize_fn=failing_on_cancel_finalize,
+            tenant_id="internal",
         )
         job_id = snap["job_id"]
         assert finalize_entered.wait(timeout=2.0)
@@ -526,6 +537,7 @@ def test_set_active_process_on_canceled_job_terminates_outside_lock(
             matter_id="MAT-20261227-042",
             stage="02c",
             steps=[("hold", "Hold Step", hold_step)],
+            tenant_id="internal",
         )
         job_id = snap["job_id"]
         assert step_entered.wait(timeout=2.0)
@@ -570,4 +582,34 @@ def test_set_active_process_on_canceled_job_terminates_outside_lock(
     finally:
         allow_terminate_finish.set()
         release_step.set()
+        runner.shutdown(timeout=2.0)
+
+
+def test_start_job_requires_explicit_valid_tenant_id() -> None:
+    """start_job must reject missing, empty, None, or invalid tenant_id instead of inheriting contextvar."""
+    runner = jr.JobRunner(max_jobs=4, max_workers=2)
+    try:
+        with db.tenant_scope("tenant-alpha"):
+            with pytest.raises(TypeError):
+                runner.start_job(  # type: ignore[call-arg]
+                    matter_id="MAT-20261227-050",
+                    stage="02",
+                    steps=[("s1", "S1", lambda ctx: "ok")],
+                )
+            with pytest.raises(TypeError):
+                jr.start_job(  # type: ignore[call-arg]
+                    matter_id="MAT-20261227-051",
+                    stage="02",
+                    steps=[("s1", "S1", lambda ctx: "ok")],
+                )
+            for bad_tid in (None, "", "   ", "../evil", "tenant/bad"):
+                with pytest.raises(ValueError):
+                    runner.start_job(
+                        matter_id="MAT-20261227-052",
+                        stage="02",
+                        steps=[("s1", "S1", lambda ctx: "ok")],
+                        tenant_id=bad_tid,  # type: ignore[arg-type]
+                    )
+        assert runner.list_jobs(allow_all_tenants=True) == []
+    finally:
         runner.shutdown(timeout=2.0)

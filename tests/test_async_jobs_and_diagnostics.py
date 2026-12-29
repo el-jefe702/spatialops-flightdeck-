@@ -131,6 +131,7 @@ def test_job_runner_cancel_halts_subsequent_steps() -> None:
         stage="02",
         matter_id="MAT-20261225-001",
         steps=[("s1", "Step 1", step1), ("s2", "Step 2", step2)],
+        tenant_id="internal",
     )
     assert step1_started.wait(timeout=2.0)
     canceled = jr.cancel_job(snap["job_id"])
@@ -160,6 +161,7 @@ def test_job_runner_subprocess_cancellable_terminates_cleanly() -> None:
         stage="02c",
         matter_id="MAT-20261225-002",
         steps=[("typst_compile", "Compile Typst", slow_subproc)],
+        tenant_id="internal",
     )
     assert started.wait(timeout=2.0)
     time.sleep(0.15)
@@ -200,6 +202,7 @@ def test_job_runner_retry_resumes_from_failed_step_without_repeating_succeeded()
             ("bom", "BOM", run_bom),
             ("cad", "CAD", run_cad),
         ],
+        tenant_id="internal",
     )
     failed = _wait_for_job_terminal(snap["job_id"])
     assert failed["status"] == "failed"
@@ -1345,11 +1348,13 @@ def test_job_runner_tenant_scoping_unit() -> None:
             stage="02",
             matter_id="MAT-20261225-201",
             steps=[("s1", "Victim Step", victim_step)],
+            tenant_id="tenant-victim",
         )
         failed_snap = jr.start_job(
             stage="04",
             matter_id="MAT-20261225-202",
             steps=[("s1", "Fail Step", fail_step)],
+            tenant_id="tenant-victim",
         )
 
     assert step_started.wait(timeout=2.0)
@@ -1439,6 +1444,7 @@ def test_jobs_api_tenant_scoping_and_write_rbac_e2e(
             stage="02",
             matter_id="MAT-20261225-301",
             steps=[("s1", "Victim Step", victim_step)],
+            tenant_id="tenant-victim",
         )
     victim_job_id = victim_job["job_id"]
     assert step_started.wait(timeout=2.0)
@@ -1448,6 +1454,7 @@ def test_jobs_api_tenant_scoping_and_write_rbac_e2e(
             stage="02",
             matter_id="MAT-20261225-302",
             steps=[("s1", "Internal Step", internal_step)],
+            tenant_id="internal",
         )
         _wait_for_job_terminal(internal_job["job_id"])
     internal_job_id = internal_job["job_id"]
@@ -1580,6 +1587,7 @@ def test_diagnostics_export_respects_tenant_job_scope(
             stage="02",
             matter_id="MAT-20261225-401",
             steps=[("s1", "Victim Step", lambda ctx: "victim")],
+            tenant_id="tenant-victim",
         )
         _wait_for_job_terminal(victim_job["job_id"])
 
@@ -1588,6 +1596,7 @@ def test_diagnostics_export_respects_tenant_job_scope(
             stage="02",
             matter_id="MAT-20261225-402",
             steps=[("s1", "Attacker Step", lambda ctx: "attacker")],
+            tenant_id="tenant-attacker",
         )
         _wait_for_job_terminal(attacker_job["job_id"])
         bundle = hd.build_diagnostics_export()
@@ -1738,3 +1747,139 @@ def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
         remaining = json.loads((stage_dir / "vault_nomic_pending.json").read_text(encoding="utf-8"))
         assert len(remaining) == 1
         assert remaining[0]["reason"] == "blocked_qdrant_indexing_opted_out"
+
+
+def test_async_stage_jobs_body_only_tenant_id_enforces_isolation_e2e(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Async stage endpoints with tenant_id only in JSON body must register and isolate jobs under that tenant."""
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    ollama_helpers.trip_ollama_circuit_breaker(RuntimeError("offline"))
+    monkeypatch.setattr(
+        integrations,
+        "sync_drive_catalog",
+        lambda *args, **kwargs: {"status": "synced", "file": "ok"},
+    )
+    monkeypatch.setattr(
+        integrations,
+        "push_qdrant_768d",
+        lambda *args, **kwargs: {"status": "upserted", "collection": "spatialops_vault_nomic"},
+    )
+
+    matter_id = "MAT-20261229-001"
+    db.create_matter("tenant-acme", matter_id, entity="SpatialOps", isolated=False)
+    db.update_state(
+        "tenant-acme",
+        {
+            "matter_id": matter_id,
+            "entity": "SpatialOps",
+            "isolated": False,
+            "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"},
+        },
+        create_if_missing=True,
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    admin_key = db.create_tenant_api_key(
+        tenant_id="internal",
+        role="internal_admin",
+        allowed_avenues=["SpatialOps", "FieldIT"],
+        label="Admin Body Tenant Test",
+    )["api_key"]
+    internal_key = db.create_tenant_api_key(
+        tenant_id="internal",
+        role="tenant_operator",
+        allowed_avenues=["SpatialOps", "FieldIT"],
+        label="Internal Non-Admin Operator",
+    )["api_key"]
+    acme_key = db.create_tenant_api_key(
+        tenant_id="tenant-acme",
+        role="tenant_operator",
+        allowed_avenues=["SpatialOps", "FieldIT"],
+        label="Acme Non-Admin Operator",
+    )["api_key"]
+
+    endpoints: list[tuple[str, dict[str, Any]]] = [
+        (
+            "/api/stage02/generate",
+            {"tenant_id": "tenant-acme", "matter_id": matter_id, "kind": "bom", "async": True},
+        ),
+        (
+            "/api/stage02c/compile",
+            {"tenant_id": "tenant-acme", "matter_id": matter_id, "async": True},
+        ),
+        (
+            "/api/stage02c/compile-site",
+            {"tenant_id": "tenant-acme", "matter_id": matter_id, "async": True},
+        ),
+        (
+            "/api/stage04/commit",
+            {
+                "tenant_id": "tenant-acme",
+                "matter_id": matter_id,
+                "entity": "SpatialOps",
+                "isolated": False,
+                "async": True,
+            },
+        ),
+    ]
+
+    server, port = _start_api_server()
+    try:
+        started_job_ids: list[str] = []
+        for endpoint, payload in endpoints:
+            # Call as internal_admin with tenant_id ONLY in JSON body (no X-Tenant-Id header or query param)
+            st_post, job_resp = _http_json(port, "POST", endpoint, token=admin_key, body=payload)
+            assert st_post == 202, f"{endpoint} returned {st_post}: {job_resp}"
+            job_id = job_resp["job_id"]
+            started_job_ids.append(job_id)
+
+            # Job must be registered and reach terminal state under tenant-acme
+            with db.tenant_scope("tenant-acme"):
+                final = _wait_for_job_terminal(job_id, timeout=10.0)
+                assert final["job_id"] == job_id
+
+            # Non-admin internal caller must get 404 on get/cancel/retry and never see the job in GET /api/jobs
+            st_int_list, int_list = _http_json(port, "GET", "/api/jobs", token=internal_key)
+            assert st_int_list == 200
+            assert all(j["job_id"] != job_id for j in int_list["jobs"]), (
+                f"{endpoint} leaked job {job_id} to internal tenant in GET /api/jobs"
+            )
+
+            st_int_get, int_get = _http_json(port, "GET", f"/api/jobs/{job_id}", token=internal_key)
+            assert st_int_get == 404, f"{endpoint} GET /api/jobs/{job_id} returned {st_int_get}: {int_get}"
+
+            st_int_cancel, int_cancel = _http_json(
+                port, "POST", f"/api/jobs/{job_id}/cancel", token=internal_key, body={}
+            )
+            assert st_int_cancel == 404, (
+                f"{endpoint} POST /api/jobs/{job_id}/cancel returned {st_int_cancel}: {int_cancel}"
+            )
+
+            st_int_retry, int_retry = _http_json(
+                port, "POST", f"/api/jobs/{job_id}/retry", token=internal_key, body={}
+            )
+            assert st_int_retry == 404, (
+                f"{endpoint} POST /api/jobs/{job_id}/retry returned {st_int_retry}: {int_retry}"
+            )
+
+            # Non-admin tenant-acme caller must get 200 on GET /api/jobs/<job_id> and see it in GET /api/jobs
+            st_acme_get, acme_get = _http_json(port, "GET", f"/api/jobs/{job_id}", token=acme_key)
+            assert st_acme_get == 200, f"{endpoint} tenant-acme GET returned {st_acme_get}: {acme_get}"
+            assert acme_get["job_id"] == job_id
+
+            st_acme_list, acme_list = _http_json(port, "GET", "/api/jobs", token=acme_key)
+            assert st_acme_list == 200
+            assert any(j["job_id"] == job_id for j in acme_list["jobs"]), (
+                f"{endpoint} job {job_id} missing from tenant-acme GET /api/jobs"
+            )
+
+        assert len(started_job_ids) == 4
+    finally:
+        ollama_helpers.reset_ollama_circuit_breaker()
+        server.shutdown()
+        server.server_close()
+        jr.reset_job_runner()
