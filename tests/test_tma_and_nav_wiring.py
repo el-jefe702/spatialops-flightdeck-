@@ -106,7 +106,8 @@ def test_tma_routes_serve_valid_html_and_expected_buttons(
                 assert resp.status == 200
                 html = resp.read().decode("utf-8")
             assert "<!DOCTYPE html>" in html
-            assert "https://telegram.org/js/telegram-web-app.js" in html
+            assert "/assets/vendor/telegram-web-app.js" in html
+            assert "https://telegram.org/js/telegram-web-app.js" not in html
             assert "/assets/flightdeck-tma-app.js" in html
             assert "/assets/flightdeck-tma.css" in html
             for expected_id in (

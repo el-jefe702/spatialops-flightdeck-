@@ -175,8 +175,8 @@ def test_non_tma_html_asset_audit_cache_keys_and_nginx_gzip_level() -> None:
             )
 
     tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
-    assert 'src="https://telegram.org/js/telegram-web-app.js"' in tma_html
-    assert "/assets/vendor/telegram-web-app.js" in tma_html
+    assert 'src="/assets/vendor/telegram-web-app.js"' in tma_html
+    assert "https://telegram.org/js/telegram-web-app.js" not in tma_html
 
     for page in all_html:
         rel = page.relative_to(REPO_ROOT)
