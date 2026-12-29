@@ -1351,6 +1351,8 @@ def check_live_n8n_parity(
     base_url: str,
     api_key: str,
     timeout: float = 10.0,
+    cf_access_client_id: str | None = None,
+    cf_access_client_secret: str | None = None,
     request_fn: Any = None,
 ) -> list[dict[str, str]]:
     """Compare tracked ``n8n/*.json`` workflows against a live n8n instance (opt-in)."""
@@ -1362,6 +1364,8 @@ def check_live_n8n_parity(
         api_key=api_key,
         apply=False,
         timeout=timeout,
+        cf_access_client_id=cf_access_client_id,
+        cf_access_client_secret=cf_access_client_secret,
         request_fn=request_fn,
     )
     findings: list[dict[str, str]] = []
@@ -1420,6 +1424,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional live n8n API key (required with --live-url).",
     )
     parser.add_argument(
+        "--cf-access-client-id",
+        default=None,
+        help="Optional Cloudflare Access Service Token Client ID for --live-url (env: CF_ACCESS_CLIENT_ID).",
+    )
+    parser.add_argument(
+        "--cf-access-client-secret",
+        default=None,
+        help="Optional Cloudflare Access Service Token Client Secret for --live-url (env: CF_ACCESS_CLIENT_SECRET).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -1432,6 +1446,16 @@ def main(argv: list[str] | None = None) -> int:
         import os as _os  # noqa: PLC0415
 
         live_key = args.live_api_key or _os.environ.get("N8N_API_KEY") or ""
+        cf_client_id = (
+            args.cf_access_client_id
+            if args.cf_access_client_id is not None
+            else (_os.environ.get("CF_ACCESS_CLIENT_ID") or "")
+        )
+        cf_client_secret = (
+            args.cf_access_client_secret
+            if args.cf_access_client_secret is not None
+            else (_os.environ.get("CF_ACCESS_CLIENT_SECRET") or "")
+        )
         if not live_key:
             findings.append(
                 {
@@ -1442,7 +1466,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             findings.extend(
-                check_live_n8n_parity(args.n8n_dir, base_url=args.live_url, api_key=live_key)
+                check_live_n8n_parity(
+                    args.n8n_dir,
+                    base_url=args.live_url,
+                    api_key=live_key,
+                    cf_access_client_id=cf_client_id,
+                    cf_access_client_secret=cf_client_secret,
+                )
             )
     if args.as_json:
         print(json.dumps({"expected_workflows": len(EXPECTED_WORKFLOW_IDS), "findings": findings}, indent=2))
