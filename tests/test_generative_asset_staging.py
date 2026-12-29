@@ -18,6 +18,7 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import brand_publisher  # noqa: E402
 import db  # noqa: E402
 from backend import routes_get  # noqa: E402
 from backend import typst_runner  # noqa: E402
@@ -75,11 +76,14 @@ class _FakeHTTPResponse:
 def _init_temp_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, Path]:
     data_dir = tmp_path / "data"
     assets_dir = tmp_path / "tenant_assets"
+    tenants_dir = tmp_path / "published_tenants"
     data_dir.mkdir(parents=True, exist_ok=True)
     assets_dir.mkdir(parents=True, exist_ok=True)
+    tenants_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(db, "DB_PATH", str(data_dir / "flightdeck.db"))
     monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(assets_dir))
+    monkeypatch.setenv("FLIGHTDECK_TENANTS_DIR", str(tenants_dir))
     db.reset_init_state()
     db.init_db()
     return data_dir, assets_dir
@@ -930,3 +934,110 @@ def test_same_tenant_and_internal_admin_retain_generative_route_access(
     ) is True
     assert h_admin_consent.status_code == 200
     assert h_admin_consent.json_body["consent"]["cloud_egress_consent"] is False
+
+
+def test_approve_publishes_tenant_brand_bundle_and_returns_publish_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(VALID_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+    ag.generate_staged_draft("apex-field", "mark", "minimalist cyan compass emblem")
+
+    published_slugs: list[str] = []
+    real_publish = brand_publisher.publish_tenant_brand
+
+    def _spy_publish(slug: str) -> dict[str, Any]:
+        published_slugs.append(slug)
+        return real_publish(slug)
+
+    monkeypatch.setattr(brand_publisher, "publish_tenant_brand", _spy_publish)
+
+    h_app = _DummyHandler("/api/tenants/apex-field/generative/approve")
+    assert routes_branding.handle_post_branding(
+        h_app,
+        "/api/tenants/apex-field/generative/approve",
+        {"slot": "mark"},
+    ) is True
+    assert h_app.status_code == 200
+    assert published_slugs == ["apex-field"]
+    assert h_app.json_body["ok"] is True
+    assert h_app.json_body["publish_status"] == h_app.json_body["publish"]["status"]
+    assert h_app.json_body["publish"]["published"] is True
+    assert h_app.json_body["publish"]["subdomain_slug"] == "apex-field"
+
+
+def test_approve_returns_200_with_publish_failed_when_publish_raises_oserror(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _data_dir, assets_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 0.0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/png",
+                                        "data": base64.b64encode(VALID_PNG).decode("ascii"),
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+    ag.generate_staged_draft("apex-field", "mark", "minimalist cyan compass emblem")
+
+    def _boom_publish(slug: str) -> dict[str, Any]:
+        raise OSError(f"simulated publish I/O failure for {slug}")
+
+    monkeypatch.setattr(brand_publisher, "publish_tenant_brand", _boom_publish)
+
+    h_app = _DummyHandler("/api/tenants/apex-field/generative/approve")
+    assert routes_branding.handle_post_branding(
+        h_app,
+        "/api/tenants/apex-field/generative/approve",
+        {"slot": "mark"},
+    ) is True
+    assert h_app.status_code == 200
+    assert h_app.json_body["ok"] is True
+    assert h_app.json_body["publish_status"] == "publish_failed"
+    assert h_app.json_body["publish"]["published"] is False
+    assert h_app.json_body["publish"]["subdomain_slug"] == "apex-field"
+    assert "simulated publish I/O failure" in h_app.json_body["publish"]["error"]
+    # Frozen asset is preserved even when publish fails
+    assert (assets_dir / "apex-field" / "mark.png").is_file()
+    assert h_app.json_body["provenance"]["status"] == "approved"
