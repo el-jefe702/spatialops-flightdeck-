@@ -90,7 +90,7 @@
   function getErrorRemediationHint(data, status) {
     if (!data || typeof data !== 'object') {
       if (status === 403) return 'Check your authentication token, Cloudflare Access session, or avenue permissions.';
-      if (status === 404) return 'Verify the active matter ID exists in FlightDeck before retrying.';
+      if (status === 404) return 'Verify the active matter ID exists in this workspace before retrying.';
       if (status === 413) return 'Reduce file size below 10 MiB before uploading.';
       return '';
     }
@@ -115,7 +115,7 @@
       return 'Remediation: Use a valid revision string such as v1.1 or v1.2.';
     }
     if (code === 'invalid_brand') {
-      return 'Remediation: Select a valid operating entity (SpatialOps, SLCreations, Defiant Fungi, or FieldIT-WhiteLabel).';
+      return 'Remediation: Select a valid operating entity for this workspace.';
     }
     if (code === 'FORBIDDEN_AVENUE') {
       return 'Remediation: Switch to an operating avenue permitted for your role.';
@@ -700,7 +700,7 @@
         if (!fetcher) {
           submitBtn.disabled = false;
           submitBtn.textContent = origLabel;
-          showModalError('FlightDeck API client (apiFetch) is unavailable.');
+          showModalError('Workspace API client (apiFetch) is unavailable.');
           return;
         }
 

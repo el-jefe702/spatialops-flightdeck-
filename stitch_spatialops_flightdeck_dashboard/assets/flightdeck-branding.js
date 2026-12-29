@@ -411,18 +411,7 @@
 
     // Scrub parent-brand entity strings from dynamically populated matter cards, pipeline rail, and shell-injected controls
     function scrubNodeText(rootEl) {
-      if (!rootEl) return;
-      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        if (node.parentElement && node.parentElement.tagName === 'SCRIPT') continue;
-        if (node.nodeValue && PARENT_BRAND_RE.test(node.nodeValue)) {
-          node.nodeValue = node.nodeValue.replace(
-            new RegExp(PARENT_BRAND_RE.source, 'gi'),
-            brandName
-          );
-        }
-      }
+      scrubContainerForBrand(rootEl, brandName);
     }
 
     function enforceDynamicWhiteLabelIsolation() {
@@ -440,10 +429,23 @@
         });
       }
 
+      const newMatterSelect = document.getElementById('fd-new-matter-entity');
+      if (newMatterSelect) {
+        Array.from(newMatterSelect.options).forEach(function (opt) {
+          if (opt.value === 'FieldIT-WhiteLabel' || opt.value === 'it_whitelabel') {
+            if (opt.textContent !== desiredWlLabel) {
+              opt.textContent = desiredWlLabel;
+            }
+          } else if (containsParentBrand(opt.value) || containsParentBrand(opt.textContent)) {
+            opt.remove();
+          }
+        });
+      }
+
       const portfolioChips = document.getElementById('fd-portfolio-entity-chips');
       if (portfolioChips) {
         Array.from(portfolioChips.querySelectorAll('button')).forEach(function (btn) {
-          const ent = btn.dataset.entity || '';
+          const ent = (btn.dataset && (btn.dataset.filterEntity || btn.dataset.entity)) || '';
           if (ent === 'FieldIT-WhiteLabel' || ent === 'it_whitelabel') {
             if (btn.textContent !== brandName) btn.textContent = brandName;
           } else if (containsParentBrand(btn.textContent) || containsParentBrand(ent)) {
@@ -459,7 +461,8 @@
         document.getElementById('recent-matters-list'),
         document.getElementById('active-entity-readout'),
         document.getElementById('json-preview-00'),
-        document.getElementById('drawer-json-content')
+        document.getElementById('drawer-json-content'),
+        document.getElementById('fd-new-matter-modal')
       ].forEach(scrubNodeText);
     }
 
@@ -579,6 +582,36 @@
     }
   }
 
+  function scrubElementAttrs(el, brandName) {
+    if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+    const re = new RegExp(PARENT_BRAND_RE.source, 'gi');
+    ['title', 'aria-label', 'placeholder'].forEach(function (attr) {
+      const val = el.getAttribute(attr);
+      if (val && PARENT_BRAND_RE.test(val)) {
+        el.setAttribute(attr, val.replace(re, brandName));
+      }
+    });
+  }
+
+  function scrubContainerForBrand(rootEl, brandName) {
+    if (!rootEl) return;
+    const re = new RegExp(PARENT_BRAND_RE.source, 'gi');
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.parentElement && node.parentElement.tagName === 'SCRIPT') continue;
+      if (node.nodeValue && PARENT_BRAND_RE.test(node.nodeValue)) {
+        node.nodeValue = node.nodeValue.replace(re, brandName);
+      }
+    }
+    scrubElementAttrs(rootEl, brandName);
+    if (typeof rootEl.querySelectorAll === 'function') {
+      Array.from(rootEl.querySelectorAll('[title],[aria-label],[placeholder]')).forEach(function (el) {
+        scrubElementAttrs(el, brandName);
+      });
+    }
+  }
+
   function hydrateBrandingStudioChrome(kit) {
     if (!kit || !kit.identity) return;
     applyBrandTokens(kit);
@@ -595,6 +628,29 @@
     const studioFooter = document.querySelector('[data-brand-slot="studio-footer"]');
     if (studioFooter) {
       studioFooter.textContent = ident.footer_label || (brandName + ' · Isolated White-Label Workspace');
+    }
+    if (isTenantSubdomainHost()) {
+      function scrubStudioDom() {
+        [
+          document.querySelector('header'),
+          document.querySelector('main'),
+          document.querySelector('footer')
+        ].forEach(function (el) { scrubContainerForBrand(el, brandName); });
+      }
+      scrubStudioDom();
+      if (typeof MutationObserver === 'function' && document.body && !document.body.dataset.wlBodyObserved) {
+        document.body.dataset.wlBodyObserved = 'true';
+        const obsOpts = { childList: true, subtree: true, characterData: true };
+        const obs = new MutationObserver(function () {
+          obs.disconnect();
+          try {
+            scrubStudioDom();
+          } finally {
+            obs.observe(document.body, obsOpts);
+          }
+        });
+        obs.observe(document.body, obsOpts);
+      }
     }
   }
   function normalizePublicBrandJson(meta, fallbackSlug) {

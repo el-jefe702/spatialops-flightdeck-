@@ -2119,7 +2119,7 @@ def build_and_publish_tenant_site(
         if str(raw_base_url).strip():
             base_url = validate_website_base_url(raw_base_url, required=True)
         else:
-            base_url = f"https://{clean_slug}.fieldit.app/site"
+            base_url = "https://example.invalid"
         active_pages = [
             {
                 "slug": p["slug"],

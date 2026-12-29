@@ -123,11 +123,25 @@ def test_nginx_wildcard_tenant_server_fails_closed_for_all_routes_icons_and_pare
     assert "= /sw.js" in loc_map
     assert "root /usr/share/nginx/html;" in loc_map["= /sw.js"]
 
-    blocked_brand_locs = [
-        body for key, body in loc_map.items() if "spatialops" in key.lower() and "/assets/brand/" in key.lower()
-    ]
-    assert blocked_brand_locs, "Missing 404 location blocking /assets/brand/spatialops-* on tenant hosts"
-    assert any("return 404;" in body for body in blocked_brand_locs)
+    # All /assets/brand/* requests (including unprefixed parent JPGs) return 404 on tenant hosts
+    assert "^~ /assets/brand/" in loc_map, "Missing ^~ /assets/brand/ 404 location on tenant hosts"
+    assert "return 404;" in loc_map["^~ /assets/brand/"]
+    assert "include /etc/nginx/snippets/security-headers.conf;" in loc_map["^~ /assets/brand/"]
+
+    # Tenant /healthz returns a neutral service label (zero parent brand / fieldit label)
+    assert "= /healthz" in loc_map
+    assert '"service":"tenant-portal"' in loc_map["= /healthz"]
+    assert '\'{"status":"ok","service":"tenant-portal"}\'' in tenant_server
+    assert "fieldit" not in loc_map["= /healthz"].lower()
+
+    # Tenant /site and /site/ use root (not alias+try_files) and include HTML CSP headers
+    assert "= /site" in loc_map
+    assert "include /etc/nginx/snippets/security-headers-html.conf;" in loc_map["= /site"]
+    assert "^~ /site/" in loc_map
+    assert "root /usr/share/nginx/tenants/$tenant_slug;" in loc_map["^~ /site/"]
+    assert "alias " not in loc_map["^~ /site/"]
+    assert "include /etc/nginx/snippets/security-headers-html.conf;" in loc_map["^~ /site/"]
+    assert "try_files $uri $uri/ $uri/index.html =404;" in loc_map["^~ /site/"]
 
 
 @pytest.mark.parametrize(
@@ -432,3 +446,228 @@ vm.runInContext(swCode, sandbox);
     assert out["activeNames"] == ["flightdeck-static-v3"]
     assert "/assets/brand/spatialops-compass-icon.png" not in out["cachedUrls"]
     assert "/assets/brand/spatialops-flightdeck-wordmark.png" not in out["cachedUrls"]
+
+
+def test_whitelabel_js_attribute_studio_modal_chips_and_copy_scrub() -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available")
+
+    branding_js = DASHBOARD_DIR / "assets" / "flightdeck-branding.js"
+    upload_js = DASHBOARD_DIR / "assets" / "flightdeck-upload.js"
+    shell_js = DASHBOARD_DIR / "assets" / "flightdeck-shell.js"
+    stage02_js = DASHBOARD_DIR / "assets" / "flightdeck-stage02.js"
+    actions_js = DASHBOARD_DIR / "assets" / "flightdeck-actions.js"
+
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const brandingCode = fs.readFileSync({json.dumps(str(branding_js))}, 'utf8');
+const uploadCode = fs.readFileSync({json.dumps(str(upload_js))}, 'utf8');
+
+function makeNode(tag, attrs, text) {{
+  const el = {{
+    tagName: tag.toUpperCase(),
+    id: (attrs && attrs.id) || '',
+    textContent: text || '',
+    value: (attrs && attrs.value) || '',
+    dataset: Object.assign({{}}, (attrs && attrs.dataset) || {{}}),
+    attrs: Object.assign({{}}, attrs || {{}}),
+    children: [],
+    options: [],
+    style: {{ setProperty() {{}} }},
+    parentNode: null,
+    removed: false,
+    appendChild(c) {{ c.parentNode = this; this.children.push(c); return c; }},
+    removeChild(c) {{ const i = this.children.indexOf(c); if (i !== -1) this.children.splice(i, 1); }},
+    remove() {{ this.removed = true; if (this.parentNode) this.parentNode.removeChild(this); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    addEventListener() {{}},
+    dispatchEvent() {{}},
+    querySelector(sel) {{ return this.querySelectorAll(sel)[0] || null; }},
+    querySelectorAll(sel) {{
+      const out = [];
+      function walk(n) {{
+        for (const c of (n.children || [])) {{
+          if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
+          else if (sel.includes('[title]') && (c.getAttribute('title') || c.getAttribute('aria-label') || c.getAttribute('placeholder'))) out.push(c);
+          walk(c);
+        }}
+      }}
+      walk(this);
+      return out;
+    }}
+  }};
+  return el;
+}}
+
+function runBrandingTest(isStudio) {{
+  const byId = new Map();
+  const docEl = makeNode('html', {{ dataset: {{ tenantSlug: 'acme' }} }});
+  const head = makeNode('head');
+  const body = makeNode('body', {{ dataset: isStudio ? {{ brandingStudio: 'true' }} : {{}} }});
+  const header = makeNode('header');
+  const main = makeNode('main');
+  const footer = makeNode('footer');
+
+  const navLink = makeNode('a', {{ title: 'Return to FlightDeck Launchpad', 'aria-label': 'SpatialOps Home' }}, 'Home');
+  const searchInput = makeNode('input', {{ placeholder: 'Search FieldIT matters' }});
+  header.appendChild(navLink);
+  main.appendChild(searchInput);
+
+  const chipsWrap = makeNode('div', {{ id: 'fd-portfolio-entity-chips' }});
+  const chipAll = makeNode('button', {{ dataset: {{ filterEntity: '' }} }}, 'All');
+  const chipParent = makeNode('button', {{ dataset: {{ filterEntity: 'SpatialOps' }} }}, 'SpatialOps');
+  const chipWl = makeNode('button', {{ dataset: {{ filterEntity: 'FieldIT-WhiteLabel' }} }}, 'FieldIT-WhiteLabel');
+  chipsWrap.appendChild(chipAll);
+  chipsWrap.appendChild(chipParent);
+  chipsWrap.appendChild(chipWl);
+  byId.set('fd-portfolio-entity-chips', chipsWrap);
+
+  const modal = makeNode('div', {{ id: 'fd-new-matter-modal', title: 'SpatialOps Modal' }});
+  const modalLbl = makeNode('span', {{ 'aria-label': 'FlightDeck Template' }}, 'SpatialOps');
+  const modalSel = makeNode('select', {{ id: 'fd-new-matter-entity' }});
+  const optParent = makeNode('option', {{ value: 'SpatialOps' }}, 'SpatialOps, LLC');
+  const optWl = makeNode('option', {{ value: 'FieldIT-WhiteLabel' }}, 'FieldIT (White-Label)');
+  modalSel.options = [optParent, optWl];
+  modal.appendChild(modalLbl);
+  modal.appendChild(modalSel);
+  byId.set('fd-new-matter-modal', modal);
+  byId.set('fd-new-matter-entity', modalSel);
+
+  const document = {{
+    readyState: 'complete',
+    documentElement: docEl,
+    head,
+    body,
+    title: 'Initial',
+    createElement(tag) {{ return makeNode(tag); }},
+    getElementById(id) {{ return byId.get(id) || null; }},
+    querySelector(sel) {{
+      if (sel === 'header') return header;
+      if (sel === 'main') return main;
+      if (sel === 'footer') return footer;
+      return null;
+    }},
+    querySelectorAll() {{ return []; }},
+    addEventListener() {{}},
+    createTreeWalker(root) {{
+      const nodes = [];
+      function walk(n) {{
+        if (n && n.textContent) nodes.push({{ nodeValue: n.textContent, parentElement: n, _host: n }});
+        for (const c of (n && n.children) || []) walk(c);
+      }}
+      walk(root);
+      let idx = 0;
+      return {{
+        nextNode() {{
+          if (idx > 0 && nodes[idx - 1]) nodes[idx - 1]._host.textContent = nodes[idx - 1].nodeValue;
+          if (idx >= nodes.length) return null;
+          return nodes[idx++];
+        }}
+      }};
+    }}
+  }};
+
+  const sandbox = {{
+    window: {{
+      location: {{ hostname: 'acme.fieldit.app', search: '' }},
+      addEventListener() {{}}
+    }},
+    document,
+    localStorage: {{ getItem() {{ return null; }}, setItem() {{}}, removeItem() {{}} }},
+    URLSearchParams,
+    NodeFilter: {{ SHOW_TEXT: 4 }},
+    Event: function(t) {{ this.type = t; }},
+    fetch: async (url) => (url === '/brand.json' ? {{
+      ok: true,
+      async json() {{
+        return {{
+          subdomain_slug: 'acme',
+          white_label: true,
+          display_name: 'Acme Fiber',
+          primary: '#10B981',
+          background: '#0B132B'
+        }};
+      }}
+    }} : {{ ok: false, status: 404, async json() {{ return null; }} }}),
+    console
+  }};
+  sandbox.window.document = document;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(brandingCode, sandbox);
+  return sandbox.window.FlightDeckBranding.hydrateActiveTenantIfPresent().then(() => ({{
+    navTitle: navLink.getAttribute('title'),
+    navAria: navLink.getAttribute('aria-label'),
+    inputPlaceholder: searchInput.getAttribute('placeholder'),
+    chipParentRemoved: chipParent.removed,
+    chipWlText: chipWl.textContent,
+    modalTitle: modal.getAttribute('title'),
+    modalLblAria: modalLbl.getAttribute('aria-label'),
+    optParentRemoved: optParent.removed,
+    optWlText: optWl.textContent
+  }}));
+}}
+
+function runUploadTest() {{
+  const sandbox = {{
+    window: {{}},
+    document: {{ getElementById() {{ return null; }}, addEventListener() {{}} }},
+    console
+  }};
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(uploadCode, sandbox);
+  const U = sandbox.window.FlightDeckUpload;
+  return {{
+    hint404: U.formatStructuredApiError({{ status: 404, data: null }}, 'Upload'),
+    hintInvalidBrand: U.formatStructuredApiError({{ status: 422, data: {{ error: 'invalid_brand' }} }}, 'Upload')
+  }};
+}}
+
+(async () => {{
+  const launchpad = await runBrandingTest(false);
+  const studio = await runBrandingTest(true);
+  const upload = runUploadTest();
+  process.stdout.write(JSON.stringify({{ launchpad, studio, upload }}) + '\\n');
+}})();
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=True)
+    out = json.loads(proc.stdout)
+
+    # Launchpad attribute, chip (dataset.filterEntity), and modal scrubbing
+    lp = out["launchpad"]
+    assert lp["navTitle"] == "Return to Acme Fiber Launchpad"
+    assert lp["navAria"] == "Acme Fiber Home"
+    assert lp["inputPlaceholder"] == "Search Acme Fiber matters"
+    assert lp["chipParentRemoved"] is True
+    assert lp["chipWlText"] == "Acme Fiber"
+    assert lp["modalTitle"] == "Acme Fiber Modal"
+    assert lp["modalLblAria"] == "Acme Fiber Template"
+    assert lp["optParentRemoved"] is True
+    assert lp["optWlText"] == "Acme Fiber (White-Label)"
+
+    # Branding Studio (branding.html) on tenant subdomain also scrubs attributes
+    st = out["studio"]
+    assert st["navTitle"] == "Return to Acme Fiber Launchpad"
+    assert st["navAria"] == "Acme Fiber Home"
+    assert st["inputPlaceholder"] == "Search Acme Fiber matters"
+
+    # Upload error remediation hints contain zero parent brands
+    for key in ("hint404", "hintInvalidBrand"):
+        assert out["upload"][key]
+        assert not branding.contains_parent_brand(out["upload"][key]), f"Parent brand leaked in {key}: {out['upload'][key]}"
+
+    # Static source checks for remaining gated JS files
+    upload_src = upload_js.read_text(encoding="utf-8")
+    assert "FlightDeck API client (apiFetch)" not in upload_src
+    shell_src = shell_js.read_text(encoding="utf-8")
+    assert "Return to FlightDeck Launchpad (Alt+H)" not in shell_src
+    assert "_fdEnt(" in shell_src
+    stage02_src = stage02_js.read_text(encoding="utf-8")
+    assert "isTenantSubdomainHost" in stage02_src
+    actions_src = actions_js.read_text(encoding="utf-8")
+    assert "_fdActionsIsTenantHost()" in actions_src
+

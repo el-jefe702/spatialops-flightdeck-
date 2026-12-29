@@ -299,8 +299,15 @@ def test_nginx_conf_serves_tenant_site_and_fails_closed_404() -> None:
     assert "location = /site {" in wildcard_block
     assert "try_files /site/index.html =404;" in wildcard_block
     assert "location ^~ /site/ {" in wildcard_block
-    assert "alias /usr/share/nginx/tenants/$tenant_slug/site/;" in wildcard_block
-    assert "try_files $uri $uri/ $uri/index.html =404;" in wildcard_block
+    site_exact_block = wildcard_block[wildcard_block.index("location = /site {") :]
+    site_exact_block = site_exact_block[: site_exact_block.index("}")]
+    assert "include /etc/nginx/snippets/security-headers-html.conf;" in site_exact_block
+    site_prefix_block = wildcard_block[wildcard_block.index("location ^~ /site/ {") :]
+    site_prefix_block = site_prefix_block[: site_prefix_block.index("}")]
+    assert "root /usr/share/nginx/tenants/$tenant_slug;" in site_prefix_block
+    assert "alias " not in site_prefix_block
+    assert "include /etc/nginx/snippets/security-headers-html.conf;" in site_prefix_block
+    assert "try_files $uri $uri/ $uri/index.html =404;" in site_prefix_block
     api_block = wildcard_block[wildcard_block.index("location /api/ {") :]
     api_block = api_block[: api_block.index("}")]
     assert "brand.css" not in api_block
@@ -356,6 +363,63 @@ def test_ci_workflow_and_branding_ui_controls_present() -> None:
     ):
         assert elem_id in html_text, f"Missing {elem_id} in branding.html"
     assert not brand_publisher._HARD_PARENT_BRAND_RE.search(html_text)
+
+
+def test_zola_templates_use_relative_urls_and_default_base_url_omits_fieldit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _data_dir, tenants_dir = _setup_env(monkeypatch, tmp_path)
+    captured_base_urls: list[str] = []
+
+    orig_build = zola_runner.build_zola_site
+
+    def _spy_build(out_dir: str, entity: str, **kwargs: Any) -> Any:
+        captured_base_urls.append(str(kwargs.get("base_url") or ""))
+        return orig_build(out_dir, entity, **kwargs)
+
+    _mock_zola_0236(monkeypatch)
+    monkeypatch.setattr(zola_runner, "build_zola_site", _spy_build)
+
+    db.upsert_tenant_brand(
+        "clean-export",
+        {
+            "entity": "it_whitelabel",
+            "display_name": "Clean Export Ops",
+            "tagline": "Managed Operations",
+            "issuer_line": "Clean Export Ops · Operations",
+            "logo_path": "",
+            "primary": "#10B981",
+            "background": "#0B132B",
+            "accent": "#F59E0B",
+            "panel": "#1C2541",
+            "masthead_text": "#F8FAFC",
+            "rule": "#10B981",
+            "muted": "#94A3B8",
+            "text": "#0F172A",
+            "font_heading": "Inter",
+            "font_body": "Inter",
+            "font_mono": "JetBrains Mono",
+            "font_caption": "Inter",
+        },
+    )
+    res = tb.build_and_publish_tenant_site(
+        "clean-export",
+        {"site_enabled": True},
+        output_dir=str(tenants_dir),
+    )
+    assert res["ok"] is True
+    assert captured_base_urls, "Expected build_zola_site to be invoked"
+    assert "fieldit.app" not in captured_base_urls[0].lower()
+    assert "fieldit.app" not in str(res["base_url"]).lower()
+
+    # Verify Zola templates emit purely relative asset/navigation links
+    zola_tpl_dir = REPO_ROOT / "templates" / "zola" / "templates"
+    for tpl_name in ("base.html", "index.html", "page.html"):
+        tpl_text = (zola_tpl_dir / tpl_name).read_text(encoding="utf-8")
+        assert "get_url(" not in tpl_text
+        assert "config.base_url" not in tpl_text
+        assert "page.permalink" not in tpl_text
+    assert "trim_start(pat='/')" in (zola_tpl_dir / "index.html").read_text(encoding="utf-8")
 
 
 def test_ci_parity_gate_verifies_all_four_canonical_brands_and_docker_zola_step(
