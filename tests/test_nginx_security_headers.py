@@ -367,13 +367,13 @@ def test_resolve_request_tenant_id_prefers_jwt_tenant_claim_over_client_headers(
         "X-FlightDeck-Tenant-Id": "spoofed-fd-tenant",
     }
 
-    # Unscoped / None principal
+    # Unscoped / None principal must ignore unverified Cf-Access-Jwt-Assertion and fall back to headers
     ok, tid, err = backend_app.resolve_request_tenant_id(headers, principal=None)
     assert ok is True
-    assert tid == "jwt-tenant"
+    assert tid == "spoofed-header-tenant"
     assert err == {}
 
-    # Admin principal with JWT tenant claim still resolves JWT claim first
+    # Verified cf_access_jwt admin principal with JWT tenant claim still resolves JWT claim first
     admin_principal = backend_app.AuthPrincipal(
         user_id="admin-1",
         tenant_id="spatialops-internal",
@@ -386,14 +386,14 @@ def test_resolve_request_tenant_id_prefers_jwt_tenant_claim_over_client_headers(
     assert tid_admin == "jwt-tenant"
     assert err_admin == {}
 
-    # Custom claim tenant_id also takes precedence
+    # Custom claim tenant_id also takes precedence for verified cf_access_jwt principals
     jwt_custom = _make_fake_jwt({"sub": "user-2", "custom": {"tenant_id": "custom-jwt-tenant"}})
     ok_custom, tid_custom, err_custom = backend_app.resolve_request_tenant_id(
         {
             "Cf-Access-Jwt-Assertion": jwt_custom,
             "X-FlightDeck-Tenant-Id": "spoofed-fd-tenant",
         },
-        principal=None,
+        principal=admin_principal,
     )
     assert ok_custom is True
     assert tid_custom == "custom-jwt-tenant"

@@ -1231,8 +1231,10 @@ def resolve_request_tenant_id(
     if principal is not None and not principal.is_admin():
         raw_tenant = str(principal.tenant_id or "").strip()
     else:
-        cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
-        raw_tenant = (_extract_jwt_tenant_id(cf_jwt) or "") if cf_jwt else ""
+        raw_tenant = ""
+        if principal is not None and principal.auth_method == "cf_access_jwt":
+            cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
+            raw_tenant = (_extract_jwt_tenant_id(cf_jwt) or "") if cf_jwt else ""
         if not raw_tenant:
             raw_tenant = db.get_header_ci(headers, "X-Tenant-Id") or db.get_header_ci(
                 headers, "X-FlightDeck-Tenant-Id"
