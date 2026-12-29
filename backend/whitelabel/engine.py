@@ -1491,11 +1491,18 @@ def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
     return kit
 
 
-def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
+def save_tenant_brand(
+    slug: str,
+    raw_payload: dict[str, Any],
+    *,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
     """Validate and persist a tenant brand kit to db.tenant_brands (single source of truth)."""
     clean_slug = validate_tenant_slug(slug)
 
-    existing_row = db.get_tenant_brand(clean_slug)
+    existing_row = db.get_tenant_brand(tenant_id or clean_slug)
+    if existing_row is None and tenant_id:
+        existing_row = db.get_tenant_brand(clean_slug)
     existing_assets: dict[str, Any] = {}
     existing_site: dict[str, Any] | None = None
     existing_isolated = False
@@ -1551,6 +1558,7 @@ def save_tenant_brand(slug: str, raw_payload: dict[str, Any]) -> dict[str, Any]:
         db_payload,
         logo_mime=existing_logo_mime,
         studio_kit_json=json.dumps(kit),
+        tenant_id=tenant_id,
         site_enabled=bool(site_cfg.get("enabled", False)),
         site_config=site_cfg,
     )
@@ -1675,6 +1683,7 @@ def save_tenant_asset(
                     validated,
                     logo_mime=existing_row.get("logo_mime") or None,
                     studio_kit_json=updated_kit_json,
+                    tenant_id=str(existing_row.get("tenant_id") or "").strip() or None,
                 )
 
     return meta
@@ -1756,6 +1765,7 @@ def remove_tenant_asset(slug: str, slot: str) -> dict[str, Any]:
                         validated,
                         logo_mime=logo_mime,
                         studio_kit_json=updated_kit_json,
+                        tenant_id=str(existing_row.get("tenant_id") or "").strip() or None,
                     )
                 except (LookupError, ValueError, TypeError, json.JSONDecodeError) as exc:
                     print(f"[tenant-branding] failed syncing asset removal into tenant_brands: {exc}", flush=True)

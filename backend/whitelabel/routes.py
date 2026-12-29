@@ -14,7 +14,7 @@ from whitelabel import asset_generator as ag
 from whitelabel import engine as tb
 from whitelabel import onboarding_assist
 from doc_helpers import sanitize_content_disposition_filename
-from request_helpers import matches_principal_tenant_slug
+from request_helpers import FIELDIT_TENANT_ID_PREFIX, matches_principal_tenant_slug
 
 _LOGGER = logging.getLogger(__name__)
 STATE_LOCK = db.STATE_LOCK
@@ -78,6 +78,25 @@ def _collect_requested_tenants(
             if bval is not None and str(bval).strip():
                 bucket.append(str(bval).strip())
     return tenant_ids, tenant_slugs
+
+
+def _resolve_brand_save_tenant_id(
+    principal: db.AuthPrincipal,
+    clean_slug: str,
+    existing_row: dict[str, Any] | None,
+) -> str:
+    """Resolve the canonical tenant_id to store when saving a white-label brand kit."""
+    if not principal.is_admin():
+        bound_tid = str(principal.tenant_id or "").strip()
+        if bound_tid:
+            return bound_tid
+    if existing_row is not None:
+        existing_tid = str(existing_row.get("tenant_id") or "").strip()
+        if existing_tid:
+            return existing_tid
+    if clean_slug.startswith("tenant-"):
+        return clean_slug
+    return f"{FIELDIT_TENANT_ID_PREFIX}{clean_slug}"
 
 
 def _enforce_tenant_scope(
@@ -734,6 +753,11 @@ def handle_post_branding(
             forbidden_downgrade = False
             with STATE_LOCK:
                 clean_slug = tb.validate_tenant_slug(slug)
+                existing_row = db.get_tenant_brand(
+                    principal.tenant_id if (not principal.is_admin() and principal.tenant_id) else clean_slug
+                )
+                if existing_row is None and not principal.is_admin():
+                    existing_row = db.get_tenant_brand(clean_slug)
                 existing_isolated = False
                 try:
                     existing_kit = tb.load_tenant_brand(clean_slug)
@@ -748,7 +772,8 @@ def handle_post_branding(
                     if principal.role not in {db.ROLE_INTERNAL_ADMIN, db.ROLE_TENANT_ADMIN}:
                         forbidden_downgrade = True
                 if not forbidden_downgrade:
-                    kit = tb.save_tenant_brand(slug, body)
+                    save_tenant_id = _resolve_brand_save_tenant_id(principal, clean_slug, existing_row)
+                    kit = tb.save_tenant_brand(slug, body, tenant_id=save_tenant_id)
             if forbidden_downgrade:
                 handler._send_json(
                     403,

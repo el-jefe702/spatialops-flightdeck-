@@ -118,10 +118,9 @@ def _build_public_meta(
     site_published: bool = False,
 ) -> dict[str, Any]:
     """Build the canonical brand.json public metadata dict for a tenant."""
-    resolved_tid = (tenant_id or slug).strip() or slug
     return {
         "subdomain_slug": slug,
-        "tenant_id": resolved_tid,
+        "tenant_id": slug,
         "entity": "it_whitelabel",
         "white_label": True,
         "display_name": validated["display_name"],
@@ -768,7 +767,7 @@ def render_tenant_html(
 ) -> str:
     """Pre-render any portal HTML page for a tenant subdomain with zero parent-brand marks."""
     esc_slug = html.escape(slug, quote=True)
-    esc_tid = html.escape((tenant_id or slug).strip() or slug, quote=True)
+    esc_tid = esc_slug
     esc_name = html.escape(brand["display_name"], quote=True)
     esc_upper_name = html.escape(brand["display_name"].upper(), quote=True)
     esc_tagline = html.escape(
@@ -1221,7 +1220,7 @@ def publish_tenant_brand(
                 slug,
                 validated,
                 logo_url,
-                tenant_id=tenant_id,
+                tenant_id=slug,
                 site_enabled=site_enabled,
                 site_published=bool(site_files),
             )
@@ -1240,7 +1239,7 @@ def publish_tenant_brand(
                     validated,
                     tpl_html,
                     logo_url=logo_url,
-                    tenant_id=tenant_id,
+                    tenant_id=slug,
                     page_name=rel_page,
                 )
             for rel_name, text in sorted(files_to_write.items()):
@@ -1420,7 +1419,7 @@ def get_tenant_publish_status(
                         slug,
                         validated,
                         logo_url,
-                        tenant_id=str(row.get("tenant_id") or slug).strip() or slug,
+                        tenant_id=slug,
                         site_enabled=bool(row.get("site_enabled")),
                         site_published=bool(site_files),
                     )
