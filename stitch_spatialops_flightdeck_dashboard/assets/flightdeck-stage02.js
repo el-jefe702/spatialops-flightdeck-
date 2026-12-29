@@ -937,10 +937,14 @@ function mountStage02DeliverableWorkbench() {
     const s = loadState();
     const disc = parseLocalDiscovery(s);
     const qLines = (disc.questions || []).map(function (q) { return '- ' + q.id + ' ' + q.question + ': ' + q.answer; }).join('\n');
+    const isTenant = Boolean(window.FlightDeckBranding && typeof window.FlightDeckBranding.isTenantSubdomainHost === 'function' && window.FlightDeckBranding.isTenantSubdomainHost());
+    const tenantName = (window.__fdTenantBrand && window.__fdTenantBrand.display_name) || (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantName) || 'Operations Workspace';
+    const briefWorkspace = isTenant ? tenantName : 'SpatialOps Flightdeck';
+    const briefEntity = isTenant ? tenantName : (s.entity || 'SpatialOps');
     const briefText =
-      'Co-build deliverables for SpatialOps Flightdeck matter ' + activeMatterId() +
+      'Co-build deliverables for ' + briefWorkspace + ' matter ' + activeMatterId() +
       (s.nickname ? (' ("' + s.nickname + '")') : '') +
-      ' [' + (s.entity || 'SpatialOps') + '].\n' +
+      ' [' + briefEntity + '].\n' +
       'Drop final files directly into: ' + (hostPathEl ? hostPathEl.textContent : 'Matter workspace folder') + '\n' +
       'Scope Brief: ' + (s.intake_summary || 'See Stage 00/01') + '\n' +
       (qLines ? ('Locked Specs:\n' + qLines + '\n') : '') +

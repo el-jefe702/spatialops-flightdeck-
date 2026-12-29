@@ -165,7 +165,7 @@ def test_nginx_conf_includes_shared_security_headers_in_server_and_every_locatio
 
     # Additional server blocks (e.g. *.fieldit.app tenant portal) allow Telegram framing on HTML routes and keep strict headers on non-HTML routes
     brand_css_guard = "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)"
-    tenant_html_locations = {"= /", "= /index.html", "= /tma", "= /portal/code.html", r"~* \.(?:html)$", "/"}
+    tenant_html_locations = {"= /", "= /index.html", "= /tma", "= /portal/code.html", "= /site", "^~ /site/", r"~* \.(?:html)$", "/"}
     bootstrap_exempt_locations = {"/api/", "= /healthz"}
     for extra_server in server_blocks[1:]:
         extra_server_only = _strip_location_blocks(extra_server)

@@ -51,7 +51,7 @@ function mountPipelineStepper() {
  homeLink.href = buildMatterUrl(STAGE_ROUTES.landing, activeMid);
  homeLink.dataset.stepKey = 'landing';
  homeLink.className = 'inline-flex items-center gap-1 px-sm py-1 rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary transition-colors shrink-0';
- homeLink.title = 'Return to FlightDeck Launchpad (Alt+H)';
+ homeLink.title = 'Return to Launchpad (Alt+H)';
  homeLink.innerHTML = '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">home</span><span>Launchpad</span>';
  left.appendChild(homeLink);
  const currentView = detectCurrentViewKey();
@@ -469,6 +469,9 @@ function _fdIsTenantSubdomain() {
  const host = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
  return host.endsWith('.fieldit.app');
 }
+function _fdEnt(v) {
+ return v || (_fdIsTenantSubdomain() ? ((window.__fdTenantBrand && window.__fdTenantBrand.display_name) || (document.documentElement.dataset || {}).tenantName || 'Operations') : 'SpatialOps');
+}
 function _fdResolveTenantEmblem() {
  const docEl = document.documentElement;
  const ds = (docEl && docEl.dataset) || {};
@@ -567,9 +570,9 @@ function wireHeaderShell() {
    brandLink.href = targetHref;
    brandLink.dataset.wiredBrand = 'true';
    brandLink.className = (brandContainer.className ? brandContainer.className + ' ' : '') + 'fd-brand-lockup no-underline';
-   brandLink.title = onMainPath
-    ? 'Scroll to top of Flightdeck Launchpad'
-    : 'Return to Flightdeck Launchpad';
+   brandLink.title = isTenant
+    ? (onMainPath ? 'Scroll to top of Launchpad' : 'Return to Launchpad')
+    : (onMainPath ? 'Scroll to top of Flightdeck Launchpad' : 'Return to Flightdeck Launchpad');
    while (brandContainer.firstChild) {
     brandLink.appendChild(brandContainer.firstChild);
    }
@@ -1575,7 +1578,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
   case '00':
    return [
     { label: 'Canonical Matter ID (' + (state.matter_id || 'No Matter') + ')', badge: state.matter_id ? 'LOCKED' : 'PENDING', tone: state.matter_id ? 'ok' : 'muted' },
-    { label: 'Entity & classification (' + (state.entity || 'SpatialOps') + ')', badge: isolated ? 'ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'info' },
+    { label: 'Entity & classification (' + _fdEnt(state.entity) + ')', badge: isolated ? 'ISOLATED' : 'INTERNAL', tone: isolated ? 'warn' : 'info' },
     { label: 'Intake Router gate status', badge: g00, tone: gateTone(g00) }
    ];
   case '01':
@@ -1587,7 +1590,7 @@ function buildInspectorChecklistRows(stageKey, state, fileCount) {
   case '01b':
    return [
     { label: 'Viability branch verdict', badge: g01b, tone: gateTone(g01b) },
-    { label: 'Operating entity rate profile', badge: (state.entity || 'SpatialOps').toUpperCase(), tone: 'info' },
+    { label: 'Operating entity rate profile', badge: _fdEnt(state.entity).toUpperCase(), tone: 'info' },
     { label: 'Stage 01 Pre-Work Lock dependency', badge: g01, tone: gateTone(g01) }
    ];
   case '03-m1':
@@ -1646,7 +1649,7 @@ function buildInspectorStageJson(stageKey, state, fileCount) {
  const payload = {
   stage: stageKey.toUpperCase(),
   matter_id: hasMatter ? s.matter_id : null,
-  entity: s.entity || 'SpatialOps',
+  entity: _fdEnt(s.entity),
   isolated: Boolean(s.isolated),
   gate_verdict: hasMatter
    ? String(gates[stageKey] || (RAIL_STAGE_META[stageKey] && RAIL_STAGE_META[stageKey].defaultStatus) || 'PENDING')
@@ -2213,7 +2216,7 @@ function mountInspectorEntityMetadata() {
  applyBtn.addEventListener('click', function () {
   const cur = loadState();
   const targetEntity = select.value;
-  if (!targetEntity || targetEntity === (cur.entity || 'SpatialOps')) {
+  if (!targetEntity || targetEntity === _fdEnt(cur.entity)) {
    showToast('Matter is already assigned to ' + (ENTITY_DISPLAY[targetEntity] || targetEntity), 'ok');
    return;
   }
@@ -2221,11 +2224,11 @@ function mountInspectorEntityMetadata() {
   pendingEntity = targetEntity;
   if (plan.rateCardChanges) {
    confirmMsg.textContent =
-    'Reassign ' + cur.matter_id + ' from ' + (cur.entity || 'SpatialOps') + ' to ' + targetEntity +
+    'Reassign ' + cur.matter_id + ' from ' + _fdEnt(cur.entity) + ' to ' + targetEntity +
     '? Rate-card defaults will update quote from ' + fmtUsd(plan.oldQuote, 2) + ' to ' + fmtUsd(plan.newQuote, 2) + '.';
   } else {
    confirmMsg.textContent =
-    'Reassign ' + cur.matter_id + ' from ' + (cur.entity || 'SpatialOps') + ' to ' + targetEntity + '?';
+    'Reassign ' + cur.matter_id + ' from ' + _fdEnt(cur.entity) + ' to ' + targetEntity + '?';
   }
   confirmBox.hidden = false;
  });
@@ -3024,7 +3027,7 @@ function openMatterCloseoutModal(options) {
    statusBadge.textContent = lifecycle;
    const desc = document.createElement('span');
    desc.className = 'fd-closeout-row-label';
-   desc.textContent = (modalState.entity || 'SpatialOps') + ' · ' + readiness.boundaryLabel;
+   desc.textContent = _fdEnt(modalState.entity) + ' · ' + readiness.boundaryLabel;
    leftInfo.appendChild(statusBadge);
    leftInfo.appendChild(desc);
    summaryRow.appendChild(leftInfo);

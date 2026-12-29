@@ -3,6 +3,22 @@
 
 let __fdPdfPreviewSeq = 0;
 
+function _fdActionsIsTenantHost() {
+  return Boolean(
+    window.FlightDeckBranding &&
+    typeof window.FlightDeckBranding.isTenantSubdomainHost === 'function' &&
+    window.FlightDeckBranding.isTenantSubdomainHost()
+  );
+}
+function _fdActionsTenantLabel() {
+  const tb = window.__fdTenantBrand;
+  const ds = (document.documentElement && document.documentElement.dataset) || {};
+  return String((tb && tb.display_name) || ds.tenantName || 'White-Label').trim();
+}
+function _fdActionsEscHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
 function isStage02ParityHeld(state) {
   const s = state || loadState();
   const gates = (s && s.gates) || {};
@@ -2190,10 +2206,12 @@ function wireMatterSwitcher() {
       '<div class="fd-portfolio-facets">' +
         '<div id="fd-portfolio-entity-chips" class="fd-portfolio-chip-group" role="group" aria-label="Filter by operating entity">' +
           '<button type="button" class="fd-portfolio-chip is-active" data-filter-entity="">All</button>' +
-          '<button type="button" class="fd-portfolio-chip" data-filter-entity="SpatialOps">SpatialOps</button>' +
-          '<button type="button" class="fd-portfolio-chip" data-filter-entity="SLCreations">SLCreations</button>' +
-          '<button type="button" class="fd-portfolio-chip" data-filter-entity="Defiant Fungi">Defiant Fungi</button>' +
-          '<button type="button" class="fd-portfolio-chip" data-filter-entity="FieldIT">FieldIT</button>' +
+          (_fdActionsIsTenantHost()
+            ? ('<button type="button" class="fd-portfolio-chip" data-filter-entity="FieldIT-WhiteLabel">' + _fdActionsEscHtml(_fdActionsTenantLabel()) + '</button>')
+            : ('<button type="button" class="fd-portfolio-chip" data-filter-entity="SpatialOps">SpatialOps</button>' +
+               '<button type="button" class="fd-portfolio-chip" data-filter-entity="SLCreations">SLCreations</button>' +
+               '<button type="button" class="fd-portfolio-chip" data-filter-entity="Defiant Fungi">Defiant Fungi</button>' +
+               '<button type="button" class="fd-portfolio-chip" data-filter-entity="FieldIT">FieldIT</button>')) +
         '</div>' +
         '<div class="fd-portfolio-controls">' +
           '<select id="fd-portfolio-stage" class="fd-portfolio-select" aria-label="Filter by stage">' +
@@ -2372,7 +2390,7 @@ function wireMatterSwitcher() {
 
       const subEl = document.createElement('span');
       subEl.className = 'fd-portfolio-entity';
-      subEl.textContent = String(m.entity || 'SpatialOps');
+      subEl.textContent = String(m.entity || (_fdActionsIsTenantHost() ? _fdActionsTenantLabel() : 'SpatialOps'));
 
       const stageEl = document.createElement('span');
       stageEl.className = 'fd-portfolio-stage';
@@ -2667,8 +2685,9 @@ function wireMatterSwitcher() {
       const briefTa = document.getElementById('fd-new-matter-brief');
       const isoCheck = document.getElementById('fd-new-matter-isolated');
       if (!entitySel || !chipsWrap) return;
-      const entityVal = entitySel.value || 'SpatialOps';
-      if (entityLbl) entityLbl.textContent = entityVal;
+      const isTenant = _fdActionsIsTenantHost();
+      const entityVal = entitySel.value || (isTenant ? 'FieldIT-WhiteLabel' : 'SpatialOps');
+      if (entityLbl) entityLbl.textContent = isTenant ? _fdActionsTenantLabel() : entityVal;
       if (typeof window.renderStarterTemplateChips === 'function') {
         window.renderStarterTemplateChips(chipsWrap, entityVal, {
           onSelect: function (tpl) {
@@ -2692,7 +2711,7 @@ function wireMatterSwitcher() {
       modal.id = 'fd-new-matter-modal';
       modal.hidden = true;
       modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
-      modal.innerHTML =
+      let modalHtml =
         '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg fd-modal-panel">' +
           '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
             '<h2 id="fd-new-matter-title" class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
@@ -2712,7 +2731,7 @@ function wireMatterSwitcher() {
             '<div id="fd-new-matter-templates" class="flex flex-col gap-xs">' +
               '<div class="flex items-center justify-between gap-xs">' +
                 '<span class="font-label text-label-sm text-on-surface-variant">STARTER TEMPLATES</span>' +
-                '<span id="fd-modal-template-entity" class="font-mono text-mono-sm text-primary">SpatialOps</span>' +
+                '<span id="fd-modal-template-entity" class="font-mono text-mono-sm text-primary">' + (_fdActionsIsTenantHost() ? _fdActionsEscHtml(_fdActionsTenantLabel()) : 'SpatialOps') + '</span>' +
               '</div>' +
               '<div id="fd-modal-template-chips" class="fd-template-chips" role="group" aria-label="Starter brief templates"></div>' +
             '</div>' +
@@ -2731,6 +2750,14 @@ function wireMatterSwitcher() {
             '<button type="button" id="fd-modal-create" class="px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer">Create &amp; Enter Stage 00</button>' +
           '</div>' +
         '</div>';
+      if (_fdActionsIsTenantHost()) {
+        const tenantEntityOpt = '<option value="FieldIT-WhiteLabel">' + _fdActionsEscHtml(_fdActionsTenantLabel()) + ' (White-Label)</option>';
+        modalHtml = modalHtml.replace(
+          /(<select id="fd-new-matter-entity"[^>]*>)[\s\S]*?(<\/select>)/,
+          function (_, openTag, closeTag) { return openTag + tenantEntityOpt + closeTag; }
+        );
+      }
+      modal.innerHTML = modalHtml;
       document.body.appendChild(modal);
 
       const dialog = createAccessibleDialog(modal, {
@@ -2949,7 +2976,7 @@ function wireCommandPalette() {
         kind: 'action',
         id: 'action:launchpad',
         title: 'Launchpad',
-        sub: 'Return to FlightDeck Launchpad (/)',
+        sub: _fdActionsIsTenantHost() ? ('Return to ' + _fdActionsTenantLabel() + ' Launchpad (/)') : 'Return to FlightDeck Launchpad (/)',
         badge: 'ALT+H',
         keywords: 'launchpad home landing start',
         run: function () {
@@ -2993,7 +3020,7 @@ function wireCommandPalette() {
     return (cmdkState.matters || []).map(function (m) {
       const mid = String(m.matter_id || '');
       const nick = String(m.nickname || '');
-      const ent = String(m.entity || 'SpatialOps');
+      const ent = String(m.entity || (_fdActionsIsTenantHost() ? _fdActionsTenantLabel() : 'SpatialOps'));
       const stg = String(m.selectedStage || '00');
       return {
         kind: 'matter',
