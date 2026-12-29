@@ -74,6 +74,7 @@ def _verify_brand_pair(
     extra_pages: list[dict[str, str]],
     expected_version: str,
     binary: str | None,
+    portable_urls: bool = False,
     tenant_id: str | None = None,
     tenant_slug: str | None = None,
     run_cmd: Any | None = None,
@@ -88,6 +89,7 @@ def _verify_brand_pair(
         "site_description": site_description,
         "index_body": index_body,
         "base_url": base_url,
+        "portable_urls": portable_urls,
         "extra_pages": extra_pages,
         "expected_version": expected_version,
         "source_date_epoch": SAMPLE_EPOCH,
@@ -122,6 +124,12 @@ def _verify_brand_pair(
             raise RuntimeError(f"Forbidden <script> tag found in {brand_key}/{rel}")
         if white_label and branding.contains_parent_brand(zola_runner.scrub_tenant_hosting_urls(html_text)):
             raise RuntimeError(f"Parent-brand mark leaked into {brand_key}/{rel}")
+
+    brand_css_path = out_a / "brand.css"
+    if brand_css_path.is_file():
+        css_text = brand_css_path.read_text(encoding="utf-8")
+        if 'url("/brand/' in css_text or "url('/brand/" in css_text:
+            raise RuntimeError(f"Root-relative /brand/ logo URL found in {brand_key}/brand.css")
 
     return res_a, out_a
 
@@ -205,6 +213,7 @@ def run_parity_check(
                         site_description=site_payload["description"],
                         index_body=site_payload["index_body"],
                         base_url=f"https://{SAMPLE_SLUG}.fieldit.app/site",
+                        portable_urls=False,
                         extra_pages=active_pages,
                         expected_version=expected_version,
                         binary=binary,
@@ -240,6 +249,7 @@ def run_parity_check(
                     brands_summary[brand_key] = {
                         "entity": res_a.entity,
                         "white_label": True,
+                        "portable_urls": False,
                         "tenant_slug": SAMPLE_SLUG,
                         "manifest_sha256": res_a.manifest_sha256,
                         "deterministic": True,
@@ -258,7 +268,8 @@ def run_parity_check(
                         site_title=f"{brand_cfg['display_name']} Operations Portal",
                         site_description=brand_cfg["tagline"],
                         index_body=f"Deterministic static portal for {brand_cfg['display_name']}.",
-                        base_url=f"https://{brand_key}.example.invalid/site",
+                        base_url="https://deliverable.invalid",
+                        portable_urls=True,
                         extra_pages=_STANDARD_PARITY_PAGES,
                         expected_version=expected_version,
                         binary=binary,
@@ -267,6 +278,7 @@ def run_parity_check(
                     brands_summary[brand_key] = {
                         "entity": res_a.entity,
                         "white_label": False,
+                        "portable_urls": True,
                         "manifest_sha256": res_a.manifest_sha256,
                         "deterministic": True,
                         "file_count": res_a.file_count,

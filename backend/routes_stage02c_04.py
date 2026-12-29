@@ -382,6 +382,7 @@ def _run_stage02c_zola_site_build(
                     site_description=site_description,
                     index_body=index_body,
                     base_url="https://deliverable.invalid",
+                    portable_urls=True,
                     extra_pages=extra_pages or None,
                     extra_static_files=extra_static,
                     build_log_path=tmp_log_path,

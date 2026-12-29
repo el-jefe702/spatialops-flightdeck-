@@ -1,14 +1,14 @@
 {% extends "base.html" %}
-{% block asset_prefix %}../{% endblock asset_prefix %}
-{% block asset_prefix_site %}../{% endblock asset_prefix_site %}
-{% block asset_prefix_logo %}../{% endblock asset_prefix_logo %}
-{% block home_href %}../{% endblock home_href %}
+{% block asset_prefix %}{% for _seg in page.components %}../{% endfor %}{% endblock asset_prefix %}
+{% block asset_prefix_site %}{% for _seg in page.components %}../{% endfor %}{% endblock asset_prefix_site %}
+{% block asset_prefix_logo %}{% for _seg in page.components %}../{% endfor %}{% endblock asset_prefix_logo %}
+{% block home_href %}{% for _seg in page.components %}../{% endfor %}{% if config.extra.portable_urls | default(value=false) %}index.html{% endif %}{% endblock home_href %}
 
 {% block title %}{{ page.title }} — {{ config.extra.brand.display_name }}{% endblock title %}
 
 {% block content %}
 <nav class="fd-breadcrumb font-mono" aria-label="Breadcrumb">
-  <a href="../"><span aria-hidden="true">&larr;</span> Back to {{ config.title }}</a>
+  <a href="{% for _seg in page.components %}../{% endfor %}{% if config.extra.portable_urls | default(value=false) %}index.html{% endif %}"><span aria-hidden="true">&larr;</span> Back to {{ config.title }}</a>
 </nav>
 
 <article class="fd-panel fd-prose">

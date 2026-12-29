@@ -24,7 +24,7 @@
         />
         {% endif %}
         <div class="fd-brand-copy">
-          <a href="{% block home_href %}./{% endblock home_href %}" class="fd-brand-name font-display">{{ config.extra.brand.display_name }}</a>
+          <a href="{% block home_href %}{% if config.extra.portable_urls | default(value=false) %}index.html{% else %}./{% endif %}{% endblock home_href %}" class="fd-brand-name font-display">{{ config.extra.brand.display_name }}</a>
           {% if config.extra.brand.tagline %}
           <p class="fd-brand-tagline">{{ config.extra.brand.tagline }}</p>
           {% endif %}
