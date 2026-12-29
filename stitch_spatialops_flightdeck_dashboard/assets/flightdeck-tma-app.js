@@ -141,7 +141,11 @@
     photoPreview: { open: false, items: [], index: 0, triggerEl: null },
     health: null,
     whoami: null,
-    inTelegram: false
+    inTelegram: false,
+    authExpired: false,
+    authErrorStatus: 0,
+    authErrorMessage: '',
+    helpManualOpen: null
   };
 
   function isForcedIsolatedEntity(entityVal) {
@@ -226,6 +230,83 @@
     }, 3400);
   }
 
+  function isAuthFailureStatus(status) {
+    var code = Number(status) || 0;
+    return code === 401 || code === 403;
+  }
+
+  function renderAuthBanner() {
+    var banner = $('tma-auth-banner');
+    var titleEl = $('tma-auth-banner-title');
+    var textEl = $('tma-auth-banner-text');
+    var reopenBtn = $('tma-btn-auth-reopen');
+    if (reopenBtn) {
+      reopenBtn.textContent = state.inTelegram ? 'Reopen Mini App' : 'Reload Page';
+    }
+    if (!banner) return;
+    banner.hidden = !state.authExpired;
+    if (!state.authExpired) return;
+    if (titleEl) {
+      titleEl.textContent = state.authErrorStatus === 403
+        ? 'Authentication Required'
+        : 'Session Expired — Sign In Required';
+    }
+    if (textEl) {
+      textEl.textContent = state.inTelegram
+        ? 'Your Telegram session expired or is unauthorized. Reopen the Mini App from Telegram or enter an API token. Local drafts and queued offline work are safely preserved.'
+        : 'Your session expired or requires authentication. Reload the page or enter an API token. Local drafts and queued offline work are safely preserved.';
+    }
+  }
+
+  function syncTroubleshootCardVisibility(forceVisible) {
+    var helpCard = $('tma-troubleshoot-card');
+    var helpToggle = $('tma-btn-toggle-help');
+    if (helpCard) {
+      if (typeof forceVisible === 'boolean') {
+        helpCard.hidden = !forceVisible;
+      } else if (state.helpManualOpen !== null) {
+        helpCard.hidden = !state.helpManualOpen;
+      } else {
+        var tg = getTg();
+        var hasInit = Boolean(tg && typeof tg.initData === 'string' && tg.initData.length > 0);
+        var whoamiFailed = Boolean(state.whoami && !state.whoami.ok);
+        helpCard.hidden = state.inTelegram && hasInit && !state.authExpired && !whoamiFailed;
+      }
+    }
+    if (helpToggle) {
+      var isVisible = Boolean(helpCard && !helpCard.hidden);
+      helpToggle.setAttribute('aria-expanded', isVisible ? 'true' : 'false');
+      helpToggle.textContent = isVisible ? 'Hide Help' : 'Troubleshooting Help';
+    }
+  }
+
+  function markAuthExpired(status, message) {
+    state.authExpired = true;
+    state.authErrorStatus = Number(status) || 401;
+    state.authErrorMessage = String(message || '');
+    renderAuthBanner();
+    syncTroubleshootCardVisibility(true);
+  }
+
+  function clearAuthExpired() {
+    if (!state.authExpired && !state.authErrorStatus && !state.authErrorMessage) {
+      renderAuthBanner();
+      return;
+    }
+    state.authExpired = false;
+    state.authErrorStatus = 0;
+    state.authErrorMessage = '';
+    renderAuthBanner();
+    syncTroubleshootCardVisibility();
+  }
+
+  function observeAuthResponse(res) {
+    if (res && !res.queued && isAuthFailureStatus(res.status)) {
+      markAuthExpired(res.status, res.errorMessage || '');
+    }
+    return res;
+  }
+
   function tmaApiFetch(url, options) {
     var rawMode = Boolean(options && options.rawResponse);
     if (rawMode) {
@@ -247,12 +328,12 @@
       if (!rawOpts.credentials) {
         rawOpts.credentials = 'same-origin';
       }
-      return fetch(url, rawOpts);
+      return fetch(url, rawOpts).then(observeAuthResponse);
     }
     if (typeof globalScope.apiFetch === 'function') {
       return globalScope.apiFetch(url, options).then(function (res) {
         var parsed = res && typeof res === 'object' ? res : { ok: false, status: 0, data: null };
-        return {
+        return observeAuthResponse({
           ok: Boolean(parsed.ok),
           status: Number(parsed.status) || 0,
           queued: Boolean(parsed.queued),
@@ -275,11 +356,11 @@
               message: parsed.errorMessage || ('HTTP ' + (Number(parsed.status) || 0))
             });
           }
-        };
+        });
       });
     }
     if (typeof globalScope.authFetch === 'function') {
-      return globalScope.authFetch(url, options);
+      return globalScope.authFetch(url, options).then(observeAuthResponse);
     }
     var opts = Object.assign({}, options || {});
     var headers = Object.assign({}, opts.headers || {});
@@ -291,7 +372,7 @@
       headers['X-Telegram-Init-Data'] = tg.initData;
     }
     opts.headers = headers;
-    return fetch(url, opts);
+    return fetch(url, opts).then(observeAuthResponse);
   }
 
   function normalizeMatterId(raw) {
@@ -629,6 +710,7 @@
         return r.json();
       })
       .then(function (data) {
+        clearAuthExpired();
         var list = Array.isArray(data)
           ? data
           : (Array.isArray(data && data.items)
@@ -655,6 +737,9 @@
         console.warn('[tma] loadMatters failed:', err);
         var errStatus = err && typeof err.status === 'number' ? err.status : 0;
         var isAuthErr = errStatus === 401 || errStatus === 403 || /\b(?:HTTP\s+)?(401|403)\b/.test(String((err && err.message) || ''));
+        if (isAuthErr) {
+          markAuthExpired(errStatus || 401, err && err.message ? err.message : '');
+        }
         if (countEl && (!state.matters.length || isAuthErr)) {
           countEl.textContent = isAuthErr ? 'Auth required' : 'Unavailable';
         }
@@ -663,7 +748,7 @@
           var msg = document.createElement('div');
           msg.className = 'tma-mono tma-muted';
           msg.textContent = isAuthErr
-            ? 'Authentication required. Use Sign In / Token above to load matters.'
+            ? 'Session authentication required. Use the recovery banner above to reopen or enter an API token, or open the Status tab for diagnostics. Local drafts remain preserved.'
             : ('Unable to load matters (' + (err && err.message ? err.message : 'network error') + '). Check Diagnostics tab.');
           listEl.appendChild(msg);
         }
@@ -2298,7 +2383,7 @@
         : 'Preview / Desktop Browser Mode';
     }
     if (helpCard) {
-      helpCard.hidden = state.inTelegram && hasInit;
+      syncTroubleshootCardVisibility();
     }
 
     var hasConflict = renderConflictUi();
@@ -2370,6 +2455,19 @@
         } else {
           authEl.textContent = 'Unauthenticated (' + (w.status || 'check Telegram initData') + ')';
         }
+      }
+      if (w.ok && w.data) {
+        clearAuthExpired();
+        syncTroubleshootCardVisibility();
+      } else {
+        if (isAuthFailureStatus(w.status)) {
+          markAuthExpired(w.status, (w.data && (w.data.message || w.data.error)) || w.error || '');
+        }
+        state.helpManualOpen = null;
+        if (helpCard) {
+          helpCard.hidden = false;
+        }
+        syncTroubleshootCardVisibility(true);
       }
     });
   }
@@ -2586,6 +2684,48 @@
       });
     }
 
+    var authReopenBtn = $('tma-btn-auth-reopen');
+    if (authReopenBtn) {
+      authReopenBtn.addEventListener('click', function () {
+        haptic('medium');
+        var tg = getTg();
+        if (state.inTelegram && tg && typeof tg.close === 'function') {
+          try {
+            tg.close();
+            return;
+          } catch (err) {
+            console.warn('[tma] tg.close() failed, falling back to reload:', err);
+          }
+        }
+        if (globalScope.location && typeof globalScope.location.reload === 'function') {
+          globalScope.location.reload();
+        }
+      });
+    }
+
+    var authTokenBtn = $('tma-btn-auth-token');
+    if (authTokenBtn) {
+      authTokenBtn.addEventListener('click', function () {
+        haptic('light');
+        if (typeof globalScope.toggleAuthDrawer === 'function') {
+          globalScope.toggleAuthDrawer(true);
+        } else {
+          showTmaToast('API token drawer unavailable — reopen from Telegram', 'error');
+        }
+      });
+    }
+
+    var helpToggleBtn = $('tma-btn-toggle-help');
+    if (helpToggleBtn) {
+      helpToggleBtn.addEventListener('click', function () {
+        haptic('light');
+        var helpCard = $('tma-troubleshoot-card');
+        var nextOpen = Boolean(helpCard && helpCard.hidden);
+        state.helpManualOpen = nextOpen;
+        syncTroubleshootCardVisibility(nextOpen);
+      });
+    }
+
     var reviewStatusBtn = $('tma-btn-status-review-conflict');
     if (reviewStatusBtn) {
       reviewStatusBtn.addEventListener('click', function () {
@@ -2763,17 +2903,22 @@
     }
 
     bindEvents();
+    renderAuthBanner();
+    syncTroubleshootCardVisibility();
     if (typeof globalScope.hydrateTenantOnBoot === 'function') {
       globalScope.hydrateTenantOnBoot();
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('flightdeck:auth-retry', function () {
-        loadMatters();
-        if (state.view === 'pipeline' && state.activeMatterId) {
-          loadMatterDetail(state.activeMatterId);
-        } else if (state.view === 'status') {
-          runDiagnostics();
-        }
+        Promise.resolve(loadMatters()).then(function () {
+          if (state.view === 'pipeline' && state.activeMatterId) {
+            return loadMatterDetail(state.activeMatterId);
+          }
+          if (state.view === 'status') {
+            return runDiagnostics();
+          }
+          return null;
+        });
       });
       window.addEventListener('flightdeck:queue-updated', function () {
         reconcilePendingPhotos(state.activeMatterId);
@@ -2811,6 +2956,10 @@
     renderSitePhotosSection: renderSitePhotosSection,
     renderConflictUi: renderConflictUi,
     openConflictModal: openTmaConflictModal,
+    renderAuthBanner: renderAuthBanner,
+    markAuthExpired: markAuthExpired,
+    clearAuthExpired: clearAuthExpired,
+    syncTroubleshootCardVisibility: syncTroubleshootCardVisibility,
     init: initTmaApp
   };
 
