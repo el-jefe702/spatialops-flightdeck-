@@ -1887,7 +1887,7 @@ function _isProtectedApiUrl(url) {
  const u = String(url || '');
  if (!u.startsWith('/api/')) return false;
  const clean = u.split('?')[0];
- return clean !== '/api/health' && clean !== '/api/auth/config' && clean !== '/api/auth/oidc/token';
+ return u !== '/api/health' && clean !== '/api/auth/config' && clean !== '/api/auth/oidc/token';
 }
 function _hasAuthorizationHeader(headers) {
  if (!headers) return false;

@@ -1731,10 +1731,11 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
     """
     clean_path = (path or "").split("?", 1)[0]
     if (
-        clean_path in {"/api/health", "/api/auth/config", "/api/auth/oidc/token"}
+        clean_path in {"/api/auth/config", "/api/auth/oidc/token"}
         or _extract_billing_webhook_tenant_slug(clean_path) is not None
     ):
         return AuthResult(True, 200, {}, None)
+    is_health_path = clean_path == "/api/health"
 
     def _enforce_route_rbac(principal: AuthPrincipal) -> AuthResult:
         if auth.is_internal_admin_path(clean_path) and not principal.is_admin():
@@ -1755,6 +1756,10 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
     auth_hdr = db.get_header_ci(headers, "Authorization")
     bearer_tok = auth_hdr[7:].strip() if auth_hdr.startswith("Bearer ") else ""
     presented_tokens = [t for t in (req_tok, bearer_tok) if t]
+    cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
+    tg_init_data = db.get_header_ci(headers, "X-Telegram-Init-Data")
+    if is_health_path and not presented_tokens and not cf_jwt and not tg_init_data:
+        return AuthResult(True, 200, {}, None)
     expected_tok = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
     oidc_configured = auth.is_oidc_configured()
 
@@ -1784,6 +1789,8 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             valid, principal, reason = verify_oidc_jwt(bearer_tok)
             if valid and principal is not None:
                 return _enforce_route_rbac(principal)
+            if is_health_path:
+                return AuthResult(True, 200, {}, None)
             return AuthResult(
                 False,
                 401,
@@ -1793,6 +1800,8 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
                 },
                 None,
             )
+        if is_health_path:
+            return AuthResult(True, 200, {}, None)
         return AuthResult(
             False,
             401,
@@ -1803,10 +1812,11 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             None,
         )
 
-    cf_jwt = db.get_header_ci(headers, "Cf-Access-Jwt-Assertion")
     if cf_jwt:
         valid, reason, claims = verify_cf_access_jwt(cf_jwt)
         if not valid or claims is None:
+            if is_health_path:
+                return AuthResult(True, 200, {}, None)
             return AuthResult(
                 False,
                 403,
@@ -1818,6 +1828,8 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             )
         principal, map_err = _resolve_cf_jwt_principal(claims)
         if principal is None:
+            if is_health_path:
+                return AuthResult(True, 200, {}, None)
             return AuthResult(
                 False,
                 403,
@@ -1829,7 +1841,6 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
             )
         return _enforce_route_rbac(principal)
 
-    tg_init_data = db.get_header_ci(headers, "X-Telegram-Init-Data")
     if tg_init_data:
         valid, status_code, err_code, reason = verify_telegram_init_data(tg_init_data)
         if valid:
@@ -1848,6 +1859,8 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
                 auth_method="telegram_init_data",
             )
             return _enforce_route_rbac(principal)
+        if is_health_path:
+            return AuthResult(True, 200, {}, None)
         return AuthResult(
             False,
             status_code,
