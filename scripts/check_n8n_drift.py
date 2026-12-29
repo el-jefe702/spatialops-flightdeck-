@@ -1345,6 +1345,49 @@ def check_n8n_directory(
     return findings
 
 
+def check_live_n8n_parity(
+    n8n_dir: pathlib.Path,
+    *,
+    base_url: str,
+    api_key: str,
+    timeout: float = 10.0,
+    request_fn: Any = None,
+) -> list[dict[str, str]]:
+    """Compare tracked ``n8n/*.json`` workflows against a live n8n instance (opt-in)."""
+    import sync_n8n_workflows  # noqa: PLC0415
+
+    report = sync_n8n_workflows.sync_workflows(
+        n8n_dir,
+        base_url=base_url,
+        api_key=api_key,
+        apply=False,
+        timeout=timeout,
+        request_fn=request_fn,
+    )
+    findings: list[dict[str, str]] = []
+    for wf in report["workflows"]:
+        status = str(wf.get("status") or "")
+        if status == "in_sync":
+            continue
+        wf_id = str(wf.get("id") or "")
+        name = str(wf.get("name") or wf_id)
+        reasons = ", ".join(str(r) for r in (wf.get("reasons") or []))
+        if status == "missing":
+            rule = "live-workflow-missing"
+        elif status == "drifted":
+            rule = "live-workflow-drifted"
+        else:
+            rule = "live-workflow-fetch-error"
+        findings.append(
+            {
+                "rule": rule,
+                "source": f"{wf_id} ({name})",
+                "message": f"Live n8n parity check failed ({status}): {reasons}",
+            }
+        )
+    return findings
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -1367,6 +1410,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional repository root directory to scan for forbidden root-level workflow JSON exports.",
     )
     parser.add_argument(
+        "--live-url",
+        default=None,
+        help="Optional live n8n base URL for opt-in Git-vs-live parity check.",
+    )
+    parser.add_argument(
+        "--live-api-key",
+        default=None,
+        help="Optional live n8n API key (required with --live-url).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
@@ -1375,6 +1428,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     findings = check_n8n_directory(args.n8n_dir, repo_root=args.repo_root)
+    if args.live_url:
+        import os as _os  # noqa: PLC0415
+
+        live_key = args.live_api_key or _os.environ.get("N8N_API_KEY") or ""
+        if not live_key:
+            findings.append(
+                {
+                    "rule": "live-workflow-fetch-error",
+                    "source": args.live_url,
+                    "message": "N8N_API_KEY or --live-api-key is required with --live-url.",
+                }
+            )
+        else:
+            findings.extend(
+                check_live_n8n_parity(args.n8n_dir, base_url=args.live_url, api_key=live_key)
+            )
     if args.as_json:
         print(json.dumps({"expected_workflows": len(EXPECTED_WORKFLOW_IDS), "findings": findings}, indent=2))
         return 1 if findings else 0
