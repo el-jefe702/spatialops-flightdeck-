@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -292,7 +293,15 @@ def test_brand_publisher_fail_closed_and_unpublish_on_disable(
 
 def test_nginx_conf_serves_tenant_site_and_fails_closed_404() -> None:
     nginx_text = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    wildcard_block = nginx_text[nginx_text.index(r"server_name ~^(?<tenant_slug>") :]
+    expected_server_name_regex = r"~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$"
+    server_name_match = re.search(
+        rf"""server_name\s+(?P<quote>["']){re.escape(expected_server_name_regex)}(?P=quote);""",
+        nginx_text,
+    )
+    assert server_name_match is not None, (
+        "Wildcard *.fieldit.app server_name regex must be quoted in nginx.conf because it contains a {} quantifier"
+    )
+    wildcard_block = nginx_text[server_name_match.start() :]
     before_first_location = wildcard_block[: wildcard_block.index("location = / {")]
     assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" not in before_first_location
     assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css) { return 404; }" in wildcard_block

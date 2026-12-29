@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -233,9 +234,16 @@ def test_brand_publisher_validates_rejects_parent_marks_and_publishes_atomically
 def test_nginx_conf_wildcard_tenant_proxy_rules_and_header_stripping() -> None:
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
 
-    # Wildcard *.fieldit.app server block with tenant_slug capture
-    assert r"server_name ~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$;" in nginx
-    wildcard_block = nginx[nginx.index(r"server_name ~^(?<tenant_slug>") :]
+    # Wildcard *.fieldit.app server block with tenant_slug capture (quoted because regex contains {} quantifier)
+    expected_server_name_regex = r"~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$"
+    server_name_match = re.search(
+        rf"""server_name\s+(?P<quote>["']){re.escape(expected_server_name_regex)}(?P=quote);""",
+        nginx,
+    )
+    assert server_name_match is not None, (
+        "Wildcard *.fieldit.app server_name regex must be quoted in nginx.conf because it contains a {} quantifier"
+    )
+    wildcard_block = nginx[server_name_match.start() :]
     # Server-wide block must NOT gate /api/ or /healthz before first brand.css publish
     before_first_location = wildcard_block[: wildcard_block.index("location = / {")]
     assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" not in before_first_location
