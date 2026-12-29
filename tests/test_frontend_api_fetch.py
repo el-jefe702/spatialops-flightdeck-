@@ -851,7 +851,11 @@ def test_tenant_scoped_local_storage_isolation_and_in_memory_fallback() -> None:
     assert out["stateA"]["nickname"] == "Alpha Rig"
     assert out["stateB"]["matter_id"] == "MAT-B-002"
     assert out["stateB"]["nickname"] == "Bravo Rig"
-    assert out["storageKeys"] == ["flightdeck_state_v2:tenant-a", "flightdeck_state_v2:tenant-b"]
+    assert out["storageKeys"] == [
+        "flightdeck_state_v2:tenant-a",
+        "flightdeck_state_v2:tenant-b",
+        "spatialops_flightdeck_tenant_v1",
+    ]
     assert "spatialops_flightdeck_state_v1" not in out["storageKeys"]
 
 
@@ -1240,7 +1244,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     out = _run_node(script)
     assert out["skipWaitingCalled"] is True
     assert out["claimCalled"] is True
-    assert out["activeCaches"] == ["flightdeck-static-v3"]
+    assert out["activeCaches"] == ["flightdeck-static-v4"]
     assert out["apiResponded"] is False
     assert out["coreFontFromCache"] is True
     assert out["runtimeFontFirstFromNetwork"] is True
@@ -1249,7 +1253,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     assert out["runtimeFontSecondFetchCount"] == 0
     assert out["hasCoreJs"] is True
     assert out["hasFontsCss"] is True
-    assert out["precacheCount"] == 12
+    assert out["precacheCount"] == 18
     assert out["woff2Count"] == 1
 
 

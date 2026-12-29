@@ -422,13 +422,13 @@ vm.runInContext(swCode, sandbox);
   listeners.activate({{ waitUntil(p) {{ p2 = p; }} }});
   await p2;
   const activeNames = Array.from(buckets.keys());
-  const cachedUrls = Array.from(buckets.get('flightdeck-static-v3').keys());
+  const cachedUrls = Array.from(buckets.get('flightdeck-static-v4').keys());
   process.stdout.write(JSON.stringify({{ deleted, activeNames, cachedUrls }}) + '\\n');
 }})();
 """
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=True)
     out = json.loads(proc.stdout)
     assert "flightdeck-static-v1" in out["deleted"]
-    assert out["activeNames"] == ["flightdeck-static-v3"]
+    assert out["activeNames"] == ["flightdeck-static-v4"]
     assert "/assets/brand/spatialops-compass-icon.png" not in out["cachedUrls"]
     assert "/assets/brand/spatialops-flightdeck-wordmark.png" not in out["cachedUrls"]
