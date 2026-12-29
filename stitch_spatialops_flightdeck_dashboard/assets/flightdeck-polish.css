@@ -848,8 +848,8 @@ pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar
 .fd-conflict-meta-key{font-family:'JetBrains Mono', monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.05em;color:var(--fd-text-muted, #94A3B8)}
 .fd-conflict-meta-val{font-family:'JetBrains Mono', monospace;font-size:11px;font-weight:600;color:var(--fd-text-primary, #F8FAFC);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .fd-conflict-table-wrap{border:1px solid var(--fd-border-hairline, #1E293B);border-radius:6px;background:var(--fd-bg-canvas, #0B0A10);max-height:44dvh;overflow:auto}
-.fd-conflict-empty{margin:0;padding:12px;font-family:'JetBrains Mono', monospace;font-size:12px;line-height:1.45;color:#CBD5E1}
-.fd-conflict-table-wrap .fd-conflict-empty{color:#CBD5E1}
+.fd-conflict-empty{margin:0;padding:12px;font-family:'JetBrains Mono', monospace;font-size:12px;line-height:1.45;color: #CBD5E1;}
+.fd-conflict-table-wrap .fd-conflict-empty{color: #CBD5E1;}
 .fd-conflict-diff-table{width:100%;border-collapse:collapse;font-family:'JetBrains Mono', monospace;font-size:11px;line-height:1.45}
 .fd-conflict-diff-table thead th{position:sticky;top:0;z-index:1;background:var(--fd-bg-panel, #0F172A);color:var(--fd-text-muted, #94A3B8);text-align:left;font-size:10px;font-weight:600;letter-spacing:0.05em;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid var(--fd-border-hairline, #1E293B)}
 .fd-conflict-diff-row td{padding:8px 10px;border-bottom:1px solid rgba(30, 41, 59, 0.75);vertical-align:top;overflow-wrap:anywhere}
