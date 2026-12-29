@@ -137,7 +137,7 @@ function createMockIndexedDB() {
 
 def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v3';" in sw_src
+    assert "const CACHE_VERSION = 'v4';" in sw_src
 
     match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None
@@ -200,6 +200,7 @@ const swCode = fs.readFileSync({json.dumps(str(SW_PATH))}, 'utf8');
 const cacheStorage = new Map();
 cacheStorage.set('flightdeck-static-v1', new Map([['/old', {{ status: 200, body: 'v1' }}]]));
 cacheStorage.set('flightdeck-static-v2', new Map([['/old-v2', {{ status: 200, body: 'v2' }}]]));
+cacheStorage.set('flightdeck-static-v3', new Map([['/old-v3', {{ status: 200, body: 'v3' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -331,25 +332,27 @@ vm.runInContext(swCode, swSandbox);
     waitUntil(x) {{ mp = x; }}
   }});
   await mp;
-  const v3KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v3').keys()).sort();
+  const v4KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v4').keys()).sort();
 
   process.stdout.write(JSON.stringify({{
     oldV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
     oldV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
-    hasV3Cache: cacheStorage.has('flightdeck-static-v3'),
+    oldV3Deleted: !cacheStorage.has('flightdeck-static-v3'),
+    hasV4Cache: cacheStorage.has('flightdeck-static-v4'),
     onlineResults,
     refreshedBrandLogo,
     offlineResults,
     brandIsStatic,
     assetIsStatic,
-    v3KeysAfterPurge
+    v4KeysAfterPurge
   }}) + '\\n');
 }})();
 """
     out = _run_node(script)
     assert out["oldV1Deleted"] is True
     assert out["oldV2Deleted"] is True
-    assert out["hasV3Cache"] is True
+    assert out["oldV3Deleted"] is True
+    assert out["hasV4Cache"] is True
     assert out["brandIsStatic"] is False
     assert out["assetIsStatic"] is True
     assert out["refreshedBrandLogo"] == "v3-brand:/brand/logo.svg"
@@ -359,9 +362,9 @@ vm.runInContext(swCode, swSandbox);
     for path in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
         assert out["offlineResults"][path] == f"v2-brand:{path}"
     for evicted in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
-        assert evicted not in out["v3KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
-    assert "/" in out["v3KeysAfterPurge"]
-    assert "/assets/flightdeck-core.js" in out["v3KeysAfterPurge"]
+        assert evicted not in out["v4KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
+    assert "/" in out["v4KeysAfterPurge"]
+    assert "/assets/flightdeck-core.js" in out["v4KeysAfterPurge"]
 
 
 def test_brand_publisher_emits_data_tenant_id_alongside_data_tenant_slug() -> None:

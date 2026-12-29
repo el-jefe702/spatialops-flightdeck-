@@ -6,6 +6,9 @@ const DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1:';
 const FD_DRAFT_STORAGE_PREFIX = 'spatialops_flightdeck_draft_v1::';
 const BRAND_ACTIVE_TENANT_KEY = 'flightdeck_active_tenant_v1';
 const BRAND_ACTIVE_TENANT_PREFIX = 'flightdeck_active_tenant_';
+const TENANT_STORAGE_KEY = 'spatialops_flightdeck_tenant_v1';
+const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const _SUBDOMAIN_RE = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/;
 const BRAND_DRAFT_KEY = 'flightdeck_brand_draft_v1';
 const BRAND_DRAFT_PREFIX = 'flightdeck_brand_draft_';
 const OFFLINE_DB_PREFIX = 'flightdeck_offline_v1:';
@@ -76,50 +79,52 @@ function normalizeTenantId(tenantId) {
  if (tenantId == null) return '';
  return String(tenantId).trim();
 }
+function _safeLocalStorage() {
+ try {
+  return (typeof window !== 'undefined' && window && window.localStorage) || (typeof localStorage !== 'undefined' ? localStorage : null);
+ } catch (err) { console.warn('[fd]', err); return null; }
+}
+function _isPrimaryOfflineHost(host) {
+ return /^(?:(?:flightdeck|fd)\.spatialops\.llc|localhost|127\.0\.0\.1)$/.test(host);
+}
 function getActiveTenantId() {
  if (_activeTenantId) return _activeTenantId;
  if (typeof window !== 'undefined' && window) {
-  if (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim()) {
-   return window.__FLIGHTDECK_TENANT_ID__.trim();
-  }
-  if (typeof window.FLIGHTDECK_TENANT_ID === 'string' && window.FLIGHTDECK_TENANT_ID.trim()) {
-   return window.FLIGHTDECK_TENANT_ID.trim();
-  }
+  if (typeof window.__FLIGHTDECK_TENANT_ID__ === 'string' && window.__FLIGHTDECK_TENANT_ID__.trim()) return window.__FLIGHTDECK_TENANT_ID__.trim();
+  if (typeof window.FLIGHTDECK_TENANT_ID === 'string' && window.FLIGHTDECK_TENANT_ID.trim()) return window.FLIGHTDECK_TENANT_ID.trim();
  }
  if (typeof document !== 'undefined' && document) {
-  if (document.documentElement && document.documentElement.dataset) {
-   if (document.documentElement.dataset.tenantId) {
-    const fromDatasetId = normalizeTenantId(document.documentElement.dataset.tenantId);
-    if (fromDatasetId) return fromDatasetId;
-   }
-   if (document.documentElement.dataset.tenantSlug) {
-    const fromDatasetSlug = normalizeTenantId(document.documentElement.dataset.tenantSlug).toLowerCase();
-    if (fromDatasetSlug) return fromDatasetSlug;
-   }
+  const ds = document.documentElement && document.documentElement.dataset;
+  if (ds) {
+   if (ds.tenantId) { const t = normalizeTenantId(ds.tenantId); if (t) return t; }
+   if (ds.tenantSlug) { const t = normalizeTenantId(ds.tenantSlug).toLowerCase(); if (t) return t; }
   }
   if (typeof document.querySelector === 'function') {
    try {
     const meta = document.querySelector('meta[name="flightdeck-tenant-id"]');
     if (meta && typeof meta.getAttribute === 'function') {
-     const fromMeta = normalizeTenantId(meta.getAttribute('content'));
-     if (fromMeta) return fromMeta;
+     const t = normalizeTenantId(meta.getAttribute('content'));
+     if (t) return t;
     }
-   } catch (err) {
-    console.warn('[flightdeck]', err);
-   }
+   } catch (err) { console.warn('[fd]', err); }
   }
  }
+ let host = '';
  if (typeof window !== 'undefined' && window && window.location && window.location.hostname) {
   try {
-   const host = String(window.location.hostname).toLowerCase();
-   const hostMatch = host.match(/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/);
-   if (hostMatch && hostMatch[1]) {
-    return hostMatch[1];
-   }
-  } catch (err) {
-   console.warn('[flightdeck]', err);
-  }
+   host = String(window.location.hostname).toLowerCase();
+   const m = host.match(_SUBDOMAIN_RE);
+   if (m && m[1]) return m[1];
+  } catch (err) { console.warn('[fd]', err); }
  }
+ const ls = _safeLocalStorage();
+ if (ls && typeof ls.getItem === 'function') {
+  try {
+   const stored = normalizeTenantId(ls.getItem(TENANT_STORAGE_KEY)).toLowerCase();
+   if (stored && TENANT_SLUG_RE.test(stored)) return stored;
+  } catch (err) { console.warn('[fd]', err); }
+ }
+ if (isBrowserOffline() && _isPrimaryOfflineHost(host)) return 'internal';
  return '';
 }
 function setActiveTenantId(tenantId) {
@@ -129,6 +134,13 @@ function setActiveTenantId(tenantId) {
   invalidateMatterReadCache('');
  }
  _activeTenantId = nextTid;
+ const ls = _safeLocalStorage();
+ if (ls) {
+  try {
+   if (nextTid) ls.setItem(TENANT_STORAGE_KEY, nextTid);
+   else ls.removeItem(TENANT_STORAGE_KEY);
+  } catch (err) { console.warn('[fd]', err); }
+ }
  if (nextTid && typeof refreshIdbQueueCache === 'function') refreshIdbQueueCache(nextTid);
  return _activeTenantId;
 }
@@ -148,58 +160,26 @@ function getTenantSyncMetaStorageKey(tenantId) {
 function hydrateTenantOnBoot() {
  const reqTid = getRequestTenantId();
  const syncTid = getActiveTenantId() || (reqTid !== 'internal' ? reqTid : '');
- if (syncTid) {
-  setActiveTenantId(syncTid);
-  return Promise.resolve(syncTid);
- }
+ if (syncTid) { setActiveTenantId(syncTid); return Promise.resolve(syncTid); }
  try {
   const sess = typeof getAuthSession === 'function' ? getAuthSession() : null;
   let sessTid = normalizeTenantId(sess && (sess.tenant_id || sess.tenant_slug || ''));
-  if (sessTid === 'spatialops-internal') {
-   sessTid = 'internal';
-  }
-  if (sessTid) {
-   setActiveTenantId(sessTid);
-   return Promise.resolve(sessTid);
-  }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
- if (isBrowserOffline() || typeof fetch !== 'function' || typeof fetchWhoAmI !== 'function') {
-  return Promise.resolve('');
- }
- return fetchWhoAmI()
-  .then(function () {
-   return getActiveTenantId();
-  })
-  .catch(function (err) {
-   console.warn('[flightdeck]', err);
-   return getActiveTenantId();
-  });
+  if (sessTid === 'spatialops-internal') sessTid = 'internal';
+  if (sessTid) { setActiveTenantId(sessTid); return Promise.resolve(sessTid); }
+ } catch (err) { console.warn('[fd]', err); }
+ if (isBrowserOffline() || typeof fetch !== 'function' || typeof fetchWhoAmI !== 'function') return Promise.resolve('');
+ return fetchWhoAmI().then(getActiveTenantId, (err) => { console.warn('[fd]', err); return getActiveTenantId(); });
 }
 function getIndexedDBRef() {
  try {
-  if (typeof window !== 'undefined' && window && window.indexedDB) {
-   return window.indexedDB;
-  }
-  if (typeof indexedDB !== 'undefined' && indexedDB) {
-   return indexedDB;
-  }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
- return null;
+  return (typeof window !== 'undefined' && window && window.indexedDB) || (typeof indexedDB !== 'undefined' ? indexedDB : null);
+ } catch (err) { console.warn('[fd]', err); return null; }
 }
 function isBrowserOffline() {
  try {
-  if (typeof window !== 'undefined' && window && window.navigator && window.navigator.onLine === false) {
-   return true;
-  }
+  if (typeof window !== 'undefined' && window && window.navigator && window.navigator.onLine === false) return true;
   return typeof navigator !== 'undefined' && navigator !== null && navigator.onLine === false;
- } catch (err) {
-  console.warn('[flightdeck]', err);
-  return false;
- }
+ } catch (err) { console.warn('[fd]', err); return false; }
 }
 function _emitFdEvent(type, detail) {
  try {
@@ -432,54 +412,25 @@ function clearTenantState(tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
  _inMemoryState = null;
  try {
-  if (typeof window !== 'undefined' && window && window.localStorage) {
-   const ls = window.localStorage;
-   if (tid) {
-    ls.removeItem(STORAGE_KEY_PREFIX + tid);
-    ls.removeItem(getTenantOutboxStorageKey(tid));
-    ls.removeItem(getTenantSyncMetaStorageKey(tid));
-   }
-   ls.removeItem(LEGACY_STORAGE_KEY);
-   ls.removeItem(OUTBOX_STORAGE_KEY);
-   ls.removeItem(SYNC_META_STORAGE_KEY);
-   ls.removeItem(BRAND_ACTIVE_TENANT_KEY);
-   ls.removeItem(TENANT_STORAGE_KEY);
-   ls.removeItem(BRAND_DRAFT_KEY);
-   const draftKeys = [];
-   if (typeof ls.length === 'number' && typeof ls.key === 'function') {
-    for (let i = 0; i < ls.length; i++) {
-     const k = ls.key(i);
-     if (k && (k.indexOf(DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(FD_DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(BRAND_DRAFT_PREFIX) === 0 || k.indexOf(BRAND_ACTIVE_TENANT_PREFIX) === 0)) {
-      draftKeys.push(k);
-     }
-    }
-   } else {
-    Object.keys(ls).forEach(function (k) {
-     if (k.indexOf(DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(FD_DRAFT_STORAGE_PREFIX) === 0 || k.indexOf(BRAND_DRAFT_PREFIX) === 0 || k.indexOf(BRAND_ACTIVE_TENANT_PREFIX) === 0) {
-      draftKeys.push(k);
-     }
-    });
-   }
-   draftKeys.forEach(function (k) {
-    ls.removeItem(k);
+  const ls = _safeLocalStorage();
+  if (ls) {
+   [LEGACY_STORAGE_KEY, OUTBOX_STORAGE_KEY, SYNC_META_STORAGE_KEY, BRAND_ACTIVE_TENANT_KEY, TENANT_STORAGE_KEY, BRAND_DRAFT_KEY]
+    .concat(tid ? [STORAGE_KEY_PREFIX + tid, getTenantOutboxStorageKey(tid), getTenantSyncMetaStorageKey(tid)] : [])
+    .forEach((k) => ls.removeItem(k));
+   const keys = (typeof ls.length === 'number' && typeof ls.key === 'function')
+    ? Array.from({ length: ls.length }, (_, i) => ls.key(i))
+    : Object.keys(ls);
+   keys.forEach((k) => {
+    if (k && (k.startsWith(DRAFT_STORAGE_PREFIX) || k.startsWith(FD_DRAFT_STORAGE_PREFIX) || k.startsWith(BRAND_DRAFT_PREFIX) || k.startsWith(BRAND_ACTIVE_TENANT_PREFIX))) ls.removeItem(k);
    });
   }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ } catch (err) { console.warn('[fd]', err); }
  try {
-  const nav = (typeof navigator !== 'undefined' && navigator)
-   ? navigator
-   : (typeof window !== 'undefined' && window ? window.navigator : null);
+  const nav = (typeof navigator !== 'undefined' && navigator) || (typeof window !== 'undefined' && window ? window.navigator : null);
   if (nav && nav.serviceWorker && nav.serviceWorker.controller && typeof nav.serviceWorker.controller.postMessage === 'function') {
-   nav.serviceWorker.controller.postMessage({
-    type: 'CLEAR_TENANT_CACHE',
-    tenantId: tid
-   });
+   nav.serviceWorker.controller.postMessage({ type: 'CLEAR_TENANT_CACHE', tenantId: tid });
   }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ } catch (err) { console.warn('[fd]', err); }
  return clearOfflineQueue(tid);
 }
 function switchTenant(nextTenantId) {
@@ -1546,37 +1497,19 @@ function extractApiErrorMessage(data, status, fallback) {
  }
  return fallback || 'Network error · backend unreachable';
 }
-const TENANT_STORAGE_KEY = 'spatialops_flightdeck_tenant_v1';
-const TENANT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 function getRequestTenantId() {
  const active = getActiveTenantId();
- if (active && TENANT_SLUG_RE.test(active.toLowerCase())) {
-  return active.toLowerCase();
- }
+ if (active && TENANT_SLUG_RE.test(active.toLowerCase())) return active.toLowerCase();
  try {
   if (typeof window !== 'undefined' && window.location && typeof URLSearchParams === 'function') {
-   const qs = new URLSearchParams(window.location.search || '');
-   const fromUrl = (qs.get('tenant_id') || '').trim().toLowerCase();
+   const fromUrl = (new URLSearchParams(window.location.search || '').get('tenant_id') || '').trim().toLowerCase();
    if (TENANT_SLUG_RE.test(fromUrl)) {
-    try {
-     localStorage.setItem(TENANT_STORAGE_KEY, fromUrl);
-    } catch (err) {
-     console.warn('[flightdeck]', err);
-    }
+    const ls = _safeLocalStorage();
+    if (ls) { try { ls.setItem(TENANT_STORAGE_KEY, fromUrl); } catch (err) { console.warn('[fd]', err); } }
     return fromUrl;
    }
   }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
- try {
-  if (typeof localStorage !== 'undefined') {
-   const stored = (localStorage.getItem(TENANT_STORAGE_KEY) || '').trim().toLowerCase();
-   if (TENANT_SLUG_RE.test(stored)) return stored;
-  }
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ } catch (err) { console.warn('[fd]', err); }
  return 'internal';
 }
 function withTenantUrl(url) {
@@ -1594,14 +1527,11 @@ function getRequestTenantSlug() {
  }
  try {
   const host = (typeof window !== 'undefined' && window && window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
-  const hostMatch = host.match(/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/);
-  if (hostMatch && hostMatch[1]) return hostMatch[1];
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+  const m = host.match(_SUBDOMAIN_RE);
+  if (m && m[1]) return m[1];
+ } catch (err) { console.warn('[fd]', err); }
  const tid = getRequestTenantId();
- if (tid && tid !== 'internal' && tid !== 'spatialops-internal') return tid;
- return '';
+ return (tid && tid !== 'internal' && tid !== 'spatialops-internal') ? tid : '';
 }
 function withTenantHeaders(headers) {
  const tid = getRequestTenantId();
@@ -1614,10 +1544,8 @@ function withTenantHeaders(headers) {
  }
  const copy = Object.assign({}, headers || {});
  const keys = Object.keys(copy);
- const hasIdKey = keys.some(function (k) { return k.toLowerCase() === 'x-tenant-id'; });
- if (!hasIdKey) copy['X-Tenant-Id'] = tid;
- const hasSlugKey = keys.some(function (k) { return k.toLowerCase() === 'x-tenant-slug'; });
- if (slug && !hasSlugKey) copy['X-Tenant-Slug'] = slug;
+ if (!keys.some((k) => k.toLowerCase() === 'x-tenant-id')) copy['X-Tenant-Id'] = tid;
+ if (slug && !keys.some((k) => k.toLowerCase() === 'x-tenant-slug')) copy['X-Tenant-Slug'] = slug;
  return copy;
 }
 if (typeof window !== 'undefined') {
@@ -1653,34 +1581,13 @@ const AUTH_SESSION_STORAGE_KEY = 'spatialops_flightdeck_auth_session_v1';
 let _memoryAuthToken = '';
 let _memoryAuthSession = null;
 function _safeSessionStorage() {
- try {
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-   return window.sessionStorage;
-  }
- } catch (err) {
-  console.warn('[flightdeck]', err);
-  return null;
- }
- return null;
+ try { return (typeof window !== 'undefined' && window.sessionStorage) || null; } catch (err) { console.warn('[fd]', err); return null; }
 }
 function _authStorage() {
- try {
-  if (typeof window !== 'undefined' && window.sessionStorage) {
-   return window.sessionStorage;
-  }
- } catch (err) {
-  console.warn('[flightdeck] sessionStorage unavailable, falling back to in-memory auth storage:', err);
- }
- return {
-  getItem: function (k) {
-   return Object.prototype.hasOwnProperty.call(_memoryAuthStorage, k) ? _memoryAuthStorage[k] : null;
-  },
-  setItem: function (k, v) {
-   _memoryAuthStorage[k] = String(v);
-  },
-  removeItem: function (k) {
-   delete _memoryAuthStorage[k];
-  }
+ return _safeSessionStorage() || {
+  getItem: (k) => (Object.prototype.hasOwnProperty.call(_memoryAuthStorage, k) ? _memoryAuthStorage[k] : null),
+  setItem: (k, v) => { _memoryAuthStorage[k] = String(v); },
+  removeItem: (k) => { delete _memoryAuthStorage[k]; }
  };
 }
 function _b64UrlEncodeBytes(bytes) {
@@ -2328,75 +2235,50 @@ function getAuthSession() {
 function clearAuthCredentials() {
  _memoryAuthToken = '';
  _memoryAuthSession = null;
- if (typeof window !== 'undefined' && 'FLIGHTDECK_AUTH_TOKEN' in window) {
-  window.FLIGHTDECK_AUTH_TOKEN = '';
- }
+ if (typeof window !== 'undefined' && 'FLIGHTDECK_AUTH_TOKEN' in window) window.FLIGHTDECK_AUTH_TOKEN = '';
  const ss = _safeSessionStorage();
  if (ss) {
-  try {
-   ss.removeItem(AUTH_TOKEN_STORAGE_KEY);
-   ss.removeItem(AUTH_SESSION_STORAGE_KEY);
-  } catch (err) {
-   console.warn('[flightdeck]', err);
-  }
+  try { ss.removeItem(AUTH_TOKEN_STORAGE_KEY); ss.removeItem(AUTH_SESSION_STORAGE_KEY); } catch (err) { console.warn('[fd]', err); }
  }
 }
 function clearAuthSession() {
  clearAuthCredentials();
- try {
-  clearTenantState();
- } catch (err) {
-  console.warn('[flightdeck]', err);
- }
+ try { clearTenantState(); } catch (err) { console.warn('[fd]', err); }
+ _activeTenantId = '';
+ const ls = _safeLocalStorage();
+ if (ls) { try { ls.removeItem(TENANT_STORAGE_KEY); } catch (err) { console.warn('[fd]', err); } }
 }
 function _buildAuthFetchOptions(options) {
  const opts = options && typeof options === 'object' ? Object.assign({}, options) : {};
  const token = getAuthToken();
  if (token) {
-  const mergedHeaders = Object.assign({}, opts.headers || {});
-  const hasAuthHeader = Object.keys(mergedHeaders).some(function (k) {
-   const lower = String(k).toLowerCase();
-   return lower === 'authorization' || lower === 'x-flightdeck-token';
-  });
-  if (!hasAuthHeader) {
-   mergedHeaders['Authorization'] = 'Bearer ' + token;
+  const h = Object.assign({}, opts.headers || {});
+  if (!Object.keys(h).some((k) => { const l = String(k).toLowerCase(); return l === 'authorization' || l === 'x-flightdeck-token'; })) {
+   h['Authorization'] = 'Bearer ' + token;
   }
-  opts.headers = mergedHeaders;
+  opts.headers = h;
  }
- if (!opts.credentials) {
-  opts.credentials = 'same-origin';
- }
+ if (!opts.credentials) opts.credentials = 'same-origin';
  return opts;
 }
 function getTelegramInitData() {
  try {
   const raw = window && window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
   return typeof raw === 'string' && raw.trim() ? raw.trim() : '';
- } catch (_) {
-  return '';
- }
+ } catch (_) { return ''; }
 }
 function withApiAuthHeaders(options) {
  const opts = options ? Object.assign({}, options) : {};
  const initData = getTelegramInitData();
- if (!initData) {
-  return opts;
- }
+ if (!initData) return opts;
  if (typeof Headers !== 'undefined' && opts.headers instanceof Headers) {
-  const hdrs = new Headers(opts.headers);
-  if (!hdrs.has('X-Telegram-Init-Data')) {
-   hdrs.set('X-Telegram-Init-Data', initData);
-  }
-  opts.headers = hdrs;
+  const h = new Headers(opts.headers);
+  if (!h.has('X-Telegram-Init-Data')) h.set('X-Telegram-Init-Data', initData);
+  opts.headers = h;
  } else {
-  const hdrs = Object.assign({}, opts.headers || {});
-  const hasExisting = Object.keys(hdrs).some(function (k) {
-   return k.toLowerCase() === 'x-telegram-init-data';
-  });
-  if (!hasExisting) {
-   hdrs['X-Telegram-Init-Data'] = initData;
-  }
-  opts.headers = hdrs;
+  const h = Object.assign({}, opts.headers || {});
+  if (!Object.keys(h).some((k) => k.toLowerCase() === 'x-telegram-init-data')) h['X-Telegram-Init-Data'] = initData;
+  opts.headers = h;
  }
  return opts;
 }
@@ -2412,10 +2294,10 @@ function _parseOwner(o, fallbackTid) {
 }
 function _readGlobalMeta() {
  try {
-  const raw = typeof window !== 'undefined' && window && window.localStorage && window.localStorage.getItem(SYNC_META_STORAGE_KEY);
-  const parsed = raw ? JSON.parse(raw) : null;
+  const ls = _safeLocalStorage();
+  const parsed = ls && ls.getItem(SYNC_META_STORAGE_KEY) ? JSON.parse(ls.getItem(SYNC_META_STORAGE_KEY)) : null;
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
- } catch (err) { console.warn('[flightdeck]', err); return {}; }
+ } catch (err) { console.warn('[fd]', err); return {}; }
 }
 function getStoredAuthOwner(tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
@@ -2427,12 +2309,9 @@ function setStoredAuthOwner(owner, tenantId) {
  const norm = { tenant_id: tid, user_id: String(owner.user_id || '').trim().toLowerCase(), updated_at: new Date().toISOString() };
  if (tid) { const m = readSyncMetaMap(tid); m.__auth_owner__ = norm; writeSyncMetaMap(m, tid); }
  try {
-  if (typeof window !== 'undefined' && window && window.localStorage) {
-   const g = _readGlobalMeta();
-   g.__auth_owner__ = norm;
-   window.localStorage.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(g));
-  }
- } catch (err) { console.warn('[flightdeck]', err); }
+  const ls = _safeLocalStorage();
+  if (ls) { const g = _readGlobalMeta(); g.__auth_owner__ = norm; ls.setItem(SYNC_META_STORAGE_KEY, JSON.stringify(g)); }
+ } catch (err) { console.warn('[fd]', err); }
 }
 function _clearAuthPausedState(tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();

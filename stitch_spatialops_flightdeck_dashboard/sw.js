@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STATIC_CACHE = CACHE_NAME;
@@ -36,6 +36,18 @@ const PRECACHE_URLS = [
   '/assets/fonts/font_fd19e771c0.woff2'
 ];
 
+const TMA_PRECACHE_URLS = [
+  /* Telegram Mini App shell, assets, and vendored SDK */
+  '/tma.html',
+  '/assets/flightdeck-tma.js',
+  '/assets/flightdeck-tma.css',
+  '/assets/flightdeck-tma-app.js',
+  '/assets/flightdeck-branding.js',
+  '/assets/vendor/telegram-web-app.js'
+];
+
+const ALL_PRECACHE_URLS = PRECACHE_URLS.concat(TMA_PRECACHE_URLS);
+
 const TENANT_BRAND_PATHS = new Set([
   '/brand.css',
   '/site.webmanifest',
@@ -49,9 +61,9 @@ const ROOT_STATIC_PATHS = new Set([
   '/icon-512.png'
 ]);
 
-function precacheIndividually(cache) {
+function precacheIndividually(cache, urls) {
   return Promise.all(
-    PRECACHE_URLS.map(function (url) {
+    (urls || ALL_PRECACHE_URLS).map(function (url) {
       return fetch(new Request(url, { cache: 'reload' }))
         .then(function (response) {
           if (response && response.ok) {
@@ -71,14 +83,14 @@ self.addEventListener('install', function (event) {
     caches.open(STATIC_CACHE)
       .then(function (cache) {
         if (typeof cache.addAll === 'function') {
-          return cache.addAll(PRECACHE_URLS).catch(function (err) {
+          return cache.addAll(ALL_PRECACHE_URLS).catch(function (err) {
             if (typeof console !== 'undefined' && console && typeof console.warn === 'function') {
               console.warn('[flightdeck-sw] cache.addAll fallback to per-URL precache:', err);
             }
-            return precacheIndividually(cache);
+            return precacheIndividually(cache, ALL_PRECACHE_URLS);
           });
         }
-        return precacheIndividually(cache);
+        return precacheIndividually(cache, ALL_PRECACHE_URLS);
       })
       .then(function () {
         if (typeof self.skipWaiting === 'function') {
