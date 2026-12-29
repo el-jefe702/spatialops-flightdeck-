@@ -271,16 +271,165 @@ def test_all_11_views_mount_unified_auth_slot_with_zero_auth_toasts(
                     """() => {
                         const slot = document.getElementById('fd-auth-notification-slot');
                         const toast = document.getElementById('flightdeck-toast');
+                        const svg = slot ? slot.querySelector('svg.fd-auth-icon') : null;
+                        const sr = svg ? svg.getBoundingClientRect() : null;
                         return {
                             slotHeight: slot ? slot.getBoundingClientRect().height : 999,
                             slotPos: slot ? getComputedStyle(slot).position : '',
-                            toastVisible: Boolean(toast && !toast.hidden)
+                            toastVisible: Boolean(toast && !toast.hidden),
+                            svgWidth: sr ? sr.width : 0,
+                            svgHeight: sr ? sr.height : 0,
+                            svgAttrW: svg ? svg.getAttribute('width') : null,
+                            svgAttrH: svg ? svg.getAttribute('height') : null
                         };
                     }"""
                 )
                 assert metrics["slotHeight"] <= 56, f"{route_path} collapsed slot height {metrics['slotHeight']}px > 56px"
                 assert metrics["slotPos"] != "fixed", f"{route_path} auth slot must be non-overlapping in-flow"
                 assert metrics["toastVisible"] is False, f"{route_path} showed legacy bottom-right .fd-toast on 403"
+                assert metrics["svgAttrW"] == "16" and metrics["svgAttrH"] == "16", (
+                    f"{route_path} warning SVG missing explicit 16x16 attributes: {metrics}"
+                )
+                assert abs(metrics["svgWidth"] - 16) <= 0.5 and abs(metrics["svgHeight"] - 16) <= 0.5, (
+                    f"{route_path} warning SVG rendered at {metrics['svgWidth']}x{metrics['svgHeight']}px instead of 16x16px"
+                )
+
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_auth_slot_svg_size_wcag_contrast_target_sizes_and_320px_non_clipping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify 16x16 SVG, WCAG 2.2 SC 1.4.3 input contrast (dark & TMA light), SC 2.5.8 targets, and 320px layout."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    server, port = _start_test_server(monkeypatch, tmp_path)
+
+    contrast_js = """(el) => {
+        const cs = getComputedStyle(el);
+        const parse = (s) => {
+            const m = s.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+            return m ? [+m[1], +m[2], +m[3]] : [0, 0, 0];
+        };
+        const lum = ([r, g, b]) => {
+            const f = (c) => {
+                c /= 255;
+                return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+            };
+            return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+        };
+        const l1 = lum(parse(cs.color));
+        const l2 = lum(parse(cs.backgroundColor));
+        return {
+            color: cs.color,
+            backgroundColor: cs.backgroundColor,
+            ratio: (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
+        };
+    }"""
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+
+            def _route_local(route: object) -> None:
+                req = getattr(route, "request")
+                if req.url.startswith(f"http://127.0.0.1:{port}") or req.url.startswith("data:"):
+                    getattr(route, "continue_")()
+                else:
+                    getattr(route, "abort")()
+
+            # 1. Desktop (1440x900) dark mode: 16x16 SVG, message width, >=24x24 targets, >=4.5:1 input contrast
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.route("**/*", _route_local)
+            page.goto(f"http://127.0.0.1:{port}/branding.html", wait_until="load")
+            page.wait_for_selector("#fd-auth-notification-slot:not([hidden])", timeout=5000)
+
+            svg_desk = page.eval_on_selector(
+                "svg.fd-auth-icon",
+                "el => ({ w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height, aw: el.getAttribute('width'), ah: el.getAttribute('height') })",
+            )
+            assert svg_desk["aw"] == "16" and svg_desk["ah"] == "16"
+            assert abs(svg_desk["w"] - 16) <= 0.5 and abs(svg_desk["h"] - 16) <= 0.5
+
+            msg_width = page.eval_on_selector("#flightdeck-auth-banner-msg", "el => el.getBoundingClientRect().width")
+            assert msg_width >= 400, f"Auth banner message prematurely truncated on desktop: {msg_width}px"
+
+            page.click("#fd-auth-toggle-drawer")
+            page.wait_for_selector("#fd-auth-signin-drawer:not([hidden])", timeout=5000)
+
+            dark_contrast = page.eval_on_selector("#fd-auth-token-input", contrast_js)
+            assert dark_contrast["ratio"] >= 4.5, f"Dark mode token input contrast < 4.5:1: {dark_contrast}"
+
+            for btn_id in (
+                "#fd-auth-dismiss-btn",
+                "#fd-auth-toggle-drawer",
+                "#fd-auth-submit-btn",
+                "#fd-auth-oidc-btn",
+            ):
+                rect = page.eval_on_selector(
+                    btn_id,
+                    "el => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el); return { w: r.width, h: r.height, borderTopWidth: cs.borderTopWidth }; }",
+                )
+                assert rect["w"] >= 24 and rect["h"] >= 24, f"{btn_id} fails WCAG 2.2 SC 2.5.8 target size: {rect}"
+                assert rect["borderTopWidth"] != "0px", f"{btn_id} missing visible border: {rect}"
+
+            page.close()
+
+            # 2. Mobile 320x568 on branding.html: 16x16 SVG, unclipped single-line toggle button, zero horizontal overflow
+            page = browser.new_page(viewport={"width": 320, "height": 568})
+            page.route("**/*", _route_local)
+            page.goto(f"http://127.0.0.1:{port}/branding.html", wait_until="load")
+            page.wait_for_selector("#fd-auth-notification-slot:not([hidden])", timeout=5000)
+
+            m320 = page.evaluate(
+                """() => {
+                    const bar = document.getElementById('flightdeck-auth-banner');
+                    const btn = document.getElementById('fd-auth-toggle-drawer');
+                    const svg = document.querySelector('svg.fd-auth-icon');
+                    const br = bar.getBoundingClientRect();
+                    const tr = btn.getBoundingClientRect();
+                    const sr = svg.getBoundingClientRect();
+                    return {
+                        scrollWidth: document.documentElement.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        barTop: br.top,
+                        barBottom: br.bottom,
+                        barRight: br.right,
+                        barHeight: br.height,
+                        btnTop: tr.top,
+                        btnBottom: tr.bottom,
+                        btnRight: tr.right,
+                        btnHeight: tr.height,
+                        btnWhiteSpace: getComputedStyle(btn).whiteSpace,
+                        svgWidth: sr.width,
+                        svgHeight: sr.height
+                    };
+                }"""
+            )
+            assert abs(m320["svgWidth"] - 16) <= 0.5 and abs(m320["svgHeight"] - 16) <= 0.5
+            assert m320["scrollWidth"] <= m320["innerWidth"], f"Horizontal overflow at 320px: {m320}"
+            assert m320["barHeight"] < 64, f"320px auth bar height {m320['barHeight']}px >= 64px"
+            assert m320["btnWhiteSpace"] == "nowrap", f"Toggle button must not wrap at 320px: {m320}"
+            assert m320["btnHeight"] <= 48, f"Toggle button wrapped to multiple lines at 320px: {m320}"
+            assert m320["btnTop"] >= m320["barTop"] - 0.5 and m320["btnBottom"] <= m320["barBottom"] + 0.5, (
+                f"Toggle button vertically clipped at 320px: {m320}"
+            )
+            assert m320["btnRight"] <= m320["barRight"] + 0.5, f"Toggle button horizontally clipped at 320px: {m320}"
+            page.close()
+
+            # 3. TMA light mode (html.fd-tma-light) at 390x844: token input contrast >= 4.5:1
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.route("**/*", _route_local)
+            page.goto(f"http://127.0.0.1:{port}/tma.html", wait_until="load")
+            page.wait_for_selector("#fd-auth-notification-slot:not([hidden])", timeout=5000)
+            page.evaluate("() => document.documentElement.classList.add('fd-tma-light')")
+            page.click("#fd-auth-toggle-drawer")
+            page.wait_for_selector("#fd-auth-signin-drawer:not([hidden])", timeout=5000)
+
+            light_contrast = page.eval_on_selector("#fd-auth-token-input", contrast_js)
+            assert light_contrast["ratio"] >= 4.5, f"TMA light mode token input contrast < 4.5:1: {light_contrast}"
 
             browser.close()
     finally:
