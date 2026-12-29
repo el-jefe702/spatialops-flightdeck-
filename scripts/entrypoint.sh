@@ -17,6 +17,7 @@ mkdir -p "${FLIGHTDECK_DATA_DIR}"
 BACKEND_PID=""
 NGINX_PID=""
 RSI_PID=""
+RECONCILE_PID=""
 WAIT_PID=""
 SHUTTING_DOWN=0
 
@@ -36,6 +37,17 @@ is_alive() {
   return 0
 }
 
+reap_reconciler_if_exited() {
+  if [ -n "$RECONCILE_PID" ] && ! is_alive "$RECONCILE_PID"; then
+    reconcile_rc=0
+    wait "$RECONCILE_PID" 2>/dev/null || reconcile_rc=$?
+    if [ "$reconcile_rc" -ne 0 ]; then
+      echo "[flightdeck-entrypoint] WARN: tenant bundle reconciliation exited non-zero (exit ${reconcile_rc}) -- continuing startup." >&2
+    fi
+    RECONCILE_PID=""
+  fi
+}
+
 shutdown_children() {
   sig="$1"
   exit_code="$2"
@@ -50,7 +62,9 @@ shutdown_children() {
     kill -TERM "$WAIT_PID" 2>/dev/null || true
   fi
 
-  for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID"; do
+  reap_reconciler_if_exited
+
+  for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID" "$RECONCILE_PID"; do
     if [ -n "$pid" ] && is_alive "$pid"; then
       kill "-${sig}" "$pid" 2>/dev/null || true
     fi
@@ -60,7 +74,7 @@ shutdown_children() {
   elapsed=0
   while [ "$elapsed" -lt 5 ]; do
     still_running=0
-    for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID"; do
+    for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID" "$RECONCILE_PID"; do
       if [ -n "$pid" ] && is_alive "$pid"; then
         still_running=1
         break
@@ -73,13 +87,13 @@ shutdown_children() {
     elapsed=$((elapsed + 1))
   done
 
-  for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID"; do
+  for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID" "$RECONCILE_PID"; do
     if [ -n "$pid" ] && is_alive "$pid"; then
       kill -KILL "$pid" 2>/dev/null || true
     fi
   done
 
-  for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID"; do
+  for pid in "$NGINX_PID" "$BACKEND_PID" "$RSI_PID" "$RECONCILE_PID"; do
     if [ -n "$pid" ]; then
       wait "$pid" 2>/dev/null || true
     fi
@@ -91,13 +105,12 @@ shutdown_children() {
 trap 'shutdown_children TERM 0' TERM QUIT
 trap 'shutdown_children INT 0' INT
 
-# Ensure tenant publish directory exists and is writable, then reconcile missing/stale bundles before Nginx serves traffic
+# Ensure tenant publish directory exists and is writable, then reconcile missing/stale bundles asynchronously
 if mkdir -p "${FLIGHTDECK_TENANTS_DIR}" 2>/dev/null && [ -w "${FLIGHTDECK_TENANTS_DIR}" ]; then
-  if ! python3 "${FLIGHTDECK_ROOT}/scripts/publish_tenant_brands.py" \
+  python3 "${FLIGHTDECK_ROOT}/scripts/publish_tenant_brands.py" \
     --output-dir "${FLIGHTDECK_TENANTS_DIR}" \
-    --dashboard-dir "${FLIGHTDECK_DASHBOARD_DIR}"; then
-    echo "[flightdeck-entrypoint] WARN: tenant bundle reconciliation exited non-zero -- continuing startup." >&2
-  fi
+    --dashboard-dir "${FLIGHTDECK_DASHBOARD_DIR}" &
+  RECONCILE_PID=$!
 else
   echo "[flightdeck-entrypoint] WARN: tenants directory ${FLIGHTDECK_TENANTS_DIR} is not writable -- skipping startup tenant reconciliation." >&2
 fi
@@ -141,6 +154,8 @@ NGINX_PID=$!
 
 # POSIX sh supervision loop (BusyBox ash compatible)
 while [ "$SHUTTING_DOWN" -eq 0 ]; do
+  reap_reconciler_if_exited
+
   if ! is_alive "$BACKEND_PID"; then
     echo "[flightdeck-entrypoint] ERROR: backend/app.py (PID ${BACKEND_PID}) exited unexpectedly -- stopping container." >&2
     shutdown_children TERM 1

@@ -7,6 +7,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -319,7 +320,220 @@ def _wait_for_file(path: Path, timeout: float = 4.0) -> str:
     raise AssertionError(f"Timed out waiting for {path}")
 
 
-def test_entrypoint_reconciles_tenants_before_nginx_and_survives_reconcile_error(
+def test_parallel_reconciliation_concurrency_and_error_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir, tenants_dir = _setup_isolated_env(monkeypatch, tmp_path)
+
+    logo_a = data_dir / "tenant_logos" / "alpha-conc" / "mark.png"
+    logo_a.parent.mkdir(parents=True, exist_ok=True)
+    logo_a.write_bytes(_SAMPLE_PNG_BYTES)
+
+    db.upsert_tenant_brand("alpha-conc", _sample_tenant_config("Alpha Conc", primary="#10B981", logo_path="mark.png"))
+    db.upsert_tenant_brand("beta-broken-logo", _sample_tenant_config("Beta Broken", logo_path="missing.png"))
+    db.upsert_tenant_brand("delta-conc", _sample_tenant_config("Delta Conc", primary="#38BDF8"))
+    db.upsert_tenant_brand("epsilon-conc", _sample_tenant_config("Epsilon Conc", primary="#F59E0B"))
+    db.upsert_tenant_brand("gamma-conc", _sample_tenant_config("Gamma Conc", primary="#A855F7"))
+
+    active_lock = threading.Lock()
+    active_count = 0
+    max_active = 0
+    barrier = threading.Barrier(2, timeout=3.0)
+    orig_render_css = brand_publisher.render_tenant_brand_css
+
+    def _tracking_render_css(slug: str, brand: dict[str, str], logo_url: str = "") -> str:
+        nonlocal active_count, max_active
+        assert not db.STATE_LOCK.locked(), "STATE_LOCK must not be held during brand rendering"
+        with active_lock:
+            active_count += 1
+            if active_count > max_active:
+                max_active = active_count
+        try:
+            if slug in {"alpha-conc", "delta-conc"}:
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+            return orig_render_css(slug, brand, logo_url=logo_url)
+        finally:
+            with active_lock:
+                active_count -= 1
+
+    monkeypatch.setattr(brand_publisher, "render_tenant_brand_css", _tracking_render_css)
+
+    results = brand_publisher.publish_all_tenant_brands(
+        output_dir=str(tenants_dir),
+        workers=4,
+    )
+
+    assert [r["subdomain_slug"] for r in results] == [
+        "alpha-conc",
+        "beta-broken-logo",
+        "delta-conc",
+        "epsilon-conc",
+        "gamma-conc",
+    ]
+    assert max_active >= 2, f"Expected concurrent execution across workers, saw max_active={max_active}"
+
+    by_slug = {r["subdomain_slug"]: r for r in results}
+    assert by_slug["beta-broken-logo"]["status"] == "error"
+    assert by_slug["beta-broken-logo"]["published"] is False
+    assert not (tenants_dir / "beta-broken-logo").exists()
+
+    for healthy in ("alpha-conc", "delta-conc", "epsilon-conc", "gamma-conc"):
+        assert by_slug[healthy]["status"] == "published"
+        assert by_slug[healthy]["published"] is True
+        link = tenants_dir / healthy
+        assert link.is_symlink()
+        assert (link / "brand.css").is_file()
+        assert (link / "brand.json").is_file()
+        assert (link / "index.html").is_file()
+
+
+def test_warm_skip_parity_and_zero_n_plus_one_db_queries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, tenants_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    slugs = ("alpha-warm", "beta-warm", "delta-warm", "gamma-warm")
+    for idx, slug in enumerate(slugs):
+        db.upsert_tenant_brand(
+            slug,
+            _sample_tenant_config(f"Tenant {idx}", primary=f"#10B9{idx}1"),
+        )
+
+    get_brand_calls = 0
+    orig_get_tenant_brand = db.get_tenant_brand
+
+    def _counting_get_tenant_brand(*args: Any, **kwargs: Any) -> Any:
+        nonlocal get_brand_calls
+        get_brand_calls += 1
+        return orig_get_tenant_brand(*args, **kwargs)
+
+    template_load_calls = 0
+    orig_load_templates = brand_publisher._load_page_templates
+
+    def _counting_load_templates(*args: Any, **kwargs: Any) -> dict[str, str]:
+        nonlocal template_load_calls
+        template_load_calls += 1
+        return orig_load_templates(*args, **kwargs)
+
+    monkeypatch.setattr(db, "get_tenant_brand", _counting_get_tenant_brand)
+    monkeypatch.setattr(brand_publisher, "_load_page_templates", _counting_load_templates)
+
+    # Cold portal-only batch: 0 per-tenant db.get_tenant_brand calls and 1 batch template load
+    first = brand_publisher.publish_all_tenant_brands(
+        output_dir=str(tenants_dir),
+        workers=4,
+    )
+    assert len(first) == len(slugs)
+    assert all(item["status"] == "published" for item in first)
+    assert get_brand_calls == 0
+    assert template_load_calls == 1
+
+    releases_before = {slug: os.readlink(tenants_dir / slug) for slug in slugs}
+
+    # Warm skip batch: all unchanged bundles skipped without swapping symlinks, 0 db.get_tenant_brand calls
+    second = brand_publisher.publish_all_tenant_brands(
+        output_dir=str(tenants_dir),
+        workers=4,
+    )
+    assert len(second) == len(slugs)
+    assert all(
+        item["status"] == "skipped" and item["skipped"] is True and item["published"] is True
+        for item in second
+    )
+    assert get_brand_calls == 0
+    for slug in slugs:
+        assert os.readlink(tenants_dir / slug) == releases_before[slug]
+
+
+def test_entrypoint_starts_backend_and_nginx_nonblocking_and_clean_sigterm_shutdown(
+    tmp_path: Path,
+) -> None:
+    bin_dir = tmp_path / "bin"
+    state_dir = tmp_path / "state"
+    data_dir = tmp_path / "data"
+    tenants_dir = tmp_path / "tenants_mount"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    order_log = state_dir / "startup_order.log"
+
+    stub_python = f"""#!/bin/sh
+script="$1"
+case "$script" in
+  *publish_tenant_brands.py)
+    echo $$ > "{state_dir}/reconcile.pid"
+    echo "reconcile_start:$*" >> "{order_log}"
+    trap 'echo "reconcile_term" >> "{order_log}"; exit 0' TERM INT
+    sleep 5 &
+    wait $!
+    echo "reconcile_done" >> "{order_log}"
+    exit 0
+    ;;
+  *app.py)
+    echo "backend" >> "{order_log}"
+    echo $$ > "{state_dir}/backend.pid"
+    trap 'exit 0' TERM INT
+    while true; do sleep 1 & wait $!; done
+    ;;
+  *recursive_self_improve.py)
+    trap 'exit 0' TERM INT
+    while true; do sleep 1 & wait $!; done
+    ;;
+esac
+"""
+    stub_nginx = f"""#!/bin/sh
+echo "nginx" >> "{order_log}"
+echo $$ > "{state_dir}/nginx.pid"
+trap 'exit 0' TERM INT
+while true; do sleep 1 & wait $!; done
+"""
+    _make_executable(bin_dir / "python3", stub_python)
+    _make_executable(bin_dir / "nginx", stub_nginx)
+
+    env = os.environ.copy()
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["QDRANT_API_KEY"] = "entrypoint-test-key"
+    env["FLIGHTDECK_ROOT"] = str(REPO_ROOT)
+    env["FLIGHTDECK_DATA_DIR"] = str(data_dir)
+    env["FLIGHTDECK_TENANTS_DIR"] = str(tenants_dir)
+    env["RSI_DAEMON_ENABLED"] = "false"
+
+    t0 = time.monotonic()
+    proc = subprocess.Popen(
+        ["sh", str(ENTRYPOINT_SCRIPT)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_file(state_dir / "backend.pid", timeout=3.0)
+        _wait_for_file(state_dir / "nginx.pid", timeout=3.0)
+        boot_elapsed = time.monotonic() - t0
+        reconcile_pid = int(_wait_for_file(state_dir / "reconcile.pid", timeout=3.0))
+
+        # Backend and Nginx must start well before the 5s stubbed reconciler completes
+        assert boot_elapsed < 3.0, f"Expected non-blocking startup (<3s), took {boot_elapsed:.2f}s"
+        assert tenants_dir.is_dir()
+        in_flight_lines = order_log.read_text(encoding="utf-8").splitlines()
+        assert "backend" in in_flight_lines
+        assert "nginx" in in_flight_lines
+        assert "reconcile_done" not in in_flight_lines
+
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=6)
+        assert rc == 0
+
+        # Background reconciler must be terminated cleanly during shutdown_children
+        with pytest.raises(ProcessLookupError):
+            os.kill(reconcile_pid, 0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3)
+
+
+def test_entrypoint_logs_warning_when_background_reconciler_exits_nonzero(
     tmp_path: Path,
 ) -> None:
     bin_dir = tmp_path / "bin"
@@ -364,7 +578,7 @@ while true; do sleep 1 & wait $!; done
     env["FLIGHTDECK_DATA_DIR"] = str(data_dir)
     env["FLIGHTDECK_TENANTS_DIR"] = str(tenants_dir)
     env["RSI_DAEMON_ENABLED"] = "false"
-    # Even if reconciliation exits non-zero, entrypoint must still launch backend & nginx
+    # Even if background reconciliation exits non-zero, entrypoint must still launch backend & nginx and warn
     env["STUB_RECONCILE_EXIT"] = "1"
 
     proc = subprocess.Popen(
@@ -378,16 +592,17 @@ while true; do sleep 1 & wait $!; done
         _wait_for_file(state_dir / "backend.pid")
         _wait_for_file(state_dir / "nginx.pid")
         assert tenants_dir.is_dir()
+        # Allow the supervision loop one tick or shutdown_children to reap the exited reconciler
+        time.sleep(0.2)
 
         proc.send_signal(signal.SIGTERM)
         rc = proc.wait(timeout=6)
         assert rc == 0
 
         lines = order_log.read_text(encoding="utf-8").splitlines()
-        assert len(lines) >= 3
-        assert lines[0].startswith("reconcile:")
-        assert str(tenants_dir) in lines[0]
-        assert lines.index("nginx") > 0
+        assert any(line.startswith("reconcile:") and str(tenants_dir) in line for line in lines)
+        assert "backend" in lines
+        assert "nginx" in lines
         stderr = proc.stderr.read() if proc.stderr else ""
         assert "tenant bundle reconciliation exited non-zero" in stderr
     finally:
