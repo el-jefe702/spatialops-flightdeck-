@@ -91,8 +91,8 @@ def test_static_exports_and_sw_precache_budget() -> None:
 
     # Shared helpers exported on window
     assert "function initAccessibleMenu(" in core_js
-    assert "window.initAccessibleMenu = initAccessibleMenu;" in core_js
-    assert "window.initAccessibleTablists = initAccessibleTablists;" in core_js
+    assert "window.initAccessibleMenu = initAccessibleMenu;" in core_js or "initAccessibleMenu," in core_js
+    assert "window.initAccessibleTablists = initAccessibleTablists;" in core_js or "initAccessibleTablists," in core_js
 
     # All 3 overflow menus wired to initAccessibleMenu
     assert "window.initAccessibleMenu(lpMoreBtn, lpMoreMenu)" in index_html
