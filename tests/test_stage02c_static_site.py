@@ -1818,4 +1818,3 @@ def test_zola_templates_render_portable_and_hosted_modes_without_invalid_urls(
     assert ".invalid" not in hosted_sub
 
     assert zola_runner.validate_compiled_site(str(hosted_out), white_label=True) == []
-
