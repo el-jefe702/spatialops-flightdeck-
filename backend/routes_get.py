@@ -115,10 +115,34 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/health":
-        status = rsi.get_rsi_summary()
         refresh_flag = str(qs.get("refresh", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
         integrity_flag = str(qs.get("integrity", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
-        telemetry = health_diagnostics.get_health_telemetry(refresh_sync=refresh_flag)
+        principal = db.get_handler_principal(self)
+        is_admin = principal is not None and principal.is_admin()
+        if integrity_flag and not is_admin:
+            if principal is None or principal.auth_method == "none":
+                self._send_json(
+                    401,
+                    {
+                        "error": "UNAUTHORIZED",
+                        "message": "Admin authentication required for /api/health?integrity=1.",
+                    },
+                    send_body=send_body,
+                )
+            else:
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_ADMIN_ONLY",
+                        "message": "Health integrity check requires internal_admin role.",
+                        "role": principal.role,
+                        "tenant_id": principal.tenant_id,
+                    },
+                    send_body=send_body,
+                )
+            return
+        status = rsi.get_rsi_summary()
+        telemetry = health_diagnostics.get_health_telemetry(refresh_sync=refresh_flag and is_admin)
 
         db_ok = False
         db_detail = "ok"

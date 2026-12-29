@@ -320,8 +320,9 @@ def test_health_endpoint_quick_check_ok_and_503_on_failure(
     db.init_db()
 
     class _FakeGetHandler:
-        def __init__(self, path: str) -> None:
+        def __init__(self, path: str, principal: Any = None) -> None:
             self.path = path
+            self.principal = principal
             self.status_code: int | None = None
             self.payload: Any = None
 
@@ -423,7 +424,7 @@ def test_health_endpoint_quick_check_ok_and_503_on_failure(
         yield _FakeCorruptConn()
 
     monkeypatch.setattr(db, "get_conn", fake_bad_quick_check)
-    h_bad_qc = _FakeGetHandler("/api/health?integrity=1")
+    h_bad_qc = _FakeGetHandler("/api/health?integrity=1", principal=db.LOCAL_ADMIN_PRINCIPAL)
     routes_get.handle_get(h_bad_qc)
     assert seen_integrity_sql == ["PRAGMA quick_check;"]
     assert h_bad_qc.status_code == 503
@@ -896,3 +897,114 @@ def test_generate_next_matter_id_filters_sqlite_by_tenant_id(
 
     assert next_beta == "MAT-20261227-001"
     assert next_alpha == "MAT-20261227-006"
+
+
+def test_health_expensive_flags_gated_behind_admin_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import http.client
+    from http.server import ThreadingHTTPServer
+
+    import app as flightdeck_app
+    import health_diagnostics
+
+    data_dir, _db_path = _setup_isolated_db(monkeypatch, tmp_path)
+    rsi.reset_rsi_summary_cache()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    ledger_path = data_dir / "rsi_ledger.json"
+    ledger_path.write_text(json.dumps({"generation": 1, "current_score": 99.0}), encoding="utf-8")
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(ledger_path))
+    db.init_db()
+    db.ensure_tenant("tenant-viewer")
+    viewer_key = db.create_tenant_api_key("tenant-viewer", role=db.ROLE_TENANT_VIEWER)["api_key"]
+    admin_tok = "test-admin-health-token"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_tok)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.delenv("FLIGHTDECK_OIDC_ISSUER", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_OIDC_CLIENT_ID", raising=False)
+
+    refresh_calls: list[bool] = []
+    monkeypatch.setattr(
+        health_diagnostics,
+        "get_health_telemetry",
+        lambda refresh_sync=False: (refresh_calls.append(bool(refresh_sync)), {"dependencies": {}})[1],
+    )
+
+    seen_sql: list[str] = []
+    orig_ro = db._get_existing_readonly_conn
+
+    @contextmanager
+    def _tracking_ro_conn() -> Iterator[tuple[Any, Any]]:
+        with orig_ro() as (conn, file_key):
+            if conn is None:
+                yield None, file_key
+                return
+
+            class _WrapConn:
+                def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+                    seen_sql.append(sql)
+                    return conn.execute(sql, *args, **kwargs)
+
+            yield _WrapConn(), file_key
+
+    monkeypatch.setattr(db, "_get_existing_readonly_conn", _tracking_ro_conn)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), flightdeck_app.FlightDeckAPIHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+
+    def _req(method: str, path: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request(method, path, headers=headers or {})
+            resp = conn.getresponse()
+            raw = resp.read()
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+            return resp.status, body
+        finally:
+            conn.close()
+
+    try:
+        # Protected route confirms auth is active
+        assert _req("GET", "/api/matters")[0] == 401
+
+        # Bare GET and HEAD /api/health remain unauthenticated and cached
+        st_get, body_get = _req("GET", "/api/health")
+        assert st_get == 200 and body_get["db_ok"] is True
+        st_head, _ = _req("HEAD", "/api/health")
+        assert st_head == 200
+        assert refresh_calls == [False, False]
+        assert "PRAGMA quick_check;" not in seen_sql
+
+        # Unauthenticated & non-admin refresh=1 fall back to cached telemetry (refresh_sync=False)
+        refresh_calls.clear()
+        assert _req("GET", "/api/health?refresh=1")[0] == 200
+        assert _req("GET", "/api/health?refresh=1")[0] == 200
+        assert _req("GET", "/api/health?refresh=1", {"Authorization": f"Bearer {viewer_key}"})[0] == 200
+        assert refresh_calls == [False, False, False]
+
+        # Unauthenticated integrity=1 -> 401; non-admin integrity=1 -> 403; never runs PRAGMA quick_check
+        seen_sql.clear()
+        st_unauth, body_unauth = _req("GET", "/api/health?integrity=1")
+        assert st_unauth == 401 and body_unauth["error"] == "UNAUTHORIZED"
+        st_viewer, body_viewer = _req("GET", "/api/health?integrity=1", {"Authorization": f"Bearer {viewer_key}"})
+        assert st_viewer == 403 and body_viewer["error"] == "FORBIDDEN_ADMIN_ONLY"
+        assert "PRAGMA quick_check;" not in seen_sql
+
+        # Authenticated internal_admin succeeds and executes both refresh=1 and integrity=1
+        refresh_calls.clear()
+        seen_sql.clear()
+        admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}
+        st_adm_ref, body_adm_ref = _req("GET", "/api/health?refresh=1", admin_hdrs)
+        assert st_adm_ref == 200 and body_adm_ref["db_ok"] is True
+        assert refresh_calls == [True]
+        st_adm_int, body_adm_int = _req("GET", "/api/health?integrity=1", admin_hdrs)
+        assert st_adm_int == 200 and body_adm_int["db_ok"] is True
+        assert "PRAGMA quick_check;" in seen_sql
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
