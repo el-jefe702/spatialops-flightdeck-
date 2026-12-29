@@ -8,6 +8,7 @@ brand.css, site.webmanifest, favicon.svg, index.html, brand.json, and logo asset
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+import concurrent.futures
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -1150,18 +1151,44 @@ def _stage_validated_site_tree(
     return sorted(staged_rel_files)
 
 
+DEFAULT_PUBLISH_MAX_WORKERS = 4
+
+
+def _resolve_publish_workers(workers: int | None) -> int:
+    """Resolve and validate the worker thread count for batch tenant reconciliation."""
+    if workers is None:
+        return min(DEFAULT_PUBLISH_MAX_WORKERS, max(1, os.cpu_count() or 2))
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError(f"workers must be a positive integer, got {workers!r}")
+    return workers
+
+
+def _load_page_templates(dashboard_dir: str | None = None) -> dict[str, str]:
+    """Read all TENANT_HTML_PAGES templates from dashboard_dir once."""
+    dash_root = os.path.abspath(dashboard_dir or DEFAULT_DASHBOARD_DIR)
+    page_templates: dict[str, str] = {}
+    for rel_page in TENANT_HTML_PAGES:
+        tpl_path = os.path.join(dash_root, rel_page)
+        with open(tpl_path, "r", encoding="utf-8") as fh:
+            page_templates[rel_page] = fh.read()
+    return page_templates
+
+
 def publish_tenant_brand(
     subdomain_slug: str,
     *,
     output_dir: str | None = None,
     dashboard_dir: str | None = None,
     site_source_dir: str | None = None,
+    row: dict[str, Any] | None = None,
+    page_templates: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
     slug = db.validate_tenant_slug(extract_canonical_tenant_slug(subdomain_slug) or subdomain_slug)
     with tenant_lock(slug):
-        with db.STATE_LOCK:
-            row = db.get_tenant_brand(slug)
+        if row is None:
+            with db.STATE_LOCK:
+                row = db.get_tenant_brand(slug)
         if row is None:
             raise LookupError(f"Tenant brand not found in database: {slug!r}")
 
@@ -1185,12 +1212,11 @@ def publish_tenant_brand(
         releases_root = os.path.join(tenants_root, ".releases")
         os.makedirs(releases_root, exist_ok=True)
 
-        dash_root = os.path.abspath(dashboard_dir or DEFAULT_DASHBOARD_DIR)
-        page_templates: dict[str, str] = {}
-        for rel_page in TENANT_HTML_PAGES:
-            tpl_path = os.path.join(dash_root, rel_page)
-            with open(tpl_path, "r", encoding="utf-8") as fh:
-                page_templates[rel_page] = fh.read()
+        templates = (
+            page_templates
+            if page_templates is not None
+            else _load_page_templates(dashboard_dir)
+        )
 
         stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=releases_root)
         release_dir = ""
@@ -1241,7 +1267,7 @@ def publish_tenant_brand(
                 "favicon.svg": favicon_svg,
                 "brand.json": meta_json,
             }
-            for rel_page, tpl_html in page_templates.items():
+            for rel_page, tpl_html in templates.items():
                 files_to_write[rel_page] = render_tenant_html(
                     slug,
                     validated,
@@ -1331,6 +1357,7 @@ def get_tenant_publish_status(
     subdomain_slug: str,
     *,
     output_dir: str | None = None,
+    row: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Inspect the published Nginx bundle for a tenant and compare against SQLite state."""
     slug = db.validate_tenant_slug(extract_canonical_tenant_slug(subdomain_slug) or subdomain_slug)
@@ -1388,8 +1415,9 @@ def get_tenant_publish_status(
     published_files.extend(sorted(site_files))
 
     status = "stale"
-    with db.STATE_LOCK:
-        row = db.get_tenant_brand(slug)
+    if row is None:
+        with db.STATE_LOCK:
+            row = db.get_tenant_brand(slug)
     if row is not None:
         try:
             validated = branding.validate_tenant_brand_config(
@@ -1463,74 +1491,82 @@ def publish_all_tenant_brands(
     skip_unchanged: bool = True,
     recover_sites: bool = True,
     isolate_errors: bool = True,
+    workers: int | None = None,
 ) -> list[dict[str, Any]]:
     """Reconcile static bundles (and missing Zola /site/ trees) for all tenant_brands rows."""
+    resolved_workers = _resolve_publish_workers(workers)
     tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
     with db.STATE_LOCK:
         rows = db.list_tenant_brands()
-    results: list[dict[str, Any]] = []
-    for row in rows:
+    if not rows:
+        return []
+
+    preloaded_templates: dict[str, str] | None = None
+    try:
+        preloaded_templates = _load_page_templates(dashboard_dir)
+    except OSError:
+        preloaded_templates = None
+
+    def _reconcile_row(row: dict[str, Any]) -> dict[str, Any]:
         raw_slug = str(row.get("subdomain_slug") or "").strip()
         try:
             slug = db.validate_tenant_slug(raw_slug)
-            status_info = get_tenant_publish_status(slug, output_dir=output_dir)
-            site_enabled = bool(row.get("site_enabled"))
-            site_dir = os.path.join(tenants_root, slug, "site")
-            site_index_path = os.path.join(site_dir, "index.html")
-            has_site_index = (
-                os.path.isdir(site_dir)
-                and not os.path.islink(site_dir)
-                and os.path.isfile(site_index_path)
-            )
-            site_missing = site_enabled and not has_site_index
-
-            if skip_unchanged and status_info.get("status") == "published" and not site_missing:
-                skipped_entry = dict(status_info)
-                skipped_entry["status"] = "skipped"
-                skipped_entry["published"] = True
-                skipped_entry["skipped"] = True
-                skipped_entry["site_published"] = has_site_index
-                results.append(skipped_entry)
-                continue
-
-            if recover_sites and site_missing:
-                whitelabel_engine = _load_whitelabel_engine()
-                raw_site_cfg = row.get("site_config")
-                site_overrides: dict[str, Any] = {"enabled": True}
-                if isinstance(raw_site_cfg, dict):
-                    for key in ("title", "description", "index_body", "extra_pages"):
-                        if key in raw_site_cfg:
-                            site_overrides[key] = raw_site_cfg[key]
-                site_result = whitelabel_engine.build_and_publish_tenant_site(
-                    slug,
-                    site_overrides,
-                    output_dir=output_dir,
-                    dashboard_dir=dashboard_dir,
+            with tenant_lock(slug):
+                status_info = get_tenant_publish_status(
+                    slug, output_dir=output_dir, row=row
                 )
-                published_bundle = site_result.get("published")
-                if isinstance(published_bundle, dict):
-                    entry = dict(published_bundle)
-                    entry["site_recovered"] = True
-                    results.append(entry)
-                else:
-                    results.append(
-                        {
-                            "status": "published",
-                            "published": True,
-                            "subdomain_slug": slug,
-                            "site_published": True,
-                            "site_recovered": True,
-                        }
+                site_enabled = bool(row.get("site_enabled"))
+                site_dir = os.path.join(tenants_root, slug, "site")
+                site_index_path = os.path.join(site_dir, "index.html")
+                has_site_index = (
+                    os.path.isdir(site_dir)
+                    and not os.path.islink(site_dir)
+                    and os.path.isfile(site_index_path)
+                )
+                site_missing = site_enabled and not has_site_index
+
+                if skip_unchanged and status_info.get("status") == "published" and not site_missing:
+                    skipped_entry = dict(status_info)
+                    skipped_entry["status"] = "skipped"
+                    skipped_entry["published"] = True
+                    skipped_entry["skipped"] = True
+                    skipped_entry["site_published"] = has_site_index
+                    return skipped_entry
+
+                if recover_sites and site_missing:
+                    whitelabel_engine = _load_whitelabel_engine()
+                    raw_site_cfg = row.get("site_config")
+                    site_overrides: dict[str, Any] = {"enabled": True}
+                    if isinstance(raw_site_cfg, dict):
+                        for key in ("title", "description", "index_body", "extra_pages"):
+                            if key in raw_site_cfg:
+                                site_overrides[key] = raw_site_cfg[key]
+                    site_result = whitelabel_engine.build_and_publish_tenant_site(
+                        slug,
+                        site_overrides,
+                        output_dir=output_dir,
+                        dashboard_dir=dashboard_dir,
                     )
-                continue
+                    published_bundle = site_result.get("published")
+                    if isinstance(published_bundle, dict):
+                        entry = dict(published_bundle)
+                        entry["site_recovered"] = True
+                        return entry
+                    return {
+                        "status": "published",
+                        "published": True,
+                        "subdomain_slug": slug,
+                        "site_published": True,
+                        "site_recovered": True,
+                    }
 
-            results.append(
-                publish_tenant_brand(
+                return publish_tenant_brand(
                     slug,
                     output_dir=output_dir,
                     dashboard_dir=dashboard_dir,
+                    row=row,
+                    page_templates=preloaded_templates,
                 )
-            )
         except Exception as exc:
             if not isolate_errors:
                 raise
@@ -1539,15 +1575,23 @@ def publish_all_tenant_brands(
                 file=sys.stderr,
                 flush=True,
             )
-            results.append(
-                {
-                    "status": "error",
-                    "published": False,
-                    "subdomain_slug": raw_slug,
-                    "error": str(exc),
-                }
-            )
-    return results
+            return {
+                "status": "error",
+                "published": False,
+                "subdomain_slug": raw_slug,
+                "error": str(exc),
+            }
+
+    effective_workers = min(resolved_workers, len(rows))
+    if effective_workers <= 1:
+        return [_reconcile_row(row) for row in rows]
+
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=effective_workers,
+        thread_name_prefix="brand-reconcile",
+    ) as executor:
+        futures = [executor.submit(_reconcile_row, row) for row in rows]
+        return [fut.result() for fut in futures]
 
 
 def reload_nginx() -> tuple[bool, str]:

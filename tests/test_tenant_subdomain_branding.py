@@ -446,3 +446,35 @@ def test_put_tenant_brand_and_logo_resolution_block_cross_tenant_traversal(
             branding.validate_tenant_brand_config("tenant-a", stored_row)
         with pytest.raises(ValueError):
             brand_publisher.publish_tenant_brand("tenant-a", output_dir=str(tmp_path / "tenants_out"))
+
+
+def test_publish_tenant_brands_cli_workers_flag_and_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_out = tmp_path / "tenants_workers"
+
+    db.upsert_tenant_brand("alpha-ops", _sample_tenant_config(display_name="Alpha Ops", primary="#10B981"))
+    db.upsert_tenant_brand("bravo-ops", _sample_tenant_config(display_name="Bravo Ops", primary="#38BDF8"))
+
+    rc = publish_tenant_brands.main(["--output-dir", str(tenants_out), "--workers", "2"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["errors"] == []
+    assert [item["subdomain_slug"] for item in payload["published"]] == ["alpha-ops", "bravo-ops"]
+    for slug in ("alpha-ops", "bravo-ops"):
+        bundle_dir = tenants_out / slug
+        assert bundle_dir.is_symlink()
+        for fname in ("brand.css", "brand.json", "index.html"):
+            text = (bundle_dir / fname).read_text(encoding="utf-8")
+            for forbidden in _PARENT_MARKS:
+                assert forbidden not in text.lower()
+
+    for bad_workers in ("0", "-1", "abc"):
+        with pytest.raises(SystemExit) as exc_info:
+            publish_tenant_brands.main(["--output-dir", str(tenants_out), "--workers", bad_workers])
+        assert exc_info.value.code != 0
+
+    with pytest.raises(ValueError, match="positive integer"):
+        brand_publisher.publish_all_tenant_brands(output_dir=str(tenants_out), workers=0)

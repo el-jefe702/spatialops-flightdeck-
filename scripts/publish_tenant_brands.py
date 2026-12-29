@@ -20,6 +20,16 @@ if BACKEND_DIR not in sys.path:
 import brand_publisher  # noqa: E402
 
 
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid integer value: {value!r}") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer (>= 1)")
+    return parsed
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Publish validated FieldIT tenant brand static bundles for Nginx."
@@ -54,6 +64,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run 'nginx -t && nginx -s reload' after publishing.",
     )
+    parser.add_argument(
+        "--workers",
+        type=_positive_int,
+        default=None,
+        help="Maximum parallel worker threads for batch reconciliation (default: bounded by CPU count, max 4).",
+    )
     args = parser.parse_args(argv)
 
     if args.slug:
@@ -69,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir=args.output_dir,
             dashboard_dir=args.dashboard_dir,
             skip_unchanged=not args.force,
+            workers=args.workers,
         )
 
     errors = [item for item in published if item.get("status") == "error"]
