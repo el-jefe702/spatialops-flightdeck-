@@ -133,6 +133,15 @@ def compute_workflow_drift(
     return reasons
 
 
+def _redact_secrets(text: str, secrets: tuple[str, ...]) -> str:
+    """Replace any configured secret values in ``text`` with ``[REDACTED]``."""
+    sanitized = text
+    for secret in secrets:
+        if secret:
+            sanitized = sanitized.replace(secret, "[REDACTED]")
+    return sanitized
+
+
 def _n8n_request(
     base_url: str,
     api_key: str,
@@ -141,12 +150,20 @@ def _n8n_request(
     method: str = "GET",
     payload: dict[str, Any] | None = None,
     timeout: float = 10.0,
+    cf_access_client_id: str | None = None,
+    cf_access_client_secret: str | None = None,
 ) -> dict[str, Any]:
     url = base_url.rstrip("/") + path
     headers: dict[str, str] = {
         "Accept": "application/json",
         "X-N8N-API-KEY": api_key,
     }
+    cf_id = (cf_access_client_id or "").strip()
+    cf_secret = (cf_access_client_secret or "").strip()
+    if cf_id:
+        headers["CF-Access-Client-Id"] = cf_id
+    if cf_secret:
+        headers["CF-Access-Client-Secret"] = cf_secret
     data: bytes | None = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -177,10 +194,58 @@ def sync_workflows(
     apply: bool = False,
     workflow_ids: set[str] | None = None,
     timeout: float = 10.0,
+    cf_access_client_id: str | None = None,
+    cf_access_client_secret: str | None = None,
     request_fn: Any = None,
 ) -> dict[str, Any]:
     """Compare and optionally sync local ``n8n/*.json`` workflows to live n8n."""
-    do_request = request_fn or _n8n_request
+    cf_id = (cf_access_client_id or "").strip()
+    cf_secret = (cf_access_client_secret or "").strip()
+    secrets_to_redact = (api_key, cf_id, cf_secret)
+
+    def _call_request(
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if request_fn is None:
+            return _n8n_request(
+                base_url,
+                api_key,
+                path,
+                method=method,
+                payload=payload,
+                timeout=timeout,
+                cf_access_client_id=cf_id,
+                cf_access_client_secret=cf_secret,
+            )
+        extra_kwargs: dict[str, Any] = {}
+        if cf_id:
+            extra_kwargs["cf_access_client_id"] = cf_id
+        if cf_secret:
+            extra_kwargs["cf_access_client_secret"] = cf_secret
+        if payload is not None:
+            result: dict[str, Any] = request_fn(
+                base_url,
+                api_key,
+                path,
+                method=method,
+                payload=payload,
+                timeout=timeout,
+                **extra_kwargs,
+            )
+            return result
+        result = request_fn(
+            base_url,
+            api_key,
+            path,
+            method=method,
+            timeout=timeout,
+            **extra_kwargs,
+        )
+        return result
+
     local_wfs = load_local_workflows(n8n_dir)
     if workflow_ids:
         local_wfs = {k: v for k, v in local_wfs.items() if k in workflow_ids}
@@ -190,13 +255,7 @@ def sync_workflows(
         local_wf = local_wfs[wf_id]
         name = str(local_wf.get("name") or wf_id)
         try:
-            live_wf = do_request(
-                base_url,
-                api_key,
-                f"/api/v1/workflows/{wf_id}",
-                method="GET",
-                timeout=timeout,
-            )
+            live_wf = _call_request(f"/api/v1/workflows/{wf_id}", method="GET")
             exists = True
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
@@ -218,7 +277,7 @@ def sync_workflows(
                     "id": wf_id,
                     "name": name,
                     "status": "error",
-                    "reasons": [str(exc)],
+                    "reasons": [_redact_secrets(str(exc), secrets_to_redact)],
                 }
             )
             continue
@@ -226,14 +285,7 @@ def sync_workflows(
         if not exists or live_wf is None:
             if apply:
                 body = build_n8n_update_payload(local_wf)
-                do_request(
-                    base_url,
-                    api_key,
-                    "/api/v1/workflows",
-                    method="POST",
-                    payload=body,
-                    timeout=timeout,
-                )
+                _call_request("/api/v1/workflows", method="POST", payload=body)
                 results.append({"id": wf_id, "name": name, "status": "created", "reasons": ["missing in live n8n"]})
             else:
                 results.append({"id": wf_id, "name": name, "status": "missing", "reasons": ["missing in live n8n"]})
@@ -247,14 +299,7 @@ def sync_workflows(
         merged = merge_credentials_from_live(local_wf, live_wf)
         if apply:
             body = build_n8n_update_payload(merged)
-            do_request(
-                base_url,
-                api_key,
-                f"/api/v1/workflows/{wf_id}",
-                method="PUT",
-                payload=body,
-                timeout=timeout,
-            )
+            _call_request(f"/api/v1/workflows/{wf_id}", method="PUT", payload=body)
             results.append({"id": wf_id, "name": name, "status": "updated", "reasons": drift})
         else:
             results.append({"id": wf_id, "name": name, "status": "drifted", "reasons": drift})
@@ -298,6 +343,16 @@ def main(argv: list[str] | None = None) -> int:
         help="n8n Public REST API key (env: N8N_API_KEY).",
     )
     parser.add_argument(
+        "--cf-access-client-id",
+        default=None,
+        help="Optional Cloudflare Access Service Token Client ID (env: CF_ACCESS_CLIENT_ID).",
+    )
+    parser.add_argument(
+        "--cf-access-client-secret",
+        default=None,
+        help="Optional Cloudflare Access Service Token Client Secret (env: CF_ACCESS_CLIENT_SECRET).",
+    )
+    parser.add_argument(
         "--workflow-id",
         action="append",
         dest="workflow_ids",
@@ -332,6 +387,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
+    cf_access_client_id = (
+        args.cf_access_client_id
+        if args.cf_access_client_id is not None
+        else (os.environ.get("CF_ACCESS_CLIENT_ID") or "")
+    )
+    cf_access_client_secret = (
+        args.cf_access_client_secret
+        if args.cf_access_client_secret is not None
+        else (os.environ.get("CF_ACCESS_CLIENT_SECRET") or "")
+    )
+
     id_filter = set(args.workflow_ids) if args.workflow_ids else None
     report = sync_workflows(
         args.n8n_dir,
@@ -339,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
         api_key=args.api_key,
         apply=bool(args.apply),
         workflow_ids=id_filter,
+        cf_access_client_id=cf_access_client_id,
+        cf_access_client_secret=cf_access_client_secret,
     )
 
     if args.as_json:

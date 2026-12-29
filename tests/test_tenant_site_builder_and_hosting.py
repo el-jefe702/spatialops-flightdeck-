@@ -292,7 +292,7 @@ def test_brand_publisher_fail_closed_and_unpublish_on_disable(
 
 def test_nginx_conf_serves_tenant_site_and_fails_closed_404() -> None:
     nginx_text = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
-    wildcard_block = nginx_text[nginx_text.index(r"server_name ~^(?<tenant_slug>") :]
+    wildcard_block = nginx_text[nginx_text.index(r'server_name "~^(?<tenant_slug>') :]
     before_first_location = wildcard_block[: wildcard_block.index("location = / {")]
     assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" not in before_first_location
     assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css) { return 404; }" in wildcard_block
