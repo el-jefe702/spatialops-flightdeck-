@@ -56,6 +56,18 @@
         <button id="tma-btn-review-conflict" type="button" class="tma-btn tma-btn-compact tma-btn-danger">Review Conflict</button>
       </div>
 
+      <!-- Session Auth Recovery Banner (non-destructive; preserves local drafts) -->
+      <div id="tma-auth-banner" class="tma-banner is-error tma-auth-banner" role="alert" aria-live="assertive" hidden>
+        <div class="tma-auth-banner-copy">
+          <strong id="tma-auth-banner-title" class="tma-auth-banner-title">Session Expired — Sign In Required</strong>
+          <span id="tma-auth-banner-text">Your session needs to be refreshed. Local drafts and queued offline work are safely preserved on this device.</span>
+        </div>
+        <div class="tma-auth-banner-actions">
+          <button id="tma-btn-auth-reopen" type="button" class="tma-btn tma-btn-compact tma-btn-primary">Reopen Mini App</button>
+          <button id="tma-btn-auth-token" type="button" class="tma-btn tma-btn-compact">API Token</button>
+        </div>
+      </div>
+
       <!-- VIEW 1: HOME / QUICK LAUNCHPAD -->
       <section id="tma-view-home" class="tma-view" aria-label="Quick Launchpad">
         <div class="tma-card tma-card-accent">
@@ -260,6 +272,7 @@
           <div class="tma-btn-row">
             <button id="tma-btn-status-review-conflict" type="button" class="tma-btn tma-btn-compact tma-btn-danger" hidden>Review Conflict</button>
             <button id="tma-btn-sync-queue" type="button" class="tma-btn tma-btn-compact">Sync Offline Queue</button>
+            <button id="tma-btn-toggle-help" type="button" class="tma-btn tma-btn-compact" aria-expanded="false" aria-controls="tma-troubleshoot-card">Troubleshooting Help</button>
             <a href="/" class="tma-btn tma-btn-compact">Full Desktop HUD</a>
           </div>
         </div>
@@ -271,6 +284,10 @@
             2. If sign-in fails, close and reopen the Mini App from Telegram, or ask your workspace administrator to confirm your account access.<br />
             3. If offline edits are waiting, tap <strong>Sync Offline Queue</strong> once your signal returns.
           </p>
+        </div>
+
+        <div class="tma-status-footer">
+          <span class="tma-status-footer-text" data-brand-slot="footer-brand">Workspace Support · Contact your administrator for access help</span>
         </div>
       </section>
     </main>

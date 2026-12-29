@@ -688,3 +688,384 @@ def test_playwright_full_window_flow_and_mobile_tma(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_tma_auth_banner_markup_status_help_toggle_and_tenant_footer_slot() -> None:
+    """Verify tma.html exposes #tma-auth-banner, Status help toggle, and neutral footer-brand slot."""
+    html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+    tma_js = (ASSETS_DIR / "flightdeck-tma-app.js").read_text(encoding="utf-8")
+
+    # 1. #tma-auth-banner sits below #tma-conflict-banner and is hidden alert with preserved-drafts copy & actions
+    conflict_idx = html.index('id="tma-conflict-banner"')
+    auth_banner_idx = html.index('id="tma-auth-banner"')
+    assert auth_banner_idx > conflict_idx, "#tma-auth-banner must appear below #tma-conflict-banner"
+
+    banner_match = re.search(
+        r'<div\s+id="tma-auth-banner"[^>]*>(.*?)</div>\s*<!-- VIEW 1:',
+        html,
+        re.S,
+    )
+    assert banner_match, "Could not locate #tma-auth-banner block in tma.html"
+    banner_block = banner_match.group(0)
+    assert 'role="alert"' in banner_block
+    assert "hidden" in banner_block
+    assert 'id="tma-btn-auth-reopen"' in banner_block
+    assert 'id="tma-btn-auth-token"' in banner_block
+    assert "preserved" in banner_block.lower() and "drafts" in banner_block.lower()
+
+    # 2. #tma-view-status includes help toggle and [data-brand-slot="footer-brand"] free of parent brand strings
+    status_match = re.search(
+        r'<section\s+id="tma-view-status"[^>]*>(.*?)</section>',
+        html,
+        re.S,
+    )
+    assert status_match, "Could not locate #tma-view-status section in tma.html"
+    status_html = status_match.group(1)
+    assert 'id="tma-btn-toggle-help"' in status_html
+    assert 'aria-controls="tma-troubleshoot-card"' in status_html
+
+    footer_match = re.search(
+        r'<[^>]*data-brand-slot="footer-brand"[^>]*>(.*?)</[^>]+>',
+        status_html,
+        re.S,
+    )
+    assert footer_match, "#tma-view-status must contain [data-brand-slot=\"footer-brand\"]"
+    footer_text = footer_match.group(1).strip().lower()
+    assert footer_text, "footer-brand slot must have neutral fallback copy"
+    for forbidden_brand in ("spatialops", "flightdeck", "slcreations", "defiant fungi"):
+        assert forbidden_brand not in footer_text, (
+            f"footer-brand fallback must not contain parent brand string {forbidden_brand!r}"
+        )
+
+    # 3. Desktop "Sign In / Token" copy is removed from flightdeck-tma-app.js
+    assert "Sign In / Token" not in tma_js
+
+
+def test_tma_auth_expiry_recovery_diagnostics_reveal_and_help_toggle_runtime() -> None:
+    """Verify 401/403 tracking, diagnostics reveal with stale initData, reopen/token actions, auth-retry clear, and help toggle."""
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const tmaPath = process.argv[1];
+const tmaSrc = fs.readFileSync(tmaPath, 'utf8');
+
+function makeNode(tag, id) {
+  const listeners = {};
+  const attrs = {};
+  const children = [];
+  const classSet = new Set();
+  const node = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: id || '',
+    type: '',
+    value: '',
+    href: '',
+    disabled: false,
+    hidden: false,
+    dataset: {},
+    style: { setProperty() {} },
+    children,
+    parentElement: null,
+    parentNode: null,
+    _text: '',
+    get textContent() {
+      if (this.children.length) {
+        return this.children.map((c) => c.textContent).join('');
+      }
+      return this._text;
+    },
+    set textContent(v) {
+      this._text = String(v == null ? '' : v);
+      this.children.length = 0;
+    },
+    set className(v) {
+      classSet.clear();
+      String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+    },
+    get className() {
+      return Array.from(classSet).join(' ');
+    },
+    classList: {
+      add(c) { classSet.add(c); },
+      remove(c) { classSet.delete(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (classSet.has(c)) classSet.delete(c); else classSet.add(c);
+        } else if (force) {
+          classSet.add(c);
+        } else {
+          classSet.delete(c);
+        }
+      },
+      contains(c) { return classSet.has(c); }
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    appendChild(child) {
+      child.parentElement = this;
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    querySelector() { return null; },
+    addEventListener(ev, fn) {
+      if (!listeners[ev]) listeners[ev] = [];
+      listeners[ev].push(fn);
+    },
+    click() {
+      (listeners.click || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+    }
+  };
+  return node;
+}
+
+function buildEnv(opts) {
+  const byId = {};
+  function register(tag, id, hidden) {
+    const el = makeNode(tag, id);
+    el.hidden = Boolean(hidden);
+    byId[id] = el;
+    return el;
+  }
+
+  const authBanner = register('div', 'tma-auth-banner', true);
+  const authBannerTitle = register('strong', 'tma-auth-banner-title', false);
+  const authBannerText = register('span', 'tma-auth-banner-text', false);
+  const reopenBtn = register('button', 'tma-btn-auth-reopen', false);
+  const tokenBtn = register('button', 'tma-btn-auth-token', false);
+  const mattersCount = register('span', 'tma-matters-count', false);
+  const mattersList = register('div', 'tma-matters-list', false);
+  const diagApi = register('span', 'tma-diag-api', false);
+  const diagAuth = register('span', 'tma-diag-auth', false);
+  const diagTg = register('span', 'tma-diag-telegram', false);
+  const diagQueue = register('span', 'tma-diag-queue', false);
+  const helpCard = register('div', 'tma-troubleshoot-card', false);
+  const helpToggle = register('button', 'tma-btn-toggle-help', false);
+  register('div', 'tma-mode-pill', false);
+  register('span', 'tma-mode-pill-text', false);
+  register('div', 'tma-preview-banner', false);
+  register('section', 'tma-view-home', false);
+  register('section', 'tma-view-status', true);
+
+  const winListeners = {};
+  let tgCloseCalls = 0;
+  let reloadCalls = 0;
+  const authDrawerCalls = [];
+
+  const doc = {
+    readyState: 'complete',
+    documentElement: { dataset: {}, classList: { add() {}, remove() {} }, style: { setProperty() {} } },
+    getElementById(id) { return byId[id] || null; },
+    createElement(tag) { return makeNode(tag, ''); },
+    querySelectorAll() { return []; },
+    addEventListener() {}
+  };
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    document: doc,
+    location: {
+      pathname: '/tma.html',
+      search: '?view=home',
+      reload() { reloadCalls += 1; }
+    },
+    history: { replaceState() {} },
+    addEventListener(ev, fn) {
+      if (!winListeners[ev]) winListeners[ev] = [];
+      winListeners[ev].push(fn);
+    },
+    dispatchEvent(ev) {
+      const name = typeof ev === 'string' ? ev : ev.type;
+      (winListeners[name] || []).forEach((fn) => fn(ev));
+    },
+    toggleAuthDrawer(forceOpen) { authDrawerCalls.push(forceOpen); return true; },
+    fetch: opts.fetchImpl
+  };
+
+  if (opts.inTelegram) {
+    sandbox.Telegram = {
+      WebApp: {
+        initData: opts.initData || 'user=1&auth_date=1000&hash=stale',
+        initDataUnsafe: { user: { id: 7935209535, username: 'tech' } },
+        platform: 'ios',
+        colorScheme: 'dark',
+        ready() {},
+        expand() {},
+        close: opts.withTgClose === false ? undefined : () => { tgCloseCalls += 1; },
+        onEvent() {},
+        HapticFeedback: { impactOccurred() {} },
+        BackButton: { show() {}, hide() {}, onClick() {} },
+        MainButton: { setText() {}, show() {}, hide() {}, onClick() {} }
+      }
+    };
+  }
+
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(tmaSrc, sandbox);
+
+  return {
+    sandbox,
+    authBanner,
+    authBannerTitle,
+    authBannerText,
+    reopenBtn,
+    tokenBtn,
+    mattersCount,
+    mattersList,
+    diagApi,
+    diagAuth,
+    diagTg,
+    diagQueue,
+    helpCard,
+    helpToggle,
+    getCounts: () => ({ tgCloseCalls, reloadCalls, authDrawerCalls })
+  };
+}
+
+(async () => {
+  // Scenario 1: Telegram WebApp with stale non-empty initData getting 401
+  let authPhase = 'expired';
+  const tgEnv = buildEnv({
+    inTelegram: true,
+    initData: 'user=1&auth_date=1000&hash=stale',
+    fetchImpl: (url) => {
+      if (String(url).includes('/api/health')) {
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ status: 'healthy' }) });
+      }
+      if (String(url).includes('/api/auth/whoami')) {
+        if (authPhase === 'expired') {
+          return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({ error: 'TELEGRAM_INIT_DATA_EXPIRED' }) });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ auth_method: 'api_token', user_id: 'operator' }) });
+      }
+      if (String(url).includes('/api/matters')) {
+        if (authPhase === 'expired') {
+          return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({ error: 'TELEGRAM_INIT_DATA_EXPIRED' }) });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([{ matter_id: 'MAT-20261228-001', nickname: 'Recovered', selectedStage: '00' }]) });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+    }
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  const after401Load = {
+    authExpired: tgEnv.sandbox.FlightDeckTmaApp.state.authExpired,
+    bannerHidden: tgEnv.authBanner.hidden,
+    bannerText: tgEnv.authBannerText.textContent,
+    reopenLabel: tgEnv.reopenBtn.textContent,
+    mattersCount: tgEnv.mattersCount.textContent,
+    mattersListText: tgEnv.mattersList.textContent
+  };
+
+  // Run diagnostics with stale non-empty initData + whoami 401 -> helpCard must be revealed
+  await tgEnv.sandbox.FlightDeckTmaApp.runDiagnostics();
+  const after401Diag = {
+    helpHidden: tgEnv.helpCard.hidden,
+    helpExpanded: tgEnv.helpToggle.getAttribute('aria-expanded'),
+    diagAuthText: tgEnv.diagAuth.textContent,
+    bannerHidden: tgEnv.authBanner.hidden
+  };
+
+  // Click Reopen (tg.close) and API Token (toggleAuthDrawer(true))
+  tgEnv.reopenBtn.click();
+  tgEnv.tokenBtn.click();
+
+  // Manual help toggle collapses and re-expands #tma-troubleshoot-card
+  tgEnv.helpToggle.click();
+  const afterToggleHide = {
+    helpHidden: tgEnv.helpCard.hidden,
+    helpExpanded: tgEnv.helpToggle.getAttribute('aria-expanded')
+  };
+  tgEnv.helpToggle.click();
+  const afterToggleShow = {
+    helpHidden: tgEnv.helpCard.hidden,
+    helpExpanded: tgEnv.helpToggle.getAttribute('aria-expanded')
+  };
+
+  // Trigger flightdeck:auth-retry with recovered auth -> clears banner & authExpired
+  authPhase = 'ok';
+  tgEnv.sandbox.dispatchEvent({ type: 'flightdeck:auth-retry' });
+  await new Promise((r) => setTimeout(r, 30));
+  const afterRetry = {
+    authExpired: tgEnv.sandbox.FlightDeckTmaApp.state.authExpired,
+    bannerHidden: tgEnv.authBanner.hidden,
+    mattersCount: tgEnv.mattersCount.textContent
+  };
+
+  // Scenario 2: Preview mode with 403 -> Reload button calls location.reload()
+  const previewEnv = buildEnv({
+    inTelegram: false,
+    fetchImpl: () => Promise.resolve({ ok: false, status: 403, json: () => Promise.resolve({ error: 'Forbidden' }) })
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  previewEnv.reopenBtn.click();
+  const previewRes = {
+    authExpired: previewEnv.sandbox.FlightDeckTmaApp.state.authExpired,
+    bannerHidden: previewEnv.authBanner.hidden,
+    reopenLabel: previewEnv.reopenBtn.textContent,
+    reloadCalls: previewEnv.getCounts().reloadCalls
+  };
+
+  console.log(JSON.stringify({
+    after401Load,
+    after401Diag,
+    tgCounts: tgEnv.getCounts(),
+    afterToggleHide,
+    afterToggleShow,
+    afterRetry,
+    previewRes
+  }));
+})();
+"""
+
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(ASSETS_DIR / "flightdeck-tma-app.js")],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=15,
+    )
+    res = json.loads(proc.stdout.strip())
+
+    # 1. 401 on loadMatters reveals #tma-auth-banner and replaces desktop Sign In / Token copy
+    assert res["after401Load"]["authExpired"] is True
+    assert res["after401Load"]["bannerHidden"] is False
+    assert "preserved" in res["after401Load"]["bannerText"].lower()
+    assert res["after401Load"]["reopenLabel"] == "Reopen Mini App"
+    assert res["after401Load"]["mattersCount"] == "Auth required"
+    assert "Sign In / Token" not in res["after401Load"]["mattersListText"]
+    assert "Status" in res["after401Load"]["mattersListText"]
+
+    # 2. runDiagnostics reveals #tma-troubleshoot-card on 401 even when tg.initData is non-empty
+    assert res["after401Diag"]["helpHidden"] is False
+    assert res["after401Diag"]["helpExpanded"] == "true"
+    assert "401" in res["after401Diag"]["diagAuthText"]
+    assert res["after401Diag"]["bannerHidden"] is False
+
+    # 3. Reopen button calls tg.close() and API Token button calls toggleAuthDrawer(true)
+    assert res["tgCounts"]["tgCloseCalls"] == 1
+    assert res["tgCounts"]["authDrawerCalls"] == [True]
+
+    # 4. Status help toggle collapses and re-expands #tma-troubleshoot-card
+    assert res["afterToggleHide"]["helpHidden"] is True
+    assert res["afterToggleHide"]["helpExpanded"] == "false"
+    assert res["afterToggleShow"]["helpHidden"] is False
+    assert res["afterToggleShow"]["helpExpanded"] == "true"
+
+    # 5. flightdeck:auth-retry success clears auth-expired state and hides #tma-auth-banner
+    assert res["afterRetry"]["authExpired"] is False
+    assert res["afterRetry"]["bannerHidden"] is True
+    assert res["afterRetry"]["mattersCount"] == "1 active"
+
+    # 6. Preview mode 403 triggers banner and Reload Page calls window.location.reload()
+    assert res["previewRes"]["authExpired"] is True
+    assert res["previewRes"]["bannerHidden"] is False
+    assert res["previewRes"]["reopenLabel"] == "Reload Page"
+    assert res["previewRes"]["reloadCalls"] == 1

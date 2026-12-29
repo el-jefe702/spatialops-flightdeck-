@@ -361,6 +361,51 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   color: var(--tma-danger);
 }
 
+.tma-auth-banner {
+  border-color: rgba(255, 84, 73, 0.55);
+  background: rgba(127, 29, 29, 0.24);
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tma-auth-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.tma-auth-banner-title {
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tma-danger);
+}
+
+.tma-auth-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.tma-status-footer {
+  padding: 8px 4px 2px;
+  border-top: 1px solid var(--tma-border);
+  text-align: center;
+}
+
+.tma-status-footer-text {
+  display: inline-block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--tma-muted);
+}
+
 .tma-kv-row-error {
   border-color: rgba(255, 84, 73, 0.55);
   background: rgba(127, 29, 29, 0.22);
@@ -380,6 +425,16 @@ html.fd-tma-light .tma-conflict-banner-title {
   color: #991B1B;
 }
 
+html.fd-tma-light .tma-auth-banner {
+  border-color: rgba(185, 28, 28, 0.45);
+  border-left-color: var(--tma-danger);
+  background: #FEF2F2;
+}
+
+html.fd-tma-light .tma-auth-banner-title {
+  color: #991B1B;
+}
+
 html.fd-tma-light .tma-kv-row-error {
   border-color: rgba(185, 28, 28, 0.45);
   background: #FEF2F2;
@@ -390,6 +445,7 @@ html.fd-tma-light .tma-kv-row-error .tma-kv-val {
 }
 
 .tma-banner[hidden],
+.tma-card[hidden],
 .tma-kv-row[hidden],
 .tma-btn[hidden] {
   display: none;
