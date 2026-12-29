@@ -331,8 +331,13 @@ function matchNavigationFallback(request, url) {
       if (url.pathname === '/index.html') {
         return cache.match('/');
       }
-      if (url.pathname === '/tma' || url.pathname === '/tma/') {
-        return cache.match('/tma.html');
+      if (url.pathname === '/tma' || url.pathname === '/tma/' || url.pathname === '/tma.html') {
+        return cache.match('/tma').then(function (tmaHit) {
+          if (tmaHit) {
+            return tmaHit;
+          }
+          return cache.match('/tma.html');
+        });
       }
       if (url.pathname.endsWith('/')) {
         return cache.match(url.pathname + 'code.html');

@@ -175,7 +175,7 @@ def test_non_tma_html_asset_audit_cache_keys_and_nginx_gzip_level() -> None:
             )
 
     tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
-    assert 'src="/assets/vendor/telegram-web-app.js"' in tma_html
+    assert '<script src="/assets/vendor/telegram-web-app.js" defer></script>' in tma_html
     assert "https://telegram.org/js/telegram-web-app.js" not in tma_html
 
     for page in all_html:
@@ -670,3 +670,128 @@ console.log('OK: all root-to-/tma fallback redirect assertions passed');
         check=False,
     )
     assert proc.returncode == 0, f"Node TMA redirect test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_tma_html_defers_vendored_sdk_with_no_sync_or_external_scripts() -> None:
+    """Regression test: tma.html must have zero synchronous scripts, zero telegram.org CDN tags,
+    and load /assets/vendor/telegram-web-app.js with defer before all flightdeck-*.js scripts."""
+    tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+
+    assert "https://telegram.org/js/telegram-web-app.js" not in tma_html, (
+        "tma.html must not reference external https://telegram.org/js/telegram-web-app.js"
+    )
+
+    script_tags = re.findall(r"<script\b[^>]*>", tma_html, flags=re.IGNORECASE)
+    assert script_tags, "tma.html must declare deferred application scripts"
+
+    for tag in script_tags:
+        assert re.search(r"\bsrc=", tag, flags=re.IGNORECASE), (
+            f"tma.html must not contain inline synchronous <script> tag: {tag}"
+        )
+        assert re.search(r"\bdefer\b", tag, flags=re.IGNORECASE), (
+            f"tma.html must not contain synchronous <script> tag without defer: {tag}"
+        )
+
+    sdk_match = re.search(
+        r'<script\s+src="/assets/vendor/telegram-web-app\.js"\s+defer\s*></script>',
+        tma_html,
+    )
+    assert sdk_match is not None, (
+        "tma.html must load /assets/vendor/telegram-web-app.js with defer"
+    )
+
+    for app_script in (
+        "/assets/flightdeck-tma.js?v=3",
+        "/assets/flightdeck-core.js?v=3",
+        "/assets/flightdeck-branding.js?v=3",
+        "/assets/flightdeck-tma-app.js?v=3",
+    ):
+        app_match = re.search(
+            rf'<script\s+src="{re.escape(app_script)}"\s+defer\s*></script>',
+            tma_html,
+        )
+        assert app_match is not None, f"tma.html missing deferred script {app_script}"
+        assert sdk_match.start() < app_match.start(), (
+            f"Deferred vendored Telegram SDK must appear before {app_script} in tma.html"
+        )
+
+
+def test_sw_match_navigation_fallback_checks_tma_and_tma_html() -> None:
+    """Verify sw.js matchNavigationFallback checks both /tma and /tma.html for /tma, /tma/, and /tma.html."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    sw_path = DASHBOARD_DIR / "sw.js"
+    script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const swCode = fs.readFileSync(process.argv[1], 'utf8');
+
+async function runCase(initialEntries) {
+  const store = new Map(Object.entries(initialEntries));
+  const cacheObj = {
+    async match(req, opts) {
+      const raw = typeof req === 'string' ? req : req.url;
+      const u = raw.startsWith('http') ? new URL(raw) : new URL(raw, 'https://flightdeck.spatialops.llc');
+      const fullKey = u.pathname + u.search;
+      if (store.has(fullKey)) return store.get(fullKey);
+      if (opts && opts.ignoreSearch && store.has(u.pathname)) return store.get(u.pathname);
+      return undefined;
+    },
+  };
+  const listeners = {};
+  const sandbox = {
+    URL, Promise, Array, Object, String, Set, Map,
+    self: {
+      location: { origin: 'https://flightdeck.spatialops.llc' },
+      addEventListener: (ev, fn) => { listeners[ev] = fn; },
+    },
+    caches: {
+      open: async () => cacheObj,
+    },
+  };
+  vm.runInNewContext(swCode, sandbox);
+  const results = {};
+  for (const path of ['/tma', '/tma/', '/tma.html', '/tma?matter=MAT-1', '/tma.html?matter=MAT-1']) {
+    const req = { url: 'https://flightdeck.spatialops.llc' + path, method: 'GET', mode: 'navigate' };
+    const u = new URL(req.url);
+    results[path] = await sandbox.matchNavigationFallback(req, u);
+  }
+  return results;
+}
+
+(async () => {
+  // 1. Only /tma cached (runtime navigation cache)
+  const fromTma = await runCase({ '/tma': 'cached:/tma' });
+  for (const [k, v] of Object.entries(fromTma)) {
+    assert.strictEqual(v, 'cached:/tma', `Expected /tma hit for ${k}, got ${v}`);
+  }
+
+  // 2. Only /tma.html cached (precache or /tma.html visit)
+  const fromTmaHtml = await runCase({ '/tma.html': 'cached:/tma.html' });
+  for (const [k, v] of Object.entries(fromTmaHtml)) {
+    assert.strictEqual(v, 'cached:/tma.html', `Expected /tma.html hit for ${k}, got ${v}`);
+  }
+
+  // 3. Neither cached -> returns undefined so fetch handler serves neutral 503 offline page
+  const fromEmpty = await runCase({});
+  for (const [k, v] of Object.entries(fromEmpty)) {
+    assert.strictEqual(v, undefined, `Expected undefined for ${k}, got ${v}`);
+  }
+
+  console.log('OK: sw.js matchNavigationFallback TMA assertions passed');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(sw_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node SW fallback test failed:\n{proc.stdout}\n{proc.stderr}"

@@ -359,7 +359,7 @@ def test_playwright_mobile_tma_photo_capture_resizes_oversized_image_and_updates
                 page_errors: list[str] = []
                 page.on("pageerror", lambda e: page_errors.append(str(e)))
                 page.route(
-                    "https://telegram.org/js/telegram-web-app.js",
+                    "**/assets/vendor/telegram-web-app.js",
                     lambda route: route.fulfill(status=200, content_type="application/javascript", body="/* mocked */"),
                 )
                 page.add_init_script(f"""
