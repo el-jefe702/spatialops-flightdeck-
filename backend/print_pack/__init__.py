@@ -308,6 +308,14 @@ def compile_print_pack_batch(
         slug = safe_slug(str(item.get("filename_prefix") or f"print_pack_{entry['key']}_{item_mode}_{idx + 1}"))
         out_pdf = safe_join(output_dir, f"{slug}.pdf")
 
+        effective_mid = matter_id if matter_id is not None else item.get("matter_id")
+        if effective_mid is not None and (
+            not isinstance(effective_mid, str) or effective_mid.strip() != ""
+        ):
+            effective_mid = validate_matter_id(effective_mid)
+        else:
+            effective_mid = None
+
         res = compile_print_pack(
             entry["key"],
             item_payload,
@@ -323,7 +331,7 @@ def compile_print_pack_batch(
             project_root=project_root,
             tenant_id=item.get("tenant_id") or tenant_id,
             tenant_slug=item.get("tenant_slug") or tenant_slug,
-            matter_id=matter_id if matter_id is not None else item.get("matter_id"),
+            matter_id=effective_mid,
             strict_warnings=item.get("strict_warnings", strict_warnings),
         )
         results.append(res)
@@ -589,6 +597,21 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                     if not db.require_avenue_access(handler, str(item_entity)):
                         return True
                 item_copy = dict(item)
+                raw_item_mid = item.get("matter_id")
+                if raw_item_mid is not None and (
+                    not isinstance(raw_item_mid, str) or raw_item_mid.strip() != ""
+                ):
+                    try:
+                        item_mid = validate_matter_id(raw_item_mid)
+                    except ValueError as exc:
+                        handler._send_json(400, {"status": "ERROR", "error": str(exc)})
+                        return True
+                    ok_matter_access, scoped_mid = db.check_matter_access(handler, item_mid)
+                    if not ok_matter_access:
+                        return True
+                    item_copy["matter_id"] = scoped_mid or item_mid
+                elif "matter_id" in item_copy:
+                    item_copy["matter_id"] = None
                 if item_slug is not None:
                     item_copy["tenant_slug"] = item_slug
                 if wl_locked or is_white_label_locked(
