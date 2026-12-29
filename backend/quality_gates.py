@@ -290,15 +290,62 @@ def verify_pdf_sidecars(
     matter_id: str,
     tenant_id: str,
     flat_by_name: dict[str, tuple[bytes, str]],
+    *,
+    pre_verified_pdfs: list[dict[str, Any]] | None = None,
 ) -> int:
-    """Cross-check every .meta.json sidecar against its target PDF and return verified count."""
+    """Cross-check every .meta.json sidecar against its target PDF and return verified count.
+
+    When ``pre_verified_pdfs`` (from ``doc_helpers.verify_matter_pdf_sidecars``) is supplied,
+    sidecars whose filename, SHA-256 digest, tenant_id, matter_id, and target PDF digest/size
+    match a pre-verified record skip duplicate JSON parsing and ``validate_pdf_sidecar`` calls.
+    Any remaining or orphan ``.meta.json`` files are still parsed and strictly validated.
+    """
     mid = doc_helpers.validate_matter_id(matter_id)
     verified_count = 0
+
+    pre_verified_by_sidecar: dict[str, dict[str, Any]] = {}
+    if pre_verified_pdfs:
+        for rec in pre_verified_pdfs:
+            if not isinstance(rec, dict) or rec.get("verified") is not True:
+                continue
+            sc_name = rec.get("sidecar")
+            if isinstance(sc_name, str) and sc_name:
+                pre_verified_by_sidecar[sc_name] = rec
 
     for fname in sorted(flat_by_name.keys()):
         if not fname.endswith(".meta.json"):
             continue
-        raw_meta, _ = flat_by_name[fname]
+        raw_meta, actual_meta_sha = flat_by_name[fname]
+
+        pre_rec = pre_verified_by_sidecar.get(fname)
+        if pre_rec is not None:
+            pre_mid = pre_rec.get("matter_id")
+            pre_tid = pre_rec.get("tenant_id")
+            pre_meta_sha = pre_rec.get("sidecar_sha256")
+            pre_pdf_name = pre_rec.get("name")
+            pre_pdf_sha = pre_rec.get("pdf_sha256")
+            pre_pdf_bytes = pre_rec.get("pdf_bytes")
+            if (
+                isinstance(pre_mid, str)
+                and pre_mid == mid
+                and isinstance(pre_tid, str)
+                and pre_tid == tenant_id
+                and isinstance(pre_meta_sha, str)
+                and pre_meta_sha.lower() == actual_meta_sha.lower()
+                and isinstance(pre_pdf_name, str)
+                and pre_pdf_name in flat_by_name
+                and isinstance(pre_pdf_sha, str)
+                and isinstance(pre_pdf_bytes, int)
+                and not isinstance(pre_pdf_bytes, bool)
+            ):
+                target_pdf_data, target_pdf_sha = flat_by_name[pre_pdf_name]
+                if (
+                    target_pdf_sha.lower() == pre_pdf_sha.lower()
+                    and len(target_pdf_data) == pre_pdf_bytes
+                ):
+                    verified_count += 1
+                    continue
+
         try:
             meta = json.loads(raw_meta.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:

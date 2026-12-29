@@ -516,3 +516,86 @@ def test_stage05_bundle_blocks_cad_template_mismatch_and_allows_valid_enclosure(
     assert h_ok.status_code == 200
     assert quality_gates.detect_cad_template_mismatch("// Parametric Enclosure / Mounting Plate\n// Balsa flyer") is True
     assert quality_gates.detect_cad_template_mismatch("// Parametric Enclosure / Mounting Plate\n// Sensor box") is False
+
+
+def test_verify_pdf_sidecars_pre_verified_still_enforces_tenant_matter_and_catches_orphans(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pre-verified fast path must still fail closed with sidecar_integrity_error on orphans or missing tenant/matter."""
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261227-013"
+    _seed_committed_matter("internal", mid)
+
+    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
+    meta_name = f"{mid}_Deliverable_v1.1.meta.json"
+    pdf_bytes = b"%PDF-1.7 valid deliverable"
+    pdf_sha = hashlib.sha256(pdf_bytes).hexdigest()
+
+    # 1. Direct verify_pdf_sidecars: incomplete pre_verified_pdfs (missing tenant_id/matter_id)
+    #    must NOT bypass validation of a sidecar missing tenant_id or matter_id.
+    for missing_field in ("tenant_id", "matter_id"):
+        bad_meta = {
+            "tenant_id": "internal",
+            "matter_id": mid,
+            "pdf_file": pdf_name,
+            "pdf_bytes": len(pdf_bytes),
+            "pdf_sha256": pdf_sha,
+            "typst_version": "typst 0.15.1",
+        }
+        del bad_meta[missing_field]
+        raw_bad_meta = json.dumps(bad_meta).encode("utf-8")
+        bad_meta_sha = hashlib.sha256(raw_bad_meta).hexdigest()
+        flat_by_name = {
+            pdf_name: (pdf_bytes, pdf_sha),
+            meta_name: (raw_bad_meta, bad_meta_sha),
+        }
+        incomplete_pre = [
+            {
+                "name": pdf_name,
+                "sidecar": meta_name,
+                "pdf_sha256": pdf_sha,
+                "pdf_bytes": len(pdf_bytes),
+                "sidecar_sha256": bad_meta_sha,
+                "verified": True,
+                # Deliberately omit tenant_id/matter_id on pre-verified record
+            }
+        ]
+        with pytest.raises(quality_gates.BundleIntegrityError) as exc_info:
+            quality_gates.verify_pdf_sidecars(
+                mid, "internal", flat_by_name, pre_verified_pdfs=incomplete_pre
+            )
+        assert exc_info.value.error_code == "sidecar_integrity_error"
+        assert f"missing required {missing_field}" in exc_info.value.detail
+
+    # 2. End-to-end Stage 05 bundle: valid pre-verified PDF + extra sidecar missing tenant_id
+    #    must still trigger HTTP 409 sidecar_integrity_error.
+    _write_pdf_and_sidecar(mid, "internal", pdf_name, meta_name, pdf_bytes)
+    extra_full_meta = f"{pdf_name}.meta.json"
+    bad_extra = {
+        "matter_id": mid,
+        "pdf_file": pdf_name,
+        "pdf_bytes": len(pdf_bytes),
+        "pdf_sha256": pdf_sha,
+        "typst_version": "typst 0.15.1",
+    }
+    doc_helpers.put_matter_text(mid, extra_full_meta, json.dumps(bad_extra), tenant_id="internal", scope="root")
+    h_missing_tid = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")
+    routes_get.handle_get(h_missing_tid)
+    assert h_missing_tid.status_code == 409
+    assert h_missing_tid.json_body["error"] == "sidecar_integrity_error"
+    assert "missing required tenant_id" in h_missing_tid.json_body["detail"]
+
+    # 3. End-to-end Stage 05 bundle: valid pre-verified PDF + extra sidecar missing matter_id
+    bad_extra_mid = {
+        "tenant_id": "internal",
+        "pdf_file": pdf_name,
+        "pdf_bytes": len(pdf_bytes),
+        "pdf_sha256": pdf_sha,
+        "typst_version": "typst 0.15.1",
+    }
+    doc_helpers.put_matter_text(mid, extra_full_meta, json.dumps(bad_extra_mid), tenant_id="internal", scope="root")
+    h_missing_mid = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")
+    routes_get.handle_get(h_missing_mid)
+    assert h_missing_mid.status_code == 409
+    assert h_missing_mid.json_body["error"] == "sidecar_integrity_error"
+    assert "missing required matter_id" in h_missing_mid.json_body["detail"]

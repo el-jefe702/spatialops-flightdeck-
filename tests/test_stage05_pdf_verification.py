@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import sys
+import time
 import types
 import zipfile
 from pathlib import Path
@@ -253,6 +254,8 @@ def test_verify_matter_pdf_sidecars_supports_both_naming_conventions_and_returns
     assert by_name[pdf_a_name]["typst_version"] == "typst 0.15.1"
     assert by_name[pdf_a_name]["verified"] is True
     assert by_name[pdf_a_name]["data"] == pdf_a_data
+    assert by_name[pdf_a_name]["sidecar_data"] == json.dumps(meta_a).encode("utf-8")
+    assert by_name[pdf_a_name]["sidecar_sha256"] == hashlib.sha256(json.dumps(meta_a).encode("utf-8")).hexdigest()
 
     assert by_name[pdf_b_name]["sidecar"] == meta_b_name
     assert by_name[pdf_b_name]["pdf_sha256"] == hashlib.sha256(pdf_b_data).hexdigest()
@@ -261,6 +264,22 @@ def test_verify_matter_pdf_sidecars_supports_both_naming_conventions_and_returns
     assert by_name[pdf_b_name]["typst_version"] == "typst 0.15.1"
     assert by_name[pdf_b_name]["verified"] is True
     assert by_name[pdf_b_name]["data"] == pdf_b_data
+    assert by_name[pdf_b_name]["sidecar_data"] == json.dumps(meta_b).encode("utf-8")
+    assert by_name[pdf_b_name]["sidecar_sha256"] == hashlib.sha256(json.dumps(meta_b).encode("utf-8")).hexdigest()
+
+    # Passing objects explicitly avoids a second list_matter_objects call
+    prelisted = doc_helpers.list_matter_objects(mid, tenant_id="internal")
+    monkeypatch.setattr(
+        doc_helpers,
+        "list_matter_objects",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("list_matter_objects should not be called")),
+    )
+    ok_pre, records_pre, failure_pre = doc_helpers.verify_matter_pdf_sidecars(
+        mid, tenant_id="internal", expected_brand="SpatialOps", objects=prelisted
+    )
+    assert ok_pre is True
+    assert failure_pre is None
+    assert len(records_pre) == 2
 
 
 def test_verify_matter_pdf_sidecars_passes_when_matter_has_no_pdfs(
@@ -626,3 +645,194 @@ def test_verify_matter_pdf_sidecars_skips_missing_probes_and_bundle_reuses_meta_
     assert stem_meta_name not in seen_reads, f"Unexpected probe for absent stem sidecar: {seen_reads}"
     assert seen_reads.count(pdf_name) == 1
     assert seen_reads.count(full_meta_name) == 1
+
+
+def test_stage05_bundle_single_list_2p_reads_zero_probes_and_no_duplicate_sidecar_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Assert 1 list_matter_objects call, 2P get_matter_bytes calls, 0 probes, and 0 duplicate validations."""
+    import typst_runner
+
+    _init_temp_db(monkeypatch, tmp_path)
+    _install_fake_s3(monkeypatch)
+    mid = "MAT-20261226-115"
+    _enable_stage05_gates("internal", mid, entity="SpatialOps", isolated=True)
+
+    # Seed P=4 PDFs: 2 with <stem>.meta.json and 2 with <pdf_name>.meta.json
+    pdf_specs = [
+        (f"{mid}_DeliverableA_v1.1.pdf", "stem"),
+        (f"{mid}_DeliverableB_v1.1.pdf", "stem"),
+        (f"{mid}_PrintPackA_v1.1.pdf", "full"),
+        (f"{mid}_PrintPackB_v1.1.pdf", "full"),
+    ]
+    absent_stem_probes: set[str] = set()
+    expected_sidecars: list[str] = []
+    for idx, (pdf_name, style) in enumerate(pdf_specs):
+        pdf_data = f"%PDF-1.7 payload #{idx} for {pdf_name}".encode("utf-8")
+        if style == "stem":
+            meta_name = f"{pdf_name[:-4]}.meta.json"
+            meta = _make_stage02c_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
+        else:
+            meta_name = f"{pdf_name}.meta.json"
+            absent_stem_probes.add(f"{pdf_name[:-4]}.meta.json")
+            meta = _make_branding_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
+        expected_sidecars.append(meta_name)
+        doc_helpers.put_matter_bytes(mid, pdf_name, pdf_data, tenant_id="internal", scope="workspace")
+        doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal", scope="workspace")
+
+    list_calls: list[tuple[str, str | None]] = []
+    get_calls: list[str] = []
+    validate_calls: list[str] = []
+
+    real_list = doc_helpers.list_matter_objects
+    real_get = doc_helpers.get_matter_bytes
+    real_validate = typst_runner.validate_pdf_sidecar
+
+    def _spy_list(matter_id: str, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        list_calls.append((matter_id, tenant_id))
+        return real_list(matter_id, tenant_id=tenant_id)
+
+    def _spy_get(matter_id: str, filename: str, *, tenant_id: str | None = None) -> bytes | None:
+        get_calls.append(filename)
+        return real_get(matter_id, filename, tenant_id=tenant_id)
+
+    def _spy_validate(*args: Any, **kwargs: Any) -> Any:
+        validate_calls.append(str(kwargs.get("sidecar_name") or ""))
+        return real_validate(*args, **kwargs)
+
+    monkeypatch.setattr(doc_helpers, "list_matter_objects", _spy_list)
+    monkeypatch.setattr(doc_helpers, "get_matter_bytes", _spy_get)
+    monkeypatch.setattr(typst_runner, "validate_pdf_sidecar", _spy_validate)
+
+    h = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
+    routes_get.handle_get(h)
+    assert h.status_code == 200
+
+    p_count = len(pdf_specs)
+    assert len(list_calls) == 1, f"Expected exactly 1 list_matter_objects call, got {len(list_calls)}"
+    assert len(get_calls) == 2 * p_count, (
+        f"Expected exactly {2 * p_count} get_matter_bytes calls for {p_count} PDFs, got {len(get_calls)}: {get_calls}"
+    )
+    assert not (set(get_calls) & absent_stem_probes), (
+        f"Unexpected 404 sidecar probes: {set(get_calls) & absent_stem_probes}"
+    )
+    for pdf_name, _ in pdf_specs:
+        assert get_calls.count(pdf_name) == 1, f"Duplicate read for {pdf_name}"
+    for sc_name in expected_sidecars:
+        assert get_calls.count(sc_name) == 1, f"Duplicate read for sidecar {sc_name}"
+    assert len(validate_calls) == p_count, (
+        f"Expected exactly {p_count} validate_pdf_sidecar calls (no duplicate validation), got {len(validate_calls)}"
+    )
+
+    with zipfile.ZipFile(io.BytesIO(h.wfile.getvalue()), "r") as zf:
+        manifest = json.loads(zf.read("release_bundle_manifest.json").decode("utf-8"))
+        assert manifest["sha256_verified"] is True
+        assert manifest["verified_sidecar_count"] == p_count
+        assert len(manifest["pdf_verifications"]) == p_count
+        assert len(manifest["file_entries"]) == 2 * p_count
+
+
+def test_stage05_bundle_parallel_s3_sidecar_verification_benchmark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Benchmark 10-PDF Stage 05 export under simulated S3 get_object latency (50 ms/call).
+
+    Confirms bounded concurrent S3 execution achieves >= 65% wall-clock speedup over
+    sequential execution while returning identical verified release bundles.
+    """
+    _init_temp_db(monkeypatch, tmp_path)
+    fake_s3 = _install_fake_s3(monkeypatch)
+    per_get_latency_s = 0.05
+
+    orig_get_object = fake_s3.get_object
+
+    def _delayed_get_object(Bucket: str, Key: str) -> dict[str, Any]:
+        time.sleep(per_get_latency_s)
+        return orig_get_object(Bucket=Bucket, Key=Key)
+
+    monkeypatch.setattr(fake_s3, "get_object", _delayed_get_object)
+
+    mid = "MAT-20261226-116"
+    _enable_stage05_gates("internal", mid, entity="SpatialOps", isolated=True)
+
+    pdf_count = 10
+    for idx in range(pdf_count):
+        pdf_name = f"{mid}_Deliverable_{idx:02d}_v1.1.pdf"
+        pdf_data = f"%PDF-1.7 benchmark payload {idx:02d}".encode("utf-8")
+        if idx % 2 == 0:
+            meta_name = f"{pdf_name[:-4]}.meta.json"
+            meta = _make_stage02c_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
+        else:
+            meta_name = f"{pdf_name}.meta.json"
+            meta = _make_branding_meta(mid, pdf_name, pdf_data, tenant_id="internal", brand="spatialops")
+        doc_helpers.put_matter_bytes(mid, pdf_name, pdf_data, tenant_id="internal", scope="workspace")
+        doc_helpers.put_matter_text(mid, meta_name, json.dumps(meta), tenant_id="internal", scope="workspace")
+
+    # Baseline: sequential execution (1 worker)
+    monkeypatch.setattr(doc_helpers, "_S3_DEFAULT_MAX_WORKERS", 1)
+    t0_seq = time.perf_counter()
+    h_seq = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
+    routes_get.handle_get(h_seq)
+    seq_elapsed = time.perf_counter() - t0_seq
+    assert h_seq.status_code == 200
+
+    # Post-fix: bounded concurrent execution (8 workers)
+    monkeypatch.setattr(doc_helpers, "_S3_DEFAULT_MAX_WORKERS", 8)
+    t0_par = time.perf_counter()
+    h_par = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}", tenant_id="internal")
+    routes_get.handle_get(h_par)
+    par_elapsed = time.perf_counter() - t0_par
+    assert h_par.status_code == 200
+
+    speedup_pct = ((seq_elapsed - par_elapsed) / seq_elapsed) * 100.0
+    assert speedup_pct >= 65.0, (
+        f"Expected >= 65% speedup from parallel S3 sidecar verification, got {speedup_pct:.1f}% "
+        f"(sequential={seq_elapsed:.3f}s, parallel={par_elapsed:.3f}s)"
+    )
+
+    with zipfile.ZipFile(io.BytesIO(h_par.wfile.getvalue()), "r") as zf:
+        manifest = json.loads(zf.read("release_bundle_manifest.json").decode("utf-8"))
+        assert manifest["verified_sidecar_count"] == pdf_count
+        assert len(manifest["pdf_verifications"]) == pdf_count
+
+
+def test_verify_matter_pdf_sidecars_deterministic_failure_order_in_s3_parallel_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Parallel S3 fetching still reports the first failing PDF in deterministic objects order."""
+    _init_temp_db(monkeypatch, tmp_path)
+    _install_fake_s3(monkeypatch)
+    mid = "MAT-20261226-117"
+
+    pdf_first = f"{mid}_A_First_v1.1.pdf"
+    pdf_second = f"{mid}_B_Second_v1.1.pdf"
+    meta_first = f"{mid}_A_First_v1.1.meta.json"
+    meta_second = f"{mid}_B_Second_v1.1.meta.json"
+
+    # Both PDFs are tampered; A_First must be reported because objects are ordered deterministically
+    doc_helpers.put_matter_bytes(mid, pdf_first, b"%PDF-1.7 tampered A", tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_text(
+        mid,
+        meta_first,
+        json.dumps(_make_stage02c_meta(mid, pdf_first, b"%PDF-1.7 original A", tenant_id="internal")),
+        tenant_id="internal",
+        scope="workspace",
+    )
+    doc_helpers.put_matter_bytes(mid, pdf_second, b"%PDF-1.7 tampered B", tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_text(
+        mid,
+        meta_second,
+        json.dumps(_make_stage02c_meta(mid, pdf_second, b"%PDF-1.7 original B", tenant_id="internal")),
+        tenant_id="internal",
+        scope="workspace",
+    )
+
+    ok, records, failure = doc_helpers.verify_matter_pdf_sidecars(
+        mid, tenant_id="internal", expected_brand="SpatialOps"
+    )
+    assert ok is False
+    assert records == []
+    assert isinstance(failure, dict)
+    assert failure["pdf_file"] == pdf_first
+    assert failure["sidecar"] == meta_first
+    assert "SHA-256 mismatch" in failure["detail"]

@@ -698,7 +698,10 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         }
         slug = safe_slug(mid)
         rev = str(state.get("revision") or "v1.1")
-        flat_objects = doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
+        if "flat_objects" in art_payload and art_payload["flat_objects"] is not None:
+            flat_objects = list(art_payload["flat_objects"])
+        else:
+            flat_objects = doc_helpers.list_matter_objects(mid, tenant_id=tenant_id)
         site_objects = doc_helpers.list_matter_site_objects(mid, tenant_id=tenant_id)
 
         site_manifest_pat = re.compile(
@@ -741,11 +744,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         if s3_mode:
             doc_helpers.ensure_s3_bucket()
 
-        cached_flat_bytes: dict[str, bytes] = {
-            str(rec["sidecar"]): bytes(rec["meta_data"])
-            for rec in verified_pdfs
-            if rec.get("sidecar") and isinstance(rec.get("meta_data"), (bytes, bytearray))
-        }
+        cached_flat_bytes: dict[str, bytes] = {}
+        cached_flat_sha256: dict[str, str] = {}
+        for rec in verified_pdfs:
+            sc_name = rec.get("sidecar")
+            sc_raw = rec.get("sidecar_data")
+            if not isinstance(sc_raw, (bytes, bytearray)):
+                sc_raw = rec.get("meta_data")
+            if sc_name and isinstance(sc_raw, (bytes, bytearray)):
+                sc_key = str(sc_name)
+                cached_flat_bytes[sc_key] = bytes(sc_raw)
+                sc_sha = rec.get("sidecar_sha256")
+                if isinstance(sc_sha, str) and sc_sha:
+                    cached_flat_sha256[sc_key] = sc_sha
         manifest_names_by_rev = {
             site_rev: doc_helpers.site_manifest_filename(mid, site_rev)
             for site_rev in all_site_revs
@@ -968,6 +979,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                     else:
                         if fname in cached_flat_bytes:
                             data = cached_flat_bytes.pop(fname)
+                            file_sha = cached_flat_sha256.pop(fname, "") or hashlib.sha256(data).hexdigest()
                         else:
                             if fetch_err is not None:
                                 _fail_bundle_integrity(
@@ -977,14 +989,14 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                                 )
                                 return
                             data = fetched_data
-                        if data is None:
-                            _fail_bundle_integrity(
-                                "bundle_integrity_error",
-                                f"Missing or unreadable flat deliverable: {fname}",
-                                extra={"file": fname},
-                            )
-                            return
-                        file_sha = hashlib.sha256(data).hexdigest()
+                            if data is None:
+                                _fail_bundle_integrity(
+                                    "bundle_integrity_error",
+                                    f"Missing or unreadable flat deliverable: {fname}",
+                                    extra={"file": fname},
+                                )
+                                return
+                            file_sha = hashlib.sha256(data).hexdigest()
                     assert data is not None
                     flat_by_name[fname] = (data, file_sha)
                     flat_by_arc[arc] = (data, file_sha)
@@ -1000,7 +1012,10 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
                 try:
                     verified_sidecar_count = quality_gates.verify_pdf_sidecars(
-                        mid, tenant_id, flat_by_name
+                        mid,
+                        tenant_id,
+                        flat_by_name,
+                        pre_verified_pdfs=verified_pdfs,
                     )
                     catalog_manifest_present, verified_catalog_count = quality_gates.verify_catalog_manifest(
                         mid, tenant_id, flat_by_name, flat_by_arc

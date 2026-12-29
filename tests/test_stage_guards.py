@@ -773,6 +773,64 @@ def test_check_route_artifact_preconditions_fails_closed_with_409_on_pdf_integri
     assert payload["blocking_gate"]["stage"] == "05"
 
 
+def test_check_route_artifact_preconditions_lists_once_and_returns_flat_objects(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    import json
+    import doc_helpers
+
+    mid = "MAT-20261226-072"
+    pdf_name = f"{mid}_Deliverable_v1.1.pdf"
+    meta_name = f"{mid}_Deliverable_v1.1.meta.json"
+    pdf_bytes = b"%PDF-1.7 verified artifact payload"
+    meta = {
+        "tenant_id": "internal",
+        "matter_id": mid,
+        "pdf_file": pdf_name,
+        "pdf_bytes": len(pdf_bytes),
+        "pdf_sha256": hashlib.sha256(pdf_bytes).hexdigest(),
+        "brand": "spatialops",
+        "typst_version": "typst 0.15.1",
+    }
+    raw_meta = json.dumps(meta).encode("utf-8")
+    doc_helpers.put_matter_bytes(mid, pdf_name, pdf_bytes, tenant_id="internal", scope="workspace")
+    doc_helpers.put_matter_bytes(mid, meta_name, raw_meta, tenant_id="internal", scope="workspace")
+
+    list_calls = 0
+    real_list = doc_helpers.list_matter_objects
+
+    def _spy_list(matter_id: str, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
+        nonlocal list_calls
+        list_calls += 1
+        return real_list(matter_id, tenant_id=tenant_id)
+
+    monkeypatch.setattr(doc_helpers, "list_matter_objects", _spy_list)
+
+    state = {
+        "matter_id": mid,
+        "entity": "SpatialOps",
+        "gates": {"03-m1": "APPROVED", "04": "COMMITTED_V1_1"},
+    }
+    ok, code, payload = stage_guards.check_route_artifact_preconditions(
+        "GET /api/stage05/bundle",
+        state,
+        tenant_id="internal",
+        matter_id=mid,
+    )
+    assert ok is True
+    assert code == 200
+    assert list_calls == 1
+    assert "flat_objects" in payload
+    listed_names = {obj["name"] for obj in payload["flat_objects"]}
+    assert {pdf_name, meta_name}.issubset(listed_names)
+    assert len(payload["pdf_verifications"]) == 1
+    rec = payload["pdf_verifications"][0]
+    assert rec["sidecar"] == meta_name
+    assert rec["sidecar_data"] == raw_meta
+    assert rec["sidecar_sha256"] == hashlib.sha256(raw_meta).hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # 9. Gate-Only PILOT_ZERO Quote Brake & Server-Owned Downstream Stage Gates
 # ---------------------------------------------------------------------------

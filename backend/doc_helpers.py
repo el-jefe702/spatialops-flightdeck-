@@ -2651,6 +2651,7 @@ def verify_matter_pdf_sidecars(
     *,
     tenant_id: str | None = None,
     expected_brand: str | None = None,
+    objects: list[dict[str, Any]] | None = None,
 ) -> tuple[bool, list[dict[str, Any]], dict[str, Any] | None]:
     """Verify every matter PDF in storage against its companion ``.meta.json`` sidecar.
 
@@ -2658,9 +2659,10 @@ def verify_matter_pdf_sidecars(
     and ``<pdf_name>.meta.json`` (``branding.compile_template_pdf`` / ``print_pack``).
 
     Returns ``(ok, verified_records, failure)``. When ``ok`` is True, ``verified_records``
-    contains one dict per verified PDF including its ``data`` bytes so callers avoid a
-    second storage read, and ``failure`` is ``None``. When ``ok`` is False, ``failure``
-    describes the offending PDF and reason.
+    contains one dict per verified PDF including its ``data`` bytes, ``sidecar_data``, and
+    ``sidecar_sha256`` so callers avoid duplicate storage reads and re-hashing, and
+    ``failure`` is ``None``. When ``ok`` is False, ``failure`` describes the offending PDF
+    and reason.
     """
     try:
         import typst_runner as _typst_runner
@@ -2669,11 +2671,11 @@ def verify_matter_pdf_sidecars(
 
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
-    objects = list_matter_objects(mid, tenant_id=tid)
-    object_names = {str(item.get("name") or "") for item in objects if item.get("name")}
+    listed_objects = list_matter_objects(mid, tenant_id=tid) if objects is None else list(objects)
+    object_names = {str(item.get("name") or "") for item in listed_objects if item.get("name")}
     pdf_items = [
         item
-        for item in objects
+        for item in listed_objects
         if (fname := str(item.get("name") or ""))
         and not is_blocked_db_file(fname)
         and fname.lower().endswith(".pdf")
@@ -2695,6 +2697,7 @@ def verify_matter_pdf_sidecars(
             return None, exc
 
     # Select fetch targets once from listed objects (avoiding 404 probes for absent sidecar names)
+    resolved_sidecar_by_pdf: dict[str, str | None] = {}
     fetch_targets: list[str] = []
     seen_targets: set[str] = set()
     for item in pdf_items:
@@ -2704,10 +2707,15 @@ def verify_matter_pdf_sidecars(
             fetch_targets.append(fname)
         stem_meta = f"{fname[:-4]}.meta.json"
         full_meta = f"{fname}.meta.json"
+        matched_meta: str | None = None
         for cand_meta in (stem_meta, full_meta):
-            if cand_meta in object_names and cand_meta not in seen_targets:
-                seen_targets.add(cand_meta)
-                fetch_targets.append(cand_meta)
+            if cand_meta in object_names:
+                matched_meta = cand_meta
+                if cand_meta not in seen_targets:
+                    seen_targets.add(cand_meta)
+                    fetch_targets.append(cand_meta)
+                break
+        resolved_sidecar_by_pdf[fname] = matched_meta
 
     fetched_map: dict[str, tuple[bytes | None, ValueError | None]] = {}
     if fetch_targets:
@@ -2730,18 +2738,14 @@ def verify_matter_pdf_sidecars(
 
         stem_meta = f"{fname[:-4]}.meta.json"
         full_meta = f"{fname}.meta.json"
+        matched_meta = resolved_sidecar_by_pdf.get(fname)
         sidecar_name: str | None = None
         raw_meta: bytes | None = None
-        for cand_meta in (stem_meta, full_meta):
-            if cand_meta not in object_names:
-                continue
-            cand_bytes, cand_err = fetched_map.get(cand_meta, (None, None))
-            if cand_err is not None:
-                cand_bytes = None
-            if cand_bytes is not None:
-                sidecar_name = cand_meta
+        if matched_meta is not None:
+            cand_bytes, cand_err = fetched_map.get(matched_meta, (None, None))
+            if cand_err is None and cand_bytes is not None:
+                sidecar_name = matched_meta
                 raw_meta = cand_bytes
-                break
 
         if sidecar_name is None or raw_meta is None:
             return (
@@ -2772,6 +2776,7 @@ def verify_matter_pdf_sidecars(
 
         scope = str(item.get("scope") or "workspace")
         arc_path = fname if scope == "root" else f"deliverables/{fname}"
+        sidecar_sha256 = hashlib.sha256(raw_meta).hexdigest()
         verified_records.append(
             {
                 "name": fname,
@@ -2782,9 +2787,13 @@ def verify_matter_pdf_sidecars(
                 "pdf_bytes": sc_info["pdf_bytes"],
                 "brand": sc_info["brand"],
                 "typst_version": sc_info["typst_version"],
+                "matter_id": mid,
+                "tenant_id": tid,
                 "verified": True,
                 "data": pdf_data,
                 "meta_data": raw_meta,
+                "sidecar_data": raw_meta,
+                "sidecar_sha256": sidecar_sha256,
             }
         )
 
