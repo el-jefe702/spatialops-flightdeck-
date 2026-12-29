@@ -858,6 +858,12 @@ def test_check_origin_cli_exits_zero_when_healthy_without_auth_token(
                     body=b'{"error":"method not allowed"}',
                     headers={"Content-Type": "application/json"},
                 )
+            if req.full_url.endswith("/healthz"):
+                return _FakeHTTPResponse(
+                    200,
+                    b'{"status":"ok"}',
+                    headers={"Content-Type": "application/json"},
+                )
             if req.full_url.endswith("/webhook/nonexistent-probe-readonly"):
                 raise _make_http_error(
                     req.full_url,
@@ -875,6 +881,7 @@ def test_check_origin_cli_exits_zero_when_healthy_without_auth_token(
     assert rc == 0
     assert "N8N ORIGIN PRE-FLIGHT PASSED" in out
     assert "[PASS] Pre-flight GET /mcp-server/http" in out
+    assert "[PASS] Pre-flight GET /healthz" in out
     assert "[PASS] Pre-flight GET /webhook/nonexistent-probe-readonly" in out
 
 
@@ -895,6 +902,14 @@ def test_check_origin_cli_exits_nonzero_on_502_origin_and_302_access_redirect(
                     body=b"error code: 502",
                     headers={"server": "cloudflare", "cf-ray": "a7062a15185cd836-ORD"},
                 )
+            if req.full_url.endswith("/healthz"):
+                raise _make_http_error(
+                    req.full_url,
+                    302,
+                    "Found",
+                    body=b"",
+                    headers={"Location": login_url},
+                )
             if req.full_url.endswith("/webhook/nonexistent-probe-readonly"):
                 raise _make_http_error(
                     req.full_url,
@@ -912,8 +927,296 @@ def test_check_origin_cli_exits_nonzero_on_502_origin_and_302_access_redirect(
     assert rc == 1
     assert "N8N ORIGIN PRE-FLIGHT FAILED" in out
     assert "Origin/gateway error (HTTP 502)" in out
+    assert "[FAIL] Pre-flight GET /healthz" in out
     assert "Cloudflare Access redirect (HTTP 302)" in out
     assert "spatialops.cloudflareaccess.com" in out
+
+
+@pytest.mark.parametrize("healthz_status", [302, 502])
+def test_check_origin_fails_when_healthz_fails_alone(
+    monkeypatch: pytest.MonkeyPatch,
+    healthz_status: int,
+) -> None:
+    mod = _load_smoke_module()
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+
+    class _HealthzOnlyFailureOpener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            if req.full_url.endswith("/mcp-server/http"):
+                raise _make_http_error(
+                    req.full_url,
+                    405,
+                    "Method Not Allowed",
+                    body=b'{"error":"method not allowed"}',
+                    headers={"Content-Type": "application/json"},
+                )
+            if req.full_url.endswith("/healthz"):
+                if healthz_status == 302:
+                    raise _make_http_error(
+                        req.full_url,
+                        302,
+                        "Found",
+                        headers={"Location": login_url},
+                    )
+                raise _make_http_error(
+                    req.full_url,
+                    502,
+                    "Bad Gateway",
+                    body=b"error code: 502",
+                    headers={"server": "cloudflare", "cf-ray": "a70f31bc5b183215-ORD"},
+                )
+            if req.full_url.endswith("/webhook/nonexistent-probe-readonly"):
+                raise _make_http_error(
+                    req.full_url,
+                    404,
+                    "Not Found",
+                    body=b'{"code":404}',
+                    headers={"Content-Type": "application/json"},
+                )
+            raise AssertionError(f"Unexpected URL probed: {req.full_url}")
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _HealthzOnlyFailureOpener())
+
+    ok, failures = mod.check_origin("https://n8n.defiantfungi.com", timeout=5.0)
+    assert ok is False
+    assert len(failures) == 1
+    assert "/healthz" in failures[0]
+    assert f"status={healthz_status}" in failures[0]
+
+
+def test_http_302_diagnostic_distinguishes_missing_env_vars_from_rejected_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_smoke_module()
+    login_url = "https://spatialops.cloudflareaccess.com/cdn-cgi/access/login/n8n.defiantfungi.com"
+
+    class _Access302Opener:
+        def open(self, req: Any, timeout: float = 20.0) -> Any:
+            raise _make_http_error(
+                req.full_url,
+                302,
+                "Found",
+                headers={"Location": login_url},
+            )
+
+    monkeypatch.setattr(mod.urllib.request, "build_opener", lambda *handlers: _Access302Opener())
+
+    # 1. Both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET missing (and no CF_ACCESS_JWT)
+    for key in ("CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET", "CF_ACCESS_JWT"):
+        monkeypatch.delenv(key, raising=False)
+    res_missing = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/healthz",
+        method="GET",
+        expect_json=True,
+    )
+    assert res_missing.status == 302
+    assert res_missing.diagnostic is not None
+    assert "missing local CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET" in res_missing.diagnostic
+    assert "rejected by Cloudflare Access policy" not in res_missing.diagnostic
+
+    # 2. Only CF_ACCESS_CLIENT_ID set (missing CF_ACCESS_CLIENT_SECRET)
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cid-only-value")
+    monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
+    res_missing_secret = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/webhook/nonexistent-probe-readonly",
+        method="GET",
+        expect_json=True,
+    )
+    assert res_missing_secret.diagnostic is not None
+    assert "missing local CF_ACCESS_CLIENT_SECRET" in res_missing_secret.diagnostic
+    assert "cid-only-value" not in res_missing_secret.diagnostic
+
+    # 3. Only CF_ACCESS_CLIENT_SECRET set (missing CF_ACCESS_CLIENT_ID)
+    monkeypatch.delenv("CF_ACCESS_CLIENT_ID", raising=False)
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "csec-only-secret")
+    res_missing_id = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/webhook/nonexistent-probe-readonly",
+        method="GET",
+        expect_json=True,
+    )
+    assert res_missing_id.diagnostic is not None
+    assert "missing local CF_ACCESS_CLIENT_ID" in res_missing_id.diagnostic
+    assert "csec-only-secret" not in res_missing_id.diagnostic
+
+    # 4. Both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET set -> rejected by Access policy
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cid-sent-value")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "csec-sent-secret")
+    res_rejected = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/healthz",
+        method="GET",
+        expect_json=True,
+    )
+    assert res_rejected.diagnostic is not None
+    assert "CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET" in res_rejected.diagnostic
+    assert "rejected by Cloudflare Access policy" in res_rejected.diagnostic
+    assert "cid-sent-value" not in res_rejected.diagnostic
+    assert "csec-sent-secret" not in res_rejected.diagnostic
+
+    # 5. CF_ACCESS_JWT set alone -> rejected by Access policy (without leaking JWT)
+    monkeypatch.delenv("CF_ACCESS_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
+    monkeypatch.setenv("CF_ACCESS_JWT", "super-secret-jwt-value")
+    res_jwt_rejected = mod.send_probe(
+        "https://n8n.defiantfungi.com",
+        "/healthz",
+        method="GET",
+        expect_json=True,
+    )
+    assert res_jwt_rejected.diagnostic is not None
+    assert "CF_ACCESS_JWT" in res_jwt_rejected.diagnostic
+    assert "rejected by Cloudflare Access policy" in res_jwt_rejected.diagnostic
+    assert "super-secret-jwt-value" not in res_jwt_rejected.diagnostic
+
+
+def test_server726_recover_n8n_tunnel_script_and_runbook(tmp_path: Path) -> None:
+    import os
+    import stat
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    recover_script = REPO_ROOT / "deploy" / "server726-recover-n8n-tunnel.sh"
+    runbook_path = REPO_ROOT / "docs" / "N8N_TUNNEL_ACCESS_RUNBOOK.md"
+
+    assert recover_script.is_file()
+    assert runbook_path.is_file()
+    subprocess.run(["bash", "-n", str(recover_script)], check=True)
+
+    runbook_text = runbook_path.read_text(encoding="utf-8")
+    for required_token in (
+        "/webhook/*",
+        "/healthz",
+        "/mcp-server/http",
+        "CF_ACCESS_CLIENT_ID",
+        "CF_ACCESS_CLIENT_SECRET",
+        "/webhook/stripe-billing-webhook",
+        "Service Auth",
+    ):
+        assert required_token in runbook_text, f"Runbook missing required topic: {required_token}"
+
+    # Spin up a local mock n8n /healthz server that fails until a flag file exists
+    healthy_flag = tmp_path / "n8n_healthy"
+    tunnel_running_flag = tmp_path / "tunnel_running"
+
+    class _HealthzHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/healthz" and healthy_flag.exists():
+                body = b'{"status":"ok"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(503)
+                self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HealthzHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        docker_log = tmp_path / "docker.log"
+        fake_docker = bin_dir / "docker"
+        fake_docker.write_text(
+            "#!/usr/bin/env bash\n"
+            f'echo "$*" >> "{docker_log}"\n'
+            'if [[ "$1" == "inspect" ]]; then\n'
+            '  if [[ "$*" == *"{{.State.Running}}"* ]]; then\n'
+            '    if [[ "$*" == *"spatialops-flightdeck-tunnel"* ]]; then\n'
+            f'      [[ -f "{tunnel_running_flag}" ]] && echo "true" || echo "false"\n'
+            '      exit 0\n'
+            '    fi\n'
+            '    echo "true"\n'
+            '    exit 0\n'
+            '  fi\n'
+            '  if [[ "$*" == *"{{if .State.Health}}"* ]]; then\n'
+            '    exit 0\n'
+            '  fi\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [[ "$1" == "restart" ]]; then\n'
+            '  if [[ "$2" == "n8n" ]]; then\n'
+            f'    touch "{healthy_flag}"\n'
+            '  elif [[ "$2" == "spatialops-flightdeck-tunnel" ]]; then\n'
+            f'    touch "{tunnel_running_flag}"\n'
+            '  fi\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [[ "$1" == "logs" ]]; then\n'
+            '  echo "INF Registered tunnel connection connIndex=0"\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0\n',
+            encoding="utf-8",
+        )
+        fake_docker.chmod(fake_docker.stat().st_mode | stat.S_IXUSR)
+
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+        (app_dir / ".env").write_text(
+            "CF_ACCESS_CLIENT_SECRET=do-not-leak-secret-999\n"
+            "CLOUDFLARE_TUNNEL_TOKEN=do-not-leak-tunnel-888\n",
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env["N8N_LOCAL_URL"] = f"http://127.0.0.1:{port}"
+        env["HEALTH_TIMEOUT_SECONDS"] = "5"
+        env["HEALTH_INTERVAL_SECONDS"] = "1"
+        env["SKIP_EXTERNAL_PREFLIGHT"] = "true"
+
+        # 1. --check-only fails when unhealthy and does not restart anything
+        res_check = subprocess.run(
+            ["bash", str(recover_script), "--check-only", str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_check.returncode == 1
+        assert not healthy_flag.exists()
+        assert not tunnel_running_flag.exists()
+
+        # 2. Recovery mode restarts both n8n and cloudflared and succeeds
+        res_recover = subprocess.run(
+            ["bash", str(recover_script), str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_recover.returncode == 0, res_recover.stderr
+        assert healthy_flag.exists()
+        assert tunnel_running_flag.exists()
+        docker_calls = docker_log.read_text(encoding="utf-8")
+        assert "restart n8n" in docker_calls
+        assert "restart spatialops-flightdeck-tunnel" in docker_calls
+        assert "do-not-leak-secret-999" not in res_recover.stdout + res_recover.stderr
+        assert "do-not-leak-tunnel-888" not in res_recover.stdout + res_recover.stderr
+
+        # 3. Subsequent --check-only passes when both services are healthy
+        res_check_ok = subprocess.run(
+            ["bash", str(recover_script), "--check-only", str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_check_ok.returncode == 0, res_check_ok.stderr
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_full_suite_aborts_on_preflight_failure_unless_skipped(

@@ -42,6 +42,7 @@ CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
 REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 ORIGIN_ERROR_STATUS_CODES = frozenset({502, 503, 504})
 PREFLIGHT_MCP_PATH = "/mcp-server/http"
+PREFLIGHT_HEALTHZ_PATH = "/healthz"
 PREFLIGHT_WEBHOOK_PATH = "/webhook/nonexistent-probe-readonly"
 
 
@@ -81,6 +82,42 @@ def _get_header(headers: Any, name: str) -> str:
     return ""
 
 
+def _diagnose_cf_access_redirect(path: str) -> str:
+    """Distinguish missing local Access env vars from a rejected Cloudflare Access policy."""
+    cf_id = os.environ.get("CF_ACCESS_CLIENT_ID", "").strip()
+    cf_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "").strip()
+    cf_jwt = os.environ.get("CF_ACCESS_JWT", "").strip()
+
+    if cf_id and not cf_secret:
+        return (
+            "missing local CF_ACCESS_CLIENT_SECRET environment variable "
+            "(CF_ACCESS_CLIENT_ID is set, but both are required to send Cloudflare Access "
+            f"service-token headers for {path})"
+        )
+    if cf_secret and not cf_id:
+        return (
+            "missing local CF_ACCESS_CLIENT_ID environment variable "
+            "(CF_ACCESS_CLIENT_SECRET is set, but both are required to send Cloudflare Access "
+            f"service-token headers for {path})"
+        )
+    if not cf_id and not cf_secret and not cf_jwt:
+        return (
+            "missing local CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET environment variables "
+            f"(export both service-token variables or CF_ACCESS_JWT before probing {path})"
+        )
+
+    sent_vars: list[str] = []
+    if cf_id and cf_secret:
+        sent_vars.append("CF_ACCESS_CLIENT_ID/CF_ACCESS_CLIENT_SECRET")
+    if cf_jwt:
+        sent_vars.append("CF_ACCESS_JWT")
+    sent_desc = " and ".join(sent_vars)
+    return (
+        f"local credentials ({sent_desc}) were sent but rejected by Cloudflare Access policy "
+        f"for {path} — verify the Service Auth policy includes this token/path or rotate expired credentials"
+    )
+
+
 def _diagnose_response(
     *,
     path: str,
@@ -93,10 +130,10 @@ def _diagnose_response(
         loc_host = urllib.parse.urlparse(location).netloc if location else ""
         lower_loc = location.lower()
         if "cloudflareaccess.com" in lower_loc or "/cdn-cgi/access/login" in lower_loc:
+            remediation = _diagnose_cf_access_redirect(path)
             return (
                 f"Cloudflare Access redirect (HTTP {status}) to {location} "
-                f"(host={loc_host or '<unknown>'}) — verify CF_ACCESS_CLIENT_ID/"
-                f"CF_ACCESS_CLIENT_SECRET or CF_ACCESS_JWT and Access policy for {path}"
+                f"(host={loc_host or '<unknown>'}) — {remediation}"
             )
         host_note = f" (host={loc_host})" if loc_host else ""
         return (
@@ -247,10 +284,11 @@ def check_origin(
     base_url: str,
     timeout: float = 20.0,
 ) -> tuple[bool, list[str]]:
-    """Run lightweight pre-flight probes against /mcp-server/http and a read-only /webhook/* path."""
+    """Run lightweight pre-flight probes against /mcp-server/http, /healthz, and a read-only /webhook/* path."""
     failures: list[str] = []
     probes = (
         (PREFLIGHT_MCP_PATH, False, "Origin MCP endpoint"),
+        (PREFLIGHT_HEALTHZ_PATH, True, "Origin health endpoint"),
         (PREFLIGHT_WEBHOOK_PATH, True, "Read-only webhook route"),
     )
 
