@@ -1069,4 +1069,3 @@ function buildEnv(opts) {
     assert res["previewRes"]["bannerHidden"] is False
     assert res["previewRes"]["reopenLabel"] == "Reload Page"
     assert res["previewRes"]["reloadCalls"] == 1
-
