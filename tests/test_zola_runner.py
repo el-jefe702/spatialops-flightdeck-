@@ -380,60 +380,92 @@ def test_real_zola_compile_repeatable_zero_js_all_brands(
     assert "site.css" in res1.files
 
 
-def test_render_index_markdown_escapes_html_across_untrusted_fields() -> None:
-    md_fallback = zola_runner._render_index_markdown(
-        {
-            "matter_id": "MAT-20261226-201",
-            "display_nick": '<script>alert("nick")</script> & Bracket',
-            "intake_summary": "",
-            "questions": [],
-            "spec_text": (
-                "### Tolerance\n"
-                "- Gap < 5mm\n"
-                "> Blockquote with A & B and <div data-fd-marker=\"x\">raw</div>\n"
-            ),
-            "bom_lines": 'Item,Notes\n"<b>Bolt</b>","M4 < 10mm & SS"\n',
-            "cur_files": [{"name": "<bad>.step", "scope": "cad", "bytes": 42}],
-        }
+def test_render_index_markdown_escapes_html_across_untrusted_fields(tmp_path: Path) -> None:
+    stage_dir = tmp_path / "stage_untrusted"
+    zola_runner.stage_zola_project(
+        str(stage_dir),
+        "SpatialOps",
+        site_title='<script>alert("nick")</script> & Bracket',
+        index_body=(
+            '<script>alert("nick")</script> & Bracket\n\n'
+            "### Tolerance\n"
+            "- Gap < 5mm\n"
+            '> Blockquote with A & B and <div data-fd-marker="x">raw</div>\n'
+        ),
+        extra_pages=[
+            {
+                "slug": "bom",
+                "title": "BOM & Artifacts",
+                "body": (
+                    "| Item | Notes |\n"
+                    "| --- | --- |\n"
+                    "| <b>Bolt</b> | M4 < 10mm & SS |\n"
+                    "| <bad>.step | CAD |\n"
+                ),
+            }
+        ],
     )
-    # Body fallback display_nick escaped
-    assert '&lt;script&gt;alert("nick")&lt;/script&gt; &amp; Bracket' in md_fallback
-    assert '<script>alert("nick")</script>' not in md_fallback.split("+++", 2)[2]
-    # Spec markdown structure preserved while HTML escaped
-    assert "### Tolerance" in md_fallback
-    assert "- Gap &lt; 5mm" in md_fallback
-    assert '> Blockquote with A &amp; B and &lt;div data-fd-marker="x"&gt;raw&lt;/div&gt;' in md_fallback
-    # BOM and files escaped
-    assert "&lt;b&gt;Bolt&lt;/b&gt;" in md_fallback
-    assert "M4 &lt; 10mm &amp; SS" in md_fallback
-    assert "&lt;bad&gt;.step" in md_fallback
+    index_md = (stage_dir / "content" / "_index.md").read_text(encoding="utf-8")
+    index_body = index_md.split("+++", 2)[2]
+    # Untrusted HTML escaped in _index.md body
+    assert '&lt;script&gt;alert("nick")&lt;/script&gt; &amp; Bracket' in index_body
+    assert '<script>alert("nick")</script>' not in index_body
+    # Markdown structure preserved while HTML escaped
+    assert "### Tolerance" in index_body
+    assert "- Gap &lt; 5mm" in index_body
+    assert '> Blockquote with A &amp; B and &lt;div data-fd-marker="x"&gt;raw&lt;/div&gt;' in index_body
+
+    bom_md = (stage_dir / "content" / "bom.md").read_text(encoding="utf-8")
+    bom_body = bom_md.split("+++", 2)[2]
+    assert "&lt;b&gt;Bolt&lt;/b&gt;" in bom_body
+    assert "M4 &lt; 10mm &amp; SS" in bom_body
+    assert "&lt;bad&gt;.step" in bom_body
+    assert "<b>Bolt</b>" not in bom_body
 
 
 def test_render_style_css_sanitizes_malformed_fonts_and_hex_colors() -> None:
-    malicious_brand = {
-        "primary": "#00F2FF; } body { background: url(javascript:alert(1)); }",
-        "background": "not-a-hex",
-        "accent": "#123456",
-        "panel": "#0F172A",
-        "masthead_text": "rgb(0,0,0)",
-        "rule": "#GGGGGG",
-        "muted": "#94A3B8",
-        "text": "#0F172A",
-        "font_heading": 'Inter"; } body { background: red; }',
-        "font_body": "Space Grotesk",
-        "font_mono": "JetBrains Mono; color: red",
-    }
-    css = zola_runner._render_style_css(malicious_brand)
+    base_brand = branding.load_static_brand_defaults("spatialops")
+    for field_name, bad_color in (
+        ("primary", "#00F2FF; } body { background: url(javascript:alert(1)); }"),
+        ("background", "not-a-hex"),
+        ("masthead_text", "rgb(0,0,0)"),
+        ("rule", "#GGGGGG"),
+    ):
+        invalid_brand = dict(base_brand)
+        invalid_brand[field_name] = bad_color
+        with pytest.raises(ValueError):
+            branding.validate_brand_config(invalid_brand, source="test-malformed-color")
+
+    malicious_fonts_brand = dict(base_brand)
+    malicious_fonts_brand.update(
+        {
+            "primary": "#00F2FF",
+            "background": "#0B0A10",
+            "accent": "#123456",
+            "panel": "#0F172A",
+            "masthead_text": "#F8FAFC",
+            "rule": "#00F2FF",
+            "muted": "#94A3B8",
+            "text": "#0F172A",
+            "font_heading": 'Inter"; } body { background: red; }',
+            "font_body": "Space Grotesk",
+            "font_mono": "JetBrains Mono; color: red",
+            "font_caption": 'Barlow"; } body { color: blue; }',
+        }
+    )
+    css = zola_runner.render_zola_brand_css(malicious_fonts_brand)
     assert "javascript:" not in css
     assert "background: red" not in css
-    assert "--brand-primary: #00F2FF;" in css
-    assert "--brand-bg: #0B0A10;" in css
-    assert "--brand-accent: #123456;" in css
-    assert "--brand-masthead-text: #F8FAFC;" in css
-    assert "--brand-rule: #00F2FF;" in css
-    assert "--font-heading: system-ui, sans-serif;" in css
-    assert "--font-body: 'Space Grotesk', system-ui, sans-serif;" in css
-    assert "--font-mono: ui-monospace, monospace;" in css
+    assert "color: blue" not in css
+    assert "--fd-brand-primary: #00F2FF;" in css
+    assert "--fd-brand-bg: #0B0A10;" in css
+    assert "--fd-brand-accent: #123456;" in css
+    assert "--fd-brand-masthead-text: #F8FAFC;" in css
+    assert "--fd-brand-rule: #00F2FF;" in css
+    assert "--fd-font-heading: sans-serif;" in css
+    assert "--fd-font-body: 'Space Grotesk', sans-serif;" in css
+    assert "--fd-font-mono: monospace;" in css
+    assert "--fd-font-caption: sans-serif;" in css
 
 
 def test_validate_compiled_site_flags_event_handlers_and_embedded_tags_without_false_positives(
@@ -493,10 +525,10 @@ def test_compile_zola_site_enforces_validate_compiled_site(
     monkeypatch.setattr(
         zola_runner,
         "verify_zola_version",
-        lambda **kw: f"zola {zola_runner.REQUIRED_ZOLA_VERSION}",
+        lambda expected_version=zola_runner.REQUIRED_ZOLA_VERSION, **kw: f"zola {expected_version}",
     )
 
-    def _fake_run(cmd: list[str]) -> tuple[int, str, str]:
+    def _fake_run(cmd: list[str], env: dict[str, str]) -> tuple[int, str, str]:
         out_dir = Path(cmd[cmd.index("--output-dir") + 1])
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "index.html").write_text("<!DOCTYPE html><html><body>OK</body></html>", encoding="utf-8")
@@ -504,11 +536,10 @@ def test_compile_zola_site_enforces_validate_compiled_site(
         return 0, "Done.\n", ""
 
     log_path = tmp_path / f"{case_name}_log.json"
-    with pytest.raises(zola_runner.ZolaBuildError) as exc_info:
-        zola_runner.compile_zola_site(
-            {"matter_id": f"MAT-20261226-{case_name}"},
-            {"entity": "it_whitelabel" if white_label else "spatialops"},
+    with pytest.raises(zola_runner.ZolaCompileError) as exc_info:
+        zola_runner.build_zola_site(
             str(tmp_path / f"out_{case_name}"),
+            "it_whitelabel" if white_label else "spatialops",
             white_label=white_label,
             build_log_path=str(log_path),
             run_cmd=_fake_run,
