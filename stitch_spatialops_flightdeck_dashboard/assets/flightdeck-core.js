@@ -1627,14 +1627,14 @@ function getRequestTenantSlug() {
   const dsSlug = (typeof document !== 'undefined' && document && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.tenantSlug) || '';
   if (dsSlug.trim()) return dsSlug.trim().toLowerCase();
  } catch (err) {
-  console.warn('[flightdeck] tenantSlug dataset lookup failed:', err);
+  console.warn('[flightdeck]', err);
  }
  try {
   const host = (typeof window !== 'undefined' && window && window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
   const hostMatch = host.match(/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$/);
   if (hostMatch && hostMatch[1]) return hostMatch[1];
  } catch (err) {
-  console.warn('[flightdeck] tenantSlug hostname lookup failed:', err);
+  console.warn('[flightdeck]', err);
  }
  const tid = getRequestTenantId();
  if (tid && tid !== 'internal' && tid !== 'spatialops-internal') return tid;
@@ -1665,11 +1665,12 @@ if (typeof window !== 'undefined') {
  if (typeof window.fetch === 'function' && !window.__fdTenantFetchWrapped) {
   const _origFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
-   const url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+   const isStr = typeof input === 'string';
+   const url = isStr ? input : (input && input.url ? input.url : '');
    if (typeof url === 'string' && url.startsWith('/api/')) {
     const nextInit = Object.assign({}, init || {});
     nextInit.headers = withTenantHeaders(nextInit.headers);
-    return _origFetch(input, nextInit);
+    return _origFetch(isStr && !url.startsWith('/api/auth/') && (getActiveTenantId() || !getOidcSession()) ? withTenantUrl(url) : input, nextInit);
    }
    return _origFetch(input, init);
   };
@@ -5572,9 +5573,7 @@ function refreshStage03PricingUI(state) {
  }
  refreshStage03Mode2GateUI(s);
 }
-/* =========================================================================
- Truthful Health Telemetry Hydration (Header Pill + Stage 02c Colab Card)
- ========================================================================= */
+// Health telemetry hydration
 function normalizeHealthStatus(raw) {
  const s = String(raw || 'unknown').toLowerCase();
  if (s === 'ok' || s === 'degraded' || s === 'offline' || s === 'unconfigured') return s;
@@ -5683,9 +5682,7 @@ function applyHealthTelemetryToUI(health) {
   }
  }
 }
-/* =========================================================================
- Shared Live Step Timeline & Async Job Runner (Stages 02, 02c, 04, 05)
- ========================================================================= */
+// Shared live step timeline & async job runner
 const _ACTIVE_STAGE_JOBS = {};
 function _fmtElapsed(ms) {
  const secs = Math.max(0, Number(ms || 0)) / 1000;

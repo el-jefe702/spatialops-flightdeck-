@@ -106,7 +106,7 @@ const sandbox = {{
   Telegram: {{ WebApp: {{ initData: 'tg-init-payload' }} }},
   fetch: (url, opts) => {{
     calls.push({{ url, opts }});
-    if (url === '/api/matters/import') {{
+    if (url.split('?')[0] === '/api/matters/import') {{
       return Promise.resolve({{
         ok: true,
         status: 200,
@@ -144,6 +144,7 @@ sandbox.showAuthNotification = function () {{ authBannerCount += 1; return origS
   }});
   process.stdout.write(JSON.stringify({{
     importOk: importRes.ok,
+    importUrl: calls[0].url,
     importHeaders: calls[0].opts.headers,
     importCreds: calls[0].opts.credentials,
     paywallStatus: paywallRes.status,
@@ -156,6 +157,7 @@ sandbox.showAuthNotification = function () {{ authBannerCount += 1; return origS
 """
     out = _run_node(script)
     assert out["importOk"] is True
+    assert out["importUrl"] == "/api/matters/import?tenant_id=acme-tenant"
     assert out["importHeaders"]["Authorization"] == "Bearer zt-bearer-123"
     assert out["importHeaders"]["X-Tenant-Id"] == "acme-tenant"
     assert out["importHeaders"]["X-Telegram-Init-Data"] == "tg-init-payload"
@@ -321,8 +323,10 @@ store.push({{
     assert out["pausedAuth"] is False
     assert out["remaining"] == 0
     assert out["storeLen"] == 0
-    api_calls = [c for c in out["fetchLog"] if c["url"] == "/api/state"]
+    api_calls = [c for c in out["fetchLog"] if c["url"].split("?", 1)[0] == "/api/state"]
     assert len(api_calls) == 2
+    assert api_calls[0]["url"] == "/api/state?tenant_id=acme-tenant"
+    assert api_calls[1]["url"] == "/api/state?tenant_id=acme-tenant"
     assert api_calls[0]["auth"] == "Bearer expired-oidc-token"
     assert api_calls[1]["auth"] == "Bearer fresh-oidc-token"
     assert api_calls[1]["tenant"] == "acme-tenant"

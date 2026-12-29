@@ -909,6 +909,7 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
     import io
     import json
     import sys
+    import urllib.parse
     import zipfile
 
     if str(REPO_ROOT / "scripts") not in sys.path:
@@ -919,11 +920,15 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
     expected_token = "smoke-secret-token-42"
 
     class _SmokeHandler(http.server.BaseHTTPRequestHandler):
+        def _clean_path(self) -> str:
+            return urllib.parse.urlsplit(self.path).path
+
         def _record_and_check_auth(self, method: str, payload: dict | None = None) -> bool:
             tok = self.headers.get("X-FlightDeck-Token")
-            if self.path.startswith("/api/"):
+            clean = self._clean_path()
+            if clean.startswith("/api/"):
                 api_requests.append((method, self.path, tok, payload))
-                if self.path != "/api/health" and tok != expected_token:
+                if clean != "/api/health" and tok != expected_token:
                     self.send_response(401)
                     self.end_headers()
                     self.wfile.write(b'{"error":"UNAUTHORIZED"}')
@@ -1035,26 +1040,31 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
             payload = json.loads(raw.decode("utf-8"))
             if not self._record_and_check_auth("POST", payload):
                 return
-            if self.path == "/api/matters":
+            clean = self._clean_path()
+            if clean == "/api/matters":
                 resp = {"matter_id": payload["matter_id"], "status": "created"}
                 self.send_response(201)
                 self.end_headers()
                 self.wfile.write(json.dumps(resp).encode("utf-8"))
                 return
-            if self.path == "/api/matter/nickname":
+            if clean == "/api/matter/nickname":
                 resp = {"nickname": "Test Callsign", "source": "stub", "state": {"nickname": "Test Callsign"}}
-            elif self.path == "/api/webhook/intake":
-                seen = sum(1 for m, p, _, _ in api_requests if m == "POST" and p == "/api/webhook/intake")
+            elif clean == "/api/webhook/intake":
+                seen = sum(
+                    1
+                    for m, p, _, _ in api_requests
+                    if m == "POST" and urllib.parse.urlsplit(p).path == "/api/webhook/intake"
+                )
                 resp = {"status": "accepted" if seen == 1 else "deduplicated"}
-            elif self.path == "/api/stage01/discover":
+            elif clean == "/api/stage01/discover":
                 resp = {"questions": ["q1", "q2", "q3"], "voice_prompt": "Ask me", "source": "stub"}
-            elif self.path == "/api/stage02/generate":
+            elif clean == "/api/stage02/generate":
                 resp = {"generated": ["a.md", "b.csv", "c.scad", "d.svg"]}
-            elif self.path == "/api/stage02/save":
+            elif clean == "/api/stage02/save":
                 resp = {"saved": payload.get("name")}
-            elif self.path == "/api/stage02c/compile":
+            elif clean == "/api/stage02c/compile":
                 resp = {"status": "PASS", "pdf_bytes": 610, "pdf_file": "out.pdf", "pdf_url": "/api/stage02/pdf"}
-            elif self.path == "/api/matter/remove":
+            elif clean == "/api/matter/remove":
                 resp = {"status": "removed", "removed_matter_id": payload["matter_id"]}
             else:
                 resp = {"status": "ok"}
@@ -1075,13 +1085,23 @@ def test_smoke_test_sends_api_token_and_cleans_up_disposable_matter(
         rc = smoke_test.main()
         assert rc == 0
 
-        # Every /api/* request carried X-FlightDeck-Token
+        # Every /api/* request carried X-FlightDeck-Token and tenant_id query parameter
         assert api_requests
         assert all(tok == expected_token for _, _, tok, _ in api_requests)
+        assert all(
+            urllib.parse.parse_qs(urllib.parse.urlsplit(path).query).get("tenant_id") == [smoke_test.TENANT_ID]
+            for _, path, _, _ in api_requests
+        )
 
         # Disposable matter was created, used, and removed; MAT-20261216-001 was never mutated
-        created_reqs = [p for m, path, _, p in api_requests if m == "POST" and path == "/api/matters"]
-        removed_reqs = [p for m, path, _, p in api_requests if m == "POST" and path == "/api/matter/remove"]
+        created_reqs = [
+            p for m, path, _, p in api_requests if m == "POST" and urllib.parse.urlsplit(path).path == "/api/matters"
+        ]
+        removed_reqs = [
+            p
+            for m, path, _, p in api_requests
+            if m == "POST" and urllib.parse.urlsplit(path).path == "/api/matter/remove"
+        ]
         assert len(created_reqs) == 1
         assert len(removed_reqs) == 1
         smoke_mid = created_reqs[0]["matter_id"]
@@ -1106,6 +1126,7 @@ def test_smoke_test_prints_auth_diagnostic_on_401_and_403_with_empty_token(
 ) -> None:
     import sys
     import urllib.error
+    import urllib.parse
 
     if str(REPO_ROOT / "scripts") not in sys.path:
         sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -1113,12 +1134,13 @@ def test_smoke_test_prints_auth_diagnostic_on_401_and_403_with_empty_token(
 
     class _AuthRejectHandler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/api/state":
+            clean = urllib.parse.urlsplit(self.path).path
+            if clean == "/api/state":
                 self.send_response(403)
                 self.end_headers()
                 self.wfile.write(b'{"error":"CF_ACCESS_REQUIRED"}')
                 return
-            if self.path == "/api/matters":
+            if clean == "/api/matters":
                 self.send_response(401)
                 self.end_headers()
                 self.wfile.write(b'{"error":"UNAUTHORIZED"}')
