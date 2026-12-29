@@ -2711,7 +2711,7 @@ function wireMatterSwitcher() {
       modal.id = 'fd-new-matter-modal';
       modal.hidden = true;
       modal.className = 'fixed inset-0 z-50 bg-surface/85 flex items-center justify-center p-lg fd-modal-backdrop';
-      modal.innerHTML =
+      let modalHtml =
         '<div class="w-full max-w-md rounded-md bg-surface-container border-2 border-primary p-xl flex flex-col gap-lg fd-modal-panel">' +
           '<div class="flex items-center justify-between pb-sm border-b border-outline-variant">' +
             '<h2 id="fd-new-matter-title" class="font-headline text-headline-md text-on-surface">Initialize New Matter → Stage 00</h2>' +
@@ -2721,13 +2721,11 @@ function wireMatterSwitcher() {
             '<label class="flex flex-col gap-xs">' +
               '<span class="font-label text-label-sm text-on-surface-variant">ENTITY</span>' +
               '<select id="fd-new-matter-entity" class="px-md py-sm rounded bg-surface border border-outline-variant font-body text-body-md text-on-surface focus:border-primary focus:outline-none">' +
-                (_fdActionsIsTenantHost()
-                  ? ('<option value="FieldIT-WhiteLabel">' + _fdActionsEscHtml(_fdActionsTenantLabel()) + ' (White-Label)</option>')
-                  : ('<option value="SpatialOps">SpatialOps, LLC</option>' +
-                     '<option value="SLCreations">SLCreations</option>' +
-                     '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
-                     '<option value="FieldIT">FieldIT</option>' +
-                     '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>')) +
+                '<option value="SpatialOps">SpatialOps, LLC</option>' +
+                '<option value="SLCreations">SLCreations</option>' +
+                '<option value="Defiant Fungi">Defiant Fungi (DBA)</option>' +
+                '<option value="FieldIT">FieldIT</option>' +
+                '<option value="FieldIT-WhiteLabel">FieldIT (White-Label · No Marks)</option>' +
               '</select>' +
             '</label>' +
             '<div id="fd-new-matter-templates" class="flex flex-col gap-xs">' +
@@ -2752,6 +2750,14 @@ function wireMatterSwitcher() {
             '<button type="button" id="fd-modal-create" class="px-lg py-sm rounded bg-primary text-on-primary border border-primary font-label text-label-lg hover:bg-on-primary-container cursor-pointer">Create &amp; Enter Stage 00</button>' +
           '</div>' +
         '</div>';
+      if (_fdActionsIsTenantHost()) {
+        const tenantEntityOpt = '<option value="FieldIT-WhiteLabel">' + _fdActionsEscHtml(_fdActionsTenantLabel()) + ' (White-Label)</option>';
+        modalHtml = modalHtml.replace(
+          /(<select id="fd-new-matter-entity"[^>]*>)[\s\S]*?(<\/select>)/,
+          function (_, openTag, closeTag) { return openTag + tenantEntityOpt + closeTag; }
+        );
+      }
+      modal.innerHTML = modalHtml;
       document.body.appendChild(modal);
 
       const dialog = createAccessibleDialog(modal, {
