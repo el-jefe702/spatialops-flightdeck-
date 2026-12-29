@@ -20,6 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 CORE_JS_PATH = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-core.js"
+BRANDING_UI_JS_PATH = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding-ui.js"
 
 
 def _make_fake_jwt(payload: dict[str, Any]) -> str:
@@ -353,3 +354,233 @@ def test_nginx_header_stripping_end_to_end_admin_query_cf_jwt_and_non_admin_reje
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_oidc_fetch_wrapper_and_non_default_tenant_boot_whoami_matter_url() -> None:
+    node_script = """
+const fs = require('fs');
+const vm = require('vm');
+
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const seen = [];
+const localMap = new Map();
+const sessionMap = new Map();
+
+// Pre-seed OIDC session + non-default tenant in localStorage, with empty _activeTenantId
+sessionMap.set(
+  'spatialops_flightdeck_oidc_session_v1',
+  JSON.stringify({ access_token: 'oidc-admin-tok', expires_at: Math.floor(Date.now() / 1000) + 600 })
+);
+localMap.set('spatialops_flightdeck_tenant_v1', 'acme-corp');
+
+const sandbox = {
+  console,
+  Date,
+  Math,
+  URL,
+  URLSearchParams,
+  Promise,
+  setTimeout,
+  clearTimeout,
+  localStorage: {
+    getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+    setItem: (k, v) => localMap.set(k, String(v)),
+    removeItem: (k) => localMap.delete(k),
+  },
+  sessionStorage: {
+    getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+    setItem: (k, v) => sessionMap.set(k, String(v)),
+    removeItem: (k) => sessionMap.delete(k),
+  },
+  location: {
+    origin: 'https://ops.spatialops.test',
+    hostname: 'ops.spatialops.test',
+    pathname: '/',
+    search: '',
+    href: 'https://ops.spatialops.test/',
+  },
+  window: {},
+  fetch: async (input, init) => {
+    seen.push({ input, init: init || {} });
+    if (String(input).startsWith('/api/auth/whoami')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ tenant_id: 'spatialops-internal', user_id: 'admin-1', role: 'internal_admin' }),
+        text: async () => JSON.stringify({ tenant_id: 'spatialops-internal', user_id: 'admin-1', role: 'internal_admin' }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+  },
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox);
+
+(async () => {
+  seen.length = 0;
+  // 1. OIDC session active + empty _activeTenantId: window.fetch still attaches ?tenant_id=acme-corp
+  await sandbox.window.fetch('/api/events');
+  await sandbox.window.fetch('/api/auth/whoami');
+
+  // 2. hydrateTenantOnBoot preserves non-default tenant from localStorage instead of overwriting with internal
+  const bootedTid = await sandbox.window.hydrateTenantOnBoot();
+  const activeAfterBoot = sandbox.window.getActiveTenantId();
+
+  // 3. fetchWhoAmI returning spatialops-internal preserves existing non-empty _activeTenantId
+  await sandbox.window.fetchWhoAmI();
+  const activeAfterWhoAmI = sandbox.window.getActiveTenantId();
+
+  // 4. buildMatterUrl attaches tenant_id for non-default tenant and preserves explicit tenant_id
+  const matterUrl = sandbox.buildMatterUrl('/stage_00_capture_intake/code.html', 'MAT-20261228-901');
+  const matterUrlExplicit = sandbox.buildMatterUrl('/stage_00_capture_intake/code.html?tenant_id=other', 'MAT-20261228-901');
+
+  // 5. buildMatterUrl does not append tenant_id on default internal tenant
+  localMap.delete('spatialops_flightdeck_tenant_v1');
+  sandbox.window.setActiveTenantId('internal');
+  const matterUrlInternal = sandbox.buildMatterUrl('/stage_00_capture_intake/code.html', 'MAT-20261228-902');
+
+  const urls = seen.map((s) => s.input);
+  console.log(JSON.stringify({
+    urls,
+    bootedTid,
+    activeAfterBoot,
+    activeAfterWhoAmI,
+    matterUrl,
+    matterUrlExplicit,
+    matterUrlInternal,
+  }));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(CORE_JS_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert "/api/events?tenant_id=acme-corp" in out["urls"]
+    assert "/api/auth/whoami" in out["urls"]
+    assert all(not u.startswith("/api/auth/") or "tenant_id=" not in u for u in out["urls"])
+    assert out["bootedTid"] == "acme-corp"
+    assert out["activeAfterBoot"] == "acme-corp"
+    assert out["activeAfterWhoAmI"] == "acme-corp"
+    assert out["matterUrl"] == "/stage_00_capture_intake/code.html?matter_id=MAT-20261228-901&tenant_id=acme-corp"
+    assert out["matterUrlExplicit"] == "/stage_00_capture_intake/code.html?tenant_id=other&matter_id=MAT-20261228-901"
+    assert out["matterUrlInternal"] == "/stage_00_capture_intake/code.html?matter_id=MAT-20261228-902"
+
+
+def test_branding_save_template_defaults_appends_active_non_default_tenant_id() -> None:
+    node_script = """
+const fs = require('fs');
+const vm = require('vm');
+
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const calls = [];
+let activeReqTenant = 'acme-corp';
+const elements = {
+  'input-slug': { value: '' },
+};
+
+const sandbox = {
+  console,
+  Date,
+  Math,
+  URL,
+  URLSearchParams,
+  Promise,
+  setTimeout,
+  clearTimeout,
+  encodeURIComponent,
+  getRequestTenantId: () => activeReqTenant,
+  apiFetch: async (url, opts) => {
+    calls.push({ url, opts });
+    return { ok: true, status: 200, data: { enabled_templates: [], shared_defaults: {} } };
+  },
+  document: {
+    getElementById: (id) => elements[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+    readyState: 'complete',
+  },
+  window: {},
+};
+sandbox.window = sandbox;
+sandbox.FlightDeckBranding = {
+  containsParentBrand: () => false,
+};
+
+// Extract and evaluate saveTemplateDefaults with minimal stubbed closure
+const fnStart = src.indexOf('function resolveTemplateDefaultsTenantId(');
+const fnEnd = src.indexOf('function renderDossierAssistReview(');
+if (fnStart < 0 || fnEnd < 0 || fnEnd <= fnStart) {
+  throw new Error('Could not locate saveTemplateDefaults block');
+}
+const snippet = `
+const FB = FlightDeckBranding;
+const $ = (id) => document.getElementById(id);
+const state = { slug: '', enabledTemplates: ['proposal'], templatesCatalog: [{ name: 'proposal' }], sharedDefaults: { issuer_line: 'Acme' } };
+function readFormIntoState() {}
+function readTemplateDefaultsIntoState() {}
+function writeTemplateDefaultsIntoForm() {}
+function renderTemplateSwitches() {}
+function showStatus() {}
+${src.slice(fnStart, fnEnd)}
+this.__saveTemplateDefaults = saveTemplateDefaults;
+`;
+
+vm.createContext(sandbox);
+vm.runInContext(snippet, sandbox);
+
+(async () => {
+  // Case 1: Empty input-slug -> falls back to active non-default getRequestTenantId()
+  await sandbox.__saveTemplateDefaults(true);
+
+  // Case 2: Explicit input-slug -> uses explicit slug in URL and payload
+  elements['input-slug'].value = 'northwind';
+  await sandbox.__saveTemplateDefaults(true);
+
+  // Case 3: Default internal tenant with empty slug -> no ?tenant_id= override
+  elements['input-slug'].value = '';
+  activeReqTenant = 'internal';
+  await sandbox.__saveTemplateDefaults(true);
+
+  console.log(JSON.stringify(calls.map((c) => ({
+    url: c.url,
+    xTenantId: (c.opts.headers || {})['X-Tenant-Id'] || null,
+    payloadTenantId: JSON.parse(c.opts.body).tenant_id || null,
+  }))));
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        ["node", "-e", node_script, str(BRANDING_UI_JS_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node test failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
+    rows = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert rows[0] == {
+        "url": "/api/tenant/template-defaults?tenant_id=acme-corp",
+        "xTenantId": "acme-corp",
+        "payloadTenantId": "acme-corp",
+    }
+    assert rows[1] == {
+        "url": "/api/tenant/template-defaults?tenant_id=northwind",
+        "xTenantId": "northwind",
+        "payloadTenantId": "northwind",
+    }
+    assert rows[2] == {
+        "url": "/api/tenant/template-defaults",
+        "xTenantId": None,
+        "payloadTenantId": None,
+    }
+
