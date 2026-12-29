@@ -1003,7 +1003,30 @@ def handle_post_branding(
             except ValueError as exc:
                 handler._send_json(422, {"error": "invalid_asset_approval", "message": str(exc)})
                 return True
-            handler._send_json(200, {"ok": True, "asset": asset_meta, "provenance": provenance})
+            try:
+                pub_info = brand_publisher.publish_tenant_brand(slug)
+            except (LookupError, ValueError, OSError) as exc:
+                _LOGGER.warning(
+                    "Failed to publish tenant brand bundle after generative asset approval for %r: %s",
+                    slug,
+                    exc,
+                )
+                pub_info = {
+                    "status": "publish_failed",
+                    "published": False,
+                    "subdomain_slug": slug,
+                    "error": str(exc),
+                }
+            handler._send_json(
+                200,
+                {
+                    "ok": True,
+                    "asset": asset_meta,
+                    "provenance": provenance,
+                    "publish_status": pub_info["status"],
+                    "publish": pub_info,
+                },
+            )
             return True
 
         if action == "reject":

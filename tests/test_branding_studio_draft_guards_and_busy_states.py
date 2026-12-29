@@ -157,6 +157,9 @@ function createStudioEnv(opts) {{
   add('input', 'upload-mark', {{ value: '' }});
   add('input', 'upload-logo', {{ value: '' }});
   add('input', 'upload-hero_graphic', {{ value: '' }});
+  add('button', 'btn-reset-mark', {{ textContent: 'Reset' }});
+  add('button', 'btn-reset-logo', {{ textContent: 'Reset' }});
+  add('button', 'btn-reset-hero_graphic', {{ textContent: 'Reset' }});
 
   add('span', 'gen-consent-pill', {{ textContent: 'ZERO-EGRESS BLOCKED' }});
   add('p', 'gen-policy-notice');
@@ -188,6 +191,7 @@ function createStudioEnv(opts) {{
   add('div', 'wcag-checks-grid');
 
   add('span', 'preview-slug-badge', {{ textContent: 'apex-field' }});
+  add('span', 'preview-mode-label', {{ textContent: 'Local SVG Mode' }});
   add('div', 'live-preview-frame');
   add('img', 'pv-favicon-img');
   add('span', 'pv-header-workspace', {{ textContent: 'OPERATIONS COMMAND' }});
@@ -253,6 +257,7 @@ function createStudioEnv(opts) {{
     location: locationObj,
     apiFetch: options.apiFetch || (async () => ({{ ok: true, status: 200, data: {{}} }})),
     fetch: async () => ({{ ok: false, status: 404, json: async () => null }}),
+    AbortController: options.AbortController !== undefined ? options.AbortController : AbortController,
     Promise,
     Date,
     Object,
@@ -897,3 +902,351 @@ def test_slug_edit_debounces_generative_status_and_discards_stale_responses() ->
     assert out["afterStaleA"]["genBtnDisabled"] is True
     assert out["afterStaleA"]["consentPill"] == "ZERO-EGRESS BLOCKED"
     assert out["afterClear"] == {"genBtnDisabled": True, "ariaDisabled": "true"}
+
+
+def test_approve_and_freeze_syncs_custom_assets_clears_reset_flag_and_saves_draft() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  let savedPayload = null;
+  const savedKit = {
+    slug: 'meridian-ops',
+    identity: {
+      brand_name: 'Meridian Operations',
+      workspace_title: 'DISPATCH HUB',
+      tagline: 'Isolated Grid Dispatch',
+      domain: 'ops.meridian.example',
+      footer_label: 'Meridian Ops',
+      support_label: 'noc@meridian.example'
+    },
+    theme: {
+      preset_id: 'emerald-avionics',
+      primary: '#34D399',
+      secondary: '#2DD4BF',
+      canvas: '#090E11',
+      surface: '#101B21',
+      font_display: 'Barlow',
+      font_body: 'Inter'
+    },
+    visuals: {
+      emblem_style: 'hex-frame',
+      backdrop_style: 'blueprint-datum',
+      asset_urls: {
+        mark: '/api/tenants/meridian-ops/assets/mark?old=1'
+      },
+      custom_assets: {
+        mark: { filename: 'old-mark.png', url: '/api/tenants/meridian-ops/assets/mark?old=1', sha256: 'oldhash1111111111' }
+      }
+    },
+    tokens: { accent_primary: '#34D399' },
+    generated_svgs: {}
+  };
+
+  const approvedAsset = {
+    slot: 'mark',
+    filename: 'mark.png',
+    bytes: 4096,
+    sha256: 'abcdef1234567890fedcba0987654321',
+    url: '/api/tenants/meridian-ops/assets/mark'
+  };
+
+  const apiFetch = async (url, opts) => {
+    if (url === '/api/branding/presets') return { ok: true, status: 200, data: { presets: [] } };
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [{ slug: 'meridian-ops', brand_name: 'Meridian Operations' }] } };
+    if (url === '/api/tenants/meridian-ops/brand' && (!opts || opts.method !== 'POST')) {
+      return { ok: true, status: 200, data: savedKit };
+    }
+    if (url === '/api/tenants/meridian-ops/brand' && opts && opts.method === 'POST') {
+      savedPayload = JSON.parse(opts.body);
+      return { ok: true, status: 200, data: { brand_kit: savedKit } };
+    }
+    if (url === '/api/tenants/meridian-ops/generative/status') {
+      return { ok: true, status: 200, data: { cloud_egress_consent: true, model: 'gemini-2.5-flash-image', drafts: { mark: { status: 'staged', sha256: 'abcdef1234567890' } } } };
+    }
+    if (url === '/api/tenants/meridian-ops/generative/approve') {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          ok: true,
+          asset: approvedAsset,
+          provenance: { status: 'approved', sha256: approvedAsset.sha256 },
+          publish_status: 'published',
+          publish: { status: 'published', published: true, subdomain_slug: 'meridian-ops' }
+        }
+      };
+    }
+    return { ok: true, status: 200, data: {} };
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+
+  // Load tenant with an existing custom mark asset
+  env.byId['saved-tenants-select'].value = 'meridian-ops';
+  env.byId['saved-tenants-select'].dispatch('change');
+  await env.flushMicrotasks();
+
+  // Clear the mark slot (sets state.clearedSlots.mark = true and removes custom asset)
+  env.byId['btn-reset-mark'].click();
+  await env.flushTimers();
+  const emblemAfterReset = env.byId['pv-emblem-img'].src;
+
+  // Approve generative draft for mark -> must clear clearedSlots, update customAssetUrls & custom_assets, render preview, schedule draft save
+  env.timers.splice(0, env.timers.length);
+  env.byId['btn-gen-approve'].click();
+  await env.flushMicrotasks();
+
+  const emblemAfterApprove = env.byId['pv-emblem-img'].src;
+  const scheduledTimersCount = env.timers.filter(t => !t.cleared).length;
+  await env.flushTimers();
+
+  const draftKey = 'flightdeck_brand_draft_v1:meridian-ops';
+  const storedDraft = env.storage[draftKey] ? JSON.parse(env.storage[draftKey]) : null;
+
+  // Trigger saveBrandKit to verify buildKitPayload serializes the newly approved custom_assets[slot]
+  env.byId['btn-save-kit'].click();
+  await env.flushMicrotasks();
+
+  console.log(JSON.stringify({
+    emblemAfterReset,
+    emblemAfterApprove,
+    scheduledTimersCount,
+    draftHasCustomAsset: Boolean(storedDraft && storedDraft.visuals && storedDraft.visuals.custom_assets && storedDraft.visuals.custom_assets.mark && storedDraft.visuals.custom_assets.mark.sha256 === approvedAsset.sha256),
+    savedCustomAssetSha: savedPayload && savedPayload.visuals && savedPayload.visuals.custom_assets && savedPayload.visuals.custom_assets.mark ? savedPayload.visuals.custom_assets.mark.sha256 : null
+  }));
+})();
+"""
+    )
+    assert out["emblemAfterReset"].startswith("data:image/svg+xml")
+    assert out["emblemAfterApprove"].startswith("/api/tenants/meridian-ops/assets/mark?t=")
+    assert out["scheduledTimersCount"] >= 1
+    assert out["draftHasCustomAsset"] is True
+    assert out["savedCustomAssetSha"] == "abcdef1234567890fedcba0987654321"
+
+
+def test_color_primary_120_inputs_cause_zero_preset_grid_rebuilds() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const presets = [
+    { id: 'obsidian-cyan', name: 'Obsidian Cyan', canvas: '#0B0D14', surface: '#111827', primary: '#38BDF8', secondary: '#818CF8', emblem_style: 'compass-grid', backdrop_style: 'coordinate-grid' },
+    { id: 'emerald-avionics', name: 'Emerald Avionics', canvas: '#090E11', surface: '#101B21', primary: '#34D399', secondary: '#2DD4BF', emblem_style: 'hex-frame', backdrop_style: 'blueprint-datum' },
+    { id: 'amber-telemetry', name: 'Amber Telemetry', canvas: '#120E0A', surface: '#1E1710', primary: '#F59E0B', secondary: '#FB923C', emblem_style: 'radar-ring', backdrop_style: 'topographic' },
+    { id: 'crimson-ops', name: 'Crimson Ops', canvas: '#120A0D', surface: '#1F1117', primary: '#F43F5E', secondary: '#FB7185', emblem_style: 'shield-crest', backdrop_style: 'orbital-grid' },
+    { id: 'slate-cobalt', name: 'Slate Cobalt', canvas: '#0A0F1A', surface: '#141E30', primary: '#60A5FA', secondary: '#A78BFA', emblem_style: 'delta-wing', backdrop_style: 'isometric' }
+  ];
+
+  const apiFetch = async (url) => {
+    if (url === '/api/branding/presets') {
+      return { ok: true, status: 200, data: { presets, emblem_styles: ['compass-grid'], backdrop_styles: ['coordinate-grid'] } };
+    }
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [] } };
+    if (url.includes('/generative/status')) return { ok: true, status: 200, data: { cloud_egress_consent: false, drafts: {} } };
+    return { ok: true, status: 200, data: {} };
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+
+  const grid = env.byId['preset-cards-grid'];
+  // Select the first preset so state.theme.preset_id is initially non-empty
+  grid.children[0].click();
+  await env.flushMicrotasks();
+
+  const initialButtons = grid.children.slice();
+  const initiallyActive = initialButtons.map(b => b.classList.contains('is-active'));
+
+  // Wrap grid.appendChild and document.createElement to count any DOM rebuilds during 120 color inputs
+  let gridAppendCalls = 0;
+  let createdElements = 0;
+  const origAppend = grid.appendChild.bind(grid);
+  grid.appendChild = (child) => {
+    gridAppendCalls += 1;
+    return origAppend(child);
+  };
+  const origCreate = env.sandbox.document.createElement.bind(env.sandbox.document);
+  env.sandbox.document.createElement = (tag) => {
+    createdElements += 1;
+    return origCreate(tag);
+  };
+
+  const picker = env.byId['color-primary'];
+  for (let i = 0; i < 120; i += 1) {
+    const hex = '#' + (0x100000 + i * 1024).toString(16).slice(-6).toUpperCase();
+    picker.value = hex;
+    picker.dispatch('input');
+  }
+
+  const afterButtons = grid.children.slice();
+  const sameReferences = initialButtons.length === afterButtons.length && initialButtons.every((b, idx) => b === afterButtons[idx]);
+  const activeAfter = afterButtons.map(b => b.classList.contains('is-active'));
+
+  console.log(JSON.stringify({
+    presetCount: initialButtons.length,
+    initiallyActive,
+    activeAfter,
+    gridAppendCalls,
+    createdElements,
+    sameReferences
+  }));
+})();
+"""
+    )
+    assert out["presetCount"] == 5
+    assert out["initiallyActive"] == [True, False, False, False, False]
+    assert out["activeAfter"] == [False, False, False, False, False]
+    assert out["gridAppendCalls"] == 0
+    assert out["createdElements"] == 0
+    assert out["sameReferences"] is True
+
+
+def test_overlapping_fetch_preview_aborts_prior_drops_stale_and_suppresses_abort_offline_warning() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const previewRequests = [];
+
+  const apiFetch = (url, opts) => {
+    if (url === '/api/branding/presets') return Promise.resolve({ ok: true, status: 200, data: { presets: [] } });
+    if (url === '/api/tenants') return Promise.resolve({ ok: true, status: 200, data: { tenants: [] } });
+    if (url.includes('/generative/status')) return Promise.resolve({ ok: true, status: 200, data: { cloud_egress_consent: false, drafts: {} } });
+    if (url === '/api/tenants/preview') {
+      let resolve;
+      const promise = new Promise(r => { resolve = r; });
+      previewRequests.push({
+        body: JSON.parse(opts.body),
+        signal: opts.signal,
+        resolve
+      });
+      return promise;
+    }
+    return Promise.resolve({ ok: true, status: 200, data: {} });
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+
+  // Clear initial boot preview requests
+  previewRequests.splice(0, previewRequests.length);
+
+  // Trigger preview #1 (#112233)
+  env.byId['color-primary'].value = '#112233';
+  env.byId['color-primary'].dispatch('input');
+  await env.flushTimers();
+
+  // Before preview #1 settles, trigger preview #2 (#44CC88)
+  env.byId['color-primary'].value = '#44CC88';
+  env.byId['color-primary'].dispatch('input');
+  await env.flushTimers();
+
+  const req1 = previewRequests[0];
+  const req2 = previewRequests[1];
+  const req1Aborted = Boolean(req1 && req1.signal && req1.signal.aborted);
+  const req2Aborted = Boolean(req2 && req2.signal && req2.signal.aborted);
+
+  // Resolve newer preview #2 first -> Live API Mode with #44CC88
+  req2.resolve({
+    ok: true,
+    status: 200,
+    data: {
+      brand_kit: {
+        slug: 'apex-field',
+        identity: { brand_name: 'Newer Preview Brand', workspace_title: 'OPS' },
+        tokens: { accent_primary: '#44CC88' },
+        visuals: { asset_urls: {} },
+        generated_svgs: {}
+      }
+    }
+  });
+  await env.flushMicrotasks();
+
+  // Now resolve older preview #1 late with a stale brand_kit -> must be dropped
+  req1.resolve({
+    ok: true,
+    status: 200,
+    data: {
+      brand_kit: {
+        slug: 'apex-field',
+        identity: { brand_name: 'Stale Older Brand', workspace_title: 'OPS' },
+        tokens: { accent_primary: '#112233' },
+        visuals: { asset_urls: {} },
+        generated_svgs: {}
+      }
+    }
+  });
+  await env.flushMicrotasks();
+
+  const afterStaleResolve = {
+    heroTitle: env.byId['pv-hero-title'].textContent,
+    primaryVar: env.byId['live-preview-frame'].style.getPropertyValue('--pv-primary'),
+    previewMode: env.byId['preview-mode-label'].textContent,
+    bannerHidden: env.byId['brand-status-banner'].hidden
+  };
+
+  // Trigger preview #3 and preview #4, and simulate apiFetch returning { ok: false, status: 0 } on aborted #3
+  env.byId['color-primary'].value = '#AA1122';
+  env.byId['color-primary'].dispatch('input');
+  await env.flushTimers();
+
+  env.byId['color-primary'].value = '#22BBFF';
+  env.byId['color-primary'].dispatch('input');
+  await env.flushTimers();
+
+  const req3 = previewRequests[2];
+  const req4 = previewRequests[3];
+
+  // Resolve #4 as live success first
+  req4.resolve({
+    ok: true,
+    status: 200,
+    data: {
+      brand_kit: {
+        slug: 'apex-field',
+        identity: { brand_name: 'Latest Live Brand', workspace_title: 'OPS' },
+        tokens: { accent_primary: '#22BBFF' },
+        visuals: { asset_urls: {} },
+        generated_svgs: {}
+      }
+    }
+  });
+  await env.flushMicrotasks();
+
+  // Resolve aborted #3 with status: 0 (matching apiFetch AbortError handling) -> must NOT show offline banner or flip preview mode
+  req3.resolve({ ok: false, status: 0, data: null });
+  await env.flushMicrotasks();
+
+  const afterAbortStatusZero = {
+    req3Aborted: Boolean(req3 && req3.signal && req3.signal.aborted),
+    heroTitle: env.byId['pv-hero-title'].textContent,
+    previewMode: env.byId['preview-mode-label'].textContent,
+    bannerHidden: env.byId['brand-status-banner'].hidden,
+    bannerText: env.byId['brand-status-banner'].textContent
+  };
+
+  console.log(JSON.stringify({
+    requestCount: previewRequests.length,
+    req1Aborted,
+    req2Aborted,
+    afterStaleResolve,
+    afterAbortStatusZero
+  }));
+})();
+"""
+    )
+    assert out["requestCount"] == 4
+    assert out["req1Aborted"] is True
+    assert out["req2Aborted"] is False
+    assert out["afterStaleResolve"] == {
+        "heroTitle": "Newer Preview Brand",
+        "primaryVar": "#44CC88",
+        "previewMode": "Live API Mode",
+        "bannerHidden": True,
+    }
+    assert out["afterAbortStatusZero"]["req3Aborted"] is True
+    assert out["afterAbortStatusZero"]["heroTitle"] == "Latest Live Brand"
+    assert out["afterAbortStatusZero"]["previewMode"] == "Live API Mode"
+    assert out["afterAbortStatusZero"]["bannerHidden"] is True

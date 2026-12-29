@@ -243,6 +243,8 @@
 
   const state = makeDefaultState();
   let previewTimer = null;
+  let previewRequestSeq = 0;
+  let previewAbortController = null;
   let draftSaveTimer = null;
   let generativeStatusTimer = null;
   let generativeStatusSeq = 0;
@@ -1298,9 +1300,41 @@
     return true;
   }
 
+  function syncPresetCardSelection() {
+    const grid = $('preset-cards-grid');
+    if (!grid) return;
+    const children = grid.children || [];
+    for (let i = 0; i < children.length; i += 1) {
+      const btn = children[i];
+      const presetId = (btn && btn.dataset && btn.dataset.presetId) || '';
+      const active = Boolean(state.theme.preset_id) && state.theme.preset_id === presetId;
+      if (btn && btn.classList && typeof btn.classList.toggle === 'function') {
+        btn.classList.toggle('is-active', active);
+      } else if (btn) {
+        btn.className = 'fd-preset-card' + (active ? ' is-active' : '');
+      }
+    }
+  }
+
   function renderPresetCards() {
     const grid = $('preset-cards-grid');
     if (!grid) return;
+    const existing = grid.children || [];
+    let matchesExisting = existing.length === state.presets.length;
+    if (matchesExisting) {
+      for (let i = 0; i < state.presets.length; i += 1) {
+        const btn = existing[i];
+        const presetId = (btn && btn.dataset && btn.dataset.presetId) || '';
+        if (presetId !== state.presets[i].id) {
+          matchesExisting = false;
+          break;
+        }
+      }
+    }
+    if (matchesExisting) {
+      syncPresetCardSelection();
+      return;
+    }
     grid.textContent = '';
     state.presets.forEach(function (preset) {
       const btn = document.createElement('button');
@@ -1732,6 +1766,15 @@
 
   function fetchPreview(opts) {
     const preserveStatus = Boolean(opts && opts.preserveStatus);
+    const reqSeq = ++previewRequestSeq;
+    if (previewAbortController) {
+      try {
+        previewAbortController.abort();
+      } catch (_err) {
+        console.debug('Preview abort ignored:', _err);
+      }
+      previewAbortController = null;
+    }
     const payload = buildRequestPayload();
     if (
       FB.containsParentBrand(JSON.stringify(payload.identity)) ||
@@ -1747,13 +1790,26 @@
     if (!preserveStatus) hideStatus();
     renderLivePreview(buildLocalBrandKit(payload));
 
-    apiFetch('/api/tenants/preview', {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    previewAbortController = controller;
+    const fetchOpts = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       skipOfflineQueue: true
-    })
+    };
+    if (controller) {
+      fetchOpts.signal = controller.signal;
+    }
+
+    apiFetch('/api/tenants/preview', fetchOpts)
       .then(function (res) {
+        if (previewAbortController === controller) {
+          previewAbortController = null;
+        }
+        if (reqSeq !== previewRequestSeq || (controller && controller.signal && controller.signal.aborted)) {
+          return;
+        }
         if (!res || !res.ok) {
           setPreviewMode(false);
           if (res && (res.status === 401 || res.status === 403)) {
@@ -1775,6 +1831,12 @@
         }
       })
       .catch(function (err) {
+        if (previewAbortController === controller) {
+          previewAbortController = null;
+        }
+        if (reqSeq !== previewRequestSeq || (controller && controller.signal && controller.signal.aborted)) {
+          return;
+        }
         console.warn('[branding] preview request failed, keeping local SVG preview:', err);
         setPreviewMode(false);
         renderLivePreview(buildLocalBrandKit(payload));
@@ -2538,13 +2600,23 @@
         if (stEl && res.data && res.data.asset) {
           stEl.textContent = 'Frozen generative asset: ' + res.data.asset.filename + ' (' + res.data.asset.bytes + ' B · SHA-256 ' + String(res.data.asset.sha256 || '').slice(0, 12) + '…)';
         }
-        if (state.latestKit && state.latestKit.visuals && res.data && res.data.asset) {
-          state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
-          state.latestKit.visuals.asset_urls[slot] = res.data.asset.url + '?t=' + Date.now();
+        if (res.data && res.data.asset) {
+          const frozenUrl = res.data.asset.url ? (res.data.asset.url + '?t=' + Date.now()) : '';
+          if (frozenUrl) {
+            state.customAssetUrls[slot] = frozenUrl;
+          }
+          delete state.clearedSlots[slot];
+          state.visuals.custom_assets = state.visuals.custom_assets || {};
+          state.visuals.custom_assets[slot] = res.data.asset;
+          if (state.latestKit && state.latestKit.visuals && frozenUrl) {
+            state.latestKit.visuals.asset_urls = state.latestKit.visuals.asset_urls || {};
+            state.latestKit.visuals.asset_urls[slot] = frozenUrl;
+          }
         }
         if (state.latestKit) {
           renderLivePreview(state.latestKit);
         }
+        scheduleDraftSave();
         renderGenerativePanel();
         showStatus('Approved and SHA-256 frozen "' + slot + '" asset for "' + state.slug + '".', false);
         return res.data;
@@ -3665,8 +3737,10 @@
       if (picker && text) {
         picker.addEventListener('input', function () {
           text.value = picker.value.toUpperCase();
-          state.theme.preset_id = '';
-          renderPresetCards();
+          if (state.theme.preset_id) {
+            state.theme.preset_id = '';
+            syncPresetCardSelection();
+          }
           setDirty(true);
           schedulePreview();
           scheduleDraftSave();
@@ -3675,8 +3749,10 @@
           const v = text.value.trim();
           if (HEX_RE.test(v)) {
             picker.value = v.toUpperCase();
-            state.theme.preset_id = '';
-            renderPresetCards();
+            if (state.theme.preset_id) {
+              state.theme.preset_id = '';
+              syncPresetCardSelection();
+            }
             setDirty(true);
             schedulePreview();
             scheduleDraftSave();
