@@ -137,7 +137,7 @@ function createMockIndexedDB() {
 
 def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v4';" in sw_src
+    assert "const CACHE_VERSION = 'v5';" in sw_src
 
     match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None
@@ -201,6 +201,7 @@ const cacheStorage = new Map();
 cacheStorage.set('flightdeck-static-v1', new Map([['/old', {{ status: 200, body: 'v1' }}]]));
 cacheStorage.set('flightdeck-static-v2', new Map([['/old-v2', {{ status: 200, body: 'v2' }}]]));
 cacheStorage.set('flightdeck-static-v3', new Map([['/old-v3', {{ status: 200, body: 'v3' }}]]));
+cacheStorage.set('flightdeck-static-v4', new Map([['/old-v4', {{ status: 200, body: 'v4' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -278,7 +279,7 @@ vm.runInContext(swCode, swSandbox);
 
   // Update brand on server -> online fetch MUST return fresh v2-brand (not stale cache-first)
   versionTag = 'v2-brand';
-  const brandPaths = ['/brand.css', '/site.webmanifest', '/favicon.svg', '/brand/logo.svg', '/brand/mark.png'];
+  const brandPaths = ['/brand.json', '/brand.css', '/site.webmanifest', '/favicon.svg', '/brand/logo.svg', '/brand/mark.png'];
   const onlineResults = {{}};
   for (const path of brandPaths) {{
     let rp;
@@ -332,19 +333,20 @@ vm.runInContext(swCode, swSandbox);
     waitUntil(x) {{ mp = x; }}
   }});
   await mp;
-  const v4KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v4').keys()).sort();
+  const v5KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v5').keys()).sort();
 
   process.stdout.write(JSON.stringify({{
     oldV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
     oldV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
     oldV3Deleted: !cacheStorage.has('flightdeck-static-v3'),
-    hasV4Cache: cacheStorage.has('flightdeck-static-v4'),
+    oldV4Deleted: !cacheStorage.has('flightdeck-static-v4'),
+    hasV5Cache: cacheStorage.has('flightdeck-static-v5'),
     onlineResults,
     refreshedBrandLogo,
     offlineResults,
     brandIsStatic,
     assetIsStatic,
-    v4KeysAfterPurge
+    v5KeysAfterPurge
   }}) + '\\n');
 }})();
 """
@@ -352,19 +354,115 @@ vm.runInContext(swCode, swSandbox);
     assert out["oldV1Deleted"] is True
     assert out["oldV2Deleted"] is True
     assert out["oldV3Deleted"] is True
-    assert out["hasV4Cache"] is True
+    assert out["oldV4Deleted"] is True
+    assert out["hasV5Cache"] is True
     assert out["brandIsStatic"] is False
     assert out["assetIsStatic"] is True
     assert out["refreshedBrandLogo"] == "v3-brand:/brand/logo.svg"
-    for path in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
+    for path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
         assert out["onlineResults"][path] == f"v2-brand:{path}"
     assert out["offlineResults"]["/brand/logo.svg"] == "v3-brand:/brand/logo.svg"
-    for path in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
+    for path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
         assert out["offlineResults"][path] == f"v2-brand:{path}"
-    for evicted in ("/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
-        assert evicted not in out["v4KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
-    assert "/" in out["v4KeysAfterPurge"]
-    assert "/assets/flightdeck-core.js" in out["v4KeysAfterPurge"]
+    for evicted in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
+        assert evicted not in out["v5KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
+    assert "/" in out["v5KeysAfterPurge"]
+    assert "/assets/flightdeck-core.js" in out["v5KeysAfterPurge"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_sw_best_effort_brand_json_precache_and_parent_png_exclusion() -> None:
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const swCode = fs.readFileSync({json.dumps(str(SW_PATH))}, 'utf8');
+
+async function runInstall(brandJsonStatus) {{
+  const cacheStorage = new Map();
+  function makeCacheObj(name) {{
+    if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
+    const store = cacheStorage.get(name);
+    return {{
+      async addAll(urls) {{
+        for (const u of urls) {{
+          const resp = await sandbox.fetch(new sandbox.Request(u));
+          if (!resp.ok) throw new Error('HTTP ' + resp.status + ' for ' + u);
+          store.set(u, resp);
+        }}
+      }},
+      async put(req, resp) {{
+        const key = typeof req === 'string' ? req : req.url;
+        const u = key.startsWith('http') ? new URL(key) : new URL(key, 'https://acme.fieldit.app');
+        store.set(u.pathname + u.search, resp);
+      }},
+      async match(req) {{
+        const key = typeof req === 'string' ? req : req.url;
+        const u = key.startsWith('http') ? new URL(key) : new URL(key, 'https://acme.fieldit.app');
+        return store.get(u.pathname + u.search);
+      }}
+    }};
+  }}
+  const listeners = {{}};
+  const sandbox = {{
+    URL, Promise, Array, Object, String, Set,
+    Request: function(url, opts) {{
+      this.url = url.startsWith('http') ? url : ('https://acme.fieldit.app' + url);
+      this.method = (opts && opts.method) || 'GET';
+      this.mode = (opts && opts.mode) || 'cors';
+    }},
+    fetch: async (req) => {{
+      const rawUrl = typeof req === 'string' ? req : req.url;
+      const u = rawUrl.startsWith('http') ? new URL(rawUrl) : new URL(rawUrl, 'https://acme.fieldit.app');
+      if (u.pathname === '/brand.json' && brandJsonStatus !== 200) {{
+        return {{ ok: false, status: brandJsonStatus, type: 'basic', body: 'not found', clone() {{ return this; }} }};
+      }}
+      return {{ ok: true, status: 200, type: 'basic', body: 'ok:' + u.pathname, clone() {{ return this; }} }};
+    }},
+    caches: {{
+      async open(name) {{ return makeCacheObj(name); }},
+      async keys() {{ return Array.from(cacheStorage.keys()); }},
+      async delete(name) {{ return cacheStorage.delete(name); }}
+    }},
+    self: {{
+      location: {{ origin: 'https://acme.fieldit.app' }},
+      addEventListener(evt, fn) {{ listeners[evt] = fn; }},
+      async skipWaiting() {{}},
+      clients: {{ async claim() {{}} }}
+    }},
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }}
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext(swCode, sandbox);
+  let p;
+  listeners.install({{ waitUntil(x) {{ p = x; }} }});
+  await p;
+  let parentPngIntercepted = false;
+  listeners.fetch({{
+    request: {{ method: 'GET', url: 'https://acme.fieldit.app/assets/brand/spatialops-compass-icon.png', mode: 'no-cors' }},
+    respondWith() {{ parentPngIntercepted = true; }}
+  }});
+  const cachedKeys = Array.from(cacheStorage.get('flightdeck-static-v5').keys());
+  return {{
+    hasBrandJson: cachedKeys.includes('/brand.json'),
+    hasRoot: cachedKeys.includes('/'),
+    parentPngIsStatic: sandbox.isStaticAsset(new URL('https://acme.fieldit.app/assets/brand/spatialops-compass-icon.png')),
+    parentPngIntercepted
+  }};
+}}
+
+(async () => {{
+  const rootHost = await runInstall(404);
+  const tenantHost = await runInstall(200);
+  process.stdout.write(JSON.stringify({{ rootHost, tenantHost }}) + '\\n');
+}})();
+"""
+    out = _run_node(script)
+    assert out["rootHost"]["hasRoot"] is True
+    assert out["rootHost"]["hasBrandJson"] is False
+    assert out["tenantHost"]["hasRoot"] is True
+    assert out["tenantHost"]["hasBrandJson"] is True
+    assert out["tenantHost"]["parentPngIsStatic"] is False
+    assert out["tenantHost"]["parentPngIntercepted"] is False
 
 
 def test_brand_publisher_emits_data_tenant_id_alongside_data_tenant_slug() -> None:

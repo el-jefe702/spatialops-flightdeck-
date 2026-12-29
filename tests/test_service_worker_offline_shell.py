@@ -388,7 +388,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             assert sw_info["scope"] == f"{base_url}/"
             assert sw_info["activeState"] == "activated"
             assert sw_info["scriptURL"] == f"{base_url}/sw.js"
-            assert "flightdeck-static-v4" in sw_info["cacheKeys"]
+            assert "flightdeck-static-v5" in sw_info["cacheKeys"]
             assert 12 <= sw_info["cachedCount"] < 35
 
             # Visit a secondary stage route online to verify on-demand runtime caching
@@ -436,13 +436,22 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             )
             assert api_offline_failed is True
 
-            # 5. Navigate offline across all 8 HTML routes
+            # 5. Navigate offline across all 8 HTML routes:
+            # Visited routes ('/' and stage_00) serve cached 200 HTML; unvisited routes return honest 503 offline screen
+            visited_routes = {"/", "/stage_00_intake_router_canonical_json/code.html"}
             for route in ALL_8_HTML_ROUTES:
                 nav_resp = page.goto(f"{base_url}{route}", wait_until="domcontentloaded")
                 assert nav_resp is not None, f"Offline navigation returned None for {route}"
-                assert nav_resp.status == 200, f"Offline navigation failed for {route}: HTTP {nav_resp.status}"
-                body_len = page.evaluate("document.body ? document.body.innerText.trim().length : 0")
-                assert body_len > 50, f"Offline page {route} rendered empty body"
+                if route in visited_routes:
+                    assert nav_resp.status == 200, f"Offline navigation failed for {route}: HTTP {nav_resp.status}"
+                    body_len = page.evaluate("document.body ? document.body.innerText.trim().length : 0")
+                    assert body_len > 50, f"Offline page {route} rendered empty body"
+                else:
+                    assert nav_resp.status == 503, f"Unvisited route {route} should return 503 offline, got {nav_resp.status}"
+                    body_text = page.evaluate("document.body ? document.body.innerText : ''")
+                    assert "Page Unavailable Offline" in body_text
+                    assert "Retry" in body_text
+                    assert page.locator('a[href="/"]').count() >= 1
 
             assert page_errors == [], f"Unexpected page errors: {page_errors}"
             assert csp_violations == [], f"Unexpected CSP violations: {csp_violations}"

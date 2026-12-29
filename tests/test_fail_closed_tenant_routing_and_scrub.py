@@ -436,16 +436,229 @@ vm.runInContext(swCode, sandbox);
   listeners.activate({{ waitUntil(p) {{ p2 = p; }} }});
   await p2;
   const activeNames = Array.from(buckets.keys());
-  const cachedUrls = Array.from(buckets.get('flightdeck-static-v4').keys());
+  const cachedUrls = Array.from(buckets.get('flightdeck-static-v5').keys());
   process.stdout.write(JSON.stringify({{ deleted, activeNames, cachedUrls }}) + '\\n');
 }})();
 """
     proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=True)
     out = json.loads(proc.stdout)
     assert "flightdeck-static-v1" in out["deleted"]
-    assert out["activeNames"] == ["flightdeck-static-v4"]
+    assert out["activeNames"] == ["flightdeck-static-v5"]
     assert "/assets/brand/spatialops-compass-icon.png" not in out["cachedUrls"]
     assert "/assets/brand/spatialops-flightdeck-wordmark.png" not in out["cachedUrls"]
+
+
+def test_offline_tenant_subdomain_hydrates_from_sw_cached_brand_json_and_unknown_stays_fail_closed() -> None:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available")
+
+    sw_path = DASHBOARD_DIR / "sw.js"
+    branding_path = DASHBOARD_DIR / "assets" / "flightdeck-branding.js"
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
+const brandingCode = fs.readFileSync({json.dumps(str(branding_path))}, 'utf8');
+
+async function runTenantOfflineScenario(slug, hasBrandJson) {{
+  const origin = 'https://' + slug + '.fieldit.app';
+  const cacheStorage = new Map();
+  function makeCacheObj(name) {{
+    if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
+    const store = cacheStorage.get(name);
+    return {{
+      async addAll(urls) {{
+        for (const u of urls) {{
+          const resp = await swSandbox.fetch(new swSandbox.Request(u));
+          store.set(u, resp);
+        }}
+      }},
+      async put(req, resp) {{
+        const key = typeof req === 'string' ? req : req.url;
+        const u = key.startsWith('http') ? new URL(key) : new URL(key, origin);
+        store.set(u.pathname + u.search, resp);
+      }},
+      async match(req, opts) {{
+        const key = typeof req === 'string' ? req : req.url;
+        const u = key.startsWith('http') ? new URL(key) : new URL(key, origin);
+        if (store.has(u.pathname + u.search)) return store.get(u.pathname + u.search);
+        if (opts && opts.ignoreSearch && store.has(u.pathname)) return store.get(u.pathname);
+        return undefined;
+      }}
+    }};
+  }}
+
+  let online = true;
+  const listeners = {{}};
+  const swSandbox = {{
+    URL, Promise, Array, Object, String, Set,
+    Request: function(url, opts) {{
+      this.url = url.startsWith('http') ? url : (origin + url);
+      this.method = (opts && opts.method) || 'GET';
+      this.mode = (opts && opts.mode) || 'cors';
+    }},
+    fetch: async (req) => {{
+      const rawUrl = typeof req === 'string' ? req : req.url;
+      const u = rawUrl.startsWith('http') ? new URL(rawUrl) : new URL(rawUrl, origin);
+      if (!online) throw new Error('offline');
+      if (u.pathname === '/brand.json') {{
+        if (!hasBrandJson) {{
+          return {{ ok: false, status: 404, type: 'basic', async json() {{ return null; }}, clone() {{ return this; }} }};
+        }}
+        const payload = {{
+          subdomain_slug: slug,
+          white_label: true,
+          display_name: 'Acme Fiber',
+          primary: '#10B981',
+          background: '#0B132B'
+        }};
+        return {{ ok: true, status: 200, type: 'basic', async json() {{ return payload; }}, clone() {{ return this; }} }};
+      }}
+      return {{ ok: true, status: 200, type: 'basic', body: 'ok', clone() {{ return this; }} }};
+    }},
+    caches: {{
+      async open(name) {{ return makeCacheObj(name); }},
+      async keys() {{ return Array.from(cacheStorage.keys()); }},
+      async delete(name) {{ return cacheStorage.delete(name); }}
+    }},
+    self: {{
+      location: {{ origin }},
+      addEventListener(evt, fn) {{ listeners[evt] = fn; }},
+      async skipWaiting() {{}},
+      clients: {{ async claim() {{}} }}
+    }},
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }}
+  }};
+  vm.createContext(swSandbox);
+  vm.runInContext(swCode, swSandbox);
+
+  let p;
+  listeners.install({{ waitUntil(x) {{ p = x; }} }});
+  await p;
+  listeners.activate({{ waitUntil(x) {{ p = x; }} }});
+  await p;
+
+  // Go offline before loading tenant page
+  online = false;
+
+  const lsMap = new Map();
+  const elements = new Map();
+  function makeEl(tag) {{
+    return {{
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      textContent: '',
+      children: [],
+      dataset: {{}},
+      attrs: {{}},
+      style: {{ setProperty() {{}} }},
+      parentNode: null,
+      appendChild(child) {{
+        child.parentNode = this;
+        this.children.push(child);
+        if (child.id) elements.set(child.id, child);
+        return child;
+      }},
+      removeChild(child) {{
+        const idx = this.children.indexOf(child);
+        if (idx !== -1) this.children.splice(idx, 1);
+        if (child.id) elements.delete(child.id);
+        child.parentNode = null;
+      }},
+      setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+      getAttribute(k) {{ return this.attrs[k] || null; }},
+      addEventListener() {{}},
+      querySelector() {{ return null; }},
+      querySelectorAll() {{ return []; }}
+    }};
+  }}
+  const head = makeEl('head');
+  const body = makeEl('body');
+  const docEl = makeEl('html');
+  docEl.dataset.tenantSlug = slug;
+  docEl.appendChild(head);
+  docEl.appendChild(body);
+  const doc = {{
+    readyState: 'complete',
+    documentElement: docEl,
+    head,
+    body,
+    title: 'Initial',
+    createElement: makeEl,
+    getElementById(id) {{ return elements.get(id) || null; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    addEventListener() {{}},
+    createTreeWalker() {{ return {{ nextNode() {{ return null; }} }}; }}
+  }};
+
+  async function swBackedFetch(url) {{
+    let rp = null;
+    listeners.fetch({{
+      request: {{ method: 'GET', url: origin + url, mode: 'cors' }},
+      respondWith(x) {{ rp = x; }}
+    }});
+    if (rp) return await rp;
+    throw new Error('offline');
+  }}
+
+  const pageSandbox = {{
+    window: {{
+      location: {{ hostname: slug + '.fieldit.app', search: '', reload() {{}} }},
+      addEventListener() {{}}
+    }},
+    document: doc,
+    localStorage: {{
+      getItem(k) {{ return lsMap.has(k) ? lsMap.get(k) : null; }},
+      setItem(k, v) {{ lsMap.set(String(k), String(v)); }},
+      removeItem(k) {{ lsMap.delete(String(k)); }}
+    }},
+    URLSearchParams,
+    NodeFilter: {{ SHOW_TEXT: 4 }},
+    Event: function(t) {{ this.type = t; }},
+    fetch: swBackedFetch,
+    console: {{ warn() {{}}, log() {{}}, error() {{}} }}
+  }};
+  pageSandbox.window.document = doc;
+  pageSandbox.globalThis = pageSandbox;
+  vm.createContext(pageSandbox);
+  vm.runInContext(brandingCode, pageSandbox);
+
+  const res = await pageSandbox.window.FlightDeckBranding.hydrateActiveTenantIfPresent();
+  const curtain = doc.getElementById('fd-wl-hydration-curtain');
+  function collectText(node) {{
+    if (!node) return '';
+    return [node.textContent || ''].concat((node.children || []).map(collectText)).join(' ').trim();
+  }}
+  return {{
+    hydrated: Boolean(res),
+    hydrationState: docEl.dataset.wlHydrationState || '',
+    hasCurtain: Boolean(curtain),
+    curtainText: collectText(curtain),
+    localStorageKeys: Array.from(lsMap.keys())
+  }};
+}}
+
+(async () => {{
+  const known = await runTenantOfflineScenario('acme', true);
+  const unknown = await runTenantOfflineScenario('unknown', false);
+  process.stdout.write(JSON.stringify({{ known, unknown }}) + '\\n');
+}})();
+"""
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=True)
+    out = json.loads(proc.stdout)
+    assert out["known"]["hydrated"] is True
+    assert out["known"]["hydrationState"] == "ready"
+    assert out["known"]["hasCurtain"] is False
+    assert out["known"]["localStorageKeys"] == []
+
+    assert out["unknown"]["hydrated"] is False
+    assert out["unknown"]["hydrationState"] == "error"
+    assert out["unknown"]["hasCurtain"] is True
+    assert "Workspace Unavailable" in out["unknown"]["curtainText"]
+    assert not branding.contains_parent_brand(out["unknown"]["curtainText"])
 
 
 def test_whitelabel_js_attribute_studio_modal_chips_and_copy_scrub() -> None:
