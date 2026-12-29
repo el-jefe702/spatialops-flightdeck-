@@ -396,63 +396,20 @@ function mountHeaderSyncPill(classBtn) {
  function renderSyncStatus(status) {
   if (!status) return;
   pill.dataset.syncState = status.state;
-  const count = Number(status.pendingCount) || 0;
-  const failed = Number(status.failedCount) || 0;
-  let borderClass = 'border-outline-variant text-on-surface';
-  let dotClass = 'bg-success';
-  let text = 'Synced';
-  let showRetry = false;
-  let showQueue = count > 0 || failed > 0;
-  let showReview = false;
-  if (status.state === 'no_matter') {
-   borderClass = 'border-outline-variant text-on-surface-variant';
-   dotClass = 'border border-outline-variant bg-transparent';
-   text = 'No Matter';
-  } else if (status.state === 'not_found') {
-   borderClass = 'border-warning text-warning';
-   dotClass = 'bg-warning';
-   text = 'Not Found';
-  } else if (status.state === 'conflict') {
-   borderClass = 'border-error text-error';
-   dotClass = 'bg-error';
-   text = count > 0 ? ('Conflict (' + count + ')') : 'Conflict';
-   showReview = true;
-   reviewBtn.title = 'Inspect diverged fields before keeping local edits or accepting server state';
-  } else if (status.state === 'syncing') {
-   borderClass = 'border-primary text-primary';
-   dotClass = 'bg-primary fd-live-dot';
-   text = 'Syncing';
-  } else if (status.state === 'auth_paused') {
-   borderClass = 'border-warning text-warning';
-   dotClass = 'bg-warning';
-   text = 'Auth Paused (' + count + ')';
-   showRetry = true;
-   retryBtn.title = 'Re-authenticate and retry queued offline edits';
-  } else if (status.state === 'failed') {
-   borderClass = 'border-error text-error';
-   dotClass = 'bg-error';
-   text = 'Sync Failed (' + failed + ')';
-   showQueue = true;
-   queueBtn.title = 'Inspect, retry, or discard failed offline edits';
-  } else if (status.state === 'offline') {
-   borderClass = 'border-secondary text-on-secondary-container bg-secondary-container';
-   dotClass = 'bg-secondary';
-   text = count > 0 ? ('Offline (' + count + ' pending' + (failed > 0 ? (', ' + failed + ' failed') : '') + ')') : (failed > 0 ? ('Offline (' + failed + ' failed)') : 'Offline');
-   showRetry = count > 0;
-   retryBtn.title = 'Retry syncing queued offline edits';
-  } else if (status.state === 'pending') {
-   borderClass = 'border-secondary text-secondary';
-   dotClass = 'bg-secondary';
-   text = 'Offline (' + count + ' pending' + (failed > 0 ? (', ' + failed + ' failed') : '') + ')';
-   showRetry = true;
-   retryBtn.title = 'Retry syncing queued edits now';
-  }
+  const count = Number(status.pendingCount) || 0, failed = Number(status.failedCount) || 0, conflicts = Number(status.conflictCount) || 0;
+  let borderClass = 'border-outline-variant text-on-surface', dotClass = 'bg-success', text = 'Synced', showRetry = false, showQueue = count > 0 || failed > 0 || conflicts > 0, showReview = false;
+  if (status.state === 'no_matter') { borderClass = 'border-outline-variant text-on-surface-variant'; dotClass = 'border border-outline-variant bg-transparent'; text = 'No Matter'; }
+  else if (status.state === 'not_found') { borderClass = 'border-warning text-warning'; dotClass = 'bg-warning'; text = 'Not Found'; }
+  else if (status.state === 'conflict') { borderClass = 'border-error text-error'; dotClass = 'bg-error'; text = (conflicts || count) > 0 ? ('Conflict (' + (conflicts || count) + ')') : 'Conflict'; showReview = true; reviewBtn.title = 'Inspect diverged fields before keeping local edits or accepting server state'; }
+  else if (status.state === 'syncing') { borderClass = 'border-primary text-primary'; dotClass = 'bg-primary fd-live-dot'; text = 'Syncing'; }
+  else if (status.state === 'auth_paused') { borderClass = 'border-warning text-warning'; dotClass = 'bg-warning'; text = 'Auth Paused (' + count + ')'; showRetry = true; retryBtn.title = 'Re-authenticate and retry queued offline edits'; }
+  else if (status.state === 'failed') { borderClass = 'border-error text-error'; dotClass = 'bg-error'; text = 'Sync Failed (' + failed + ')'; showQueue = true; queueBtn.title = 'Inspect, retry, or discard failed offline edits'; }
+  else if (status.state === 'offline') { borderClass = 'border-secondary text-on-secondary-container bg-secondary-container'; dotClass = 'bg-secondary'; text = count > 0 ? ('Offline (' + count + ' pending' + (failed > 0 ? (', ' + failed + ' failed') : '') + ')') : (failed > 0 ? ('Offline (' + failed + ' failed)') : 'Offline'); showRetry = count > 0; retryBtn.title = 'Retry syncing queued offline edits'; }
+  else if (status.state === 'pending') { borderClass = 'border-secondary text-secondary'; dotClass = 'bg-secondary'; text = 'Offline (' + count + ' pending' + (failed > 0 ? (', ' + failed + ' failed') : '') + ')'; showRetry = true; retryBtn.title = 'Retry syncing queued edits now'; }
   pill.className = 'fd-sync-pill inline-flex items-center gap-xs px-sm py-xs rounded bg-surface border font-mono text-mono-sm shrink-0 ' + borderClass;
   dot.className = 'w-2 h-2 rounded-full shrink-0 ' + dotClass;
   label.textContent = text;
-  retryBtn.hidden = !showRetry;
-  queueBtn.hidden = !showQueue;
-  reviewBtn.hidden = !showReview;
+  retryBtn.hidden = !showRetry; queueBtn.hidden = !showQueue; reviewBtn.hidden = !showReview;
  }
  retryBtn.addEventListener('click', function () {
   const mid = activeMatterId();
@@ -1009,12 +966,17 @@ function mountSyncStatusBadge() {
   const status = (info && info.status) || 'online';
   const pending = Number(info && info.pendingCount) || 0;
   const failed = Number(info && info.failedCount) || 0;
+  const conflicts = Number(info && info.conflictCount) || 0;
   badge.dataset.syncState = status;
   badge.dataset.pendingCount = String(pending);
   badge.dataset.failedCount = String(failed);
+  badge.dataset.conflictCount = String(conflicts);
   if (status === 'syncing') {
    label.textContent = pending > 0 ? ('SYNCING · ' + pending) : 'SYNCING';
    badge.title = 'Replaying ' + pending + ' queued offline update(s)';
+  } else if (status === 'conflict') {
+   label.textContent = conflicts > 0 ? ('CONFLICT · ' + conflicts) : 'CONFLICT';
+   badge.title = 'Sync conflict · click to inspect and resolve';
   } else if (status === 'auth_paused') {
    label.textContent = 'AUTH PAUSED · ' + pending;
    badge.title = 'Session expired · click to inspect ' + pending + ' preserved update(s)';
@@ -1036,7 +998,7 @@ function mountSyncStatusBadge() {
  }
  badge.addEventListener('click', function () {
   const state = typeof getSyncBadgeState === 'function' ? getSyncBadgeState() : null;
-  if (state && (state.failedCount > 0 || state.authPaused || !state.online)) {
+  if (state && (state.conflictCount > 0 || state.failedCount > 0 || state.authPaused || !state.online)) {
    if (typeof openOfflineQueueDrawer === 'function') openOfflineQueueDrawer({ triggerEl: badge });
    return;
   }
