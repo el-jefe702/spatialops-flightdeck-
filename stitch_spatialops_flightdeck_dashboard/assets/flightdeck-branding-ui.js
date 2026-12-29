@@ -1148,8 +1148,6 @@
   function renderReviewSummary() {
     readFormIntoState();
     const host = $('wizard-review-summary');
-    if (!host) return;
-    host.textContent = '';
 
     function buildCard(titleText, rows) {
       const card = document.createElement('div');
@@ -1176,45 +1174,56 @@
       return card;
     }
 
-    host.appendChild(buildCard('Identity & Dossier', [
-      ['Brand', state.identity.brand_name],
-      ['Slug', state.slug],
-      ['Legal Entity', state.identity.legal_entity],
-      ['Industry', state.identity.industry],
-      ['Brand Tone', state.identity.brand_tone],
-      ['Phone', state.identity.phone],
-      ['Address', state.identity.street_address],
-      ['Support', state.identity.support_label]
-    ]));
+    if (host) {
+      host.textContent = '';
 
-    const wcagPass = state.latestKit && state.latestKit.wcag_contrast
-      ? (state.latestKit.wcag_contrast.passes_aa ? 'PASS (WCAG 2.1 AA)' : 'WARNING')
-      : 'PENDING PREVIEW';
+      host.appendChild(buildCard('Identity & Dossier', [
+        ['Brand', state.identity.brand_name],
+        ['Slug', state.slug],
+        ['Legal Entity', state.identity.legal_entity],
+        ['Industry', state.identity.industry],
+        ['Brand Tone', state.identity.brand_tone],
+        ['Phone', state.identity.phone],
+        ['Address', state.identity.street_address],
+        ['Support', state.identity.support_label]
+      ]));
 
-    host.appendChild(buildCard('Theme & Typography', [
-      ['WCAG Status', wcagPass],
-      ['Primary / Sec', state.theme.primary + ' / ' + state.theme.secondary],
-      ['Canvas / Surf', state.theme.canvas + ' / ' + state.theme.surface],
-      ['Display Font', state.theme.font_display],
-      ['Body Font', state.theme.font_body],
-      ['Mono Font', state.theme.font_mono]
-    ]));
+      const wcagPass = state.latestKit && state.latestKit.wcag_contrast
+        ? (state.latestKit.wcag_contrast.passes_aa ? 'PASS (WCAG 2.1 AA)' : 'WARNING')
+        : 'PENDING PREVIEW';
 
-    const customAssets = (state.visuals && state.visuals.custom_assets) || {};
-    host.appendChild(buildCard('Brand Kit & Assets', [
-      ['Emblem Style', state.visuals.emblem_style],
-      ['Backdrop', state.visuals.backdrop_style],
-      ['Mark Slot', customAssets.mark ? customAssets.mark.filename : 'Generated SVG'],
-      ['Logo Slot', customAssets.logo ? customAssets.logo.filename : 'Generated SVG'],
-      ['Hero Slot', customAssets.hero_graphic ? customAssets.hero_graphic.filename : 'Generated SVG']
-    ]));
+      host.appendChild(buildCard('Theme & Typography', [
+        ['WCAG Status', wcagPass],
+        ['Primary / Sec', state.theme.primary + ' / ' + state.theme.secondary],
+        ['Canvas / Surf', state.theme.canvas + ' / ' + state.theme.surface],
+        ['Display Font', state.theme.font_display],
+        ['Body Font', state.theme.font_body],
+        ['Mono Font', state.theme.font_mono]
+      ]));
 
-    host.appendChild(buildCard('Website & Schemas', [
-      ['Zola Website', state.site.enabled ? 'Enabled' : 'Disabled'],
-      ['Site Title', state.site.enabled ? (state.site.title || state.identity.brand_name) : '—'],
-      ['Typst Schemas', String((state.document_schemas || []).length) + ' enabled'],
-      ['Selected', (state.document_schemas || []).join(', ') || 'None']
-    ]));
+      const customAssets = (state.visuals && state.visuals.custom_assets) || {};
+      host.appendChild(buildCard('Brand Kit & Assets', [
+        ['Emblem Style', state.visuals.emblem_style],
+        ['Backdrop', state.visuals.backdrop_style],
+        ['Mark Slot', customAssets.mark ? customAssets.mark.filename : 'Generated SVG'],
+        ['Logo Slot', customAssets.logo ? customAssets.logo.filename : 'Generated SVG'],
+        ['Hero Slot', customAssets.hero_graphic ? customAssets.hero_graphic.filename : 'Generated SVG']
+      ]));
+
+      host.appendChild(buildCard('Website & Schemas', [
+        ['Zola Website', state.site.enabled ? 'Enabled' : 'Disabled'],
+        ['Site Title', state.site.enabled ? (state.site.title || state.identity.brand_name) : '—'],
+        ['Typst Schemas', String((state.document_schemas || []).length) + ' enabled'],
+        ['Selected', (state.document_schemas || []).join(', ') || 'None']
+      ]));
+    }
+
+    const pill = $('review-isolation-pill');
+    if (pill && FB && typeof FB.containsParentBrand === 'function') {
+      const hasLeak = Boolean(FB.containsParentBrand(JSON.stringify(buildRequestPayload())));
+      pill.textContent = hasLeak ? 'PARENT BRAND DETECTED' : 'ZERO PARENT MARKS';
+      pill.className = 'fd-wcag-badge ' + (hasLeak ? 'is-fail' : 'is-pass');
+    }
   }
 
   function goToStep(targetStep, skipValidation) {
@@ -1287,43 +1296,6 @@
     }
     saveDraftNow(true);
     return true;
-  }
-
-  function renderReviewSummary() {
-    const grid = $('review-summary-grid');
-    if (!grid) return;
-    readFormIntoState();
-    grid.textContent = '';
-
-    const items = [
-      ['Company & Slug', (state.identity.brand_name || '—') + ' (' + (state.slug || '—') + ')'],
-      ['Isolation Mode', state.isolation_mode],
-      ['Legal Entity / Industry', (state.dossier.legal_entity || '—') + ' · ' + (state.dossier.industry || '—')],
-      ['Typography', state.theme.font_display + ' / ' + state.theme.font_body + ' / ' + state.theme.font_mono],
-      ['Palette', state.theme.primary + ' · ' + state.theme.secondary + ' · ' + state.theme.canvas],
-      ['Website & Schema', (state.schemas.website_url || state.identity.domain || '—') + ' · ' + state.schemas.doc_template]
-    ];
-
-    items.forEach(function (pair) {
-      const card = document.createElement('div');
-      card.className = 'fd-review-card';
-      const k = document.createElement('span');
-      k.className = 'font-mono text-[10px] uppercase tracking-wider text-[#94A3B8]';
-      k.textContent = pair[0];
-      const v = document.createElement('span');
-      v.className = 'font-mono text-xs text-[#F8FAFC] break-words';
-      v.textContent = pair[1];
-      card.appendChild(k);
-      card.appendChild(v);
-      grid.appendChild(card);
-    });
-
-    const pill = $('review-isolation-pill');
-    if (pill) {
-      const hasLeak = FB.containsParentBrand(JSON.stringify(buildRequestPayload()));
-      pill.textContent = hasLeak ? 'PARENT BRAND DETECTED' : 'ZERO PARENT MARKS';
-      pill.className = 'fd-wcag-badge ' + (hasLeak ? 'is-fail' : 'is-pass');
-    }
   }
 
   function renderPresetCards() {
