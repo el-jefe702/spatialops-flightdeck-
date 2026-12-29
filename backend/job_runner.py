@@ -306,11 +306,6 @@ class JobRunner:
         )
         self._shutting_down = False
 
-    def _resolve_caller_tenant(self, tenant_id: str | None = None) -> str:
-        if tenant_id is not None and str(tenant_id).strip() != "":
-            return db.validate_tenant_id(tenant_id)
-        return db.get_current_tenant_id()
-
     def _evict_if_needed(self) -> None:
         while len(self._jobs) >= self._max_jobs:
             evicted = False
@@ -332,15 +327,15 @@ class JobRunner:
         matter_id: str | None,
         stage: str,
         steps: list[tuple[str, str, Callable[[JobContext], Any]]],
+        tenant_id: str,
         finalize_fn: Callable[[JobContext], dict[str, Any]] | None = None,
         initial_data: dict[str, Any] | None = None,
-        tenant_id: str | None = None,
     ) -> dict[str, Any]:
         valid_mid: str | None = None
         if matter_id is not None and str(matter_id).strip() != "":
             valid_mid = validate_matter_id(matter_id)
 
-        resolved_tid = self._resolve_caller_tenant(tenant_id)
+        resolved_tid = db.validate_tenant_id(tenant_id)
         job_id = f"job_{uuid.uuid4().hex[:12]}"
         rec = _JobRecord(
             job_id=job_id,
@@ -743,8 +738,23 @@ _OTHER_JR_MOD = (
 RUNNER: JobRunner = getattr(_OTHER_JR_MOD, "RUNNER", None) or JobRunner(max_jobs=MAX_JOBS)
 
 
-def start_job(**kwargs: Any) -> dict[str, Any]:
-    return RUNNER.start_job(**kwargs)
+def start_job(
+    *,
+    matter_id: str | None,
+    stage: str,
+    steps: list[tuple[str, str, Callable[[JobContext], Any]]],
+    tenant_id: str,
+    finalize_fn: Callable[[JobContext], dict[str, Any]] | None = None,
+    initial_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return RUNNER.start_job(
+        matter_id=matter_id,
+        stage=stage,
+        steps=steps,
+        tenant_id=tenant_id,
+        finalize_fn=finalize_fn,
+        initial_data=initial_data,
+    )
 
 
 def get_job(
