@@ -41,7 +41,7 @@
         "assignments": {
           "assignments": [
             {
-              "value": "={{ ({ spatialops: 'SpatialOps', 'spatialops, llc': 'SpatialOps', slcreations: 'SLCreations', 'slcreations, llc': 'SLCreations', 'defiant fungi': 'Defiant Fungi', fieldit: 'FieldIT', 'field it': 'FieldIT' })[String($json.entity || $json.avenue || 'SpatialOps').trim().toLowerCase()] || 'SpatialOps' }}",
+              "value": "={{ $json.is_external_tenant === true ? (String($json.entity || $json.avenue || 'FieldIT-WhiteLabel').trim() || 'FieldIT-WhiteLabel') : (({ spatialops: 'SpatialOps', 'spatialops, llc': 'SpatialOps', slcreations: 'SLCreations', 'slcreations, llc': 'SLCreations', 'defiant fungi': 'Defiant Fungi', fieldit: 'FieldIT', 'field it': 'FieldIT', 'fieldit-whitelabel': 'FieldIT-WhiteLabel' })[String($json.entity || $json.avenue || '').trim().toLowerCase()] || String($json.entity || $json.avenue || 'FieldIT-WhiteLabel').trim() || 'FieldIT-WhiteLabel') }}",
               "type": "string",
               "id": "norm-entity",
               "name": "entity"

@@ -1917,10 +1917,14 @@ def check_request_auth(headers: Any, path: str) -> AuthResult:
 class FlightDeckAPIHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
-    server_version = "SpatialOpsFlightDeckAPI/1.2"
+    server_version = "WorkspaceAPI/1.2"
+    sys_version = ""
     _ollama_generate = staticmethod(ollama_helpers._ollama_generate)
     _generate_nickname = staticmethod(ollama_helpers._generate_nickname)
     _estimate_entity_quote = staticmethod(ollama_helpers._estimate_entity_quote)
+
+    def version_string(self) -> str:
+        return self.server_version
 
     def setup(self) -> None:
         if self.timeout is None:
@@ -2369,6 +2373,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 billing_period = db.current_billing_period(now_ts)
                 with STATE_LOCK:
                     snapshot = db.get_billing_status_snapshot(tenant_id, billing_period=billing_period)
+                is_internal_admin = principal.is_admin()
                 stdlib_status = billing.get_billing_status(
                     tenant_id=tenant_id,
                     now=now_ts,
@@ -2376,6 +2381,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     plan=snapshot["plan"],
                     usage=snapshot["monthly_usage"],
                     plans=snapshot["plans"],
+                    include_internal_avenues=is_internal_admin,
                 )
                 sync_status = get_billing_status(
                     tenant_id=tenant_id,
@@ -2391,6 +2397,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 merged_status = dict(sync_status)
                 merged_status.update(stdlib_status)
                 merged_status["usage"] = merged_usage
+                if not is_internal_admin:
+                    merged_status.pop("internal_avenues_exempt", None)
                 self._send_json(200, merged_status, send_body=send_body)
                 return
             if parsed.path == "/api/ollama/tags":

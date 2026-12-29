@@ -1131,6 +1131,7 @@ def get_billing_status(
     plan: Any = _UNSET,
     usage: Any = _UNSET,
     plans: Any = _UNSET,
+    include_internal_avenues: bool = True,
 ) -> Dict[str, Any]:
     """Return local cached subscription, plan, quota, and entitlement summary for UI/API."""
     tid = normalize_tenant_id(tenant_id)
@@ -1150,7 +1151,7 @@ def get_billing_status(
         plans=plans,
     )
 
-    return {
+    result: Dict[str, Any] = {
         "ok": True,
         "tenant_id": tid,
         "billing_period": period,
@@ -1170,8 +1171,10 @@ def get_billing_status(
             "seat_limit": min(int(resolved_plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and resolved_plan) else 0,
             "total_events": resolved_usage["total_events"],
         },
-        "internal_avenues_exempt": ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"],
     }
+    if include_internal_avenues:
+        result["internal_avenues_exempt"] = ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"]
+    return result
 
 
 def _resolve_invoice_stripe_key(tenant_id: str, entity: str, white_label: bool) -> Tuple[str, str]:

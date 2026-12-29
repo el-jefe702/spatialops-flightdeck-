@@ -334,7 +334,7 @@ def test_health_endpoint_quick_check_ok_and_503_on_failure(
     routes_get.handle_get(h_ok)
     assert h_ok.status_code == 200
     assert h_ok.payload["status"] == "ok"
-    assert h_ok.payload["service"] == "spatialops-flightdeck-api"
+    assert h_ok.payload["service"] == "workspace-api"
     assert h_ok.payload["storage"] == "sqlite-wal"
     assert h_ok.payload["db_ok"] is True
     assert h_ok.payload["db_status"] == "ok"

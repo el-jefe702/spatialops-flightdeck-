@@ -162,7 +162,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         payload: dict[str, Any] = {
             **telemetry,
             "status": "ok" if db_ok else "degraded",
-            "service": "spatialops-flightdeck-api",
+            "service": "workspace-api",
             "storage": db.storage_backend_name(),
             "object_storage": "s3" if doc_helpers.is_s3_enabled() else "local",
             "db_status": "ok" if db_ok else "error",
@@ -540,16 +540,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 send_body=send_body,
             )
             return
+        is_admin = db.get_handler_principal(self).is_admin()
         if not state.get("matter_id"):
+            empty_payload: dict[str, Any] = {
+                "empty": True,
+                "tenant_id": db.get_current_tenant_id(),
+                "matter_id": None,
+                "files": [],
+            }
+            if is_admin:
+                empty_payload["host_folder"] = ""
             self._send_json(
                 200,
-                {
-                    "empty": True,
-                    "tenant_id": db.get_current_tenant_id(),
-                    "matter_id": None,
-                    "host_folder": "",
-                    "files": [],
-                },
+                empty_payload,
                 send_body=send_body,
             )
             return
@@ -559,20 +562,22 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
             return
         prefix = doc_helpers.matter_prefix(mid, tenant_id=tenant_id)
+        files_payload: dict[str, Any] = {
+            "empty": False,
+            "tenant_id": tenant_id,
+            "matter_id": mid,
+            "storage_prefix": prefix,
+            "files": doc_helpers.list_matter_objects(mid, tenant_id=tenant_id),
+        }
+        if is_admin:
+            files_payload["host_folder"] = (
+                f"s3://{doc_helpers.s3_bucket()}/{prefix}"
+                if doc_helpers.is_s3_enabled()
+                else f"data/tenants/{tenant_id}/{safe_slug(mid)}"
+            )
         self._send_json(
             200,
-            {
-                "empty": False,
-                "tenant_id": tenant_id,
-                "matter_id": mid,
-                "host_folder": (
-                    f"s3://{doc_helpers.s3_bucket()}/{prefix}"
-                    if doc_helpers.is_s3_enabled()
-                    else f"data/tenants/{tenant_id}/{safe_slug(mid)}"
-                ),
-                "storage_prefix": prefix,
-                "files": doc_helpers.list_matter_objects(mid, tenant_id=tenant_id),
-            },
+            files_payload,
             send_body=send_body,
         )
         return
