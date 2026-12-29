@@ -471,7 +471,7 @@ def test_mcp_sync_colab_url_blocks_ssrf_and_redacts_secrets(
 
     monkeypatch.setattr(urllib.request, "urlopen", _raise_leaky_error)
     res_err = mcp_cad_server.sync_colab_url(
-        get_url="https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get",
+        get_url="https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get",
         token="webhook-secret-xyz-789",
     )
     assert res_err["status"] == "error"
@@ -495,7 +495,7 @@ def test_mcp_sync_colab_url_blocks_ssrf_and_redacts_secrets(
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=10.0: _LeakyResp())
     res_bad_remote = mcp_cad_server.sync_colab_url(
-        get_url="https://n8n.defiantfungi.com/webhook/flightdeck-colab-url-get",
+        get_url="https://n8n.spatialops.llc/webhook/flightdeck-colab-url-get",
         token="webhook-secret-xyz-789",
     )
     assert res_bad_remote["status"] == "error"

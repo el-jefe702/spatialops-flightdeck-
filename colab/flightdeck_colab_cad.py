@@ -3,7 +3,7 @@ import datetime, gc, json, os, re, socket, subprocess, tempfile, threading, time
 from pathlib import Path
 from typing import Any
 
-DEFAULT_N8N_WEBHOOK_URL = "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url"
+DEFAULT_N8N_WEBHOOK_URL = "https://n8n.spatialops.llc/webhook/flightdeck-colab-url"
 
 
 def _colab_secret(name: str, default: str = "") -> str:

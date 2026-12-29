@@ -18,7 +18,7 @@ n8n webhook endpoints using non-destructive dry-run and invalid-input contract p
   12. /webhook/stripe-billing-webhook
 
 Environment variables (never commit tokens/secrets):
-  N8N_BASE_URL              Base n8n URL (default: https://n8n.defiantfungi.com)
+  N8N_BASE_URL              Base n8n URL (default: https://n8n.spatialops.llc)
   N8N_WEBHOOK_AUTH_TOKEN    Header Auth value for protected webhooks (required)
   N8N_WEBHOOK_AUTH_HEADER   Auth header name (default: Authorization)
   CF_ACCESS_JWT             Optional Cf-Access-Jwt-Assertion header
@@ -181,7 +181,7 @@ def _resolve_base_url(cli_base_url: str | None = None) -> str:
         cli_base_url
         or os.environ.get("N8N_BASE_URL")
         or os.environ.get("N8N_URL")
-        or "https://n8n.defiantfungi.com"
+        or "https://n8n.spatialops.llc"
     )
     return raw.strip().rstrip("/")
 
@@ -1082,7 +1082,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--base-url",
         default=None,
-        help="Override N8N_BASE_URL (default: env N8N_BASE_URL or https://n8n.defiantfungi.com)",
+        help="Override N8N_BASE_URL (default: env N8N_BASE_URL or https://n8n.spatialops.llc)",
     )
     parser.add_argument(
         "--timeout",

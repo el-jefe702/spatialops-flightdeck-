@@ -51,12 +51,12 @@
         "access.token.lifespan": "900"
       },
       "redirectUris": [
-        "https://fd.defiantfungi.com/*",
+        "https://fd.spatialops.llc/*",
         "https://*.fieldit.app/*",
         "http://127.0.0.1:8726/*"
       ],
       "webOrigins": [
-        "https://fd.defiantfungi.com",
+        "https://fd.spatialops.llc",
         "https://*.fieldit.app",
         "http://127.0.0.1:8726"
       ],

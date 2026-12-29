@@ -998,17 +998,17 @@ def test_same_origin_token_proxy_and_multitenant_auth_config(
         monkeypatch.setenv("OIDC_CLIENT_ID", "flightdeck-spa")
         monkeypatch.setenv("OIDC_TOKEN_URL", upstream_token_url)
         monkeypatch.setenv("OIDC_AUTHORIZE_URL", "https://sso.spatialops.test/realms/flightdeck/protocol/openid-connect/auth")
-        monkeypatch.setenv("OIDC_REDIRECT_URI", "https://fd.defiantfungi.com/")
+        monkeypatch.setenv("OIDC_REDIRECT_URI", "https://fd.spatialops.llc/")
 
         # 1) /api/auth/config returns same-origin /api/auth/oidc/token and derives tenant redirect_uri
         status, primary_cfg = _http_json(
             f"{base_url}/api/auth/config",
-            headers={"X-Forwarded-Host": "fd.defiantfungi.com", "X-Forwarded-Proto": "https"},
+            headers={"X-Forwarded-Host": "fd.spatialops.llc", "X-Forwarded-Proto": "https"},
         )
         assert status == 200
         assert primary_cfg["enabled"] is True
         assert primary_cfg["token_url"] == "/api/auth/oidc/token"
-        assert primary_cfg["redirect_uri"] == "https://fd.defiantfungi.com/"
+        assert primary_cfg["redirect_uri"] == "https://fd.spatialops.llc/"
 
         status, tenant_cfg = _http_json(
             f"{base_url}/api/auth/config",
@@ -1214,7 +1214,7 @@ const sandbox = {
         client_id: 'flightdeck-spa',
         authorize_url: 'https://sso.spatialops.test/realms/spatialops-flightdeck/protocol/openid-connect/auth',
         token_url: '/api/auth/oidc/token',
-        redirect_uri: 'https://fd.defiantfungi.com/',
+        redirect_uri: 'https://fd.spatialops.llc/',
         scopes: 'openid profile email offline_access',
       });
     }

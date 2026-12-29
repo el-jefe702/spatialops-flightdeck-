@@ -11,7 +11,7 @@ Environment variables:
   OIDC_AUDIENCE             Optional OAuth2 audience (resource/API identifier)
   OIDC_SCOPE                Optional OAuth2 space-delimited scopes
   FLIGHTDECK_TENANT_API_KEY Optional tenant-scoped bearer API key (fallback: FLIGHTDECK_BEARER_TOKEN)
-  CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID (for https://fd.defiantfungi.com)
+  CF_ACCESS_CLIENT_ID       Optional Cloudflare Access Service Token Client ID (for https://fd.spatialops.llc)
   CF_ACCESS_CLIENT_SECRET   Optional Cloudflare Access Service Token Client Secret
 """
 from __future__ import annotations

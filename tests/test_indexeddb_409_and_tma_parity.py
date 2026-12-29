@@ -320,9 +320,41 @@ def test_tma_html_wires_branding_slots_and_hides_internal_env_vars_and_domains()
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_ALLOWED_USER_IDS",
         "defiantfungi.com",
+        "spatialops.llc",
         "<code>.env</code>",
     ):
         assert forbidden not in html, f"tma.html must not expose {forbidden!r}"
+
+
+def test_brand_publisher_rewrites_spatialops_and_legacy_defiantfungi_tma_urls() -> None:
+    from backend import brand_publisher
+
+    template_html = (
+        "<html><head><title>Portal</title></head><body>"
+        '<a href="https://fd.spatialops.llc/tma">Portal Primary</a>'
+        '<a href="https://flightdeck.spatialops.llc/tma">Mobile Primary</a>'
+        '<a href="https://fd.defiantfungi.com/tma">Portal Legacy</a>'
+        '<a href="https://flightdeck.defiantfungi.com/tma">Mobile Legacy</a>'
+        "</body></html>"
+    )
+    rendered = brand_publisher.render_tenant_html(
+        "acme-ops",
+        {
+            "display_name": "Acme Ops",
+            "tagline": "ACME FIELD OPERATIONS",
+            "background": "#0F172A",
+        },
+        template_html,
+        page_name="tma.html",
+    )
+    assert rendered.count('href="/tma"') == 4
+    for host in (
+        "fd.spatialops.llc",
+        "flightdeck.spatialops.llc",
+        "fd.defiantfungi.com",
+        "flightdeck.defiantfungi.com",
+    ):
+        assert host not in rendered
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
