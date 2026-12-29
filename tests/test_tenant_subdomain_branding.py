@@ -234,8 +234,8 @@ def test_nginx_conf_wildcard_tenant_proxy_rules_and_header_stripping() -> None:
     nginx = (REPO_ROOT / "nginx.conf").read_text(encoding="utf-8")
 
     # Wildcard *.fieldit.app server block with tenant_slug capture
-    assert r"server_name ~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$;" in nginx
-    wildcard_block = nginx[nginx.index(r"server_name ~^(?<tenant_slug>") :]
+    assert r'server_name "~^(?<tenant_slug>[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.fieldit\.app$";' in nginx
+    wildcard_block = nginx[nginx.index(r'server_name "~^(?<tenant_slug>') :]
     # Server-wide block must NOT gate /api/ or /healthz before first brand.css publish
     before_first_location = wildcard_block[: wildcard_block.index("location = / {")]
     assert "if (!-f /usr/share/nginx/tenants/$tenant_slug/brand.css)" not in before_first_location
