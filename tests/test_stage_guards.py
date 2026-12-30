@@ -30,13 +30,15 @@ import stage_guards  # noqa: E402
 
 
 class _DummyHandler:
-    def __init__(self, path: str = "") -> None:
+    def __init__(self, path: str = "", *, principal: db.AuthPrincipal | None = None) -> None:
         self.path = path
         self.headers: dict[str, str] = {"X-Tenant-Id": "internal"}
         self.status_code: int = 0
         self.headers_out: dict[str, str] = {}
         self.json_body: Any = None
         self.wfile = io.BytesIO()
+        if principal is not None:
+            self.auth_principal = principal
 
     def _send_json(self, code: int, payload: Any, send_body: bool = True) -> None:
         self.status_code = code
@@ -1615,3 +1617,341 @@ function runScenario(serverResponse) {
 """
     res = subprocess.run([node_bin, "-e", script, str(actions_path)], capture_output=True, text=True, check=False)
     assert res.returncode == 0, f"Stage 05 freeze confirmation JS test failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
+
+
+# ---------------------------------------------------------------------------
+# 11. Centralized Post-Approval Quote Lock, CAD RBAC, Discovery Preservation,
+#     Completed-Gate Reinject Protection, and Frozen Revision Immutability
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("approval_verdict", ["APPROVED", "PILOT_ZERO"])
+def test_stage03m1_quote_and_estimate_locked_after_approval(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, approval_verdict: str
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261229-001"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Quote Lock Rig", intake_summary="Bracket")
+
+    # Declarative precondition table enables block_post_approval_quote on quote & estimate only
+    assert stage_guards.STAGE_ROUTE_PRECONDITIONS["POST /api/stage03m1/quote"].block_post_approval_quote is True
+    assert stage_guards.STAGE_ROUTE_PRECONDITIONS["POST /api/stage03m1/estimate"].block_post_approval_quote is True
+    assert stage_guards.STAGE_ROUTE_PRECONDITIONS["POST /api/stage03m1/approve"].block_post_approval_quote is False
+
+    # Pre-approval quote save succeeds
+    h_pre = _DummyHandler("/api/stage03m1/quote")
+    routes_stage01.handle_post_stage01(
+        h_pre,
+        "/api/stage03m1/quote",
+        {
+            "matter_id": mid,
+            "pricing_tier": "PARTNER_25",
+            "overhead_floor_usd": 120.0,
+            "line_items": [
+                {
+                    "title": "CAD Modeling",
+                    "category": "Labor",
+                    "quantity": 4,
+                    "unit_label": "hr",
+                    "unit_rate": 100.0,
+                    "taxable": True,
+                }
+            ],
+        },
+    )
+    assert h_pre.status_code == 200
+
+    # Approve Stage 03-M1 gate
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": approval_verdict}},
+        allow_quote_approval=True,
+    )
+    before = db.get_state("internal", mid)
+    before_items = list(before.get("quote_line_items") or [])
+    assert len(before_items) == 1
+
+    # Post-approval POST /api/stage03m1/quote -> 409 QUOTE_BRAKE_ENGAGED, zero DB mutation
+    h_quote = _DummyHandler("/api/stage03m1/quote")
+    routes_stage01.handle_post_stage01(
+        h_quote,
+        "/api/stage03m1/quote",
+        {
+            "matter_id": mid,
+            "pricing_tier": "FULL",
+            "overhead_floor_usd": 10.0,
+            "line_items": [
+                {
+                    "title": "Tampered Line Item",
+                    "category": "Labor",
+                    "quantity": 1,
+                    "unit_label": "lot",
+                    "unit_rate": 1.0,
+                    "taxable": False,
+                }
+            ],
+        },
+    )
+    assert h_quote.status_code == 409
+    _assert_structured_error(h_quote.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+    assert "POST /api/stage03m1/approve" in h_quote.json_body["message"]
+
+    # Post-approval POST /api/stage03m1/estimate -> 409 QUOTE_BRAKE_ENGAGED, zero DB mutation
+    h_est = _DummyHandler("/api/stage03m1/estimate")
+    routes_stage01.handle_post_stage01(
+        h_est,
+        "/api/stage03m1/estimate",
+        {"matter_id": mid, "pricing_tier": "FULL", "content": "Attempted re-estimate"},
+    )
+    assert h_est.status_code == 409
+    _assert_structured_error(h_est.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+    assert "POST /api/stage03m1/approve" in h_est.json_body["message"]
+
+    after = db.get_state("internal", mid)
+    assert after["pricing_tier"] == before["pricing_tier"]
+    assert after["quote_usd"] == before["quote_usd"]
+    assert after["full_value_usd"] == before["full_value_usd"]
+    assert after["overhead_floor_usd"] == before["overhead_floor_usd"]
+    assert after["gates"]["03-m1"] == approval_verdict
+    assert after.get("quote_line_items") == before_items
+
+
+def test_stage02_generate_enforces_cad_archetype_rbac_for_non_admin_and_allows_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261229-002"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="CAD RBAC Rig", intake_summary="Enclosure")
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "cad_archetype": "enclosure_box",
+            "discovery_json": {"cad_archetype": "enclosure_box"},
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
+    )
+
+    non_admin = db.AuthPrincipal(
+        user_id="tenant-op-1",
+        tenant_id="internal",
+        role="tenant_admin",
+        allowed_avenues=("SpatialOps",),
+        auth_method="api_key",
+    )
+
+    # Non-admin requesting cad_archetype="none", "NONE", or clearing with "" -> 403 FORBIDDEN_ADMIN_ONLY
+    for bad_arch in ("none", "NONE", ""):
+        h_deny = _DummyHandler("/api/stage02/generate", principal=non_admin)
+        routes_stage02.handle_post_stage02(
+            h_deny,
+            "/api/stage02/generate",
+            {"matter_id": mid, "kind": "all", "cad_archetype": bad_arch},
+        )
+        assert h_deny.status_code == 403, f"Expected 403 for cad_archetype={bad_arch!r}, got {h_deny.status_code}"
+        _assert_structured_error(h_deny.json_body, "FORBIDDEN_ADMIN_ONLY", mid)
+        assert h_deny.json_body["role"] == "tenant_admin"
+
+    # Zero side effects: gate 02 still PENDING, cad_archetype unchanged, no files written
+    mid_state = db.get_state("internal", mid)
+    assert mid_state["gates"]["02"] == "PENDING"
+    assert mid_state["cad_archetype"] == "enclosure_box"
+    assert not (data_dir / "tenants" / "internal" / mid).exists()
+
+    # internal_admin remains able to run POST /api/stage02/generate with cad_archetype="none"
+    h_admin = _DummyHandler("/api/stage02/generate")
+    routes_stage02.handle_post_stage02(
+        h_admin,
+        "/api/stage02/generate",
+        {"matter_id": mid, "kind": "cad", "cad_archetype": "none"},
+    )
+    assert h_admin.status_code == 200
+    assert h_admin.json_body["cad_archetype"] == "none"
+    after_admin = db.get_state("internal", mid)
+    assert after_admin["cad_archetype"] == "none"
+    assert after_admin["gates"]["02"] == "FILES_PRODUCED"
+
+
+def test_stage01_discover_and_lock_specs_preserve_discovery_json_cad_archetype(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import json
+
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261229-003"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Discovery Preserve Rig", intake_summary="Bracket")
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "cad_archetype": "l_bracket",
+            "discovery_json": {
+                "cad_archetype": "l_bracket",
+                "custom_meta": "keep-me",
+                "notes": "Initial shop notes",
+            },
+        },
+    )
+
+    # Repeated POST /api/stage01/discover preserves cad_archetype and custom_meta
+    for brief in ("First discovery pass", "Second discovery pass"):
+        h_disc = _DummyHandler("/api/stage01/discover")
+        routes_stage01.handle_post_stage01(
+            h_disc,
+            "/api/stage01/discover",
+            {"matter_id": mid, "brief": brief},
+        )
+        assert h_disc.status_code == 200
+        disc_after = json.loads(db.get_state("internal", mid)["discovery_json"])
+        assert disc_after["cad_archetype"] == "l_bracket"
+        assert disc_after["custom_meta"] == "keep-me"
+        assert disc_after["notes"] == "Initial shop notes"
+        assert len(disc_after["questions"]) >= 3
+
+    # Repeated POST /api/stage01/lock_specs preserves cad_archetype and custom_meta
+    for note_text in ("Locked tolerances +/-0.1mm", "Updated locked tolerances +/-0.05mm"):
+        h_lock = _DummyHandler("/api/stage01/lock_specs")
+        routes_stage01.handle_post_stage01(
+            h_lock,
+            "/api/stage01/lock_specs",
+            {
+                "matter_id": mid,
+                "questions": [{"id": "SPEC-01", "question": "Material?", "answer": "6061-T6"}],
+                "notes": note_text,
+            },
+        )
+        assert h_lock.status_code == 200
+        disc_locked = json.loads(db.get_state("internal", mid)["discovery_json"])
+        assert disc_locked["cad_archetype"] == "l_bracket"
+        assert disc_locked["custom_meta"] == "keep-me"
+        assert disc_locked["notes"] == note_text
+
+
+@pytest.mark.parametrize(
+    ("stage_code", "completed_verdict", "prereq_gates"),
+    [
+        ("02", "FILES_PRODUCED", {"03-m1": "APPROVED", "02": "FILES_PRODUCED"}),
+        ("02", "REVISED_V1_2", {"03-m1": "APPROVED", "02": "REVISED_V1_2"}),
+        ("02c", "PASS", {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}),
+        ("03-m2", "INVOICE_ISSUED", {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "03-m2": "INVOICE_ISSUED"}),
+        ("03-m2", "PAID", {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "03-m2": "PAID"}),
+        ("04", "COMMITTED_V1_1", {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1"}),
+        ("05", "SHIPPED_V1_1", {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS", "04": "COMMITTED_V1_1", "05": "SHIPPED_V1_1"}),
+    ],
+)
+def test_handle_reinject_preserves_completed_gates_and_keeps_stage05_bundle_working(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    stage_code: str,
+    completed_verdict: str,
+    prereq_gates: dict[str, str],
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = f"MAT-20261229-1{stage_code.replace('-', '')[:2].ljust(2, '0')}"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Reinject Keep Rig", intake_summary="Housing")
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "selectedStage": stage_code,
+            "gates": prereq_gates,
+        },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    recorded_flags: list[bool] = []
+    real_update_state = db.update_state
+
+    def _spy_update_state(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        recorded_flags.append(bool(kwargs.get("allow_protected_gates", False)))
+        return real_update_state(*args, **kwargs)
+
+    monkeypatch.setattr(db, "update_state", _spy_update_state)
+
+    code, body = flightdeck_app.handle_reinject(
+        mid,
+        {"matter_id": mid, "inference_summary": f"Field note for stage {stage_code}"},
+        tenant_id="internal",
+    )
+    assert code == 200
+    assert body["selectedStage"] == stage_code
+    assert recorded_flags == [False]
+
+    after = db.get_state("internal", mid)
+    assert after["gates"][stage_code] == completed_verdict
+
+    if stage_code in ("04", "05"):
+        h_05 = _DummyHandler(f"/api/stage05/bundle?matter_id={mid}")
+        routes_get.handle_get(h_05)
+        assert h_05.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(h_05.wfile.getvalue()), "r") as zf:
+            assert "release_bundle_manifest.json" in zf.namelist()
+
+
+def test_frozen_matter_rejects_mismatched_revision_and_strips_echoed_revision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261229-009"
+    seeded = _seed_frozen_shipped_matter(mid, archived=False)
+    assert seeded["revision"] == "v1.1"
+
+    # Direct helper check: mismatched or missing current_state rejects revision
+    assert stage_guards.is_frozen_lifecycle_only_state_payload(
+        {"matter_id": mid, "archived": True, "revision": "v1.2"},
+        current_state=seeded,
+    ) is False
+    assert stage_guards.is_frozen_lifecycle_only_state_payload(
+        {"matter_id": mid, "archived": True, "revision": "v1.1"},
+        current_state=seeded,
+    ) is True
+    assert stage_guards.is_frozen_lifecycle_only_state_payload(
+        {"matter_id": mid, "archived": True, "revision": "v1.1"},
+        current_state=None,
+    ) is False
+
+    # Mutating revision on frozen matter -> 409 MATTER_FROZEN
+    for bad_payload in (
+        {"matter_id": mid, "archived": True, "revision": "v1.2"},
+        {"matter_id": mid, "frozenRelease": False, "revision": "v2.0"},
+        {"matter_id": mid, "archived": True, "revision": None},
+    ):
+        h_bad = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(h_bad, "/api/state", bad_payload)
+        assert h_bad.status_code == 409, f"Expected 409 for {bad_payload!r}, got {h_bad.status_code}"
+        _assert_structured_error(h_bad.json_body, "MATTER_FROZEN", mid)
+
+    assert db.get_state("internal", mid)["revision"] == "v1.1"
+
+    # Echoed unchanged revision with archived=True succeeds AND strips revision before db.update_state
+    seen_bodies: list[dict[str, Any]] = []
+    real_update_state = db.update_state
+
+    def _spy_update_state(tid: str, body: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        seen_bodies.append(dict(body))
+        return real_update_state(tid, body, *args, **kwargs)
+
+    monkeypatch.setattr(db, "update_state", _spy_update_state)
+
+    h_ok = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_ok,
+        "/api/state",
+        {
+            "matter_id": mid,
+            "revision": "v1.1",
+            "frozenRelease": True,
+            "archived": True,
+            "gates": {"05": "SHIPPED_V1_1"},
+            "event": "Closeout Modal freeze & archive",
+        },
+    )
+    assert h_ok.status_code == 200
+    assert len(seen_bodies) == 1
+    assert "revision" not in seen_bodies[0]
+    after = db.get_state("internal", mid)
+    assert after["revision"] == "v1.1"
+    assert after["archived"] is True
+    assert after["frozenRelease"] is True

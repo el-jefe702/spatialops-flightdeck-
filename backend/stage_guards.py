@@ -53,6 +53,7 @@ def _is_allowed_frozen_gates(raw_gates: dict[str, Any], incoming_body: dict[str,
 def is_frozen_lifecycle_only_state_payload(
     incoming_body: dict[str, Any] | None,
     *,
+    current_state: dict[str, Any] | None = None,
     target_stage: str | None = None,
     incoming_gates: dict[str, Any] | None = None,
     incoming_pricing_tier: str | None = None,
@@ -66,6 +67,13 @@ def is_frozen_lifecycle_only_state_payload(
         return False
     if not set(incoming_body.keys()).issubset(FROZEN_STATE_ALLOWED_KEYS):
         return False
+    if "revision" in incoming_body:
+        raw_inc_rev = incoming_body.get("revision")
+        if not isinstance(raw_inc_rev, str) or not raw_inc_rev.strip():
+            return False
+        cur_rev = str((current_state or {}).get("revision") or "").strip()
+        if not cur_rev or raw_inc_rev.strip() != cur_rev:
+            return False
     if "gates" in incoming_body:
         raw_gates = incoming_body.get("gates")
         if raw_gates is not None:
@@ -117,6 +125,100 @@ def format_committed_verdict(revision: str) -> str:
     """Derive the Stage 04 committed gate verdict from a matter revision (e.g. v1.2 -> COMMITTED_V1_2)."""
     clean = str(revision or "v1.1").strip().upper().replace(".", "_")
     return f"COMMITTED_{clean}"
+
+
+COMPLETED_GATE_EXACT_VERDICTS = frozenset(
+    set(APPROVED_QUOTE_VERDICTS)
+    | set(STAGE02_OUTPUT_VERDICTS)
+    | {"PASS", "INVOICE_ISSUED", "PAID"}
+)
+COMPLETED_GATE_PREFIXES: tuple[str, ...] = ("REVISED_", "COMMITTED_", "SHIPPED_")
+
+
+def is_completed_gate_verdict(verdict: Any, gate_code: str | None = None) -> bool:
+    """Return True when a stage gate already holds a completed verdict that must not be downgraded."""
+    _ = gate_code
+    norm = str(verdict or "").strip().upper()
+    if not norm:
+        return False
+    if norm in COMPLETED_GATE_EXACT_VERDICTS:
+        return True
+    return any(norm.startswith(prefix) for prefix in COMPLETED_GATE_PREFIXES)
+
+
+def _parse_discovery_dict(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def check_cad_archetype_rbac(
+    principal: Any,
+    current_state: dict[str, Any] | None,
+    incoming_body: dict[str, Any] | None,
+    *,
+    matter_id: str = "",
+) -> tuple[bool, int, dict[str, Any]]:
+    """Enforce admin-only RBAC for setting cad_archetype='none' or clearing an existing archetype."""
+    if principal is not None and bool(getattr(principal, "is_admin", lambda: False)()):
+        return True, 200, {}
+
+    state = current_state if isinstance(current_state, dict) else {}
+    body = incoming_body if isinstance(incoming_body, dict) else {}
+    gates = dict(state.get("gates") or {})
+    mid = str(matter_id or state.get("matter_id") or "").strip()
+
+    persisted_top_arch = str(state.get("cad_archetype") or "").strip().lower()
+    persisted_disc_dict = _parse_discovery_dict(state.get("discovery_json")) or {}
+    persisted_disc_arch = str(persisted_disc_dict.get("cad_archetype") or "").strip().lower()
+    existing_arch = persisted_top_arch or persisted_disc_arch
+
+    cad_rbac_blocked = False
+    if "cad_archetype" in body:
+        inc_top_arch = str(body.get("cad_archetype") or "").strip().lower()
+        if inc_top_arch == "none" or (inc_top_arch == "" and bool(existing_arch)):
+            cad_rbac_blocked = True
+
+    if not cad_rbac_blocked and "discovery_json" in body:
+        inc_disc_dict = _parse_discovery_dict(body.get("discovery_json"))
+        if isinstance(inc_disc_dict, dict) and "cad_archetype" in inc_disc_dict:
+            inc_disc_arch = str(inc_disc_dict.get("cad_archetype") or "").strip().lower()
+            if inc_disc_arch == "none" or (inc_disc_arch == "" and bool(existing_arch)):
+                cad_rbac_blocked = True
+        elif not persisted_top_arch and bool(persisted_disc_arch):
+            new_top_arch = str(body.get("cad_archetype") or "").strip().lower()
+            if not new_top_arch or new_top_arch == "none":
+                cad_rbac_blocked = True
+
+    if cad_rbac_blocked:
+        return (
+            False,
+            403,
+            {
+                "error": "FORBIDDEN_ADMIN_ONLY",
+                "message": (
+                    "Setting cad_archetype to 'none' or clearing an existing cad_archetype "
+                    "requires internal_admin role."
+                ),
+                "matter_id": mid,
+                "role": str(getattr(principal, "role", "") or ""),
+                "tenant_id": str(getattr(principal, "tenant_id", "") or ""),
+                "blocking_gate": {
+                    "stage": "02c",
+                    "verdict": "FORBIDDEN_ADMIN_ONLY",
+                    "required": "internal_admin",
+                },
+                "gates": gates,
+            },
+        )
+    return True, 200, {}
 
 
 def _is_stage02_output_ready(verdict: str) -> bool:
@@ -228,6 +330,7 @@ class RoutePrecondition:
     block_failed_hard: bool = True
     require_quote: bool = False
     require_quote_when_post_quote: bool = False
+    block_post_approval_quote: bool = False
     required_predecessors: tuple[str, ...] = ()
     check_target_stage_predecessors: bool = False
     require_pdf_sidecars: bool = False
@@ -317,12 +420,14 @@ STAGE_ROUTE_PRECONDITIONS: dict[str, RoutePrecondition] = {
         stage_label="03-m1",
         block_frozen=True,
         require_quote=False,
+        block_post_approval_quote=True,
     ),
     "POST /api/stage03m1/estimate": RoutePrecondition(
         route_key="POST /api/stage03m1/estimate",
         stage_label="03-m1",
         block_frozen=True,
         require_quote=False,
+        block_post_approval_quote=True,
     ),
     "POST /api/stage03m1/quote_sow": RoutePrecondition(
         route_key="POST /api/stage03m1/quote_sow",
@@ -561,6 +666,7 @@ def check_route_preconditions(
         and not is_failed_hard
         and is_frozen_lifecycle_only_state_payload(
             incoming_body,
+            current_state=current_state,
             target_stage=target_stage,
             incoming_gates=incoming_gates,
             incoming_pricing_tier=incoming_pricing_tier,
@@ -646,6 +752,29 @@ def check_route_preconditions(
     inc_gates = incoming_gates if isinstance(incoming_gates, dict) else {}
     persisted_m1 = str(gates.get("03-m1", "UNAPPROVED") or "UNAPPROVED").strip()
     persisted_tier = str(current_state.get("pricing_tier") or "PARTNER_25").strip()
+
+    if spec.block_post_approval_quote and persisted_m1.upper() in APPROVED_QUOTE_VERDICTS:
+        return (
+            False,
+            409,
+            {
+                "error": "QUOTE_BRAKE_ENGAGED",
+                "message": (
+                    f"Quote cannot be modified via {route_key} after 03-M1 Commercial Quote Gate "
+                    "approval; use POST /api/stage03m1/approve."
+                ),
+                "matter_id": mid,
+                "target_stage": norm_target_stage or spec.stage_label,
+                "current_03_m1": persisted_m1,
+                "pricing_tier": persisted_tier,
+                "blocking_gate": {
+                    "stage": "03-m1",
+                    "verdict": persisted_m1,
+                    "pricing_tier": persisted_tier,
+                },
+                "gates": gates,
+            },
+        )
 
     # Block inline 03-M1 self-approval, forged downstream gates, and post-approval pricing_tier/quote mutations
     # through generic POST /api/state updates.

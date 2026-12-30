@@ -891,6 +891,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
 
+                if bool(current.get("frozenRelease")):
+                    sanitized_body.pop("revision", None)
+
                 # Enforce white-label isolation lock on effective entity
                 effective_entity = (
                     sanitized_body.get("entity") if "entity" in sanitized_body else current.get("entity")
@@ -927,70 +930,15 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     sanitized_body["isolated"] = True
 
                 # Enforce CAD archetype RBAC (match POST /api/stage02c/compile waiver restriction)
-                if not principal.is_admin():
-                    persisted_top_arch = str(current.get("cad_archetype") or "").strip().lower()
-                    persisted_disc_raw = current.get("discovery_json")
-                    persisted_disc_dict: dict[str, Any] = {}
-                    if isinstance(persisted_disc_raw, dict):
-                        persisted_disc_dict = persisted_disc_raw
-                    elif isinstance(persisted_disc_raw, str) and persisted_disc_raw.strip():
-                        try:
-                            parsed_persisted_disc = json.loads(persisted_disc_raw)
-                        except (TypeError, ValueError):
-                            parsed_persisted_disc = None
-                        if isinstance(parsed_persisted_disc, dict):
-                            persisted_disc_dict = parsed_persisted_disc
-                    persisted_disc_arch = str(persisted_disc_dict.get("cad_archetype") or "").strip().lower()
-                    existing_arch = persisted_top_arch or persisted_disc_arch
-
-                    cad_rbac_blocked = False
-                    if "cad_archetype" in sanitized_body:
-                        inc_top_arch = str(sanitized_body.get("cad_archetype") or "").strip().lower()
-                        if inc_top_arch == "none" or (inc_top_arch == "" and bool(existing_arch)):
-                            cad_rbac_blocked = True
-
-                    if not cad_rbac_blocked and "discovery_json" in sanitized_body:
-                        inc_disc_raw = sanitized_body.get("discovery_json")
-                        inc_disc_dict: dict[str, Any] | None = None
-                        if isinstance(inc_disc_raw, dict):
-                            inc_disc_dict = inc_disc_raw
-                        elif isinstance(inc_disc_raw, str) and inc_disc_raw.strip():
-                            try:
-                                parsed_inc_disc = json.loads(inc_disc_raw)
-                            except (TypeError, ValueError):
-                                parsed_inc_disc = None
-                            if isinstance(parsed_inc_disc, dict):
-                                inc_disc_dict = parsed_inc_disc
-                        if isinstance(inc_disc_dict, dict) and "cad_archetype" in inc_disc_dict:
-                            inc_disc_arch = str(inc_disc_dict.get("cad_archetype") or "").strip().lower()
-                            if inc_disc_arch == "none" or (inc_disc_arch == "" and bool(existing_arch)):
-                                cad_rbac_blocked = True
-                        elif not persisted_top_arch and bool(persisted_disc_arch):
-                            new_top_arch = str(sanitized_body.get("cad_archetype") or "").strip().lower()
-                            if not new_top_arch or new_top_arch == "none":
-                                cad_rbac_blocked = True
-
-                    if cad_rbac_blocked:
-                        self._send_json(
-                            403,
-                            {
-                                "error": "FORBIDDEN_ADMIN_ONLY",
-                                "message": (
-                                    "Setting cad_archetype to 'none' or clearing an existing cad_archetype "
-                                    "requires internal_admin role."
-                                ),
-                                "matter_id": active_mid,
-                                "role": principal.role,
-                                "tenant_id": principal.tenant_id,
-                                "blocking_gate": {
-                                    "stage": "02c",
-                                    "verdict": "FORBIDDEN_ADMIN_ONLY",
-                                    "required": "internal_admin",
-                                },
-                                "gates": current_gates,
-                            },
-                        )
-                        return True
+                ok_cad_rbac, cad_rbac_code, cad_rbac_err = stage_guards.check_cad_archetype_rbac(
+                    principal,
+                    current,
+                    sanitized_body,
+                    matter_id=active_mid,
+                )
+                if not ok_cad_rbac:
+                    self._send_json(cad_rbac_code, cad_rbac_err)
+                    return True
 
                 allowed_protected = stage_guards.allowed_state_protected_gates(
                     current,
@@ -1555,7 +1503,6 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         nick = state.get("nickname") or ""
         entity = state.get("entity", "SpatialOps")
         brief = str(body.get("brief") or state.get("intake_summary") or nick or "Custom project build").strip()
-        existing = parse_discovery(state)
 
         prompt = (
             f"You are a practical shop & engineering co-designer for '{entity}'. "
@@ -1602,11 +1549,6 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             "and end by outputting a concise bulleted spec summary I can paste back into Flightdeck:\n"
             f"{q_lines}"
         )
-        discovery_payload = {
-            "questions": questions,
-            "voice_prompt": voice_prompt,
-            "notes": existing.get("notes", ""),
-        }
         try:
             with STATE_LOCK:
                 latest = db.get_state(tenant_id, mid)
@@ -1616,6 +1558,14 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
                     return True
+                discovery_payload = dict(parse_discovery(latest))
+                discovery_payload.update(
+                    {
+                        "questions": questions,
+                        "voice_prompt": voice_prompt,
+                        "notes": discovery_payload.get("notes", ""),
+                    }
+                )
                 state = db.update_state(
                     tenant_id,
                     {
@@ -1658,7 +1608,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 questions = body.get("questions") if isinstance(body.get("questions"), list) else existing.get("questions", [])
                 notes = str(body.get("notes") if body.get("notes") is not None else existing.get("notes", ""))
                 voice_prompt = str(body.get("voice_prompt") if body.get("voice_prompt") is not None else existing.get("voice_prompt", ""))
-                payload = {"questions": questions, "notes": notes, "voice_prompt": voice_prompt}
+                payload = dict(existing)
+                payload.update({"questions": questions, "notes": notes, "voice_prompt": voice_prompt})
                 state = db.update_state(
                     tenant_id,
                     {
