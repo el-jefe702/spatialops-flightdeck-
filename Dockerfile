@@ -113,7 +113,9 @@ COPY --from=zola-builder /out/bin/ /usr/local/bin/
 COPY backend/ /app/backend/
 COPY cad/ /app/cad/
 COPY templates/ /app/templates/
-COPY stitch_spatialops_flightdeck_dashboard/assets/brand/ /app/templates/assets/brand/
+COPY stitch_spatialops_flightdeck_dashboard/assets/brand/spatialops-compass-emblem.png /app/templates/assets/brand/
+COPY stitch_spatialops_flightdeck_dashboard/assets/brand/slcreations-emblem.png /app/templates/assets/brand/
+COPY stitch_spatialops_flightdeck_dashboard/assets/brand/defiant-fungi-logo.png /app/templates/assets/brand/
 COPY scripts/ /app/scripts/
 
 RUN sed -i 's/\r$//' /app/scripts/*.sh /app/scripts/*.py /app/backend/*.py && chmod +x /app/scripts/*.sh /app/scripts/*.py /app/backend/app.py && mkdir -p /app/data /app/data/tenant_logos /usr/share/nginx/tenants
