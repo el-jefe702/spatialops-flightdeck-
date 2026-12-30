@@ -15,7 +15,6 @@ import re
 import sys
 import tempfile
 import urllib.parse
-import xml.etree.ElementTree as ET
 from typing import Any
 
 import brand_publisher
@@ -32,7 +31,6 @@ from request_helpers import (
     resolve_tenant_or_400,
 )
 import stage_guards
-import svg_sanitizer
 from whitelabel import routes as routes_branding
 from doc_helpers import (
     safe_slug, list_typst_templates,
@@ -1406,20 +1404,12 @@ def _validate_and_store_logo(
             svg_text = data.decode("utf-8")
         except UnicodeDecodeError:
             return 400, {"error": "invalid_svg_encoding"}
-        if branding.contains_parent_brand(svg_text):
-            return 422, {"error": "parent_brand_forbidden_in_logo"}
         try:
-            clean_svg = svg_sanitizer.sanitize_svg(svg_text)
-        except ValueError as exc:
-            return 400, {"error": "unsafe_svg_content", "detail": str(exc)}
-        clean_root = ET.fromstring(clean_svg)
-        if len(clean_root) == 0 and not (clean_root.text or "").strip():
-            return 400, {
-                "error": "unsafe_svg_content",
-                "detail": "SVG contains no safe renderable elements",
-            }
-        if branding.contains_parent_brand(clean_svg):
+            clean_svg = branding.validate_and_sanitize_brand_svg(svg_text)
+        except branding.ParentBrandInSvgError:
             return 422, {"error": "parent_brand_forbidden_in_logo"}
+        except branding.UnsafeSvgContentError as exc:
+            return 400, {"error": "unsafe_svg_content", "detail": str(exc)}
         data = clean_svg.encode("utf-8")
 
     canonical_slug = _resolve_canonical_brand_slug(tenant_id)

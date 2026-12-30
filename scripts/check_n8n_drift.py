@@ -1022,26 +1022,124 @@ def check_n8n_directory(
 
     redis_wf = by_id.get("cPxWZBdZHekJDIgL")
     if redis_wf:
+        redis_src = seen_ids["cPxWZBdZHekJDIgL"].name
         init_node = _node_by_name(redis_wf, "Init Lock State")
         js = str((init_node or {}).get("parameters", {}).get("jsCode") or "")
         if "tier3:lock:${tenantId}" not in js or "lock_key: 'tier3:lock'" in js:
             findings.append(
                 {
                     "rule": "redis-lock-not-tenant-namespaced",
-                    "source": seen_ids["cPxWZBdZHekJDIgL"].name,
+                    "source": redis_src,
                     "message": "Tier3 Redis Lock must namespace lock_key as tier3:lock:<tenant_id>.",
                 }
             )
+        worker_node = _node_by_name(redis_wf, "Call Tier 3 Worker")
+        worker_params = (worker_node or {}).get("parameters")
+        if not isinstance(worker_params, dict):
+            worker_params = {}
+        worker_auth = worker_params.get("authentication")
+        worker_generic_auth = worker_params.get("genericAuthType")
+        if (
+            worker_node is None
+            or worker_auth != "genericCredentialType"
+            or worker_generic_auth != "httpHeaderAuth"
+        ):
+            findings.append(
+                {
+                    "rule": "tier3-worker-missing-http-header-auth",
+                    "source": redis_src,
+                    "message": (
+                        "Tier3 Redis Lock 'Call Tier 3 Worker' must set "
+                        "authentication='genericCredentialType' and genericAuthType='httpHeaderAuth' "
+                        f"(got authentication={worker_auth!r}, genericAuthType={worker_generic_auth!r})."
+                    ),
+                }
+            )
+        worker_header_params = worker_params.get("headerParameters")
+        worker_headers = (
+            worker_header_params.get("parameters")
+            if isinstance(worker_header_params, dict)
+            else []
+        )
+        if not isinstance(worker_headers, list):
+            worker_headers = []
+        has_worker_accept_json = worker_params.get("sendHeaders") is True and any(
+            isinstance(entry, dict)
+            and str(entry.get("name") or "").strip().lower() == "accept"
+            and "application/json" in str(entry.get("value") or "").strip().lower()
+            for entry in worker_headers
+        )
+        if worker_node is None or not has_worker_accept_json:
+            findings.append(
+                {
+                    "rule": "tier3-worker-missing-accept-json",
+                    "source": redis_src,
+                    "message": (
+                        "Tier3 Redis Lock 'Call Tier 3 Worker' must send an "
+                        "'Accept: application/json' header."
+                    ),
+                }
+            )
+        for redis_node_name, require_retry in (
+            ("Redis Acquire Lock (SET NX EX)", False),
+            ("Verify Lock Ownership", True),
+            ("Redis Release Lock (Atomic Lua CAS)", True),
+        ):
+            rnode = _node_by_name(redis_wf, redis_node_name)
+            if rnode is not None and "continueOnFail" in rnode:
+                findings.append(
+                    {
+                        "rule": "redis-lock-legacy-continue-on-fail",
+                        "source": redis_src,
+                        "message": (
+                            f"Tier3 Redis Lock node '{redis_node_name}' uses legacy continueOnFail; "
+                            "use onError='continueRegularOutput' instead."
+                        ),
+                    }
+                )
+            if rnode is None or rnode.get("onError") != "continueRegularOutput":
+                findings.append(
+                    {
+                        "rule": "redis-lock-missing-on-error",
+                        "source": redis_src,
+                        "message": (
+                            f"Tier3 Redis Lock node '{redis_node_name}' must set "
+                            f"onError='continueRegularOutput' (got {(rnode or {}).get('onError')!r})."
+                        ),
+                    }
+                )
+            if require_retry:
+                r_retry = (rnode or {}).get("retryOnFail")
+                r_max_tries = (rnode or {}).get("maxTries")
+                if (
+                    rnode is None
+                    or r_retry is not True
+                    or not isinstance(r_max_tries, int)
+                    or isinstance(r_max_tries, bool)
+                    or r_max_tries < 2
+                ):
+                    findings.append(
+                        {
+                            "rule": "redis-lock-missing-retry",
+                            "source": redis_src,
+                            "message": (
+                                f"Tier3 Redis Lock node '{redis_node_name}' must set "
+                                "retryOnFail=true and maxTries>=2 "
+                                f"(got retryOnFail={r_retry!r}, maxTries={r_max_tries!r})."
+                            ),
+                        }
+                    )
 
     compiler_wf = by_id.get("r8bbxVY8HSCuIl66")
     if compiler_wf:
+        compiler_src = seen_ids["r8bbxVY8HSCuIl66"].name
         merge_node = _node_by_name(compiler_wf, "Merge Intake JSON")
         js = str((merge_node or {}).get("parameters", {}).get("jsCode") or "")
         if "/data/compiled/${tenantId}/${jobId}.pdf" not in js or "/data/compiled/${jobId}.pdf" in js:
             findings.append(
                 {
                     "rule": "compiler-pdf-path-not-namespaced",
-                    "source": seen_ids["r8bbxVY8HSCuIl66"].name,
+                    "source": compiler_src,
                     "message": "Dynamic Intake Compiler must namespace compiled_pdf as /data/compiled/<tenant_id>/<jobId>.pdf.",
                 }
             )
@@ -1050,7 +1148,7 @@ def check_n8n_directory(
             findings.append(
                 {
                     "rule": "compiler-duplicate-isolation-helper",
-                    "source": seen_ids["r8bbxVY8HSCuIl66"].name,
+                    "source": compiler_src,
                     "message": (
                         f"Dynamic Intake Compiler 'Merge Intake JSON' defines duplicate '{helper}'; "
                         "read normalized isolation fields from $('Normalize Tier 1 Isolation') instead."
@@ -1061,8 +1159,23 @@ def check_n8n_directory(
             findings.append(
                 {
                     "rule": "compiler-missing-tier1-isolation-ref",
-                    "source": seen_ids["r8bbxVY8HSCuIl66"].name,
+                    "source": compiler_src,
                     "message": "Dynamic Intake Compiler 'Merge Intake JSON' must read normalized isolation fields from $('Normalize Tier 1 Isolation').",
+                }
+            )
+        if (
+            "http://host.docker.internal:8726/api/stage02c/compile" not in cleaned_merge
+            or "/api/jobs/compile" in cleaned_merge
+        ):
+            findings.append(
+                {
+                    "rule": "compiler-invalid-compile-target-url",
+                    "source": compiler_src,
+                    "message": (
+                        "Dynamic Intake Compiler 'Merge Intake JSON' must target "
+                        "'http://host.docker.internal:8726/api/stage02c/compile' "
+                        "instead of nonexistent '/api/jobs/compile'."
+                    ),
                 }
             )
 

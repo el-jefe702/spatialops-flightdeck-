@@ -951,9 +951,139 @@ def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> N
     assert "continueOnFail" not in worker_node
     assert worker_node.get("onError") == "continueRegularOutput"
     assert worker_node.get("retryOnFail") is True
+    assert worker_node["parameters"].get("authentication") == "genericCredentialType"
+    assert worker_node["parameters"].get("genericAuthType") == "httpHeaderAuth"
+    assert "credentials" not in worker_node
     assert worker_node["parameters"].get("sendHeaders") is True
     headers = worker_node["parameters"]["headerParameters"]["parameters"]
     assert any(h.get("name") == "Accept" and "application/json" in str(h.get("value")) for h in headers)
+    assert any(h.get("name") == "X-Tenant-Id" and "tenant_id" in str(h.get("value")) for h in headers)
+
+    acquire_node = _get_node(wf, "Redis Acquire Lock (SET NX EX)")
+    assert "continueOnFail" not in acquire_node
+    assert acquire_node.get("onError") == "continueRegularOutput"
+
+    for node_name in ("Verify Lock Ownership", "Redis Release Lock (Atomic Lua CAS)"):
+        rnode = _get_node(wf, node_name)
+        assert "continueOnFail" not in rnode
+        assert rnode.get("onError") == "continueRegularOutput"
+        assert rnode.get("retryOnFail") is True
+        assert rnode.get("maxTries") == 2
+
+
+def test_dynamic_intake_compiler_targets_stage02c_compile_and_preserves_isolation() -> None:
+    wf = _load_wf("Dynamic_Intake_Compiler.json")
+    merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
+    assert "http://host.docker.internal:8726/api/stage02c/compile" in merge_js
+    assert "/api/jobs/compile" not in merge_js
+
+    [merged] = _run_code_node(
+        merge_js,
+        [{"Primary Material & Finish": "6061-T6"}],
+        named_nodes={
+            "Page 1 - Tier 1 Baseline": [
+                {
+                    "Tenant ID": "tenant-acme",
+                    "Job ID": "MAT-20261230-001",
+                    "Entity": "FieldIT-WhiteLabel",
+                    "Project Title": "Bracket Assembly",
+                }
+            ],
+            "Normalize Tier 1 Isolation": [
+                {
+                    "tenant_id": "tenant-acme",
+                    "job_id": "MAT-20261230-001",
+                    "entity": "FieldIT-WhiteLabel",
+                    "is_fieldit": True,
+                    "is_external_tenant": True,
+                    "isolation": "CLIENT-ISOLATED",
+                    "qdrant_768d_indexing": False,
+                    "allow_qdrant_768d": False,
+                }
+            ],
+        },
+    )
+    assert merged["target_url"] == "http://host.docker.internal:8726/api/stage02c/compile"
+    assert merged["tenant_id"] == "tenant-acme"
+    assert merged["matter_id"] == "MAT-20261230-001"
+    assert merged["entity"] == "FieldIT-WhiteLabel"
+    assert merged["isolation"] == "CLIENT-ISOLATED"
+    assert merged["qdrant_768d_indexing"] is False
+    assert merged["allow_qdrant_768d"] is False
+
+
+def test_drift_check_catches_tier3_auth_redis_and_compiler_route_regressions(tmp_path: Path) -> None:
+    def _copy_n8n(dest: Path) -> Path:
+        dest.mkdir(parents=True, exist_ok=True)
+        for src in N8N_DIR.glob("*.json"):
+            (dest / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        return dest
+
+    # 1. Missing httpHeaderAuth on Call Tier 3 Worker
+    case1 = _copy_n8n(tmp_path / "case1_missing_auth")
+    tier3_path = case1 / "Tier3_Redis_Concurrency_Lock.json"
+    tier3 = json.loads(tier3_path.read_text(encoding="utf-8"))
+    worker = _get_node(tier3, "Call Tier 3 Worker")
+    worker["parameters"].pop("authentication", None)
+    worker["parameters"].pop("genericAuthType", None)
+    tier3_path.write_text(json.dumps(tier3, indent=2), encoding="utf-8")
+    rules1 = {(f["rule"], f["source"]) for f in check_n8n_drift.check_n8n_directory(case1)}
+    assert ("tier3-worker-missing-http-header-auth", "Tier3_Redis_Concurrency_Lock.json") in rules1
+
+    # 2. Missing Accept: application/json header on Call Tier 3 Worker
+    case2 = _copy_n8n(tmp_path / "case2_missing_accept")
+    tier3_path = case2 / "Tier3_Redis_Concurrency_Lock.json"
+    tier3 = json.loads(tier3_path.read_text(encoding="utf-8"))
+    worker = _get_node(tier3, "Call Tier 3 Worker")
+    worker["parameters"]["headerParameters"]["parameters"] = [
+        h for h in worker["parameters"]["headerParameters"]["parameters"] if h.get("name") != "Accept"
+    ]
+    tier3_path.write_text(json.dumps(tier3, indent=2), encoding="utf-8")
+    rules2 = {(f["rule"], f["source"]) for f in check_n8n_drift.check_n8n_directory(case2)}
+    assert ("tier3-worker-missing-accept-json", "Tier3_Redis_Concurrency_Lock.json") in rules2
+
+    # 3. Legacy continueOnFail and missing onError on Redis Acquire Lock (SET NX EX)
+    case3 = _copy_n8n(tmp_path / "case3_acquire_legacy")
+    tier3_path = case3 / "Tier3_Redis_Concurrency_Lock.json"
+    tier3 = json.loads(tier3_path.read_text(encoding="utf-8"))
+    acquire = _get_node(tier3, "Redis Acquire Lock (SET NX EX)")
+    acquire.pop("onError", None)
+    acquire["continueOnFail"] = True
+    tier3_path.write_text(json.dumps(tier3, indent=2), encoding="utf-8")
+    rules3 = {(f["rule"], f["source"]) for f in check_n8n_drift.check_n8n_directory(case3)}
+    assert ("redis-lock-legacy-continue-on-fail", "Tier3_Redis_Concurrency_Lock.json") in rules3
+    assert ("redis-lock-missing-on-error", "Tier3_Redis_Concurrency_Lock.json") in rules3
+
+    # 4. Missing onError / retryOnFail / maxTries on Verify Lock Ownership and Redis Release Lock
+    for idx, node_name in enumerate(("Verify Lock Ownership", "Redis Release Lock (Atomic Lua CAS)"), start=4):
+        case_dir = _copy_n8n(tmp_path / f"case{idx}_redis_retry")
+        tier3_path = case_dir / "Tier3_Redis_Concurrency_Lock.json"
+        tier3 = json.loads(tier3_path.read_text(encoding="utf-8"))
+        rnode = _get_node(tier3, node_name)
+        rnode.pop("onError", None)
+        rnode.pop("retryOnFail", None)
+        rnode["maxTries"] = 1
+        tier3_path.write_text(json.dumps(tier3, indent=2), encoding="utf-8")
+        findings = check_n8n_drift.check_n8n_directory(case_dir)
+        node_rules = {
+            f["rule"]
+            for f in findings
+            if f["source"] == "Tier3_Redis_Concurrency_Lock.json" and node_name in f["message"]
+        }
+        assert "redis-lock-missing-on-error" in node_rules
+        assert "redis-lock-missing-retry" in node_rules
+
+    # 6. Stale /api/jobs/compile target_url in Dynamic_Intake_Compiler.json
+    case6 = _copy_n8n(tmp_path / "case6_stale_compile_url")
+    comp_path = case6 / "Dynamic_Intake_Compiler.json"
+    comp = json.loads(comp_path.read_text(encoding="utf-8"))
+    merge_node = _get_node(comp, "Merge Intake JSON")
+    merge_node["parameters"]["jsCode"] = merge_node["parameters"]["jsCode"].replace(
+        "/api/stage02c/compile", "/api/jobs/compile"
+    )
+    comp_path.write_text(json.dumps(comp, indent=2), encoding="utf-8")
+    rules6 = {(f["rule"], f["source"]) for f in check_n8n_drift.check_n8n_directory(case6)}
+    assert ("compiler-invalid-compile-target-url", "Dynamic_Intake_Compiler.json") in rules6
 
 
 def test_tier3_redis_lock_if_nodes_use_v2_2_schema_and_evaluate_branches() -> None:

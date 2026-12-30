@@ -897,7 +897,7 @@ def sanitize_brand_svg(raw_bytes: bytes) -> bytes:
         text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("SVG must be valid UTF-8 text.") from exc
-    return svg_sanitizer.sanitize_svg(text).encode("utf-8")
+    return branding.validate_and_sanitize_brand_svg(text).encode("utf-8")
 
 
 def validate_uploaded_asset(
