@@ -5,7 +5,6 @@ import csv
 import hashlib
 import io
 import json
-import math
 import re
 import subprocess
 import sys
@@ -18,7 +17,7 @@ import doc_helpers
 import integrations
 import job_runner
 import recursive_self_improve as rsi
-from request_helpers import resolve_tenant_or_400, validate_optional_matter_id
+from request_helpers import parse_float_field, resolve_tenant_or_400, validate_optional_matter_id
 import stage_guards
 from doc_helpers import (
     strip_forbidden_markers, parse_discovery,
@@ -1245,15 +1244,12 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         factors: dict[str, float] = {}
         for key, default_val in (("margin", 82.0), ("repeatability", 78.0), ("speed", 60.0)):
             raw = body[key] if key in body else default_val
-            if isinstance(raw, bool) or raw is None:
-                self._send_json(400, {"error": "invalid_factor", "field": key, "message": f"{key} must be a finite number between 0 and 100"})
-                return True
             try:
-                val = float(raw)
-            except (TypeError, ValueError):
+                val = parse_float_field(raw, field=key)
+            except ValueError:
                 self._send_json(400, {"error": "invalid_factor", "field": key, "message": f"{key} must be a finite number between 0 and 100"})
                 return True
-            if not math.isfinite(val) or val < 0.0 or val > 100.0:
+            if val < 0.0 or val > 100.0:
                 self._send_json(400, {"error": "invalid_factor", "field": key, "message": f"{key} must be a finite number between 0 and 100"})
                 return True
             factors[key] = round(val, 1)
@@ -1393,6 +1389,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     payload["overhead_floor_usd"] = defs["overhead"]
                     payload.setdefault("event", f"03-M1 reset quote line items to {ent} entity defaults")
                 state = db.save_quote_bundle(tenant_id, mid, payload)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_parameter", "message": str(exc)})
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
             return True

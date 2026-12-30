@@ -23,6 +23,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -3658,6 +3659,29 @@ def reorder_quote_line_items(
         return _read_line_items(conn, matter_id, tenant_id=tid)
 
 
+def _parse_finite_float(raw: Any, *, field: str) -> float:
+    """Parse a required finite float field, rejecting booleans, None, NaN, inf/-inf, and non-numeric values."""
+    if raw is None:
+        raise ValueError(f"invalid {field}: numeric value is required")
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid {field}: boolean value is not allowed")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise ValueError(f"invalid {field}: numeric value is required")
+        try:
+            val = float(text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid {field}: {raw!r}") from exc
+    else:
+        raise ValueError(f"invalid {field}: {raw!r}")
+    if not math.isfinite(val):
+        raise ValueError(f"invalid {field}: must be a finite number")
+    return val
+
+
 def save_quote_bundle(
     tenant_id: str,
     matter_id: str | None,
@@ -3695,12 +3719,12 @@ def save_quote_bundle(
 
         tier = str(body.get("pricing_tier") or m["pricing_tier"] or "PARTNER_25").strip()
         overhead_floor = (
-            float(body["overhead_floor_usd"])
-            if body.get("overhead_floor_usd") is not None
+            _parse_finite_float(body["overhead_floor_usd"], field="overhead_floor_usd")
+            if "overhead_floor_usd" in body
             else float(m["overhead_floor_usd"] or 0.0)
         )
         tax_rate_pct = (
-            round(max(0.0, min(100.0, float(body["tax_rate_pct"] or 0.0))), 4)
+            round(max(0.0, min(100.0, _parse_finite_float(body["tax_rate_pct"], field="tax_rate_pct"))), 4)
             if "tax_rate_pct" in body
             else float(m["tax_rate_pct"] or 0.0)
         )
@@ -3708,7 +3732,7 @@ def save_quote_bundle(
         dep_type_raw = str(body.get("deposit_type") or m["deposit_type"] or "percent").strip().lower()
         deposit_type = dep_type_raw if dep_type_raw in VALID_DEPOSIT_TYPES else "percent"
         deposit_value = (
-            round(max(0.0, float(body["deposit_value"] or 0.0)), 2)
+            round(max(0.0, _parse_finite_float(body["deposit_value"], field="deposit_value")), 2)
             if "deposit_value" in body
             else float(m["deposit_value"] or 0.0)
         )
@@ -3725,7 +3749,11 @@ def save_quote_bundle(
         client_email = str(body["client_email"] if "client_email" in body else (m["client_email"] or "")).strip()[:160]
         client_address = str(body["client_address"] if "client_address" in body else (m["client_address"] or "")).strip()[:320]
 
-        fallback_full = float(body["full_value_usd"]) if body.get("full_value_usd") is not None else float(m["full_value_usd"] or 0.0)
+        fallback_full = (
+            _parse_finite_float(body["full_value_usd"], field="full_value_usd")
+            if "full_value_usd" in body
+            else float(m["full_value_usd"] or 0.0)
+        )
         totals = compute_quote_totals(
             line_items=items,
             pricing_tier=tier,
@@ -7117,7 +7145,7 @@ def list_tenant_template_defaults(tenant_id: str) -> list[dict[str, Any]]:
                 (tid, _SHARED_TEMPLATE_DEFAULTS_KEY),
             ).fetchall()
             return [_row_to_template_default(r) for r in rows]
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         rows = conn.execute(
             "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
             "FROM tenant_template_defaults WHERE tenant_id = ? AND template_name != ? ORDER BY template_name ASC",
@@ -7141,7 +7169,7 @@ def get_tenant_template_default(tenant_id: str, template_name: str) -> dict[str,
                 (tid, tname),
             ).fetchone()
             return _row_to_template_default(row) if row else None
-    with get_conn() as conn:
+    with get_conn(readonly=True) as conn:
         row = conn.execute(
             "SELECT tenant_id, template_name, enabled, defaults_json, updated_at "
             "FROM tenant_template_defaults WHERE tenant_id = ? AND template_name = ?",

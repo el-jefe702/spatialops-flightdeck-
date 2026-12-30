@@ -979,7 +979,7 @@ def build_diagnostics_export(*, matter_id: str | None = None, event_limit: int =
     telemetry = get_health_telemetry(refresh_sync=False)
     with db.STATE_LOCK:
         events = db.list_events(db.INTERNAL_TENANT_ID, matter_id=valid_mid, limit=max(1, min(int(event_limit), 500)))
-    jobs = job_runner.list_jobs(matter_id=valid_mid, limit=50)
+    jobs = job_runner.list_jobs(matter_id=valid_mid, limit=50, allow_all_tenants=True)
 
     bundle = {
         "exported_at": db.utc_now(),

@@ -22,6 +22,7 @@ import integrations
 import job_runner
 from request_helpers import (
     is_white_label_locked,
+    parse_float_field,
     request_tenant_slug,
     resolve_brand_tenant_scope,
     resolve_effective_white_label,
@@ -1436,10 +1437,38 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             state.get("created_at"), override=ts_override
         )
 
-        tax_rate_pct = float(body["tax_rate_pct"]) if body.get("tax_rate_pct") is not None else float(state.get("tax_rate_pct") or 0.0)
+        try:
+            tax_rate_pct = (
+                parse_float_field(body["tax_rate_pct"], field="tax_rate_pct")
+                if "tax_rate_pct" in body
+                else float(state.get("tax_rate_pct") or 0.0)
+            )
+            deposit_value = (
+                parse_float_field(body["deposit_value"], field="deposit_value")
+                if "deposit_value" in body
+                else float(state.get("deposit_value") or 0.0)
+            )
+            overhead_floor = (
+                parse_float_field(body["overhead_floor_usd"], field="overhead_floor_usd")
+                if "overhead_floor_usd" in body
+                else float(state.get("overhead_floor_usd") or 0.0)
+            )
+            fallback_full = (
+                parse_float_field(body["full_value_usd"], field="full_value_usd")
+                if "full_value_usd" in body
+                else float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
+            )
+            explicit_quote_body = (
+                parse_float_field(body["quote_usd"], field="quote_usd")
+                if "quote_usd" in body
+                else None
+            )
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_parameter", "message": str(exc)})
+            return True
+
         tax_exempt = bool(body["tax_exempt"]) if "tax_exempt" in body else bool(state.get("tax_exempt", False))
         deposit_type = str(body.get("deposit_type") or state.get("deposit_type") or "percent").strip().lower()
-        deposit_value = float(body["deposit_value"]) if body.get("deposit_value") is not None else float(state.get("deposit_value") or 0.0)
         payment_terms = str(body.get("payment_terms") or state.get("payment_terms") or "Net 15").strip()
         issue_date = str(body.get("issue_date") or state.get("issue_date") or build_ts_iso[:10]).strip()[:10]
         due_date = db.calculate_due_date(
@@ -1459,12 +1488,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             client_email = branding.scrub_parent_brands(client_email)
             client_address = branding.scrub_parent_brands(client_address)
 
-        overhead_floor = float(body["overhead_floor_usd"]) if body.get("overhead_floor_usd") is not None else float(state.get("overhead_floor_usd") or 0.0)
-        fallback_full = (
-            float(body["full_value_usd"])
-            if body.get("full_value_usd") is not None
-            else float(state.get("full_value_usd") or state.get("quote_usd") or 220.0)
-        )
         totals = db.compute_quote_totals(
             line_items=line_items,
             pricing_tier=tier,
@@ -1488,8 +1511,8 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         due_date = totals["due_date"]
         if not line_items and tier != "PILOT_ZERO":
             explicit_quote = (
-                float(body["quote_usd"])
-                if body.get("quote_usd") is not None
+                explicit_quote_body
+                if explicit_quote_body is not None
                 else (float(state["quote_usd"]) if state.get("quote_usd") is not None else None)
             )
             if explicit_quote is not None:

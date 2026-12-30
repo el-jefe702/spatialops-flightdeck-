@@ -1,6 +1,7 @@
 """Shared HTTP request validation and tenant-resolution helpers for FlightDeck route handlers."""
 from __future__ import annotations
 
+import math
 from typing import Any
 import urllib.parse
 
@@ -81,6 +82,63 @@ def _query_param_first(
     if val is not None:
         return str(val).strip()
     return ""
+
+
+def parse_query_limit(
+    qs: dict[str, Any] | None,
+    *,
+    default: int,
+    key: str = "limit",
+) -> int:
+    """Parse an integer query parameter (defaulting when absent/blank), rejecting booleans and non-integers."""
+    raw: Any = qs.get(key) if isinstance(qs, dict) else None
+    if isinstance(raw, (list, tuple)):
+        raw = raw[0] if raw else None
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid {key}: boolean value is not allowed")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text == "":
+            return default
+        try:
+            return int(text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid {key}: {raw!r}") from exc
+    raise ValueError(f"invalid {key}: {raw!r}")
+
+
+def parse_float_field(
+    raw: Any,
+    *,
+    field: str,
+    default: float | None = None,
+) -> float:
+    """Parse a finite float field, rejecting booleans, NaN, inf/-inf, None (unless defaulted), and non-numeric values."""
+    if raw is None:
+        if default is not None:
+            return float(default)
+        raise ValueError(f"invalid {field}: numeric value is required")
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid {field}: boolean value is not allowed")
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise ValueError(f"invalid {field}: numeric value is required")
+        try:
+            val = float(text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid {field}: {raw!r}") from exc
+    else:
+        raise ValueError(f"invalid {field}: {raw!r}")
+    if not math.isfinite(val):
+        raise ValueError(f"invalid {field}: must be a finite number")
+    return val
 
 
 def validate_optional_matter_id(handler: Any, body: dict[str, Any]) -> tuple[bool, str | None]:
