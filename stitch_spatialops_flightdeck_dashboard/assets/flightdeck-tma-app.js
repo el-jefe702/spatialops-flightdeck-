@@ -145,6 +145,8 @@
     authExpired: false,
     authErrorStatus: 0,
     authErrorMessage: '',
+    authBannerDismissedKey: '',
+    explicitUrlStage: false,
     helpManualOpen: null
   };
 
@@ -235,6 +237,18 @@
     return code === 401 || code === 403;
   }
 
+  function getAuthErrorKey(status, message) {
+    var code = Number(status !== undefined ? status : state.authErrorStatus) || 401;
+    var msg = String(message !== undefined ? message : (state.authErrorMessage || '')).trim();
+    if (msg === ('HTTP ' + code)) msg = '';
+    return code + ':' + msg;
+  }
+
+  function dismissAuthBanner() {
+    state.authBannerDismissedKey = getAuthErrorKey();
+    renderAuthBanner();
+  }
+
   function renderAuthBanner() {
     var banner = $('tma-auth-banner');
     var titleEl = $('tma-auth-banner-title');
@@ -244,8 +258,13 @@
       reopenBtn.textContent = state.inTelegram ? 'Reopen Mini App' : 'Reload Page';
     }
     if (!banner) return;
-    banner.hidden = !state.authExpired;
-    if (!state.authExpired) return;
+    var currentKey = state.authExpired ? getAuthErrorKey() : '';
+    var isDismissed = Boolean(state.authExpired && state.authBannerDismissedKey && state.authBannerDismissedKey === currentKey);
+    if (banner.dataset) {
+      banner.dataset.authKey = currentKey;
+    }
+    banner.hidden = !state.authExpired || isDismissed;
+    if (!state.authExpired || isDismissed) return;
     if (titleEl) {
       titleEl.textContent = state.authErrorStatus === 403
         ? 'Authentication Required'
@@ -289,13 +308,14 @@
   }
 
   function clearAuthExpired() {
-    if (!state.authExpired && !state.authErrorStatus && !state.authErrorMessage) {
+    if (!state.authExpired && !state.authErrorStatus && !state.authErrorMessage && !state.authBannerDismissedKey) {
       renderAuthBanner();
       return;
     }
     state.authExpired = false;
     state.authErrorStatus = 0;
     state.authErrorMessage = '';
+    state.authBannerDismissedKey = '';
     renderAuthBanner();
     syncTroubleshootCardVisibility();
   }
@@ -688,6 +708,7 @@
         }
         state.activeMatterId = mid;
         state.activeMatter = m;
+        state.explicitUrlStage = false;
         state.selectedStage = normalizeStageKey(m.selectedStage || '00');
         updateDesktopLinks();
         switchView('pipeline');
@@ -720,16 +741,24 @@
         if (!state.activeMatterId && list.length > 0) {
           state.activeMatterId = list[0].matter_id || '';
           state.activeMatter = list[0];
-          state.selectedStage = normalizeStageKey(list[0].selectedStage || '00');
+          if (!state.explicitUrlStage) {
+            state.selectedStage = normalizeStageKey(list[0].selectedStage || '00');
+          }
         } else if (state.activeMatterId) {
           var found = list.find(function (m) { return m.matter_id === state.activeMatterId; });
           if (found) {
             state.activeMatter = found;
+            if (!state.explicitUrlStage) {
+              state.selectedStage = normalizeStageKey(found.selectedStage || '00');
+            }
           }
         }
         updateDesktopLinks();
         renderMattersList();
         renderMatterSelectOptions();
+        if (state.activeMatter) {
+          renderPipelineView();
+        }
         renderConflictUi();
         return list;
       })
@@ -790,12 +819,21 @@
       var remote = results[0];
       var fileData = results[1];
       if (remote && remote.matter_id) {
+        var matterChanged = Boolean(state.activeMatterId && state.activeMatterId !== remote.matter_id);
         state.activeMatter = remote;
         state.activeMatterId = remote.matter_id;
+        if (matterChanged) {
+          state.explicitUrlStage = false;
+        }
+        if (!state.explicitUrlStage && remote.selectedStage) {
+          state.selectedStage = normalizeStageKey(remote.selectedStage);
+        }
       }
       state.files = Array.isArray(fileData && fileData.files) ? fileData.files : [];
       reconcilePendingPhotos(mid);
+      updateDesktopLinks();
       renderPipelineView();
+      syncTelegramChrome();
       renderConflictUi();
       return remote;
     });
@@ -2517,6 +2555,7 @@
         if (mid) {
           if (state.activeMatterId !== mid) {
             state.showAllFiles = false;
+            state.explicitUrlStage = false;
           }
           state.activeMatterId = mid;
           loadMatterDetail(mid);
@@ -2715,6 +2754,14 @@
       });
     }
 
+    var authDismissBtn = $('tma-btn-auth-dismiss');
+    if (authDismissBtn) {
+      authDismissBtn.addEventListener('click', function () {
+        haptic('light');
+        dismissAuthBanner();
+      });
+    }
+
     var helpToggleBtn = $('tma-btn-toggle-help');
     if (helpToggleBtn) {
       helpToggleBtn.addEventListener('click', function () {
@@ -2898,8 +2945,11 @@
     }
     var initialView = params.get('view') || 'home';
     var urlStage = params.get('stage');
-    if (urlStage) {
+    if (urlStage && String(urlStage).trim()) {
       state.selectedStage = normalizeStageKey(urlStage);
+      state.explicitUrlStage = true;
+    } else {
+      state.explicitUrlStage = false;
     }
 
     bindEvents();
@@ -2910,6 +2960,7 @@
     }
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('flightdeck:auth-retry', function () {
+        state.authBannerDismissedKey = '';
         Promise.resolve(loadMatters()).then(function () {
           if (state.view === 'pipeline' && state.activeMatterId) {
             return loadMatterDetail(state.activeMatterId);

@@ -713,7 +713,14 @@ def test_tma_auth_banner_markup_status_help_toggle_and_tenant_footer_slot() -> N
     assert "hidden" in banner_block
     assert 'id="tma-btn-auth-reopen"' in banner_block
     assert 'id="tma-btn-auth-token"' in banner_block
+    assert 'id="tma-btn-auth-dismiss"' in banner_block
     assert "preserved" in banner_block.lower() and "drafts" in banner_block.lower()
+
+    # 1b. Status tab bottom clearance prevents .tma-tabbar from clipping .tma-status-footer
+    tma_css = (ASSETS_DIR / "flightdeck-tma.css").read_text(encoding="utf-8")
+    assert "#tma-view-status" in tma_css
+    assert re.search(r"#tma-view-status\s*\{[^}]*padding-bottom:\s*calc\(var\(--tma-nav-h\)", tma_css, re.S)
+    assert re.search(r"\.tma-status-footer\s*\{[^}]*padding:[^;]*env\(safe-area-inset-bottom", tma_css, re.S)
 
     # 2. #tma-view-status includes help toggle and [data-brand-slot="footer-brand"] free of parent brand strings
     status_match = re.search(
@@ -1071,3 +1078,487 @@ function buildEnv(opts) {
     assert res["previewRes"]["bannerHidden"] is False
     assert res["previewRes"]["reopenLabel"] == "Reload Page"
     assert res["previewRes"]["reloadCalls"] == 1
+
+
+def test_tma_suppresses_global_auth_banner_drawer_handoff_dismiss_and_stage_sync() -> None:
+    """Verify TMA suppresses #flightdeck-auth-banner, opens drawer inline, tracks per-key Dismiss, and syncs deep-link stage."""
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const coreSrc = fs.readFileSync(process.argv[1], 'utf8');
+const tmaSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+function createDomEnv(opts) {
+  const byId = {};
+  const allNodes = [];
+
+  function makeNode(tag, id) {
+    const listeners = {};
+    const attrs = {};
+    const children = [];
+    const classSet = new Set();
+    const node = {
+      tagName: String(tag || 'div').toUpperCase(),
+      _id: id || '',
+      get id() { return this._id; },
+      set id(v) {
+        if (this._id && byId[this._id] === this) delete byId[this._id];
+        this._id = String(v || '');
+        if (this._id) byId[this._id] = this;
+      },
+      type: '',
+      value: '',
+      href: '',
+      disabled: false,
+      hidden: false,
+      dataset: {},
+      style: { setProperty() {} },
+      children,
+      parentElement: null,
+      parentNode: null,
+      get firstChild() { return children[0] || null; },
+      get nextSibling() {
+        if (!this.parentNode || !Array.isArray(this.parentNode.children)) return null;
+        const idx = this.parentNode.children.indexOf(this);
+        return idx >= 0 ? (this.parentNode.children[idx + 1] || null) : null;
+      },
+      _text: '',
+      get textContent() {
+        if (this.children.length) return this.children.map((c) => c.textContent).join('');
+        return this._text;
+      },
+      set textContent(v) {
+        this._text = String(v == null ? '' : v);
+        this.children.length = 0;
+      },
+      set className(v) {
+        classSet.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classSet.add(c));
+      },
+      get className() { return Array.from(classSet).join(' '); },
+      classList: {
+        add(c) { classSet.add(c); },
+        remove(c) { classSet.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classSet.has(c)) classSet.delete(c); else classSet.add(c);
+          } else if (force) {
+            classSet.add(c);
+          } else {
+            classSet.delete(c);
+          }
+        },
+        contains(c) { return classSet.has(c); }
+      },
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+        if (k === 'id') this.id = v;
+      },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      removeAttribute(k) { delete attrs[k]; },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        this.children.push(child);
+        if (child.id) byId[child.id] = child;
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        if (child.id) byId[child.id] = child;
+        return child;
+      },
+      querySelector() { return null; },
+      focus() { node._focused = true; },
+      addEventListener(ev, fn) {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      dispatchEvent(ev) {
+        const name = typeof ev === 'string' ? ev : ev.type;
+        (listeners[name] || []).forEach((fn) => fn(ev));
+      },
+      click() {
+        this.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+      }
+    };
+    if (id) byId[id] = node;
+    allNodes.push(node);
+    return node;
+  }
+
+  const body = makeNode('body', '');
+  if (opts.isTma) {
+    body.dataset.tmaApp = 'true';
+  }
+  const header = makeNode('header', '');
+  const main = makeNode('main', 'main-content');
+  body.appendChild(header);
+  body.appendChild(main);
+
+  function reg(tag, id, hidden) {
+    const el = makeNode(tag, id);
+    el.hidden = Boolean(hidden);
+    main.appendChild(el);
+    return el;
+  }
+
+  if (opts.isTma) {
+    reg('span', 'tma-header-matter', false);
+    reg('div', 'tma-mode-pill', false);
+    reg('span', 'tma-mode-pill-text', false);
+    reg('div', 'tma-preview-banner', false);
+    reg('div', 'tma-auth-banner', true);
+    reg('strong', 'tma-auth-banner-title', false);
+    reg('span', 'tma-auth-banner-text', false);
+    reg('button', 'tma-btn-auth-reopen', false);
+    reg('button', 'tma-btn-auth-token', false);
+    reg('button', 'tma-btn-auth-dismiss', false);
+    reg('span', 'tma-matters-count', false);
+    reg('div', 'tma-matters-list', false);
+    reg('section', 'tma-view-home', false);
+    reg('section', 'tma-view-pipeline', true);
+    reg('section', 'tma-view-status', true);
+    reg('select', 'tma-pipeline-matter-select', false);
+    reg('a', 'tma-btn-open-stage-window', false);
+    reg('div', 'tma-stage-stepper', false);
+    reg('button', 'tma-btn-prev-stage', false);
+    reg('button', 'tma-btn-next-stage', false);
+    reg('h2', 'tma-stage-action-title', false);
+    reg('button', 'tma-btn-run-stage-action', false);
+    reg('div', 'tma-deliverables-list', false);
+    reg('div', 'tma-troubleshoot-card', false);
+    reg('button', 'tma-btn-toggle-help', false);
+  }
+
+  const storageMap = new Map();
+  if (opts.initialDraft) {
+    storageMap.set('fd_draft_MAT-20261216-001', opts.initialDraft);
+  }
+  const storage = {
+    getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
+    setItem(k, v) { storageMap.set(k, String(v)); },
+    removeItem(k) { storageMap.delete(k); },
+    clear() { storageMap.clear(); }
+  };
+
+  const winListeners = {};
+  const doc = {
+    readyState: 'complete',
+    body,
+    documentElement: { dataset: {}, classList: { add() {}, remove() {} }, style: { setProperty() {} } },
+    getElementById(id) { return byId[id] || null; },
+    createElement(tag) { return makeNode(tag, ''); },
+    createElementNS(ns, tag) { return makeNode(tag, ''); },
+    querySelector(sel) {
+      if (sel === 'header') return header;
+      if (sel === 'main') return main;
+      return null;
+    },
+    querySelectorAll() { return []; },
+    addEventListener() {}
+  };
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    URL,
+    CustomEvent: function CustomEvent(type, init) { this.type = type; this.detail = (init && init.detail) || null; },
+    Event: function Event(type) { this.type = type; },
+    document: doc,
+    localStorage: storage,
+    sessionStorage: storage,
+    navigator: { onLine: true },
+    location: {
+      origin: 'http://127.0.0.1:8081',
+      pathname: opts.isTma ? '/tma.html' : '/',
+      search: opts.search || '',
+      href: 'http://127.0.0.1:8081' + (opts.isTma ? '/tma.html' : '/') + (opts.search || ''),
+      reload() {}
+    },
+    history: { replaceState() {} },
+    addEventListener(ev, fn) {
+      if (!winListeners[ev]) winListeners[ev] = [];
+      winListeners[ev].push(fn);
+    },
+    dispatchEvent(ev) {
+      const name = typeof ev === 'string' ? ev : ev.type;
+      (winListeners[name] || []).forEach((fn) => fn(ev));
+    },
+    fetch: opts.fetchImpl
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(coreSrc, sandbox);
+  if (opts.isTma) {
+    vm.runInContext(tmaSrc, sandbox);
+  }
+  return { sandbox, doc, byId, storageMap };
+}
+
+(async () => {
+  // 1. TMA 401 -> suppresses #flightdeck-auth-banner, shows #tma-auth-banner, supports Dismiss & inline drawer handoff
+  let phase = '401';
+  let retryEvents = 0;
+  const tmaEnv = createDomEnv({
+    isTma: true,
+    search: '?tenant_id=internal&matter_id=MAT-20261216-001',
+    initialDraft: '{"notes":"keep-me"}',
+    fetchImpl: (url) => {
+      const u = String(url);
+      if (u.includes('/api/auth/whoami')) {
+        return Promise.resolve({
+          ok: phase === 'ok',
+          status: phase === 'ok' ? 200 : 401,
+          headers: { get() { return 'application/json'; } },
+          text: () => Promise.resolve(JSON.stringify(phase === 'ok' ? { ok: true } : { error: 'Unauthorized' })),
+          json: () => Promise.resolve(phase === 'ok' ? { ok: true } : { error: 'Unauthorized' })
+        });
+      }
+      if (u.includes('/api/matters')) {
+        if (phase === '401') {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            headers: { get() { return 'application/json'; } },
+            text: () => Promise.resolve(JSON.stringify({ error: 'Unauthorized' })),
+            json: () => Promise.resolve({ error: 'Unauthorized' })
+          });
+        }
+        if (phase === '403') {
+          return Promise.resolve({
+            ok: false,
+            status: 403,
+            headers: { get() { return 'application/json'; } },
+            text: () => Promise.resolve(JSON.stringify({ error: 'Forbidden' })),
+            json: () => Promise.resolve({ error: 'Forbidden' })
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get() { return 'application/json'; } },
+          text: () => Promise.resolve(JSON.stringify([
+            { matter_id: 'MAT-20261216-001', nickname: 'Alpha Site', selectedStage: '03-m1', entity: 'SpatialOps', isolated: false }
+          ])),
+          json: () => Promise.resolve([
+            { matter_id: 'MAT-20261216-001', nickname: 'Alpha Site', selectedStage: '03-m1', entity: 'SpatialOps', isolated: false }
+          ])
+        });
+      }
+      if (u.includes('/api/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get() { return 'application/json'; } },
+          text: () => Promise.resolve(JSON.stringify({
+            matter_id: 'MAT-20261216-001', nickname: 'Alpha Site', selectedStage: '03-m1', gates: { '00': 'OK', '01': 'OK' }
+          })),
+          json: () => Promise.resolve({
+            matter_id: 'MAT-20261216-001', nickname: 'Alpha Site', selectedStage: '03-m1', gates: { '00': 'OK', '01': 'OK' }
+          })
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get() { return 'application/json'; } },
+        text: () => Promise.resolve(JSON.stringify({ files: [] })),
+        json: () => Promise.resolve({ files: [] })
+      });
+    }
+  });
+  tmaEnv.sandbox.addEventListener('flightdeck:auth-retry', () => { retryEvents += 1; });
+
+  await new Promise((r) => setTimeout(r, 30));
+  const after401 = {
+    globalBannerMounted: Boolean(tmaEnv.doc.getElementById('flightdeck-auth-banner')),
+    hasActiveGlobalBanner: tmaEnv.sandbox.hasActiveAuthBanner(),
+    tmaBannerHidden: tmaEnv.byId['tma-auth-banner'].hidden
+  };
+
+  // Dismiss hides #tma-auth-banner for current 401 key; repeat 401 keeps it hidden
+  tmaEnv.byId['tma-btn-auth-dismiss'].click();
+  const afterDismiss = {
+    tmaBannerHidden: tmaEnv.byId['tma-auth-banner'].hidden,
+    draftPreserved: tmaEnv.storageMap.get('fd_draft_MAT-20261216-001')
+  };
+  await tmaEnv.sandbox.FlightDeckTmaApp.loadMatters();
+  const afterRepeat401 = {
+    tmaBannerHidden: tmaEnv.byId['tma-auth-banner'].hidden
+  };
+
+  // Different error key (403) re-shows #tma-auth-banner while still suppressing global banner
+  phase = '403';
+  await tmaEnv.sandbox.FlightDeckTmaApp.loadMatters();
+  const after403 = {
+    globalBannerMounted: Boolean(tmaEnv.doc.getElementById('flightdeck-auth-banner')),
+    tmaBannerHidden: tmaEnv.byId['tma-auth-banner'].hidden,
+    tmaBannerTitle: tmaEnv.byId['tma-auth-banner-title'].textContent
+  };
+
+  // Click API Token -> opens #fd-auth-signin-drawer without showing #flightdeck-auth-banner
+  tmaEnv.byId['tma-btn-auth-token'].click();
+  const afterTokenClick = {
+    drawerHidden: tmaEnv.doc.getElementById('fd-auth-signin-drawer').hidden,
+    slotHidden: tmaEnv.doc.getElementById('fd-auth-notification-slot').hidden,
+    globalBannerHidden: tmaEnv.doc.getElementById('flightdeck-auth-banner').hidden,
+    hasActiveGlobalBanner: tmaEnv.sandbox.hasActiveAuthBanner()
+  };
+
+  // Submit valid token -> dispatches flightdeck:auth-retry, hides banner, reloads matters & syncs stage 03-m1
+  phase = 'ok';
+  tmaEnv.doc.getElementById('fd-auth-token-input').value = 'valid-token-123';
+  tmaEnv.doc.getElementById('fd-auth-signin-drawer').dispatchEvent({ type: 'submit', preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 40));
+  const stepperBtns = tmaEnv.byId['tma-stage-stepper'].children || [];
+  const activeStepBtn = stepperBtns.find((b) => b.classList.contains('is-active'));
+  const afterTokenSubmit = {
+    retryEvents,
+    drawerHidden: tmaEnv.doc.getElementById('fd-auth-signin-drawer').hidden,
+    tmaBannerHidden: tmaEnv.byId['tma-auth-banner'].hidden,
+    selectedStage: tmaEnv.sandbox.FlightDeckTmaApp.state.selectedStage,
+    headerMatter: tmaEnv.byId['tma-header-matter'].textContent,
+    stageHref: tmaEnv.byId['tma-btn-open-stage-window'].href,
+    activeStepStageKey: activeStepBtn ? activeStepBtn.dataset.stageKey : '',
+    activeStepNumber: activeStepBtn ? activeStepBtn.dataset.stepNumber : '',
+    draftPreserved: tmaEnv.storageMap.get('fd_draft_MAT-20261216-001')
+  };
+
+  // 2. Explicit ?stage=00 override is preserved across loadMatters and loadMatterDetail
+  const explicitStageEnv = createDomEnv({
+    isTma: true,
+    search: '?matter_id=MAT-20261216-001&stage=00',
+    fetchImpl: (url) => {
+      const u = String(url);
+      if (u.includes('/api/matters')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get() { return 'application/json'; } },
+          text: () => Promise.resolve(JSON.stringify([
+            { matter_id: 'MAT-20261216-001', nickname: 'Alpha Site', selectedStage: '03-m1' }
+          ])),
+          json: () => Promise.resolve([
+            { matter_id: 'MAT-20261216-001', nickname: 'Alpha Site', selectedStage: '03-m1' }
+          ])
+        });
+      }
+      if (u.includes('/api/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get() { return 'application/json'; } },
+          text: () => Promise.resolve(JSON.stringify({ matter_id: 'MAT-20261216-001', selectedStage: '03-m1' })),
+          json: () => Promise.resolve({ matter_id: 'MAT-20261216-001', selectedStage: '03-m1' })
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get() { return 'application/json'; } },
+        text: () => Promise.resolve(JSON.stringify({ files: [] })),
+        json: () => Promise.resolve({ files: [] })
+      });
+    }
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  explicitStageEnv.sandbox.FlightDeckTmaApp.switchView('pipeline');
+  await new Promise((r) => setTimeout(r, 30));
+  const explicitStageResult = {
+    selectedStage: explicitStageEnv.sandbox.FlightDeckTmaApp.state.selectedStage,
+    headerMatter: explicitStageEnv.byId['tma-header-matter'].textContent
+  };
+
+  // 3. Desktop page without data-tma-app="true" still mounts and shows #flightdeck-auth-banner
+  const desktopEnv = createDomEnv({
+    isTma: false,
+    fetchImpl: () => Promise.resolve({
+      ok: false,
+      status: 401,
+      headers: { get() { return 'application/json'; } },
+      text: () => Promise.resolve(JSON.stringify({ error: 'Unauthorized' })),
+      json: () => Promise.resolve({ error: 'Unauthorized' })
+    })
+  });
+  await desktopEnv.sandbox.apiFetch('/api/matters');
+  const desktopResult = {
+    globalBannerMounted: Boolean(desktopEnv.doc.getElementById('flightdeck-auth-banner')),
+    globalBannerHidden: desktopEnv.doc.getElementById('flightdeck-auth-banner').hidden,
+    hasActiveGlobalBanner: desktopEnv.sandbox.hasActiveAuthBanner()
+  };
+
+  console.log(JSON.stringify({
+    after401,
+    afterDismiss,
+    afterRepeat401,
+    after403,
+    afterTokenClick,
+    afterTokenSubmit,
+    explicitStageResult,
+    desktopResult
+  }));
+})();
+"""
+    proc = subprocess.run(
+        [
+            "node",
+            "-e",
+            node_script,
+            str(ASSETS_DIR / "flightdeck-core.js"),
+            str(ASSETS_DIR / "flightdeck-tma-app.js"),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=20,
+    )
+    res = json.loads(proc.stdout.strip())
+
+    # 1. TMA 401 suppresses #flightdeck-auth-banner while showing #tma-auth-banner
+    assert res["after401"]["globalBannerMounted"] is False
+    assert res["after401"]["hasActiveGlobalBanner"] is False
+    assert res["after401"]["tmaBannerHidden"] is False
+
+    # 2. Dismiss hides #tma-auth-banner for that error key and preserves local drafts
+    assert res["afterDismiss"]["tmaBannerHidden"] is True
+    assert res["afterDismiss"]["draftPreserved"] == '{"notes":"keep-me"}'
+    assert res["afterRepeat401"]["tmaBannerHidden"] is True
+
+    # 3. Different error key (403) re-shows #tma-auth-banner while keeping global banner unmounted
+    assert res["after403"]["globalBannerMounted"] is False
+    assert res["after403"]["tmaBannerHidden"] is False
+    assert res["after403"]["tmaBannerTitle"] == "Authentication Required"
+
+    # 4. API Token opens #fd-auth-signin-drawer inline without showing #flightdeck-auth-banner
+    assert res["afterTokenClick"]["drawerHidden"] is False
+    assert res["afterTokenClick"]["slotHidden"] is False
+    assert res["afterTokenClick"]["globalBannerHidden"] is True
+    assert res["afterTokenClick"]["hasActiveGlobalBanner"] is False
+
+    # 5. Submitting valid token dispatches flightdeck:auth-retry, hides banner, syncs stage 03-m1, preserves drafts
+    assert res["afterTokenSubmit"]["retryEvents"] == 1
+    assert res["afterTokenSubmit"]["drawerHidden"] is True
+    assert res["afterTokenSubmit"]["tmaBannerHidden"] is True
+    assert res["afterTokenSubmit"]["selectedStage"] == "03-m1"
+    assert res["afterTokenSubmit"]["headerMatter"] == "MAT-20261216-001 · Stage 03-M1"
+    assert "mode=1" in res["afterTokenSubmit"]["stageHref"]
+    assert res["afterTokenSubmit"]["activeStepStageKey"] == "03-m1"
+    assert res["afterTokenSubmit"]["activeStepNumber"] == "3"
+    assert res["afterTokenSubmit"]["draftPreserved"] == '{"notes":"keep-me"}'
+
+    # 6. Explicit ?stage=00 is preserved during matter hydration
+    assert res["explicitStageResult"]["selectedStage"] == "00"
+    assert res["explicitStageResult"]["headerMatter"] == "MAT-20261216-001 · Stage 00"
+
+    # 7. Desktop mode still mounts and displays #flightdeck-auth-banner
+    assert res["desktopResult"]["globalBannerMounted"] is True
+    assert res["desktopResult"]["globalBannerHidden"] is False
+    assert res["desktopResult"]["hasActiveGlobalBanner"] is True
