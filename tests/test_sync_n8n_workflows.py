@@ -842,3 +842,486 @@ def test_sync_workflows_reports_duplicate_active_live_names_for_existing_id_in_d
         assert clean_report["duplicate_name"] == 0
         assert clean_report["errors"] == 0
         assert clean_report["in_sync"] == 1
+
+
+def test_validate_credential_bindings_flags_missing_and_orphaned_and_passes_clean() -> None:
+    broken_wf = {
+        "id": "wf-broken",
+        "name": "WF_Broken_Creds",
+        "nodes": [
+            {
+                "name": "Check Qdrant 768-D Collection",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/kb",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+            },
+            {
+                "name": "Stripe Billing Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "https://api.stripe.com/v1/customers",
+                    "authentication": "predefinedCredentialType",
+                    "nodeCredentialType": "stripeApi",
+                },
+                "credentials": {},
+            },
+            {
+                "name": "Protected Webhook",
+                "type": "n8n-nodes-base.webhook",
+                "parameters": {"path": "secure-hook", "authentication": "headerAuth"},
+                "credentials": {"httpHeaderAuth": {}},
+            },
+            {
+                "name": "Check Ollama (Sablier)",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://ollama:11434/api/tags"},
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan-1", "name": "Orphan"}},
+            },
+            {
+                "name": "Unauth HTTP Tool",
+                "type": "n8n-nodes-base.httpRequestTool",
+                "parameters": {"url": "http://example.local", "authentication": "none"},
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan-2", "name": "Orphan Tool"}},
+            },
+        ],
+    }
+
+    issues = sync_n8n_workflows.validate_credential_bindings(broken_wf)
+    assert len(issues) == 5
+    joined = "\n".join(issues)
+    assert "Check Qdrant 768-D Collection" in joined
+    assert "genericCredentialType" in joined
+    assert "httpHeaderAuth" in joined
+    assert "Stripe Billing Call" in joined
+    assert "predefinedCredentialType" in joined
+    assert "stripeApi" in joined
+    assert "Protected Webhook" in joined
+    assert "headerAuth" in joined
+    assert "Check Ollama (Sablier)" in joined
+    assert "orphaned" in joined
+    assert "Unauth HTTP Tool" in joined
+
+    clean_wf = {
+        "id": "wf-clean",
+        "name": "WF_Clean_Creds",
+        "nodes": [
+            {
+                "name": "Check Qdrant 768-D Collection",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/kb",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+                "credentials": {"httpHeaderAuth": {"id": "cred-ok-1", "name": "Header Auth"}},
+            },
+            {
+                "name": "Stripe Billing Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "https://api.stripe.com/v1/customers",
+                    "authentication": "predefinedCredentialType",
+                    "nodeCredentialType": "stripeApi",
+                },
+                "credentials": {"stripeApi": {"id": "cred-ok-2", "name": "Stripe"}},
+            },
+            {
+                "name": "Protected Webhook",
+                "type": "n8n-nodes-base.webhook",
+                "parameters": {"path": "secure-hook", "authentication": "headerAuth"},
+                "credentials": {"httpHeaderAuth": {"id": "cred-ok-3", "name": "Webhook Auth"}},
+            },
+            {
+                "name": "Check Ollama (Sablier)",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://ollama:11434/api/tags"},
+            },
+            {
+                "name": "Public Health Check",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://flightdeck:8000/health", "authentication": "none"},
+            },
+            {
+                "name": "Google Drive",
+                "type": "n8n-nodes-base.googleDrive",
+                "parameters": {"resource": "file"},
+                "credentials": {"googleDriveOAuth2Api": {"id": "cred-ok-4", "name": "Drive"}},
+            },
+        ],
+    }
+    assert sync_n8n_workflows.validate_credential_bindings(clean_wf) == []
+
+
+def test_merge_credentials_from_live_strips_orphaned_http_credentials() -> None:
+    local_wf = {
+        "id": "wf-strip",
+        "name": "WF_Strip_Orphan",
+        "nodes": [
+            {
+                "name": "Check Ollama (Sablier)",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://ollama:11434/api/tags"},
+            },
+            {
+                "name": "Public Ping",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://example.local", "authentication": "none"},
+            },
+            {
+                "name": "Check Qdrant",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/kb",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+            },
+            {
+                "name": "Google Drive",
+                "type": "n8n-nodes-base.googleDrive",
+                "parameters": {"resource": "file"},
+            },
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    live_wf = {
+        **local_wf,
+        "nodes": [
+            {
+                **local_wf["nodes"][0],
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan-1", "name": "Orphan"}},
+            },
+            {
+                **local_wf["nodes"][1],
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan-2", "name": "Orphan None"}},
+            },
+            {
+                **local_wf["nodes"][2],
+                "credentials": {"httpHeaderAuth": {"id": "cred-valid-1", "name": "Header Auth"}},
+            },
+            {
+                **local_wf["nodes"][3],
+                "credentials": {"googleDriveOAuth2Api": {"id": "cred-drive-1", "name": "Drive"}},
+            },
+        ],
+    }
+
+    merged = sync_n8n_workflows.merge_credentials_from_live(local_wf, live_wf)
+    by_name = {n["name"]: n for n in merged["nodes"]}
+    assert "credentials" not in by_name["Check Ollama (Sablier)"]
+    assert "credentials" not in by_name["Public Ping"]
+    assert by_name["Check Qdrant"]["credentials"]["httpHeaderAuth"]["id"] == "cred-valid-1"
+    assert by_name["Google Drive"]["credentials"]["googleDriveOAuth2Api"]["id"] == "cred-drive-1"
+    assert sync_n8n_workflows.validate_credential_bindings(merged) == []
+    # Live input must remain unmutated
+    assert "credentials" in live_wf["nodes"][0]
+
+
+def test_sync_workflows_flags_missing_credentials_with_zero_structural_drift_and_blocks_apply(
+    tmp_path: pathlib.Path,
+) -> None:
+    local_wf = {
+        "id": "wf-preflight",
+        "name": "Automated Pipeline Checks (Pre-Flight Gate)",
+        "nodes": [
+            {
+                "name": "Check Qdrant 768-D Collection",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/kb",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+            },
+            {
+                "name": "Stripe Health",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "https://api.stripe.com/v1/balance",
+                    "authentication": "predefinedCredentialType",
+                    "nodeCredentialType": "stripeApi",
+                },
+            },
+            {
+                "name": "Inbound Hook",
+                "type": "n8n-nodes-base.webhook",
+                "parameters": {"path": "preflight", "authentication": "headerAuth"},
+            },
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    _write_wf(tmp_path, "preflight.json", local_wf)
+
+    # Live workflow is structurally identical (zero structural drift), but missing all 3 credentials
+    live_wf = json.loads(json.dumps(local_wf))
+    assert sync_n8n_workflows.compute_workflow_drift(local_wf, live_wf) == []
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        calls.append((method, path))
+        if method == "GET" and path == "/api/v1/workflows":
+            return {"data": [live_wf], "nextCursor": None}
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    for apply_mode in (False, True):
+        calls.clear()
+        report = sync_n8n_workflows.sync_workflows(
+            tmp_path,
+            base_url="http://n8n.local",
+            api_key="secret",
+            apply=apply_mode,
+            request_fn=fake_request,
+        )
+        assert report["in_sync"] == 0
+        assert report["updated"] == 0
+        assert report["invalid_credentials"] == 1
+        assert report["errors"] == 1
+        assert not any(method == "PUT" for method, _ in calls)
+        wf_entry = report["workflows"][0]
+        assert wf_entry["status"] == "invalid_credentials"
+        joined = "\n".join(wf_entry["reasons"])
+        assert "Check Qdrant 768-D Collection" in joined
+        assert "Stripe Health" in joined
+        assert "Inbound Hook" in joined
+
+
+def test_sync_workflows_orphaned_http_credentials_dry_run_and_apply_strip(
+    tmp_path: pathlib.Path,
+) -> None:
+    local_wf = {
+        "id": "wf-router",
+        "name": "SpatialOps FlightDeck Telegram Router",
+        "nodes": [
+            {
+                "name": "Check Ollama (Sablier)",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://ollama:11434/api/tags"},
+            },
+            {
+                "name": "Public Status",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://flightdeck:8000/health", "authentication": "none"},
+            },
+            {
+                "name": "Authenticated FlightDeck Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://flightdeck:8000/api/status",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+            },
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    _write_wf(tmp_path, "router.json", local_wf)
+
+    live_wf = {
+        **local_wf,
+        "nodes": [
+            {
+                **local_wf["nodes"][0],
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan-ollama", "name": "Header Auth"}},
+            },
+            {
+                **local_wf["nodes"][1],
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan-status", "name": "Header Auth"}},
+            },
+            {
+                **local_wf["nodes"][2],
+                "credentials": {"httpHeaderAuth": {"id": "cred-valid-fd", "name": "Header Auth"}},
+            },
+        ],
+    }
+    # Zero structural drift; only orphaned credentials differ
+    assert sync_n8n_workflows.compute_workflow_drift(local_wf, live_wf) == []
+
+    put_payloads: list[tuple[str, dict[str, Any] | None]] = []
+
+    def fake_request(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        if method == "GET" and path == "/api/v1/workflows":
+            return {"data": [live_wf], "nextCursor": None}
+        if method == "PUT":
+            put_payloads.append((path, payload))
+            return {"ok": True}
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    dry = sync_n8n_workflows.sync_workflows(
+        tmp_path,
+        base_url="http://n8n.local",
+        api_key="secret",
+        apply=False,
+        request_fn=fake_request,
+    )
+    assert dry["in_sync"] == 0
+    assert dry["drifted"] == 1
+    assert dry["errors"] == 0
+    assert put_payloads == []
+    dry_reasons = "\n".join(dry["workflows"][0]["reasons"])
+    assert "Check Ollama (Sablier)" in dry_reasons
+    assert "Public Status" in dry_reasons
+    assert "cred-orphan-ollama" not in dry_reasons
+
+    applied = sync_n8n_workflows.sync_workflows(
+        tmp_path,
+        base_url="http://n8n.local",
+        api_key="secret",
+        apply=True,
+        request_fn=fake_request,
+    )
+    assert applied["updated"] == 1
+    assert applied["errors"] == 0
+    assert len(put_payloads) == 1
+    assert put_payloads[0][0] == "/api/v1/workflows/wf-router"
+    assert put_payloads[0][1] is not None
+    pushed_by_name = {n["name"]: n for n in put_payloads[0][1]["nodes"]}
+    assert "credentials" not in pushed_by_name["Check Ollama (Sablier)"]
+    assert "credentials" not in pushed_by_name["Public Status"]
+    assert pushed_by_name["Authenticated FlightDeck Call"]["credentials"]["httpHeaderAuth"]["id"] == "cred-valid-fd"
+
+
+def test_sync_workflows_clean_merged_workflow_reports_in_sync(tmp_path: pathlib.Path) -> None:
+    local_wf = {
+        "id": "wf-clean-sync",
+        "name": "WF_Clean_Sync",
+        "nodes": [
+            {
+                "name": "Qdrant Check",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/kb",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+            },
+            {
+                "name": "Stripe Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "https://api.stripe.com/v1/charges",
+                    "authentication": "predefinedCredentialType",
+                    "nodeCredentialType": "stripeApi",
+                },
+            },
+            {
+                "name": "Secure Webhook",
+                "type": "n8n-nodes-base.webhook",
+                "parameters": {"path": "hook", "authentication": "headerAuth"},
+            },
+            {
+                "name": "Ollama Health",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://ollama:11434/api/tags"},
+            },
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    _write_wf(tmp_path, "clean.json", local_wf)
+
+    live_wf = {
+        **local_wf,
+        "nodes": [
+            {**local_wf["nodes"][0], "credentials": {"httpHeaderAuth": {"id": "c1", "name": "Header"}}},
+            {**local_wf["nodes"][1], "credentials": {"stripeApi": {"id": "c2", "name": "Stripe"}}},
+            {**local_wf["nodes"][2], "credentials": {"httpHeaderAuth": {"id": "c3", "name": "Hook"}}},
+            {**local_wf["nodes"][3]},
+        ],
+    }
+
+    report = sync_n8n_workflows.sync_workflows(
+        tmp_path,
+        base_url="http://n8n.local",
+        api_key="secret",
+        apply=False,
+        request_fn=lambda *a, **kw: {"data": [live_wf], "nextCursor": None},
+    )
+    assert report["in_sync"] == 1
+    assert report["drifted"] == 0
+    assert report["invalid_credentials"] == 0
+    assert report["errors"] == 0
+
+
+def test_check_live_n8n_parity_surfaces_credential_validation_failures(tmp_path: pathlib.Path) -> None:
+    wf_missing = {
+        "id": "wf-missing-cred",
+        "name": "WF_Missing_Cred",
+        "nodes": [
+            {
+                "name": "Check Qdrant 768-D Collection",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {
+                    "url": "http://qdrant:6333/collections/kb",
+                    "authentication": "genericCredentialType",
+                    "genericAuthType": "httpHeaderAuth",
+                },
+            }
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    wf_orphan = {
+        "id": "wf-orphan-cred",
+        "name": "WF_Orphan_Cred",
+        "nodes": [
+            {
+                "name": "Check Ollama (Sablier)",
+                "type": "n8n-nodes-base.httpRequest",
+                "parameters": {"url": "http://ollama:11434/api/tags"},
+            }
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    _write_wf(tmp_path, "missing.json", wf_missing)
+    _write_wf(tmp_path, "orphan.json", wf_orphan)
+
+    live_missing = json.loads(json.dumps(wf_missing))
+    live_orphan = {
+        **wf_orphan,
+        "nodes": [
+            {
+                **wf_orphan["nodes"][0],
+                "credentials": {"httpHeaderAuth": {"id": "cred-orphan", "name": "Orphan"}},
+            }
+        ],
+    }
+
+    findings = check_n8n_drift.check_live_n8n_parity(
+        tmp_path,
+        base_url="http://n8n.local",
+        api_key="secret",
+        request_fn=lambda *a, **kw: {"data": [live_missing, live_orphan], "nextCursor": None},
+    )
+    assert len(findings) == 2
+    by_source = {f["source"]: f for f in findings}
+    missing_finding = by_source["wf-missing-cred (WF_Missing_Cred)"]
+    assert missing_finding["rule"] == "live-workflow-invalid-credentials"
+    assert "Check Qdrant 768-D Collection" in missing_finding["message"]
+
+    orphan_finding = by_source["wf-orphan-cred (WF_Orphan_Cred)"]
+    assert orphan_finding["rule"] == "live-workflow-drifted"
+    assert "Check Ollama (Sablier)" in orphan_finding["message"]
