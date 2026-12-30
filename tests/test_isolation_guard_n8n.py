@@ -530,6 +530,12 @@ def test_all_sixteen_guard_callers_have_isolation_if_gate_and_clean_rejection_br
             assert "tenant_valid: false" in body
         elif fname == "Dynamic_Intake_Compiler.json":
             assert reject_node["type"] == "n8n-nodes-base.form"
+        elif fname == "SpatialOps_FlightDeck_Telegram_Router.json":
+            assert reject_node["type"] == "n8n-nodes-base.telegram"
+            reject_text = str(reject_node["parameters"].get("text") or "")
+            assert "JSON.stringify" not in reject_text
+            assert "$json.rawText" not in reject_text
+            assert "/wo <tenant_id> <details>" in reject_text
         else:
             assert reject_node["type"] == "n8n-nodes-base.noOp"
 
@@ -554,3 +560,102 @@ def test_guard_does_not_flag_canonical_isolation_inputs(canonical_iso: str) -> N
     assert res["isolation"] == canonical_iso
     assert res["non_canonical_isolation"] is False
     assert "isolation_warning" not in res
+
+
+def _run_telegram_parse_command(
+    text: str,
+    *,
+    user_id: int = 7935209535,
+    chat_id: int = 7935209535,
+    username: str = "operator",
+) -> list[dict[str, Any]]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    wf = json.loads((REPO_ROOT / "n8n" / "SpatialOps_FlightDeck_Telegram_Router.json").read_text(encoding="utf-8"))
+    js_code = next(
+        str(n["parameters"]["jsCode"])
+        for n in wf["nodes"]
+        if n.get("name") == "Parse Command" and n.get("type") == "n8n-nodes-base.code"
+    )
+    items = [{"message": {"chat": {"id": chat_id}, "from": {"id": user_id, "username": username}, "text": text}}]
+    harness = (
+        "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
+        "const $input = { all: () => inputItems, first: () => inputItems[0], item: inputItems[0] };\n"
+        "const $getWorkflowStaticData = () => ({});\n"
+        "const fn = new Function('$input', '$getWorkflowStaticData', " + json.dumps(js_code) + ");\n"
+        "const out = fn($input, $getWorkflowStaticData);\n"
+        "process.stdout.write(JSON.stringify(out.map(x => x.json)));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(items)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_telegram_router_wo_passes_isolation_guard_with_explicit_external_tenant() -> None:
+    [parsed] = _run_telegram_parse_command("/wo acme-fieldit Replace AP at Site 4")
+    assert parsed["command"] == "/wo"
+    assert parsed["tenant_id"] == "acme-fieldit"
+    assert parsed["args"] == "Replace AP at Site 4"
+    assert parsed["avenue"] == "FieldIT"
+    assert parsed["wo_tenant_valid"] is True
+    assert parsed["isolation"] == "CLIENT-ISOLATED"
+
+    [guarded] = _run_guard_js([parsed])
+    assert guarded["ok"] is True
+    assert guarded["rejected"] is False
+    assert guarded["tenant_valid"] is True
+    assert guarded["tenant_id"] == "acme-fieldit"
+    assert guarded["is_external_tenant"] is True
+    assert guarded["is_fieldit"] is True
+    assert guarded["tenant_vault_collection"] == "tenant_acme-fieldit_768d"
+    assert guarded["internal_connectors_allowed"] is False
+    assert guarded["isolation"] == "CLIENT-ISOLATED"
+    assert guarded["qdrant_collection"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(
+    "wo_cmd",
+    [
+        "/wo",
+        "/wo   ",
+        "/wo ../evil Replace AP",
+        "/wo bad/tenant Replace AP",
+        "/wo spatialops Replace AP at Site 4",
+        "/wo SPATIALOPS Replace AP at Site 4",
+        "/wo slcreations Replace AP",
+        "/wo defiant-fungi Replace AP",
+        "/wo internal Replace AP",
+    ],
+)
+def test_telegram_router_wo_rejects_missing_malformed_or_internal_tenant_in_guard(wo_cmd: str) -> None:
+    [parsed] = _run_telegram_parse_command(wo_cmd)
+    assert parsed["command"] == "/wo"
+    assert parsed["tenant_id"] == ""
+    assert parsed["wo_tenant_valid"] is False
+
+    [guarded] = _run_guard_js([parsed])
+    assert guarded["ok"] is False
+    assert guarded["rejected"] is True
+    assert guarded["tenant_valid"] is False
+    assert guarded["tenant_id"] is None
+    assert guarded["tenant_vault_collection"] == "BLOCKED"
+    assert guarded["internal_connectors_allowed"] is False
+    assert guarded["isolation"] == "CLIENT-ISOLATED"
+
+
+def test_telegram_router_preserves_internal_commands_and_allowlists() -> None:
+    # Unauthorized user/chat is still dropped
+    assert _run_telegram_parse_command("/status", user_id=999999, chat_id=999999) == []
+
+    for cmd in ("/status", "/flightdeck", "/help", "/reinject MAT-20261230-001"):
+        [parsed] = _run_telegram_parse_command(cmd)
+        assert parsed["tenant_id"] == "spatialops"
+        [guarded] = _run_guard_js([parsed])
+        assert guarded["rejected"] is False
+        assert guarded["tenant_valid"] is True
+        assert guarded["tenant_id"] == "spatialops"
