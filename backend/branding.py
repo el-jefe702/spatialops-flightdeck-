@@ -211,14 +211,51 @@ def _tenant_logos_dir(tenant_id: str | None = None) -> str:
     return tenants_root
 
 
-def assert_no_parent_brand_marks(data: dict[str, Any], source: str = "<tenant>") -> None:
+def assert_no_parent_brand_marks(
+    data: dict[str, Any],
+    source: str = "<tenant>",
+    *,
+    resolved_logo_path: bool = False,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+    project_root: str | None = None,
+) -> None:
     """Reject any SpatialOps, SLCreations, or Defiant Fungi marks in white-label tenant tokens."""
-    for field in ("display_name", "tagline", "issuer_line", "logo_path"):
+    for field in ("display_name", "tagline", "issuer_line"):
         val = str(data.get(field) or "")
         if val and _PARENT_BRAND_RE.search(val):
             raise ValueError(
                 f"Tenant brand field '{field}' in {source} contains forbidden parent brand mark"
             )
+    logo_val = str(data.get("logo_path") or "")
+    if not logo_val:
+        return
+    if resolved_logo_path and os.path.isabs(logo_val):
+        eff_project_root = os.path.abspath(project_root or _PROJECT_ROOT)
+        rel_logo = _strip_confined_logo_root(
+            logo_val,
+            project_root=eff_project_root,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+        )
+        logo_basename = os.path.basename(logo_val)
+        if (
+            _is_parent_logo_path(
+                logo_val,
+                project_root=eff_project_root,
+                tenant_id=tenant_id,
+                tenant_slug=tenant_slug,
+            )
+            or _PARENT_BRAND_RE.search(rel_logo)
+            or _PARENT_BRAND_RE.search(logo_basename)
+        ):
+            raise ValueError(
+                f"Tenant brand field 'logo_path' in {source} contains forbidden parent brand mark"
+            )
+    elif _PARENT_BRAND_RE.search(logo_val):
+        raise ValueError(
+            f"Tenant brand field 'logo_path' in {source} contains forbidden parent brand mark"
+        )
 
 
 def validate_tenant_logo_path(
@@ -1222,6 +1259,35 @@ def _contains_parent_asset_token(path: str, *, base_dir: str | None = None) -> b
             check_str = path
     lowered = check_str.lower()
     return any(tok in lowered for tok in _PARENT_ASSET_TOKENS)
+
+
+def _strip_confined_logo_root(
+    logo_path: str,
+    *,
+    project_root: str | None = None,
+    tenant_id: str | None = None,
+    tenant_slug: str | None = None,
+) -> str:
+    """Strip a confined tenant asset dir or project_root prefix from an absolute logo_path."""
+    if not logo_path:
+        return ""
+    for tdir, _keys in _iter_tenant_asset_dirs(tenant_id=tenant_id, tenant_slug=tenant_slug):
+        if _is_within_dir(logo_path, tdir):
+            try:
+                return os.path.relpath(
+                    os.path.realpath(logo_path), os.path.realpath(tdir)
+                ).replace("\\", "/")
+            except ValueError:
+                break
+    eff_project_root = os.path.abspath(project_root or _PROJECT_ROOT)
+    if eff_project_root and _is_within_dir(logo_path, eff_project_root):
+        try:
+            return os.path.relpath(
+                os.path.realpath(logo_path), os.path.realpath(eff_project_root)
+            ).replace("\\", "/")
+        except ValueError:
+            pass
+    return os.path.basename(logo_path)
 
 
 def _is_parent_logo_path(
