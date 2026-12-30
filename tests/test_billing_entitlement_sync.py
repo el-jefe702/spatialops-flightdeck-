@@ -946,6 +946,9 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
 
     # Unset FLIGHTDECK_BILLING_HMAC_SECRET must fail closed with 503 without calling n8n
     monkeypatch.delenv("FLIGHTDECK_BILLING_HMAC_SECRET", raising=False)
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
+    monkeypatch.delenv("N8N_WEBHOOK_TOKEN", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
     code_503, res_503 = billing.request_n8n_billing_session(
         "checkout",
         {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
@@ -956,8 +959,64 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     assert res_503["error"] == "billing_hmac_not_configured"
     assert len(captured_payloads) == 0
 
-    # With FLIGHTDECK_BILLING_HMAC_SECRET set, outbound request includes a valid X-Billing-Signature header
+    # Unset N8N_INTERNAL_SERVICE_TOKEN and N8N_WEBHOOK_TOKEN must fail closed with 503
     monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "whsec_test_checkout_bridge_secret")
+    code_no_tok, res_no_tok = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_new",
+    )
+    assert code_no_tok == 503
+    assert res_no_tok["ok"] is False
+    assert res_no_tok["error"] == "billing_n8n_token_not_configured"
+    assert len(captured_payloads) == 0
+
+    # Reusing FLIGHTDECK_API_TOKEN as outbound n8n bearer token must fail closed with 503
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "shared-inbound-api-token")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "shared-inbound-api-token")
+    code_reuse_wh, res_reuse_wh = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_new",
+    )
+    assert code_reuse_wh == 503
+    assert res_reuse_wh["ok"] is False
+    assert res_reuse_wh["error"] == "billing_n8n_token_reuses_api_token"
+    assert len(captured_payloads) == 0
+
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "shared-inbound-api-token")
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "distinct-webhook-fallback-token")
+    code_reuse_int, res_reuse_int = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_new",
+    )
+    assert code_reuse_int == 503
+    assert res_reuse_int["ok"] is False
+    assert res_reuse_int["error"] == "billing_n8n_token_reuses_api_token"
+    assert len(captured_payloads) == 0
+
+    # Fallback to N8N_WEBHOOK_TOKEN when N8N_INTERNAL_SERVICE_TOKEN is unset sends both Authorization and X-Billing-Signature
+    monkeypatch.delenv("N8N_INTERNAL_SERVICE_TOKEN", raising=False)
+    monkeypatch.setenv("N8N_WEBHOOK_TOKEN", "n8n-webhook-bearer-token-1")
+    code_wh, res_wh = billing.request_n8n_billing_session(
+        "checkout",
+        {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
+        tenant_id="tenant_n8n_new",
+    )
+    assert code_wh == 200
+    assert res_wh["ok"] is True
+    wh_headers, wh_raw_bytes = captured_requests[-1]
+    assert wh_headers.get("authorization") == "Bearer n8n-webhook-bearer-token-1"
+    assert "x-billing-signature" in wh_headers
+    wh_sig_ok, _, _ = billing.verify_billing_hmac_signature(
+        {"X-Billing-Signature": wh_headers["x-billing-signature"]},
+        wh_raw_bytes,
+    )
+    assert wh_sig_ok is True
+
+    # N8N_INTERNAL_SERVICE_TOKEN takes precedence over N8N_WEBHOOK_TOKEN when both are set
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "n8n-internal-service-token-2")
     code, res = billing.request_n8n_billing_session(
         "checkout",
         {"tenant_id": "tenant_n8n_new", "plan_id": "fieldit_pro", "seats": 5},
@@ -968,6 +1027,7 @@ def test_n8n_checkout_validates_and_forwards_seats_and_guards_active_sub(
     assert captured_payloads[-1]["seats"] == 5
     assert captured_payloads[-1]["plan_code"] == "pro"
     req_headers, req_raw_bytes = captured_requests[-1]
+    assert req_headers.get("authorization") == "Bearer n8n-internal-service-token-2"
     assert "x-billing-signature" in req_headers
     sig_ok, _, _ = billing.verify_billing_hmac_signature(
         {"X-Billing-Signature": req_headers["x-billing-signature"]},
@@ -1564,3 +1624,80 @@ def test_n8n_stripe_webhook_and_internal_sync_reconcile_matter_payment_without_t
     assert st_final["paid_at"].endswith("Z")
     assert st_final["deposit_paid_at"].endswith("Z")
     assert db.get_subscription("acme-it") == sub_before
+
+
+def test_n8n_billing_portal_forwards_flow_data_and_encodes_stripe_form() -> None:
+    wf_cp = _load_wf("WF_Billing_Checkout_Portal.json")
+    cp_js = _get_node(wf_cp, "Validate & Build Stripe Session Request")["parameters"]["jsCode"]
+
+    # 1. Portal with flow_type='subscription_update' and non-empty stripe_subscription_id encodes flow_data
+    [portal_update, portal_plain, portal_no_sub] = _run_code_node(
+        cp_js,
+        [
+            {
+                "action": "portal",
+                "tenant_id": "acme-it",
+                "stripe_customer_id": "cus_portal_123",
+                "stripe_subscription_id": "sub_portal_456",
+                "flow_type": " SUBSCRIPTION_UPDATE ",
+                "return_url": "https://flightdeck.example.com/billing",
+            },
+            {
+                "action": "portal",
+                "tenant_id": "acme-it",
+                "stripe_customer_id": "cus_portal_123",
+                "stripe_subscription_id": "sub_portal_456",
+                "return_url": "https://flightdeck.example.com/billing",
+            },
+            {
+                "action": "portal",
+                "tenant_id": "acme-it",
+                "stripe_customer_id": "cus_portal_123",
+                "stripe_subscription_id": "   ",
+                "flow_type": "subscription_update",
+                "return_url": "https://flightdeck.example.com/billing",
+            },
+        ],
+    )
+    assert portal_update["ok"] is True
+    assert portal_update["stripe_form"] == {
+        "customer": "cus_portal_123",
+        "return_url": "https://flightdeck.example.com/billing",
+        "flow_data[type]": "subscription_update",
+        "flow_data[subscription_update][subscription]": "sub_portal_456",
+    }
+
+    assert portal_plain["ok"] is True
+    assert portal_plain["stripe_form"] == {
+        "customer": "cus_portal_123",
+        "return_url": "https://flightdeck.example.com/billing",
+    }
+    assert "flow_data[type]" not in portal_plain["stripe_form"]
+
+    assert portal_no_sub["ok"] is True
+    assert portal_no_sub["stripe_form"] == {
+        "customer": "cus_portal_123",
+        "return_url": "https://flightdeck.example.com/billing",
+    }
+    assert "flow_data[type]" not in portal_no_sub["stripe_form"]
+
+    # 2. Stripe Create Billing Portal Session HTTP node uses specifyBody='string' with URL-encoded $json.stripe_form
+    portal_http = _get_node(wf_cp, "Stripe Create Billing Portal Session")
+    assert portal_http["parameters"]["contentType"] == "form-urlencoded"
+    assert portal_http["parameters"]["specifyBody"] == "string"
+    assert "bodyParameters" not in portal_http["parameters"]
+    body_expr = str(portal_http["parameters"]["body"]).strip()
+    assert body_expr.startswith("={{") and body_expr.endswith("}}")
+    inner_expr = body_expr[3:-2].strip()
+
+    [encoded_update, encoded_plain] = _run_code_node(
+        f"return $input.all().map((item) => {{ const $json = item.json; return {{ json: {{ encoded: ({inner_expr}) }} }}; }});",
+        [portal_update, portal_plain],
+    )
+    assert "customer=cus_portal_123" in encoded_update["encoded"]
+    assert "return_url=https%3A%2F%2Fflightdeck.example.com%2Fbilling" in encoded_update["encoded"]
+    assert "flow_data%5Btype%5D=subscription_update" in encoded_update["encoded"]
+    assert "flow_data%5Bsubscription_update%5D%5Bsubscription%5D=sub_portal_456" in encoded_update["encoded"]
+
+    assert "customer=cus_portal_123" in encoded_plain["encoded"]
+    assert "flow_data" not in encoded_plain["encoded"]

@@ -806,6 +806,35 @@ def request_n8n_billing_session(
                 "message": "FLIGHTDECK_BILLING_HMAC_SECRET must be configured before calling WF_Billing_Checkout_Portal.",
             },
         )
+    n8n_token = (
+        os.environ.get("N8N_INTERNAL_SERVICE_TOKEN", "").strip()
+        or os.environ.get("N8N_WEBHOOK_TOKEN", "").strip()
+    )
+    if not n8n_token:
+        return (
+            503,
+            {
+                "ok": False,
+                "error": "billing_n8n_token_not_configured",
+                "workflow": "WF_Billing_Checkout_Portal",
+                "message": "N8N_INTERNAL_SERVICE_TOKEN or N8N_WEBHOOK_TOKEN must be configured before calling WF_Billing_Checkout_Portal.",
+            },
+        )
+    inbound_api_token = os.environ.get("FLIGHTDECK_API_TOKEN", "").strip()
+    if inbound_api_token and hmac.compare_digest(
+        n8n_token.encode("utf-8"),
+        inbound_api_token.encode("utf-8"),
+    ):
+        return (
+            503,
+            {
+                "ok": False,
+                "error": "billing_n8n_token_reuses_api_token",
+                "workflow": "WF_Billing_Checkout_Portal",
+                "message": "Outbound n8n bearer token must not match inbound FLIGHTDECK_API_TOKEN; configure a dedicated N8N_INTERNAL_SERVICE_TOKEN or N8N_WEBHOOK_TOKEN.",
+            },
+        )
+    headers["Authorization"] = f"Bearer {n8n_token}"
     headers["X-Billing-Signature"] = build_billing_hmac_header(secret, raw_bytes)
 
     req = urllib.request.Request(webhook_url, data=raw_bytes, headers=headers, method="POST")

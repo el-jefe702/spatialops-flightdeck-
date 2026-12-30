@@ -251,6 +251,7 @@ def test_billing_and_jwks_timeout_ttl_env_vars_are_bounded_and_never_crash(
 
     monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", "https://n8n.example/webhook/billing")
     monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "test-hmac-secret")
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "test-n8n-bearer-token")
     monkeypatch.setenv("N8N_BILLING_TIMEOUT", bad_val)
     monkeypatch.setenv("OIDC_JWKS_TIMEOUT", bad_val)
     monkeypatch.setenv("CF_ACCESS_JWKS_TIMEOUT", bad_val)
