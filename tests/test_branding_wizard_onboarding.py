@@ -287,7 +287,10 @@ def test_frontend_wizard_and_isolation_contracts() -> None:
         'id="btn-reset-hero_graphic"',
         'id="select-font-mono"',
         'id="toggle-zola-website"',
-        'id="document-schemas-grid"',
+        'id="step4-templates-summary"',
+        'id="step4-templates-enabled-count"',
+        'id="btn-open-templates-tab"',
+        'id="template-unsaved-indicator"',
         'id="wizard-review-summary"',
     ):
         assert required_id in branding_html, f"Missing {required_id} in branding.html"

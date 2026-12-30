@@ -670,26 +670,15 @@ All engagements are governed by the signed Statement of Work and client-isolated
           </div>
 
           <div class="flex flex-col gap-3 pt-2 fd-hairline-t">
-            <label for="input-website-url" class="flex flex-col gap-1">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Public Website URL</span>
-              <input id="input-website-url" type="url" maxlength="200" value="" placeholder="https://partner.example" class="fd-input px-3 py-2 font-mono text-xs" />
+            <label for="select-doc-template" class="flex flex-col gap-1">
+              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Default Deliverable Schema</span>
+              <select id="select-doc-template" class="fd-input px-3 py-1.5 font-mono text-xs">
+                <option value="whitelabel_brand_kit">White-Label Brand Kit Dossier</option>
+                <option value="field_runsheet">Field Dispatch &amp; Cutover Runsheet</option>
+                <option value="executive_brief">Executive Proposal Brief</option>
+                <option value="technical_spec">Technical Specification Pack</option>
+              </select>
             </label>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <label for="input-doc-issuer" class="flex flex-col gap-1">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Document Issuer / Letterhead Line</span>
-                <input id="input-doc-issuer" type="text" maxlength="140" value="" placeholder="e.g., Issued by Apex Field Systems" class="fd-input px-3 py-2 font-mono text-xs" />
-              </label>
-              <label for="select-doc-template" class="flex flex-col gap-1">
-                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Default Deliverable Schema</span>
-                <select id="select-doc-template" class="fd-input px-3 py-1.5 font-mono text-xs">
-                  <option value="whitelabel_brand_kit">White-Label Brand Kit Dossier</option>
-                  <option value="field_runsheet">Field Dispatch &amp; Cutover Runsheet</option>
-                  <option value="executive_brief">Executive Proposal Brief</option>
-                  <option value="technical_spec">Technical Specification Pack</option>
-                </select>
-              </label>
-            </div>
 
             <label for="input-doc-footer-note" class="flex flex-col gap-1">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Document Footer / Confidentiality Notice</span>
@@ -702,12 +691,17 @@ All engagements are governed by the signed Statement of Work and client-isolated
             </label>
           </div>
 
-          <div class="flex flex-col gap-2.5 pt-2 fd-hairline-t">
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Renderable Typst Document Schemas</span>
-              <span id="schemas-selected-count" class="font-mono text-[10px] text-[#7DD3FC]">4 selected</span>
+          <div id="step4-templates-summary" class="flex flex-wrap items-center justify-between gap-3 p-3 rounded bg-[#0B0A10] fd-hairline-border">
+            <div class="flex flex-col gap-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Active Typst 0.15.1 Templates</span>
+                <span id="step4-templates-enabled-count" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0F172A] fd-hairline-border text-[#00F2FF]">0 / 11 enabled</span>
+              </div>
+              <span class="font-mono text-[10px] text-[#94A3B8]">Canonical template enablement and document letterhead defaults are managed in Templates &amp; PDF Preview.</span>
             </div>
-            <div id="document-schemas-grid" class="fd-schema-grid" role="group" aria-label="Renderable Typst document schemas"></div>
+            <button id="btn-open-templates-tab" type="button" class="fd-btn-secondary px-3 py-1.5 font-mono text-xs cursor-pointer shrink-0">
+              Templates &amp; PDF Preview →
+            </button>
           </div>
         </div>
 
@@ -740,7 +734,7 @@ All engagements are governed by the signed Statement of Work and client-isolated
           <div class="flex flex-wrap items-center justify-between gap-2 pb-2 fd-hairline-b">
             <div class="flex flex-col gap-0.5">
               <span class="font-mono text-[11px] uppercase tracking-wider text-[#CBD5E1]">Active Typst 0.15.1 Templates</span>
-              <span class="font-mono text-[10px] text-[#94A3B8]">Enable one or all renderable templates for this white-label tenant.</span>
+              <span class="font-mono text-[10px] text-[#94A3B8]">Canonical source for active templates and document letterhead defaults.</span>
             </div>
             <div class="flex items-center gap-3">
               <span id="templates-enabled-count" class="font-mono text-[11px] px-2 py-0.5 rounded bg-[#0B0A10] fd-hairline-border text-[#00F2FF]">0 / 11 enabled</span>
@@ -793,8 +787,14 @@ All engagements are governed by the signed Statement of Work and client-isolated
               <input id="input-default-payment-terms" type="text" maxlength="160" placeholder="e.g., Net 15 · 50% mobilization deposit upon acceptance" class="fd-input px-3 py-2 font-mono text-xs" />
             </label>
 
-            <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span class="font-mono text-[10px] text-[#94A3B8]">Persisted to tenant_template_defaults (RLS enforced).</span>
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-2 fd-hairline-t">
+              <div class="flex flex-wrap items-center gap-3">
+                <span id="template-unsaved-indicator" role="status" aria-live="polite" hidden class="inline-flex items-center gap-2 font-mono text-xs" style="color: #FBBF24;">
+                  <span class="fd-live-dot" style="background-color: #FBBF24;" aria-hidden="true"></span>
+                  <span>Unsaved template changes</span>
+                </span>
+                <span class="font-mono text-[10px] text-[#94A3B8]">Persisted to tenant_template_defaults (RLS enforced).</span>
+              </div>
               <button id="btn-save-template-defaults" type="button" class="fd-btn-primary px-4 py-1.5 font-display text-xs tracking-wide cursor-pointer">
                 Save Template Defaults
               </button>

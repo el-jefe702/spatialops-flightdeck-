@@ -1292,6 +1292,15 @@ def build_brand_kit_payload(
         if "index_body" in raw_site or not website["index_body"]:
             website["index_body"] = str(site_cfg.get("index_body") or "")[:4000]
 
+    legacy_website_url = str(schemas.get("website_url") or "").strip()
+    if legacy_website_url:
+        if not website.get("base_url"):
+            website["base_url"] = legacy_website_url
+        if not site_cfg.get("base_url"):
+            site_cfg["base_url"] = legacy_website_url
+    elif website.get("base_url") and not schemas.get("website_url"):
+        schemas["website_url"] = str(website["base_url"])[:200]
+
     now_iso = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "schema_version": "1.0",
@@ -1351,7 +1360,8 @@ def _kit_to_brand_config(
     tokens = kit.get("tokens") or {}
     brand_name = str(ident.get("brand_name") or slug).strip()
     footer_label = str(ident.get("footer_label") or "").strip()
-    issuer_line = footer_label or f"{brand_name} · Technical Dispatch Operations"
+    legacy_doc_issuer = str((kit.get("schemas") or {}).get("doc_issuer") or "").strip()
+    issuer_line = footer_label or legacy_doc_issuer or f"{brand_name} · Technical Dispatch Operations"
     return {
         "entity": "it_whitelabel",
         "display_name": brand_name,
@@ -1406,7 +1416,13 @@ def _attach_website_fields(kit: dict[str, Any], row: dict[str, Any]) -> dict[str
         "base_url": str(
             row["base_url"]
             if ("base_url" in row and row["base_url"] != "")
-            else (raw_web.get("base_url") or kit.get("base_url") or row.get("base_url") or "")
+            else (
+                raw_web.get("base_url")
+                or kit.get("base_url")
+                or (kit.get("schemas") or {}).get("website_url")
+                or row.get("base_url")
+                or ""
+            )
         ),
         "index_body": str(
             row["index_body"]
@@ -1421,6 +1437,8 @@ def _attach_website_fields(kit: dict[str, Any], row: dict[str, Any]) -> dict[str
     kit["site_description"] = website["site_description"]
     kit["base_url"] = website["base_url"]
     kit["index_body"] = website["index_body"]
+    if isinstance(kit.get("site"), dict) and not kit["site"].get("base_url") and website["base_url"]:
+        kit["site"]["base_url"] = website["base_url"]
     return kit
 
 
