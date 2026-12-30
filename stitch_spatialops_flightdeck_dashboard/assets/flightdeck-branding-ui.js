@@ -206,6 +206,8 @@
       site: cloneDefaultSiteState(),
       document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
       latestKit: null,
+      wizardDirty: false,
+      templatesDirty: false,
       isDirty: false,
       lastSelectedTenant: '',
       localAssetUrls: {},
@@ -262,10 +264,28 @@
       .replace(/'/g, '&#39;');
   }
 
-  function setDirty(dirty) {
-    state.isDirty = Boolean(dirty);
+  function syncDirtyUI() {
+    state.isDirty = Boolean(state.wizardDirty || state.templatesDirty);
     const badge = $('brand-unsaved-badge');
     if (badge) badge.hidden = !state.isDirty;
+    const tplIndicator = $('template-unsaved-indicator');
+    if (tplIndicator) tplIndicator.hidden = !state.templatesDirty;
+  }
+
+  function setDirty(dirty) {
+    const flag = Boolean(dirty);
+    if (flag) {
+      state.wizardDirty = true;
+    } else {
+      state.wizardDirty = false;
+      state.templatesDirty = false;
+    }
+    syncDirtyUI();
+  }
+
+  function setTemplatesDirty(dirty) {
+    state.templatesDirty = Boolean(dirty);
+    syncDirtyUI();
   }
 
   function setPreviewMode(isLiveApi) {
@@ -604,19 +624,20 @@
       state.currentStep = Math.max(1, Math.min(5, Number(kit.current_step) || 1));
     }
     const rawWeb = (kit.website && typeof kit.website === 'object') ? kit.website : {};
+    const legacyWebsiteUrl = String(nextSchemas.website_url || kit.website_url || '').trim();
     if (kit.site && typeof kit.site === 'object') {
       state.site = Object.assign({
         enabled: false,
         title: '',
         description: '',
-        base_url: rawWeb.base_url || kit.base_url || '',
+        base_url: rawWeb.base_url || kit.base_url || legacyWebsiteUrl || '',
         contact_email: rawWeb.contact_email || '',
         index_body: '',
         extra_pages: cloneDefaultSiteState().extra_pages,
         last_build: null
       }, kit.site);
       if (!state.site.base_url) {
-        state.site.base_url = rawWeb.base_url || kit.base_url || '';
+        state.site.base_url = rawWeb.base_url || kit.base_url || legacyWebsiteUrl || '';
       }
       if (!state.site.contact_email) {
         state.site.contact_email = rawWeb.contact_email || '';
@@ -629,12 +650,17 @@
         enabled: Boolean(rawWeb.enabled || rawWeb.website_enabled || kit.website_enabled),
         title: rawWeb.site_title || kit.site_title || '',
         description: rawWeb.site_description || rawWeb.description || kit.site_description || '',
-        base_url: rawWeb.base_url || kit.base_url || '',
+        base_url: rawWeb.base_url || kit.base_url || legacyWebsiteUrl || '',
         contact_email: rawWeb.contact_email || '',
         index_body: rawWeb.index_body || kit.index_body || '',
         extra_pages: cloneDefaultSiteState().extra_pages,
         last_build: null
       };
+    }
+    const legacyDocIssuer = String(nextSchemas.doc_issuer || kit.doc_issuer || '').trim();
+    if (legacyDocIssuer && !state.sharedDefaults.issuer_line && !FB.containsParentBrand(legacyDocIssuer)) {
+      state.sharedDefaults.issuer_line = legacyDocIssuer;
+      writeTemplateDefaultsIntoForm();
     }
     state.customAssetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {});
     state.clearedSlots = {};
@@ -856,8 +882,12 @@
     state.theme.font_body = val('select-font-body') || 'Inter';
     state.theme.font_mono = val('select-font-mono') || 'JetBrains Mono';
 
-    state.schemas.website_url = val('input-website-url').trim();
-    state.schemas.doc_issuer = val('input-doc-issuer').trim();
+    if ($('input-website-url')) {
+      state.schemas.website_url = val('input-website-url').trim();
+    }
+    if ($('input-doc-issuer')) {
+      state.schemas.doc_issuer = val('input-doc-issuer').trim();
+    }
     state.schemas.doc_template = val('select-doc-template') || 'whitelabel_brand_kit';
     state.schemas.doc_footer_note = val('input-doc-footer-note').trim();
     state.schemas.site_cta = val('input-site-cta').trim();
@@ -1009,8 +1039,6 @@
     populateFontSelect('select-font-body', state.fonts.body, state.theme.font_body || 'Inter');
     populateFontSelect('select-font-mono', state.fonts.mono, state.theme.font_mono || 'JetBrains Mono');
 
-    setVal('input-website-url', state.schemas.website_url);
-    setVal('input-doc-issuer', state.schemas.doc_issuer);
     setVal('select-doc-template', state.schemas.doc_template || 'whitelabel_brand_kit');
     setVal('input-doc-footer-note', state.schemas.doc_footer_note);
     setVal('input-site-cta', state.schemas.site_cta);
@@ -1212,11 +1240,17 @@
         ['Hero Slot', customAssets.hero_graphic ? customAssets.hero_graphic.filename : 'Generated SVG']
       ]));
 
+      const activeTemplateList = state.templatesCatalog.length > 0
+        ? state.enabledTemplates
+        : (state.enabledTemplates.length > 0 ? state.enabledTemplates : (state.document_schemas || []));
+      const activeTemplateSummary = state.templatesCatalog.length > 0
+        ? (activeTemplateList.length + ' / ' + state.templatesCatalog.length + ' enabled')
+        : (String(activeTemplateList.length) + ' enabled');
       host.appendChild(buildCard('Website & Schemas', [
         ['Zola Website', state.site.enabled ? 'Enabled' : 'Disabled'],
         ['Site Title', state.site.enabled ? (state.site.title || state.identity.brand_name) : '—'],
-        ['Typst Schemas', String((state.document_schemas || []).length) + ' enabled'],
-        ['Selected', (state.document_schemas || []).join(', ') || 'None']
+        ['Typst Templates', activeTemplateSummary],
+        ['Selected', activeTemplateList.join(', ') || 'None']
       ]));
     }
 
@@ -1657,6 +1691,11 @@
         custom_assets: Object.assign({}, draft.visuals.custom_assets || {})
       };
     }
+    const draftSchemas = (draft.schemas && typeof draft.schemas === 'object') ? draft.schemas : null;
+    if (draftSchemas) {
+      state.schemas = Object.assign({}, makeDefaultState().schemas, draftSchemas);
+    }
+    const legacyDraftUrl = String((draftSchemas && draftSchemas.website_url) || draft.website_url || '').trim();
     const draftWeb = (draft.website && typeof draft.website === 'object') ? draft.website : null;
     if (draft.site && typeof draft.site === 'object') {
       state.site = Object.assign(cloneDefaultSiteState(), draft.site);
@@ -1664,15 +1703,24 @@
         if (!state.site.base_url && draftWeb.base_url) state.site.base_url = draftWeb.base_url;
         if (!state.site.contact_email && draftWeb.contact_email) state.site.contact_email = draftWeb.contact_email;
       }
+      if (!state.site.base_url && legacyDraftUrl) {
+        state.site.base_url = legacyDraftUrl;
+      }
     } else if (draftWeb) {
       state.site = Object.assign(cloneDefaultSiteState(), {
         enabled: Boolean(draftWeb.enabled || draftWeb.website_enabled),
         title: draftWeb.site_title || '',
         description: draftWeb.site_description || draftWeb.description || '',
-        base_url: draftWeb.base_url || '',
+        base_url: draftWeb.base_url || legacyDraftUrl || '',
         contact_email: draftWeb.contact_email || '',
         index_body: draftWeb.index_body || ''
       });
+    } else if (legacyDraftUrl && !state.site.base_url) {
+      state.site.base_url = legacyDraftUrl;
+    }
+    const legacyDraftIssuer = String((draftSchemas && draftSchemas.doc_issuer) || draft.doc_issuer || '').trim();
+    if (legacyDraftIssuer && !state.sharedDefaults.issuer_line && !FB.containsParentBrand(legacyDraftIssuer)) {
+      state.sharedDefaults.issuer_line = legacyDraftIssuer;
     }
     if (Array.isArray(draft.document_schemas)) {
       state.document_schemas = draft.document_schemas.slice();
@@ -1917,7 +1965,8 @@
               renderPublishStatus((res.data && res.data.publish) || kit, kit.slug);
               FB.saveLocalDraft(kit, kit.slug);
               FB.hydrateBrandingStudioChrome(kit);
-              setDirty(false);
+              state.wizardDirty = false;
+              syncDirtyUI();
               state.lastSelectedTenant = kit.slug || state.slug;
               showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
               loadSavedTenantsList(kit.slug);
@@ -3203,20 +3252,27 @@
       });
     });
 
+    function openTemplatesTab() {
+      const allTabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
+      allTabs.forEach(function (t) {
+        const active = t.id === 'tab-templates';
+        t.classList.toggle('is-active', active);
+        t.setAttribute('aria-selected', String(active));
+        t.setAttribute('tabindex', active ? '0' : '-1');
+        const panel = $('panel-' + t.dataset.tab);
+        if (panel) panel.hidden = !active;
+      });
+      loadSavedTemplateDefaults();
+    }
+
     const templatesTab = $('tab-templates');
     if (templatesTab) {
-      templatesTab.addEventListener('click', function () {
-        const allTabs = Array.from(document.querySelectorAll('.fd-brand-tab[data-tab]'));
-        allTabs.forEach(function (t) {
-          const active = t.id === 'tab-templates';
-          t.classList.toggle('is-active', active);
-          t.setAttribute('aria-selected', String(active));
-          t.setAttribute('tabindex', active ? '0' : '-1');
-          const panel = $('panel-' + t.dataset.tab);
-          if (panel) panel.hidden = !active;
-        });
-        loadSavedTemplateDefaults();
-      });
+      templatesTab.addEventListener('click', openTemplatesTab);
+    }
+
+    const openTemplatesBtn = $('btn-open-templates-tab');
+    if (openTemplatesBtn) {
+      openTemplatesBtn.addEventListener('click', openTemplatesTab);
     }
 
     const pageTabs = Array.from(document.querySelectorAll('[data-site-page]'));
@@ -3413,6 +3469,12 @@
     input.dataset.schemaPath = fieldPath;
     input.dataset.schemaType = propSchema.type || 'string';
     if (propSchema.description) input.title = propSchema.description;
+    input.addEventListener('input', function () {
+      setTemplatesDirty(true);
+    });
+    input.addEventListener('change', function () {
+      setTemplatesDirty(true);
+    });
     wrap.appendChild(input);
 
     const errEl = document.createElement('span');
@@ -3432,7 +3494,9 @@
     const savedRec = state.savedTemplateDefaults[templateName] || null;
     const savedValues = (savedRec && savedRec.defaults) ? savedRec.defaults : {};
     const enabledToggle = $('template-enabled-toggle');
-    if (enabledToggle) enabledToggle.checked = savedRec ? Boolean(savedRec.enabled) : true;
+    if (enabledToggle) {
+      enabledToggle.checked = state.enabledTemplates.indexOf(templateName) !== -1;
+    }
 
     const props = schema.properties;
     Object.keys(props).forEach(function (key) {
@@ -3568,6 +3632,7 @@
     }).then(function (res) {
       if (res && res.ok && res.data) {
         state.savedTemplateDefaults[tname] = res.data;
+        setTemplateEnabled(tname, enabled, { markDirty: false });
         showStatus('Saved schema-validated defaults for "' + tname + '" (' + slug + ').', false);
       } else {
         const detail = (res && res.data && (res.data.detail || res.data.error)) || 'Save failed';
@@ -3668,7 +3733,7 @@
       'input-legal-entity', 'input-street-address', 'input-phone',
       'input-industry', 'input-core-services', 'input-brand-tone',
       'select-font-display', 'select-font-body', 'select-font-mono',
-      'input-website-url', 'input-doc-issuer', 'select-doc-template', 'input-doc-footer-note', 'input-site-cta',
+      'select-doc-template', 'input-doc-footer-note', 'input-site-cta',
       'input-zola-site-title', 'input-site-base-url', 'input-zola-site-description', 'input-site-contact-email',
       'input-site-index-body',
       'site-page-services-title', 'site-page-services-desc', 'site-page-services-body',
@@ -3929,6 +3994,40 @@
           state.enabledTemplates = [];
         }
         renderTemplateSwitches();
+        setTemplatesDirty(true);
+      });
+    }
+
+    [
+      'input-default-issuer-line',
+      'select-default-classification',
+      'input-default-signatory-name',
+      'input-default-signatory-title',
+      'input-default-payment-terms'
+    ].forEach(function (id) {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('input', function () {
+        readTemplateDefaultsIntoState();
+        setTemplatesDirty(true);
+      });
+      if (el.tagName === 'SELECT') {
+        el.addEventListener('change', function () {
+          readTemplateDefaultsIntoState();
+          setTemplatesDirty(true);
+        });
+      }
+    });
+
+    const perTplToggle = $('template-enabled-toggle');
+    if (perTplToggle) {
+      perTplToggle.addEventListener('change', function () {
+        const tname = state.selectedTemplate || ($('template-select') && $('template-select').value) || '';
+        if (tname) {
+          setTemplateEnabled(tname, Boolean(perTplToggle.checked), { markDirty: true });
+        } else {
+          setTemplatesDirty(true);
+        }
       });
     }
 
@@ -3955,6 +4054,7 @@
         if (state.selectedTemplate && state.activeSchema) {
           delete state.savedTemplateDefaults[state.selectedTemplate];
           renderSchemaForm(state.activeSchema, state.selectedTemplate);
+          setTemplatesDirty(true);
           showStatus('Reset form fields to schema defaults (save to persist).', false);
         }
       });
@@ -4045,17 +4145,54 @@
     if (clsEl) clsEl.value = d.default_classification || 'CLIENT-ISOLATED';
   }
 
+  function syncPerTemplateEnabledToggle() {
+    const enabledToggle = $('template-enabled-toggle');
+    if (!enabledToggle || !state.selectedTemplate) return;
+    enabledToggle.checked = state.enabledTemplates.indexOf(state.selectedTemplate) !== -1;
+  }
+
   function updateEnableAllState() {
     const total = state.templatesCatalog.length;
     const enabledCount = state.enabledTemplates.length;
+    const label = enabledCount + ' / ' + total + ' enabled';
     const badge = $('templates-enabled-count');
     if (badge) {
-      badge.textContent = enabledCount + ' / ' + total + ' enabled';
+      badge.textContent = label;
+    }
+    const step4Badge = $('step4-templates-enabled-count');
+    if (step4Badge) {
+      step4Badge.textContent = label;
     }
     const toggleAll = $('toggle-enable-all-templates');
     if (toggleAll) {
       toggleAll.checked = total > 0 && enabledCount === total;
       toggleAll.indeterminate = enabledCount > 0 && enabledCount < total;
+    }
+    syncPerTemplateEnabledToggle();
+  }
+
+  function setTemplateEnabled(templateName, enabled, options) {
+    if (!templateName) return;
+    const opts = options || {};
+    const next = new Set(state.enabledTemplates);
+    if (enabled) {
+      next.add(templateName);
+    } else {
+      next.delete(templateName);
+    }
+    if (state.templatesCatalog.length > 0) {
+      state.enabledTemplates = state.templatesCatalog
+        .map(function (item) { return item.name; })
+        .filter(function (name) { return next.has(name); });
+    } else {
+      state.enabledTemplates = Array.from(next);
+    }
+    if (state.savedTemplateDefaults[templateName]) {
+      state.savedTemplateDefaults[templateName].enabled = Boolean(enabled);
+    }
+    renderTemplateSwitches();
+    if (opts.markDirty) {
+      setTemplatesDirty(true);
     }
   }
 
@@ -4095,8 +4232,12 @@
         state.enabledTemplates = state.templatesCatalog
           .map(function (item) { return item.name; })
           .filter(function (name) { return next.has(name); });
+        if (state.savedTemplateDefaults[tpl.name]) {
+          state.savedTemplateDefaults[tpl.name].enabled = Boolean(cb.checked);
+        }
         row.classList.toggle('is-enabled', cb.checked);
         updateEnableAllState();
+        setTemplatesDirty(true);
       });
 
       const info = document.createElement('div');
@@ -4140,6 +4281,7 @@
       .then(function (data) {
         if (!data) return;
         state.enabledTemplates = Array.isArray(data.enabled_templates) ? data.enabled_templates.slice() : [];
+        const legacyDocIssuer = String((state.schemas && state.schemas.doc_issuer) || '').trim();
         state.sharedDefaults = Object.assign(
           {
             issuer_line: '',
@@ -4150,6 +4292,9 @@
           },
           data.shared_defaults || {}
         );
+        if (!state.sharedDefaults.issuer_line && legacyDocIssuer && !FB.containsParentBrand(legacyDocIssuer)) {
+          state.sharedDefaults.issuer_line = legacyDocIssuer;
+        }
         writeTemplateDefaultsIntoForm();
         renderTemplateSwitches();
       })
@@ -4198,6 +4343,7 @@
           writeTemplateDefaultsIntoForm();
           renderTemplateSwitches();
         }
+        setTemplatesDirty(false);
         if (!silent) {
           showStatus('Saved Typst template defaults (' + state.enabledTemplates.length + ' / ' + state.templatesCatalog.length + ' templates enabled).', false);
         }
