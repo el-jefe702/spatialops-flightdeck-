@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import ipaddress
 import json
 import pathlib
 import re
 import subprocess
 import sys
+import urllib.parse
 from typing import Any
 
 STATIC_GUARDRAIL_SCRIPTS: tuple[str, ...] = (
@@ -53,6 +55,11 @@ CANONICAL_MVP_ENV_VARS: tuple[str, ...] = (
     "STRIPE_WEBHOOK_SECRET",
     "STRIPE_INVOICE_SUCCESS_URL",
     "STRIPE_INVOICE_CANCEL_URL",
+    "STRIPE_PRICE_FIELDIT_STARTER",
+    "STRIPE_PRICE_FIELDIT_PRO",
+    "STRIPE_PRICE_FIELDIT_ENTERPRISE",
+    "STRIPE_TENANT_SECRET_KEYS_JSON",
+    "STRIPE_TENANT_WEBHOOK_SECRETS_JSON",
     "FLIGHTDECK_BILLING_ENFORCE",
     "FLIGHTDECK_BILLING_HMAC_SECRET",
     "GDRIVE_ACCESS_TOKEN",
@@ -64,6 +71,10 @@ CANONICAL_MVP_ENV_VARS: tuple[str, ...] = (
 )
 
 COMPOSE_TARGET_SERVICE = "spatialops-flightdeck"
+STRIPE_INVOICE_REDIRECT_ENV_VARS: tuple[str, ...] = (
+    "STRIPE_INVOICE_SUCCESS_URL",
+    "STRIPE_INVOICE_CANCEL_URL",
+)
 SW_RELATIVE_PATH = pathlib.Path("stitch_spatialops_flightdeck_dashboard") / "sw.js"
 SW_DASHBOARD_DIR = pathlib.Path("stitch_spatialops_flightdeck_dashboard")
 SW_PRECACHE_EXPECTED_COUNT = 12
@@ -72,6 +83,7 @@ SW_PRECACHE_GZIP1_LIMIT_BYTES = 230_000
 
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _MAPPING_KEY_RE = re.compile(r"""^["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*:""")
+_INNER_COMPOSE_DEFAULT_RE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}]*)\}")
 _PRECACHE_ARRAY_RE = re.compile(
     r"(?:const|let|var)\s+PRECACHE_URLS\s*=\s*\[(.*?)\];",
     re.DOTALL,
@@ -310,6 +322,175 @@ def parse_compose_service_env_keys(
     return section_found, keys
 
 
+def _extract_list_env_entry(item_body: str) -> tuple[str | None, str]:
+    """Extract (key, raw_value) from a YAML list entry."""
+    text = item_body.strip()
+    if not text:
+        return None, ""
+
+    if text[0] in ("'", '"'):
+        quote = text[0]
+        end_idx = text.find(quote, 1)
+        inner = text[1:end_idx] if end_idx != -1 else text[1:]
+        if "=" in inner:
+            candidate, raw_val = inner.split("=", 1)
+            candidate = candidate.strip()
+            raw_val = raw_val.strip()
+        else:
+            candidate, raw_val = inner.strip(), ""
+    else:
+        if "=" in text:
+            candidate, raw_val = text.split("=", 1)
+            candidate = candidate.strip()
+            raw_val = raw_val.split("#", 1)[0].strip()
+        else:
+            candidate = text.split("#", 1)[0].strip()
+            raw_val = ""
+
+    if _ENV_KEY_RE.match(candidate):
+        return candidate, raw_val
+    return None, ""
+
+
+def _extract_mapping_env_entry(stripped_line: str) -> tuple[str | None, str]:
+    """Extract (key, raw_value) from a YAML mapping entry."""
+    match = _MAPPING_KEY_RE.match(stripped_line)
+    if not match:
+        return None, ""
+    key = match.group(1)
+    rest = stripped_line[match.end() :].strip()
+    if not rest or rest.startswith("#"):
+        return key, ""
+    if rest[0] in ("'", '"'):
+        quote = rest[0]
+        end_idx = rest.find(quote, 1)
+        raw_val = rest[1:end_idx] if end_idx != -1 else rest[1:]
+    else:
+        raw_val = rest.split("#", 1)[0].strip()
+    return key, raw_val.strip()
+
+
+def _resolve_compose_default_value(key: str, raw_expr: str) -> str:
+    """Resolve the effective default value for a Compose env expression (e.g. `${KEY:-default}`)."""
+    expr = raw_expr.strip()
+    if not expr:
+        return ""
+    for prefix in (f"${{{key}:-", f"${{{key}-"):
+        if expr.startswith(prefix) and expr.endswith("}"):
+            expr = expr[len(prefix) : -1].strip()
+            break
+    # Resolve nested `${VAR:-default}` expressions iteratively.
+    for _ in range(5):
+        updated = _INNER_COMPOSE_DEFAULT_RE.sub(r"\1", expr)
+        if updated == expr:
+            break
+        expr = updated
+    return expr.strip()
+
+
+def _is_disallowed_redirect_host(hostname: str) -> bool:
+    """Mirror backend/billing.py:_is_disallowed_redirect_host using stdlib only."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(".localhost") or host == "local" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
+            return True
+    except ValueError:
+        return False
+    return False
+
+
+def _audit_compose_redirect_defaults(
+    compose_text: str,
+    service_name: str = COMPOSE_TARGET_SERVICE,
+    redirect_vars: tuple[str, ...] = STRIPE_INVOICE_REDIRECT_ENV_VARS,
+) -> list[dict[str, str]]:
+    """Audit non-secret Stripe invoice redirect default URLs in docker-compose.yml.
+
+    Only inspects entries whose key is in `redirect_vars`; secret values are never
+    stored or returned.
+    """
+    redirect_set = set(redirect_vars)
+    lines = compose_text.splitlines()
+    in_services = False
+    services_indent = -1
+    in_target_service = False
+    service_indent = -1
+    in_env = False
+    env_indent = -1
+    env_item_indent: int | None = None
+    redirect_exprs: dict[str, str] = {}
+
+    service_header_re = re.compile(
+        rf"""^["']?{re.escape(service_name)}["']?\s*:\s*(?:#.*)?$"""
+    )
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = _line_indent(raw_line)
+
+        if in_env:
+            if indent < env_indent:
+                break
+            if indent == env_indent and not (stripped == "-" or stripped.startswith("- ")):
+                break
+            if env_item_indent is None:
+                env_item_indent = indent
+            elif indent > env_item_indent:
+                continue
+            if stripped == "-":
+                continue
+            if stripped.startswith("- "):
+                key, raw_val = _extract_list_env_entry(stripped[2:])
+            else:
+                key, raw_val = _extract_mapping_env_entry(stripped)
+            if key is not None and key in redirect_set:
+                redirect_exprs[key] = raw_val
+            continue
+
+        if not in_services:
+            if re.match(r"^services\s*:\s*(?:#.*)?$", stripped):
+                in_services = True
+                services_indent = indent
+            continue
+        if indent <= services_indent:
+            in_services = False
+            in_target_service = False
+            continue
+        if not in_target_service:
+            if service_header_re.match(stripped):
+                in_target_service = True
+                service_indent = indent
+            continue
+        if indent <= service_indent:
+            in_target_service = False
+            continue
+        if re.match(r"^environment\s*:\s*(?:\{\s*\}|\[\s*\])\s*(?:#.*)?$", stripped):
+            break
+        if re.match(r"^environment\s*:\s*(?:#.*)?$", stripped):
+            in_env = True
+            env_indent = indent
+
+    disallowed: list[dict[str, str]] = []
+    for key in redirect_vars:
+        if key not in redirect_exprs:
+            continue
+        default_val = _resolve_compose_default_value(key, redirect_exprs[key])
+        if not default_val:
+            continue
+        parsed = urllib.parse.urlsplit(default_val)
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme.lower() not in ("http", "https") or _is_disallowed_redirect_host(host):
+            disallowed.append({"key": key, "host": host or "<invalid>"})
+    return disallowed
+
+
 def audit_compose_env(
     repo_root: pathlib.Path,
     *,
@@ -330,6 +511,7 @@ def audit_compose_env(
             "wired_pct": 0.0,
             "wired_keys": [],
             "missing_keys": list(expected_vars),
+            "disallowed_redirect_defaults": [],
             "diagnostic": "docker-compose.yml not found",
         }
 
@@ -346,6 +528,7 @@ def audit_compose_env(
             "wired_pct": 0.0,
             "wired_keys": [],
             "missing_keys": list(expected_vars),
+            "disallowed_redirect_defaults": [],
             "diagnostic": f"Unable to read docker-compose.yml: {exc}",
         }
 
@@ -353,26 +536,37 @@ def audit_compose_env(
         compose_text,
         service_name=service_name,
     )
+    disallowed_redirects = (
+        _audit_compose_redirect_defaults(compose_text, service_name=service_name)
+        if section_found
+        else []
+    )
     wired_keys = [var for var in expected_vars if var in declared_keys]
     missing_keys = [var for var in expected_vars if var not in declared_keys]
     wired_count = len(wired_keys)
     wired_pct = round((wired_count / total) * 100.0, 1) if total > 0 else 100.0
 
-    diagnostic = ""
+    diagnostics: list[str] = []
     if not section_found:
-        diagnostic = f"services.{service_name}.environment section not found in docker-compose.yml"
+        diagnostics.append(
+            f"services.{service_name}.environment section not found in docker-compose.yml"
+        )
+    if disallowed_redirects:
+        bad_summary = ", ".join(f"{item['key']} ({item['host']})" for item in disallowed_redirects)
+        diagnostics.append(f"Disallowed invoice redirect default(s): {bad_summary}")
 
     return {
         "file_found": True,
         "section_found": section_found,
-        "passed": section_found,
+        "passed": section_found and len(disallowed_redirects) == 0,
         "all_wired": section_found and len(missing_keys) == 0,
         "wired_count": wired_count,
         "total_expected": total,
         "wired_pct": wired_pct,
         "wired_keys": wired_keys,
         "missing_keys": missing_keys,
-        "diagnostic": diagnostic,
+        "disallowed_redirect_defaults": disallowed_redirects,
+        "diagnostic": "; ".join(diagnostics),
     }
 
 
@@ -586,6 +780,8 @@ def format_text_report(report: dict[str, Any]) -> str:
         )
         if compose["missing_keys"]:
             lines.append(f"   - Missing ({len(compose['missing_keys'])}): {', '.join(compose['missing_keys'])}")
+        if compose.get("disallowed_redirect_defaults"):
+            lines.append(f"   - Diagnostic: {compose['diagnostic']}")
 
     # 3. Service Worker precache budget
     sw = report["sw_precache"]

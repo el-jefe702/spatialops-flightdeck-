@@ -637,3 +637,109 @@ def test_stage03m2_invoice_creates_checkout_link_before_typst_compile_and_embeds
     assert "ONLINE PAYMENT (DEPOSIT)" in compiled_typ_sources[0]
     assert '#link("https://checkout.stripe.com/c/pay/cs_precompile_1")' in compiled_typ_sources[0]
     assert "https://checkout.stripe.com/c/pay/cs_precompile_1" in h_ok.payload["draft"]["body"]
+
+
+def test_stage03m2_invoice_whitelabel_json_map_key_resolution_precedence_and_fail_closed(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """White-label invoice links resolve STRIPE_TENANT_SECRET_KEYS_JSON, honor direct env precedence, and fail closed."""
+    _stub_typst_and_gmail(monkeypatch)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_parent_must_never_leak")
+    monkeypatch.delenv("STRIPE_SECRET_KEY_TENANT_ACME_IT", raising=False)
+    monkeypatch.delenv("STRIPE_SECRET_KEY_TENANT_TENANT_FIELDIT_ACME_IT", raising=False)
+    monkeypatch.delenv("STRIPE_TENANT_SECRET_KEYS_JSON", raising=False)
+
+    calls: list[str] = []
+
+    def fake_urlopen(req: Any, timeout: float = 15.0) -> _FakeUrlopenResp:
+        calls.append(req.get_header("Authorization") or "")
+        return _FakeUrlopenResp(
+            {"id": f"cs_wl_json_{len(calls)}", "url": f"https://checkout.stripe.com/c/pay/cs_wl_json_{len(calls)}"}
+        )
+
+    monkeypatch.setattr(billing.urllib.request, "urlopen", fake_urlopen)
+
+    mid = "MAT-20261229-070"
+    _seed_stage03m2_ready_matter("acme-it", mid, entity="FieldIT", isolated=False)
+
+    # 1. Malformed JSON, non-object JSON, non-string values, and missing entry all fail closed with BLOCKED_WHITE_LABEL
+    for bad_payload in (
+        "{bad-json",
+        '["sk_test_list"]',
+        '"not_an_object"',
+        json.dumps({"acme-it": 999}),
+        json.dumps({"acme-it": None}),
+        json.dumps({"acme-it": {"nested": "sk_test_nested"}}),
+        json.dumps({"other-tenant": "sk_test_other"}),
+    ):
+        monkeypatch.setenv("STRIPE_TENANT_SECRET_KEYS_JSON", bad_payload)
+        h_bad = FakeHandler("acme-it")
+        routes_stage02c_04.handle_post_stage02c_04(
+            h_bad,
+            "/api/stage03m2/invoice",
+            {
+                "matter_id": mid,
+                "white_label": True,
+                "include_payment_link": True,
+                "payment_success_url": "https://acme.example.com/?payment=success",
+                "payment_cancel_url": "https://acme.example.com/?payment=canceled",
+            },
+        )
+        assert h_bad.status_code == 200
+        assert h_bad.payload["payment_link"]["status"] == "BLOCKED_WHITE_LABEL"
+        assert h_bad.payload["payment_link_url"] == ""
+    assert calls == []
+
+    # 2. Valid JSON map keyed by normalized tenant ID succeeds with tenant key
+    monkeypatch.setenv("STRIPE_TENANT_SECRET_KEYS_JSON", json.dumps({"acme-it": "sk_test_json_slug_key"}))
+    h_slug = FakeHandler("acme-it")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_slug,
+        "/api/stage03m2/invoice",
+        {
+            "matter_id": mid,
+            "white_label": True,
+            "include_payment_link": True,
+            "payment_success_url": "https://acme.example.com/?payment=success",
+            "payment_cancel_url": "https://acme.example.com/?payment=canceled",
+        },
+    )
+    assert h_slug.status_code == 200
+    assert h_slug.payload["payment_link"]["ok"] is True
+    assert calls[-1] == "Bearer sk_test_json_slug_key"
+
+    # 3. Valid JSON map keyed by uppercase env suffix also succeeds
+    monkeypatch.setenv("STRIPE_TENANT_SECRET_KEYS_JSON", json.dumps({"ACME_IT": "sk_test_json_suffix_key"}))
+    h_suffix = FakeHandler("acme-it")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_suffix,
+        "/api/stage03m2/invoice",
+        {
+            "matter_id": mid,
+            "white_label": True,
+            "include_payment_link": True,
+            "payment_success_url": "https://acme.example.com/?payment=success",
+            "payment_cancel_url": "https://acme.example.com/?payment=canceled",
+        },
+    )
+    assert h_suffix.status_code == 200
+    assert h_suffix.payload["payment_link"]["ok"] is True
+    assert calls[-1] == "Bearer sk_test_json_suffix_key"
+
+    # 4. Direct STRIPE_SECRET_KEY_TENANT_<ENV_SUFFIX> takes precedence over STRIPE_TENANT_SECRET_KEYS_JSON
+    monkeypatch.setenv("STRIPE_SECRET_KEY_TENANT_ACME_IT", "sk_test_direct_precedence_key")
+    h_direct = FakeHandler("acme-it")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h_direct,
+        "/api/stage03m2/invoice",
+        {
+            "matter_id": mid,
+            "white_label": True,
+            "include_payment_link": True,
+            "payment_success_url": "https://acme.example.com/?payment=success",
+            "payment_cancel_url": "https://acme.example.com/?payment=canceled",
+        },
+    )
+    assert h_direct.status_code == 200
+    assert h_direct.payload["payment_link"]["ok"] is True
+    assert calls[-1] == "Bearer sk_test_direct_precedence_key"
