@@ -781,4 +781,3 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
     }
     assert out["normZero"] == {"score": 0, "factors": {"margin": 0, "repeatability": 0, "speed": 0}}
     assert out["normNull"] == {"score": None, "factors": None}
-
