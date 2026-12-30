@@ -139,10 +139,8 @@
         </article>
       </section>
 
-      <!-- TWO-COLUMN WORKSPACE: LOCKED vs OPEN LEDGER + VOICE INTERVIEW & 01b MILLION-O-METER -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-2xl items-stretch">
 
-        <!-- LEFT: LOCKED vs OPEN ITEM LEDGER -->
         <section aria-label="Locked and Open Fact Ledger" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col gap-lg">
           <header class="flex flex-wrap items-center justify-between gap-sm pb-md border-b border-outline-variant">
             <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Scope &amp; Fact Ledger</h2>
@@ -161,10 +159,8 @@
           </div>
         </section>
 
-        <!-- RIGHT: OPTIONAL VOICE INTERVIEW + 01b MILLION-O-METER -->
         <section aria-label="Optional Voice Interview and Million-O-Meter" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
           <div class="flex flex-col gap-lg">
-            <!-- Optional Voice Interview Box -->
             <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-md">
               <div class="flex flex-wrap items-center justify-between gap-md">
                 <div class="flex items-center gap-sm">
@@ -181,7 +177,6 @@
               </p>
             </div>
 
-            <!-- 01b Million-O-Meter Branch Card -->
             <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-md">
               <div class="flex items-center justify-between">
                 <span class="font-mono text-mono-sm text-tertiary">01b BRANCH // MILLION-O-METER</span>
@@ -189,22 +184,25 @@
               </div>
 
               <div class="grid grid-cols-2 gap-sm font-mono text-mono-sm tabular-nums">
+                <label class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between gap-xs">
+                  <span class="text-on-surface-variant">Margin Floor (40%)</span>
+                  <input id="s01-mom-margin" type="number" min="0" max="100" step="1" placeholder="0–100" class="w-16 px-xs py-xs rounded bg-surface text-on-surface border border-outline-variant text-right tabular-nums"/>
+                </label>
+                <label class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between gap-xs">
+                  <span class="text-on-surface-variant">Repeatability (35%)</span>
+                  <input id="s01-mom-repeatability" type="number" min="0" max="100" step="1" placeholder="0–100" class="w-16 px-xs py-xs rounded bg-surface text-on-surface border border-outline-variant text-right tabular-nums"/>
+                </label>
+                <label class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between gap-xs">
+                  <span class="text-on-surface-variant">Delivery Speed (25%)</span>
+                  <input id="s01-mom-speed" type="number" min="0" max="100" step="1" placeholder="0–100" class="w-16 px-xs py-xs rounded bg-surface text-on-surface border border-outline-variant text-right tabular-nums"/>
+                </label>
                 <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
-                  <span class="text-on-surface-variant">Demand Signal</span>
-                  <span id="s01-mom-demand" class="text-on-surface-variant">— / 100</span>
+                  <span class="text-on-surface-variant">Weighted Score</span>
+                  <span id="s01-mom-weighted" class="text-on-surface-variant">— / 100</span>
                 </div>
-                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
-                  <span class="text-on-surface-variant">Margin Floor</span>
-                  <span id="s01-mom-margin" class="text-on-surface-variant">— / 100</span>
-                </div>
-                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
-                  <span class="text-on-surface-variant">Entity Fit</span>
-                  <span id="s01-mom-entity" class="text-on-surface-variant">— / 100</span>
-                </div>
-                <div class="p-sm rounded bg-surface-container border border-outline-variant flex items-center justify-between">
-                  <span class="text-on-surface-variant">Delivery Speed</span>
-                  <span id="s01-mom-speed" class="text-on-surface-variant">— / 100</span>
-                </div>
+              </div>
+              <div class="flex justify-end">
+                <button id="s01-mom-run-btn" type="button" class="inline-flex items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-sm cursor-pointer">Run Viability Score</button>
               </div>
             </div>
           </div>

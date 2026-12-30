@@ -767,6 +767,8 @@ function wireHeaderShell() {
    paid_at: remote.paid_at || '',
    quote_totals: remote.quote_totals || null,
    discovery_json: remote.discovery_json || '',
+   viability_score: remote.viability_score ?? null,
+   viability_factors: remote.viability_factors || null,
    webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : state.webhookQueueCount,
    updated_at: remote.updated_at || undefined
   };
@@ -2575,7 +2577,6 @@ function renderDiagnosticsBody(backdrop, health) {
   });
  }
 }
-/* ===== MATTER LIFECYCLE STATUS BAR & SHARED CLOSEOUT MODAL ===== */
 function isLifecycleSurfacePath() {
  const p = (window.location && window.location.pathname) || '';
  return (

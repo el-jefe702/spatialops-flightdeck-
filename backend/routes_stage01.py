@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import re
 import subprocess
 import sys
@@ -1241,10 +1242,22 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_access, scoped_mid = db.check_matter_access(self, valid_mid)
         if not ok_access:
             return True
-        margin = float(body.get("margin", 82))
-        repeatability = float(body.get("repeatability", 78))
-        speed = float(body.get("speed", 60))
-        score = round((margin * 0.4) + (repeatability * 0.35) + (speed * 0.25), 1)
+        factors: dict[str, float] = {}
+        for key, default_val in (("margin", 82.0), ("repeatability", 78.0), ("speed", 60.0)):
+            raw = body[key] if key in body else default_val
+            if isinstance(raw, bool) or raw is None:
+                self._send_json(400, {"error": "invalid_factor", "field": key, "message": f"{key} must be a finite number between 0 and 100"})
+                return True
+            try:
+                val = float(raw)
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": "invalid_factor", "field": key, "message": f"{key} must be a finite number between 0 and 100"})
+                return True
+            if not math.isfinite(val) or val < 0.0 or val > 100.0:
+                self._send_json(400, {"error": "invalid_factor", "field": key, "message": f"{key} must be a finite number between 0 and 100"})
+                return True
+            factors[key] = round(val, 1)
+        score = round((factors["margin"] * 0.4) + (factors["repeatability"] * 0.35) + (factors["speed"] * 0.25), 1)
         verdict = "PILOT_PASS" if score >= 70.0 else "HOLD_REVIEW"
         try:
             with STATE_LOCK:
@@ -1260,6 +1273,8 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     tenant_id,
                     {
                         "matter_id": mid,
+                        "viability_score": score,
+                        "viability_factors": factors,
                         "gates": {"01b": verdict},
                         "event": f"Stage 01b Million-O-Meter scored {score}/100 ({verdict})",
                     },
@@ -1267,7 +1282,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
             return True
-        self._send_json(200, {"score": score, "verdict": verdict, "state": state})
+        self._send_json(200, {"score": score, "verdict": verdict, "factors": factors, "state": state})
         return True
 
     if path == "/api/stage03m1/approve":

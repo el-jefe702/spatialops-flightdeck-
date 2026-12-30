@@ -602,3 +602,182 @@ def test_stage01_and_stage04_toggles_persist_and_rollback_on_error() -> None:
         "disabled": False,
         "apiCalls": 2,
     }
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
+    script = _NODE_HARNESS + """
+(async () => {
+  const env = createEnv('/stage_01_build_solution_planner_01b/code.html', '?matter_id=MAT-20261226-001', async (url, opts) => {
+    if (url === '/api/stage01b/score') {
+      const b = JSON.parse(opts.body || '{}');
+      const score = Math.round((b.margin * 0.4 + b.repeatability * 0.35 + b.speed * 0.25) * 10) / 10;
+      const verdict = score >= 70 ? 'PILOT_PASS' : 'HOLD_REVIEW';
+      const factors = { margin: b.margin, repeatability: b.repeatability, speed: b.speed };
+      const st = {
+        matter_id: b.matter_id,
+        viability_score: score,
+        viability_factors: factors,
+        gates: { '01b': verdict }
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ score, verdict, factors, state: st })
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  });
+
+  const metricScore = env.register('span', 's01-metric-mom-score', '— / 100');
+  const metricVerdict = env.register('span', 's01-metric-mom-verdict', 'NOT RUN');
+  const badge = env.register('span', 's01-mom-badge', 'NOT RUN · PENDING');
+  const weighted = env.register('span', 's01-mom-weighted', '— / 100');
+  const marginIn = env.register('input', 's01-mom-margin');
+  const repeatIn = env.register('input', 's01-mom-repeatability');
+  const speedIn = env.register('input', 's01-mom-speed');
+  const runBtn = env.register('button', 's01-mom-run-btn', 'Run Viability Score');
+
+  env.load('flightdeck-core.js');
+  env.load('flightdeck-stages.js');
+  env.sandbox.wireHeaderShell = () => {};
+  env.sandbox.saveLocalOnly({
+    matter_id: 'MAT-20261226-001',
+    viability_score: null,
+    viability_factors: null,
+    gates: {}
+  });
+
+  // 1. Unscored matter stays clean (no 0.0 / HOLD_REVIEW)
+  env.sandbox.hydrateStage01Telemetry(env.sandbox.loadState());
+  const unscored = {
+    metricScore: metricScore.textContent,
+    metricVerdict: metricVerdict.textContent,
+    badge: badge.textContent,
+    weighted: weighted.textContent,
+    margin: marginIn.value,
+    repeat: repeatIn.value,
+    speed: speedIn.value,
+    disabled: runBtn.disabled
+  };
+
+  // 2. Scored matter hydrates all tiles + unfocused inputs, preserves focused input
+  marginIn.value = '99';
+  env.doc.activeElement = marginIn;
+  env.sandbox.hydrateStage01Telemetry({
+    matter_id: 'MAT-20261226-001',
+    viability_score: 79.3,
+    viability_factors: { margin: 82, repeatability: 78, speed: 75 },
+    gates: { '01b': 'PILOT_PASS' }
+  });
+  const scoredFocused = {
+    metricScore: metricScore.textContent,
+    metricVerdict: metricVerdict.textContent,
+    badge: badge.textContent,
+    weighted: weighted.textContent,
+    margin: marginIn.value,
+    repeat: repeatIn.value,
+    speed: speedIn.value
+  };
+
+  // Unfocus and re-hydrate to verify margin populates
+  env.doc.activeElement = null;
+  env.sandbox.hydrateStage01Telemetry({
+    matter_id: 'MAT-20261226-001',
+    viability_score: 79.3,
+    viability_factors: { margin: 82, repeatability: 78, speed: 75 },
+    gates: { '01b': 'PILOT_PASS' }
+  });
+  const marginAfterBlur = marginIn.value;
+
+  // 3. Frozen matter disables button
+  env.sandbox.hydrateStage01Telemetry({
+    matter_id: 'MAT-20261226-001',
+    frozenRelease: true,
+    viability_score: null,
+    viability_factors: null,
+    gates: {}
+  });
+  const frozenDisabled = runBtn.disabled;
+  runBtn.disabled = false;
+
+  // 4. Wiring Run Viability Score button submits POST /api/stage01b/score and hydrates result
+  env.sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-001', frozenRelease: false, gates: {} });
+  env.load('flightdeck-actions.js');
+  marginIn.value = '60';
+  repeatIn.value = '50';
+  speedIn.value = '40';
+  runBtn.click();
+  await new Promise(r => setTimeout(r, 30));
+
+  const scoreCalls = env.calls.filter(c => c.url === '/api/stage01b/score');
+  const afterSubmit = {
+    callCount: scoreCalls.length,
+    reqBody: scoreCalls.length ? JSON.parse(scoreCalls[0].body) : null,
+    metricScore: metricScore.textContent,
+    metricVerdict: metricVerdict.textContent,
+    badge: badge.textContent,
+    weighted: weighted.textContent,
+    persistedScore: env.sandbox.loadState().viability_score,
+    persistedFactors: env.sandbox.loadState().viability_factors
+  };
+
+  // 5. Remote snapshot normalization preserves viability_score (including 0 and null) and viability_factors
+  const normZero = env.sandbox._normalizeServerSnapshotForHydration({
+    matter_id: 'MAT-20261226-001',
+    viability_score: 0,
+    viability_factors: { margin: 0, repeatability: 0, speed: 0 },
+    gates: { '01b': 'HOLD_REVIEW' }
+  });
+  const normNull = env.sandbox._normalizeServerSnapshotForHydration({
+    matter_id: 'MAT-20261226-001',
+    viability_score: null,
+    viability_factors: null,
+    gates: {}
+  });
+
+  process.stdout.write(JSON.stringify({
+    unscored,
+    scoredFocused,
+    marginAfterBlur,
+    frozenDisabled,
+    afterSubmit,
+    normZero: { score: normZero.viability_score, factors: normZero.viability_factors },
+    normNull: { score: normNull.viability_score, factors: normNull.viability_factors }
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["unscored"] == {
+        "metricScore": "— / 100",
+        "metricVerdict": "NOT RUN",
+        "badge": "NOT RUN · PENDING",
+        "weighted": "— / 100",
+        "margin": "",
+        "repeat": "",
+        "speed": "",
+        "disabled": False,
+    }
+    assert out["scoredFocused"] == {
+        "metricScore": "79.3 / 100",
+        "metricVerdict": "PILOT PASS",
+        "badge": "79.3 / 100 · PILOT PASS",
+        "weighted": "79.3 / 100",
+        "margin": "99",
+        "repeat": "78",
+        "speed": "75",
+    }
+    assert out["marginAfterBlur"] == "82"
+    assert out["frozenDisabled"] is True
+    assert out["afterSubmit"] == {
+        "callCount": 1,
+        "reqBody": {"matter_id": "MAT-20261226-001", "margin": 60, "repeatability": 50, "speed": 40},
+        "metricScore": "51.5 / 100",
+        "metricVerdict": "HOLD REVIEW",
+        "badge": "51.5 / 100 · HOLD REVIEW",
+        "weighted": "51.5 / 100",
+        "persistedScore": 51.5,
+        "persistedFactors": {"margin": 60, "repeatability": 50, "speed": 40},
+    }
+    assert out["normZero"] == {"score": 0, "factors": {"margin": 0, "repeatability": 0, "speed": 0}}
+    assert out["normNull"] == {"score": None, "factors": None}

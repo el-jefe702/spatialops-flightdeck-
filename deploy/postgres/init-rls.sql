@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS matters (
     nickname TEXT NOT NULL DEFAULT '',
     intake_summary TEXT NOT NULL DEFAULT '',
     discovery_json TEXT NOT NULL DEFAULT '',
+    viability_score DOUBLE PRECISION,
+    viability_factors TEXT NOT NULL DEFAULT '',
     tax_rate_pct DOUBLE PRECISION NOT NULL DEFAULT 0.0,
     tax_exempt INTEGER NOT NULL DEFAULT 0,
     deposit_type TEXT NOT NULL DEFAULT 'percent',
@@ -88,6 +90,8 @@ ALTER TABLE matters ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAUL
 ALTER TABLE matters ADD COLUMN IF NOT EXISTS payment_link_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE matters ADD COLUMN IF NOT EXISTS deposit_paid_at TEXT NOT NULL DEFAULT '';
 ALTER TABLE matters ADD COLUMN IF NOT EXISTS paid_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE matters ADD COLUMN IF NOT EXISTS viability_score DOUBLE PRECISION;
+ALTER TABLE matters ADD COLUMN IF NOT EXISTS viability_factors TEXT NOT NULL DEFAULT '';
 ALTER TABLE matters ADD COLUMN IF NOT EXISTS is_demo INTEGER NOT NULL DEFAULT 0;
 
 -- 4b. Tenant-partitioned structured quote line items
