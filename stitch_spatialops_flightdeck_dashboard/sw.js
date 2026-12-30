@@ -6,7 +6,7 @@
  */
 'use strict';
 
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v6';
 const CACHE_PREFIX = 'flightdeck-static-';
 const CACHE_NAME = CACHE_PREFIX + CACHE_VERSION;
 const STATIC_CACHE = CACHE_NAME;
@@ -17,13 +17,13 @@ const PRECACHE_URLS = [
   '/',
 
   /* Core FlightDeck JS modules */
-  '/assets/flightdeck-core.js',
-  '/assets/flightdeck-shell.js',
+  '/assets/flightdeck-core.js?v=3',
+  '/assets/flightdeck-shell.js?v=3',
 
   /* Core stylesheets */
   '/brand.css',
   '/assets/vendor/tailwind.min.css',
-  '/assets/fonts/fonts.css',
+  '/assets/fonts/fonts.css?v=2',
   '/assets/flightdeck-polish.css',
 
   /* PWA manifest and core icons */
@@ -39,10 +39,10 @@ const PRECACHE_URLS = [
 const TMA_PRECACHE_URLS = [
   /* Telegram Mini App shell, assets, and vendored SDK */
   '/tma.html',
-  '/assets/flightdeck-tma.js',
+  '/assets/flightdeck-tma.js?v=3',
   '/assets/flightdeck-tma.css',
-  '/assets/flightdeck-tma-app.js',
-  '/assets/flightdeck-branding.js',
+  '/assets/flightdeck-tma-app.js?v=3',
+  '/assets/flightdeck-branding.js?v=3',
   '/assets/vendor/telegram-web-app.js'
 ];
 

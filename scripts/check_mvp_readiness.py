@@ -657,7 +657,8 @@ def audit_sw_precache(
     assets: list[dict[str, Any]] = []
 
     for url in urls:
-        rel = "index.html" if url == "/" else url.lstrip("/")
+        path_only = urllib.parse.urlsplit(url).path
+        rel = "index.html" if path_only == "/" else path_only.lstrip("/")
         target = (dashboard_root / rel).resolve()
         if not target.is_relative_to(dashboard_root) or not target.is_file():
             missing_urls.append(url)
