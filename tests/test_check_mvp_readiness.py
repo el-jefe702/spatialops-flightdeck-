@@ -165,7 +165,7 @@ services:
         out_text = capsys.readouterr().out
         assert rc_text == 0
         assert secret_token not in out_text
-        assert "2/31" in out_text
+        assert "2/36" in out_text
 
         # JSON output
         rc_json = readiness.main(["--repo-root", str(tmp_path), "--skip-static", "--json"])
@@ -174,7 +174,7 @@ services:
         assert secret_token not in out_json
         payload = json.loads(out_json)
         assert payload["compose_env"]["wired_count"] == 2
-        assert payload["compose_env"]["total_expected"] == 31
+        assert payload["compose_env"]["total_expected"] == 36
         assert "STRIPE_SECRET_KEY" in payload["compose_env"]["wired_keys"]
         assert "ZOLA_ENABLED" in payload["compose_env"]["missing_keys"]
 
@@ -182,7 +182,7 @@ services:
         result_missing = readiness.audit_compose_env(tmp_path)
         assert result_missing["file_found"] is False
         assert result_missing["passed"] is False
-        assert len(result_missing["missing_keys"]) == 31
+        assert len(result_missing["missing_keys"]) == 36
 
         (tmp_path / "docker-compose.yml").write_text(
             "services:\n  spatialops-flightdeck:\n    image: app\n",
@@ -339,7 +339,7 @@ class TestCLIAndEndToEnd:
         assert payload["overall_passed"] is True
         assert payload["compose_env"]["file_found"] is True
         assert payload["compose_env"]["section_found"] is True
-        assert payload["compose_env"]["total_expected"] == 31
+        assert payload["compose_env"]["total_expected"] == 36
         assert payload["sw_precache"]["passed"] is True
         assert payload["sw_precache"]["url_count"] == 12
         assert payload["sw_precache"]["raw_within_budget"] is True

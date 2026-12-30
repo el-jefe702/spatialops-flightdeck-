@@ -2455,3 +2455,130 @@ def test_tenant_scoped_webhook_route_verifies_per_tenant_secret_and_blocks_misma
     assert h_cross.sent[0][1]["error"] == "webhook_tenant_mismatch"
     assert db.get_state("beta-co", "MAT-20261228-702")["payment_status"] == "UNPAID"
     assert db.get_state("acme-it", "MAT-20261228-701")["payment_status"] == "DEPOSIT_PAID"
+
+
+def test_per_tenant_webhook_json_map_fallback_precedence_and_fail_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify STRIPE_TENANT_WEBHOOK_SECRETS_JSON fallback, direct env precedence, and fail-closed parsing."""
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_global_parent_must_never_be_used")
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET_TENANT_ACME_IT", raising=False)
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET_TENANT_TENANT_FIELDIT_ACME_IT", raising=False)
+    monkeypatch.delenv("STRIPE_TENANT_WEBHOOK_SECRETS_JSON", raising=False)
+
+    db.create_matter("acme-it", matter_id="MAT-20261229-801", entity="FieldIT", isolated=False, nickname="JSON Map Job")
+
+    def _event_bytes(event_id: str, payment_kind: str = "deposit") -> bytes:
+        return json.dumps(
+            {
+                "id": event_id,
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": f"cs_{event_id}",
+                        "mode": "payment",
+                        "payment_status": "paid",
+                        "client_reference_id": "MAT-20261229-801",
+                        "metadata": {
+                            "tenant_id": "acme-it",
+                            "matter_id": "MAT-20261229-801",
+                            "payment_kind": payment_kind,
+                        },
+                    }
+                },
+            }
+        ).encode("utf-8")
+
+    # 1. Fail-closed on malformed JSON, non-object JSON, non-string values, and missing entry (never falls back to global secret)
+    for bad_json in (
+        "{not-valid-json",
+        '["whsec_list_not_object"]',
+        '"just_a_string"',
+        "12345",
+        json.dumps({"acme-it": 12345}),
+        json.dumps({"acme-it": None}),
+        json.dumps({"acme-it": ["whsec_nested"]}),
+        json.dumps({"other-tenant": "whsec_other_only"}),
+    ):
+        monkeypatch.setenv("STRIPE_TENANT_WEBHOOK_SECRETS_JSON", bad_json)
+        assert billing._stripe_tenant_webhook_secret("acme-it") == ""
+        raw_fail = _event_bytes("evt_json_fail_1")
+        sig_global = billing.build_stripe_signature_header(raw_fail, "whsec_global_parent_must_never_be_used")
+        code_fail, res_fail = billing.handle_webhook(raw_fail, sig_global, tenant_slug="acme-it")
+        assert code_fail == 401
+        assert res_fail["reason"] == "stripe_webhook_secret_not_configured"
+
+    # 2. Normalized tenant ID key in JSON map verifies webhook and updates payment_status
+    map_secret_slug = "whsec_json_map_acme_slug"
+    monkeypatch.setenv(
+        "STRIPE_TENANT_WEBHOOK_SECRETS_JSON",
+        json.dumps({"acme-it": map_secret_slug}),
+    )
+    assert billing._stripe_tenant_webhook_secret("acme-it") == map_secret_slug
+    raw_slug = _event_bytes("evt_json_map_slug_1", payment_kind="deposit")
+    sig_slug = billing.build_stripe_signature_header(raw_slug, map_secret_slug)
+    code_slug, res_slug = billing.handle_webhook(raw_slug, sig_slug, tenant_slug="acme-it")
+    assert code_slug == 200
+    assert res_slug["ok"] is True
+    assert db.get_state("acme-it", "MAT-20261229-801")["payment_status"] == "DEPOSIT_PAID"
+
+    # 3. Uppercase env suffix key in JSON map also resolves
+    map_secret_suffix = "whsec_json_map_acme_suffix"
+    monkeypatch.setenv(
+        "STRIPE_TENANT_WEBHOOK_SECRETS_JSON",
+        json.dumps({"ACME_IT": map_secret_suffix}),
+    )
+    assert billing._stripe_tenant_webhook_secret("acme-it") == map_secret_suffix
+
+    # 4. Direct STRIPE_WEBHOOK_SECRET_TENANT_<ENV_SUFFIX> takes precedence over JSON map
+    direct_secret = "whsec_direct_env_overrides_json"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET_TENANT_ACME_IT", direct_secret)
+    assert billing._stripe_tenant_webhook_secret("acme-it") == direct_secret
+    raw_direct = _event_bytes("evt_json_map_direct_1", payment_kind="full")
+    sig_map_rejected = billing.build_stripe_signature_header(raw_direct, map_secret_suffix)
+    code_rej, _ = billing.handle_webhook(raw_direct, sig_map_rejected, tenant_slug="acme-it")
+    assert code_rej == 401
+    sig_direct_ok = billing.build_stripe_signature_header(raw_direct, direct_secret)
+    code_ok, res_ok = billing.handle_webhook(raw_direct, sig_direct_ok, tenant_slug="acme-it")
+    assert code_ok == 200
+    assert res_ok["ok"] is True
+    assert db.get_state("acme-it", "MAT-20261229-801")["payment_status"] == "PAID"
+
+
+def test_checkout_and_webhook_resolve_real_stripe_price_env_vars(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify STRIPE_PRICE_FIELDIT_* env vars unblock create_checkout_session and _extract_plan_id_from_sub_obj."""
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_price_resolution")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_STARTER", "price_1LiveStarterReal")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1LiveProReal")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_ENTERPRISE", "price_1LiveEnterpriseReal")
+
+    captured: list[dict[str, Any]] = []
+
+    def _fake_post(path: str, params: dict[str, Any], *, api_key_override: str | None = None) -> tuple[bool, int, dict[str, Any]]:
+        captured.append({"path": path, "params": dict(params)})
+        return True, 200, {"id": "cs_price_1", "url": "https://checkout.stripe.com/c/pay/cs_price_1"}
+
+    monkeypatch.setattr(billing, "stripe_api_post", _fake_post)
+
+    for plan_id, expected_price in (
+        ("fieldit_starter", "price_1LiveStarterReal"),
+        ("fieldit_pro", "price_1LiveProReal"),
+        ("fieldit_enterprise", "price_1LiveEnterpriseReal"),
+    ):
+        code, res = billing.create_checkout_session(
+            tenant_id="acme-it",
+            plan_id=plan_id,
+            success_url="https://fieldit.app/?billing=success",
+            cancel_url="https://fieldit.app/?billing=canceled",
+        )
+        assert code == 200
+        assert res["ok"] is True
+        assert captured[-1]["params"]["line_items[0][price]"] == expected_price
+        matched_plan = billing._extract_plan_id_from_sub_obj(
+            {"items": {"data": [{"price": {"id": expected_price}}]}}
+        )
+        assert matched_plan == plan_id

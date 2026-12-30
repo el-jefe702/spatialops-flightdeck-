@@ -24,9 +24,9 @@ DOTENV_EXAMPLE_PATH = REPO_ROOT / ".env.example"
 CLOUDFLARE_BYPASS_PATH = REPO_ROOT / "deploy" / "cloudflare" / "access-stripe-webhook-bypass.json"
 CLOUDFLARE_README_PATH = REPO_ROOT / "deploy" / "cloudflare" / "README.md"
 
-# All 27 MVP runtime variables added to close the Docker Compose allowlist gap.
+# All 32 MVP runtime variables added to close the Docker Compose allowlist gap.
 EXPECTED_ADDED_MVP_VARS: tuple[str, ...] = (
-    # Billing (12)
+    # Billing (17)
     "STRIPE_API_BASE",
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
@@ -34,6 +34,11 @@ EXPECTED_ADDED_MVP_VARS: tuple[str, ...] = (
     "BILLING_OFFLINE_GRACE_HOURS",
     "STRIPE_INVOICE_SUCCESS_URL",
     "STRIPE_INVOICE_CANCEL_URL",
+    "STRIPE_PRICE_FIELDIT_STARTER",
+    "STRIPE_PRICE_FIELDIT_PRO",
+    "STRIPE_PRICE_FIELDIT_ENTERPRISE",
+    "STRIPE_TENANT_SECRET_KEYS_JSON",
+    "STRIPE_TENANT_WEBHOOK_SECRETS_JSON",
     "FLIGHTDECK_BILLING_ENFORCE",
     "FLIGHTDECK_BILLING_HMAC_SECRET",
     "FLIGHTDECK_BILLING_STALE_GRACE_HOURS",
@@ -294,7 +299,7 @@ def test_all_27_mvp_variables_forwarded_with_optional_defaults() -> None:
     compose_text = DOCKER_COMPOSE_PATH.read_text(encoding="utf-8")
     env_map = parse_compose_service_environment(compose_text, "spatialops-flightdeck")
 
-    assert len(EXPECTED_ADDED_MVP_VARS) == 27
+    assert len(EXPECTED_ADDED_MVP_VARS) == 32
     missing = [key for key in EXPECTED_ADDED_MVP_VARS if key not in env_map]
     assert not missing, f"Missing MVP variables in docker-compose.yml spatialops-flightdeck: {missing}"
 
@@ -463,21 +468,33 @@ def test_stripe_compose_and_dotenv_defaults_valid_public_urls_and_prices(
         assert "FLIGHTDECK_SUBDOMAIN_BASE" in compose_expr, (
             f"{url_key} in docker-compose.yml must derive its default from FLIGHTDECK_SUBDOMAIN_BASE: {compose_expr!r}"
         )
+        # Resolve Compose default expression and verify its hostname is allowed under _is_disallowed_redirect_host.
+        from scripts import check_mvp_readiness as readiness
+
+        resolved_compose_default = readiness._resolve_compose_default_value(url_key, compose_expr)
+        if resolved_compose_default:
+            validated_compose = billing._validate_redirect_url(resolved_compose_default, url_key.lower())
+            assert validated_compose == resolved_compose_default
+
         dotenv_val = dotenv_map[url_key]
         assert ".local" not in dotenv_val.lower(), f"{url_key} in .env.example must not use .local: {dotenv_val!r}"
         validated = billing._validate_redirect_url(dotenv_val, url_key.lower())
         assert validated == dotenv_val
 
-    for price_key in (
+    for stripe_optional_key in (
         "STRIPE_PRICE_FIELDIT_STARTER",
         "STRIPE_PRICE_FIELDIT_PRO",
         "STRIPE_PRICE_FIELDIT_ENTERPRISE",
+        "STRIPE_TENANT_SECRET_KEYS_JSON",
+        "STRIPE_TENANT_WEBHOOK_SECRETS_JSON",
     ):
-        assert price_key in env_map, f"{price_key} missing from docker-compose.yml spatialops-flightdeck"
-        assert env_map[price_key] == f"${{{price_key}:-}}", f"Unexpected Compose expression for {price_key}: {env_map[price_key]!r}"
-        assert price_key in dotenv_map, f"{price_key} missing from .env.example"
-        assert not billing._is_placeholder_stripe_price(dotenv_map[price_key]), (
-            f"{price_key} in .env.example must not be a placeholder price ID"
+        assert stripe_optional_key in env_map, f"{stripe_optional_key} missing from docker-compose.yml spatialops-flightdeck"
+        assert env_map[stripe_optional_key] == f"${{{stripe_optional_key}:-}}", (
+            f"Unexpected Compose expression for {stripe_optional_key}: {env_map[stripe_optional_key]!r}"
+        )
+        assert stripe_optional_key in dotenv_map, f"{stripe_optional_key} missing from .env.example"
+        assert not billing._is_placeholder_stripe_price(dotenv_map[stripe_optional_key]), (
+            f"{stripe_optional_key} in .env.example must not be a placeholder price ID"
         )
 
     # Confirm create_matter_payment_link accepts .env.example redirect defaults without HTTP 400
@@ -882,3 +899,49 @@ def test_per_tenant_stripe_webhook_canonical_matching_and_cross_tenant_rejection
         assert res_cross["ok"] is False
         assert res_cross["error"] == "webhook_tenant_mismatch"
     assert billing.db.get_state(canonical_beta, "MAT-20261229-702")["payment_status"] == "UNPAID"
+
+
+def test_readiness_audit_requires_five_stripe_vars_and_rejects_disallowed_redirect_defaults(
+    tmp_path: Path,
+) -> None:
+    """Verify scripts/check_mvp_readiness.py requires all 5 Stripe vars and rejects .local/loopback defaults."""
+    from scripts import check_mvp_readiness as readiness
+
+    for required_var in (
+        "STRIPE_PRICE_FIELDIT_STARTER",
+        "STRIPE_PRICE_FIELDIT_PRO",
+        "STRIPE_PRICE_FIELDIT_ENTERPRISE",
+        "STRIPE_TENANT_SECRET_KEYS_JSON",
+        "STRIPE_TENANT_WEBHOOK_SECRETS_JSON",
+    ):
+        assert required_var in readiness.CANONICAL_MVP_ENV_VARS
+
+    # Real repo compose passes with all canonical vars wired and zero disallowed redirect defaults.
+    real_audit = readiness.audit_compose_env(REPO_ROOT)
+    assert real_audit["passed"] is True
+    assert real_audit["all_wired"] is True
+    assert real_audit["missing_keys"] == []
+    assert real_audit["disallowed_redirect_defaults"] == []
+
+    # Synthetic compose with .local and loopback defaults MUST fail audit_compose_env.
+    for bad_success, bad_cancel, expected_host in (
+        ("https://pay.local/success", "https://pay.local/cancel", "pay.local"),
+        ("http://localhost:8080/ok", "https://fieldit.app/?payment=canceled", "localhost"),
+        ("https://127.0.0.1/ok", "https://fieldit.app/?payment=canceled", "127.0.0.1"),
+    ):
+        env_lines = []
+        for key in readiness.CANONICAL_MVP_ENV_VARS:
+            if key == "STRIPE_INVOICE_SUCCESS_URL":
+                env_lines.append(f"      - {key}=${{{key}:-{bad_success}}}")
+            elif key == "STRIPE_INVOICE_CANCEL_URL":
+                env_lines.append(f"      - {key}=${{{key}:-{bad_cancel}}}")
+            else:
+                env_lines.append(f"      - {key}=${{{key}:-}}")
+        (tmp_path / "docker-compose.yml").write_text(
+            "services:\n  spatialops-flightdeck:\n    environment:\n" + "\n".join(env_lines) + "\n",
+            encoding="utf-8",
+        )
+        bad_audit = readiness.audit_compose_env(tmp_path)
+        assert bad_audit["passed"] is False
+        assert bad_audit["disallowed_redirect_defaults"]
+        assert any(item["host"] == expected_host for item in bad_audit["disallowed_redirect_defaults"])

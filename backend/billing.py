@@ -102,6 +102,34 @@ def _candidate_webhook_tenant_ids(tenant_identifier: str) -> list[str]:
     return candidates
 
 
+def _lookup_tenant_json_map_secret(raw_json: str, tenant_identifier: str) -> str:
+    """Resolve a tenant secret from a JSON object env var, failing closed on invalid/non-string data."""
+    raw = str(raw_json or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+
+    for candidate in _candidate_webhook_tenant_ids(tenant_identifier):
+        lookup_keys: list[str] = []
+        for key in (candidate, candidate.lower(), _tenant_env_suffix(candidate)):
+            if key and key not in lookup_keys:
+                lookup_keys.append(key)
+        for key in lookup_keys:
+            if key in parsed:
+                val = parsed[key]
+                if not isinstance(val, str):
+                    return ""
+                cleaned = val.strip()
+                if cleaned:
+                    return cleaned
+    return ""
+
+
 def _stripe_tenant_webhook_secret(tenant_slug: str) -> str:
     for candidate in _candidate_webhook_tenant_ids(tenant_slug):
         env_suffix = _tenant_env_suffix(candidate)
@@ -110,7 +138,10 @@ def _stripe_tenant_webhook_secret(tenant_slug: str) -> str:
         secret = os.environ.get(f"STRIPE_WEBHOOK_SECRET_TENANT_{env_suffix}", "").strip()
         if secret:
             return secret
-    return ""
+    return _lookup_tenant_json_map_secret(
+        os.environ.get("STRIPE_TENANT_WEBHOOK_SECRETS_JSON", ""),
+        tenant_slug,
+    )
 
 
 def get_webhook_tolerance_seconds() -> int:
@@ -1209,9 +1240,18 @@ def get_billing_status(
 def _resolve_invoice_stripe_key(tenant_id: str, entity: str, white_label: bool) -> Tuple[str, str]:
     """Resolve Stripe secret key for matter invoice links without leaking parent credentials."""
     if white_label or not is_internal_avenue(entity):
-        env_suffix = _tenant_env_suffix(tenant_id)
-        tenant_key = os.environ.get(f"STRIPE_SECRET_KEY_TENANT_{env_suffix}", "").strip() if env_suffix else ""
-        return (tenant_key, "tenant_key") if tenant_key else ("", "external_tenant_stripe_blocked")
+        for candidate in _candidate_webhook_tenant_ids(tenant_id):
+            env_suffix = _tenant_env_suffix(candidate)
+            if not env_suffix:
+                continue
+            tenant_key = os.environ.get(f"STRIPE_SECRET_KEY_TENANT_{env_suffix}", "").strip()
+            if tenant_key:
+                return tenant_key, "tenant_key"
+        map_key = _lookup_tenant_json_map_secret(
+            os.environ.get("STRIPE_TENANT_SECRET_KEYS_JSON", ""),
+            tenant_id,
+        )
+        return (map_key, "tenant_key") if map_key else ("", "external_tenant_stripe_blocked")
     internal_key = _stripe_secret_key()
     return (internal_key, "internal_key") if internal_key else ("", "stripe_not_configured")
 
