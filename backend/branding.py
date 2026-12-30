@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
+import html
 import json
 import logging
 import os
@@ -16,16 +17,19 @@ import re
 import shutil
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 from typing import Any
 from collections.abc import Iterator
 
 try:
     import db as _db
     import doc_helpers as _doc_helpers
+    import svg_sanitizer as _svg_sanitizer
     import template_catalog as _template_catalog
 except ImportError:
     from backend import db as _db  # type: ignore[no-redef]
     from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
+    from backend import svg_sanitizer as _svg_sanitizer  # type: ignore[no-redef]
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,6 +97,43 @@ def contains_parent_brand(text: Any) -> bool:
     """Return True if text contains any parent or sibling brand name."""
     raw = str(text or "")
     return bool(raw and _PARENT_BRAND_RE.search(raw))
+
+
+class BrandSvgValidationError(ValueError):
+    """Base error raised when a brand SVG fails validation or sanitization."""
+
+
+class ParentBrandInSvgError(BrandSvgValidationError):
+    """Raised when a brand SVG contains parent or sibling brand marks."""
+
+
+class UnsafeSvgContentError(BrandSvgValidationError):
+    """Raised when a brand SVG is malformed, unsafe, or has no renderable elements."""
+
+
+def validate_and_sanitize_brand_svg(raw_svg: str) -> str:
+    """Validate and sanitize brand SVG XML, rejecting parent-brand leaks and empty/unsafe SVGs."""
+    if not isinstance(raw_svg, str):
+        raise UnsafeSvgContentError("SVG content must be a UTF-8 string")
+    if contains_parent_brand(raw_svg):
+        raise ParentBrandInSvgError(
+            "Parent or sibling brand marks are forbidden in brand SVG assets."
+        )
+    try:
+        clean_svg = _svg_sanitizer.sanitize_svg(raw_svg)
+    except ValueError as exc:
+        raise UnsafeSvgContentError(str(exc)) from exc
+    try:
+        clean_root = ET.fromstring(clean_svg)
+    except ET.ParseError as exc:
+        raise UnsafeSvgContentError(f"Malformed SVG XML: {exc}") from exc
+    if len(clean_root) == 0 and not (clean_root.text or "").strip():
+        raise UnsafeSvgContentError("SVG contains no safe renderable elements")
+    if contains_parent_brand(clean_svg):
+        raise ParentBrandInSvgError(
+            "Parent or sibling brand marks are forbidden in brand SVG assets."
+        )
+    return clean_svg
 
 
 def get_tenant_assets_dir() -> str:
@@ -982,6 +1023,26 @@ def prepare_typst_compile(
         tenant_slug=tenant_slug,
     ):
         logo_abs = ""
+    if effective_wl and logo_abs and logo_abs.lower().endswith(".svg"):
+        try:
+            with open(logo_abs, "rb") as logo_fh:
+                svg_content = logo_fh.read().decode("utf-8", errors="replace")
+        except OSError as exc:
+            _LOGGER.warning(
+                "Dropping unreadable white-label SVG logo %r during Typst staging: %s",
+                logo_abs,
+                exc,
+            )
+            logo_abs = ""
+        else:
+            if contains_parent_brand(svg_content) or contains_parent_brand(
+                html.unescape(svg_content)
+            ):
+                _LOGGER.warning(
+                    "Dropping white-label SVG logo %r during Typst staging: parent-brand text detected",
+                    logo_abs,
+                )
+                logo_abs = ""
     logo_inside_project = (not logo_abs) or _is_within_dir(logo_abs, project_root)
     asset_items = [
         (rel, src)

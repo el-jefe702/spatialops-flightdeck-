@@ -16,6 +16,7 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
+import branding  # noqa: E402
 import db  # noqa: E402
 from backend.whitelabel import engine as tb  # noqa: E402
 from backend.whitelabel import routes as routes_branding  # noqa: E402
@@ -272,6 +273,91 @@ def test_svg_sanitizer_strips_control_char_obfuscated_and_external_url_schemes()
     assert circles[0].attrib.get("fill") == "#38BDF8"
     assert circles[0].attrib.get("stroke-miterlimit") == "4"
     assert circles[0].attrib.get("visibility") == "visible"
+
+
+@pytest.mark.parametrize(
+    "parent_svg",
+    [
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><text x="4" y="20">SpatialOps, LLC</text></svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><title>SLCreations</title><rect width="10" height="10"/></svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg" aria-label="Defiant Fungi"><circle cx="16" cy="16" r="8"/></svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><text x="4" y="20">&#83;patialOps</text></svg>',
+    ],
+)
+def test_sanitize_brand_svg_rejects_parent_brand_marks(parent_svg: bytes) -> None:
+    with pytest.raises(branding.ParentBrandInSvgError):
+        tb.sanitize_brand_svg(parent_svg)
+
+
+@pytest.mark.parametrize(
+    "empty_svg",
+    [
+        b'<svg xmlns="http://www.w3.org/2000/svg"/>',
+        b'<svg xmlns="http://www.w3.org/2000/svg">   </svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg"><!-- comment only --></svg>',
+        b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    ],
+)
+def test_sanitize_brand_svg_rejects_empty_comment_only_and_script_only_svgs(empty_svg: bytes) -> None:
+    with pytest.raises(branding.UnsafeSvgContentError, match="no safe renderable elements"):
+        tb.sanitize_brand_svg(empty_svg)
+
+
+def test_studio_asset_upload_rejects_parent_brand_and_non_renderable_svgs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    slug = "veridian-ops"
+    brand_payload = {
+        "slug": slug,
+        "identity": {
+            "brand_name": "Veridian Ops",
+            "workspace_title": "FIELD COMMAND",
+            "tagline": "Independent Engineering",
+            "footer_label": "Veridian Ops Workspace",
+        },
+    }
+    h_save = _DummyHandler(f"/api/tenants/{slug}/brand")
+    assert routes_branding.handle_post_branding(h_save, f"/api/tenants/{slug}/brand", brand_payload) is True
+    assert h_save.status_code == 200
+
+    rejected_svgs = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><text x="4" y="20">SpatialOps, LLC</text></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><text x="4" y="20">&#83;patialOps</text></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><!-- comment only --></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    ]
+    for bad_svg in rejected_svgs:
+        h_bad = _DummyHandler(f"/api/tenants/{slug}/assets")
+        assert routes_branding.handle_post_branding(
+            h_bad,
+            f"/api/tenants/{slug}/assets",
+            {
+                "slot": "logo",
+                "filename": "logo.svg",
+                "content_type": "image/svg+xml",
+                "svg_text": bad_svg,
+            },
+        ) is True
+        assert h_bad.status_code == 422
+        assert h_bad.json_body["error"] == "invalid_asset_upload"
+
+    # Valid SVG still succeeds with HTTP 200
+    valid_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#10B981"/></svg>'
+    h_ok = _DummyHandler(f"/api/tenants/{slug}/assets")
+    assert routes_branding.handle_post_branding(
+        h_ok,
+        f"/api/tenants/{slug}/assets",
+        {
+            "slot": "logo",
+            "filename": "logo.svg",
+            "content_type": "image/svg+xml",
+            "svg_text": valid_svg,
+        },
+    ) is True
+    assert h_ok.status_code == 200
+    assert h_ok.json_body["ok"] is True
 
 
 def test_asset_upload_validates_mime_magic_bytes_and_size() -> None:
