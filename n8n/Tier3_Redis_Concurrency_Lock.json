@@ -102,7 +102,7 @@
         "keyType": "string",
         "key": "={{ $('Init Lock State').item.json.lock_key }}"
       },
-      "continueOnFail": true,
+      "onError": "continueRegularOutput",
       "name": "Redis Acquire Lock (SET NX EX)"
     },
     {
@@ -114,6 +114,9 @@
       "typeVersion": 1,
       "name": "Verify Lock Ownership",
       "id": "redis-verify",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
       "parameters": {
         "keyType": "string",
         "operation": "get",
@@ -223,6 +226,8 @@
         "specifyBody": "json",
         "method": "={{ $('Execute Workflow Trigger').item.json.method || 'POST' }}",
         "url": "={{ $('Init Lock State').item.json.target_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "options": {
           "timeout": 180000
@@ -282,7 +287,10 @@
         "propertyName": "lock_released"
       },
       "name": "Redis Release Lock (Atomic Lua CAS)",
-      "id": "redis-release-atomic-lua"
+      "id": "redis-release-atomic-lua",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2
     },
     {
       "parameters": {
