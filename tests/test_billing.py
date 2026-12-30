@@ -1308,6 +1308,7 @@ def test_n8n_billing_proxy_enforces_tenant_ownership_and_customer_isolation(
     _init_temp_db(monkeypatch, tmp_path)
     monkeypatch.setenv("STRIPE_SECRET_KEY", "")
     monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "billing-hmac-test-secret")
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "n8n-internal-billing-proxy-token")
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "admin-token-secret")
 
     captured_n8n_requests: List[Tuple[Dict[str, str], Dict[str, Any]]] = []
@@ -2103,6 +2104,7 @@ def test_admin_default_billing_tenant_id_unified_across_status_checkout_and_port
     admin_token = "tok_admin_unified_billing_routing"
     monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
     monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "whsec_n8n_unified_routing")
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "n8n-internal-unified-routing-token")
     monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
     monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1UnifiedProMonthly")
 

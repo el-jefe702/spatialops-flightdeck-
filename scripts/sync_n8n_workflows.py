@@ -470,6 +470,25 @@ def sync_workflows(
                 results.append({"id": wf_id, "name": name, "status": "missing", "reasons": ["missing in live n8n"]})
             continue
 
+        active_matching_ids = [
+            lid
+            for lid in live_by_name.get(name, [])
+            if live_by_id.get(lid, {}).get("active") is not False
+        ]
+        if len(active_matching_ids) > 1:
+            results.append(
+                {
+                    "id": wf_id,
+                    "name": name,
+                    "status": "duplicate_name",
+                    "reasons": [
+                        f"multiple active live workflows share name {name!r}: {', '.join(active_matching_ids)}; "
+                        "deactivate or archive duplicate live workflows before syncing"
+                    ],
+                }
+            )
+            continue
+
         drift = compute_workflow_drift(local_wf, live_wf)
         if not drift:
             results.append({"id": wf_id, "name": name, "status": "in_sync", "reasons": []})

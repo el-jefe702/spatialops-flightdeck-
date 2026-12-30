@@ -739,3 +739,106 @@ def test_sync_workflows_blocks_put_when_execute_workflow_target_is_unknown(tmp_p
     assert ok_report["errors"] == 0
     assert len(put_calls) == 1
     assert put_calls[0][0] == "/api/v1/workflows/OG1VuU1FG25wg9hy"
+
+
+def test_sync_workflows_reports_duplicate_active_live_names_for_existing_id_in_dry_run_and_apply(
+    tmp_path: pathlib.Path,
+) -> None:
+    dunning_wf = {
+        "id": "r8ELpiTC8ZCc8KyA",
+        "name": "WF_Billing_Dunning",
+        "nodes": [{"name": "Start", "type": "n8n-nodes-base.executeWorkflowTrigger", "parameters": {}}],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    _write_wf(tmp_path, "WF_Billing_Dunning.json", dunning_wf)
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_request_dup(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        calls.append((method, path))
+        if method == "GET" and path == "/api/v1/workflows":
+            return {
+                "data": [
+                    {**dunning_wf, "active": True},
+                    {
+                        "id": "XdW5NKkJC9CkawkE",
+                        "name": "WF_Billing_Dunning",
+                        "active": True,
+                        "nodes": [],
+                        "connections": {},
+                        "settings": {},
+                    },
+                ],
+                "nextCursor": None,
+            }
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    for apply_mode in (False, True):
+        calls.clear()
+        report = sync_n8n_workflows.sync_workflows(
+            tmp_path,
+            base_url="https://n8n.defiantfungi.com",
+            api_key="secret",
+            apply=apply_mode,
+            request_fn=fake_request_dup,
+        )
+        assert report["mode"] == ("apply" if apply_mode else "dry-run")
+        assert report["duplicate_name"] == 1
+        assert report["errors"] == 1
+        assert report["in_sync"] == 0
+        assert report["updated"] == 0
+        assert not any(method in ("PUT", "POST") for method, _ in calls)
+        wf_entry = report["workflows"][0]
+        assert wf_entry["id"] == "r8ELpiTC8ZCc8KyA"
+        assert wf_entry["status"] == "duplicate_name"
+        assert "r8ELpiTC8ZCc8KyA" in wf_entry["reasons"][0]
+        assert "XdW5NKkJC9CkawkE" in wf_entry["reasons"][0]
+
+    # Once the duplicate is deactivated (active=False) or archived (isArchived=True), sync succeeds
+    for dup_flags in ({"active": False}, {"active": True, "isArchived": True}):
+        def fake_request_clean(
+            base_url: str,
+            api_key: str,
+            path: str,
+            *,
+            method: str = "GET",
+            payload: dict[str, Any] | None = None,
+            timeout: float = 10.0,
+            _flags: dict[str, Any] = dup_flags,
+        ) -> dict[str, Any]:
+            if method == "GET" and path == "/api/v1/workflows":
+                return {
+                    "data": [
+                        {**dunning_wf, "active": True},
+                        {
+                            "id": "XdW5NKkJC9CkawkE",
+                            "name": "WF_Billing_Dunning",
+                            "nodes": [],
+                            "connections": {},
+                            "settings": {},
+                            **_flags,
+                        },
+                    ],
+                    "nextCursor": None,
+                }
+            raise AssertionError(f"Unexpected request: {method} {path}")
+
+        clean_report = sync_n8n_workflows.sync_workflows(
+            tmp_path,
+            base_url="https://n8n.defiantfungi.com",
+            api_key="secret",
+            apply=False,
+            request_fn=fake_request_clean,
+        )
+        assert clean_report["duplicate_name"] == 0
+        assert clean_report["errors"] == 0
+        assert clean_report["in_sync"] == 1
