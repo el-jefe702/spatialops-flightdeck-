@@ -282,10 +282,10 @@ function refreshRailGateBadges(state) {
    trigger.setAttribute('aria-pressed', String(isActive));
   }
  });
- const pillBase = 'inline-flex items-center px-sm py-0.5 rounded-full border font-mono text-mono-sm tracking-wide ';
- const pillOk = pillBase + 'bg-primary-container text-on-primary-container border-primary';
- const pillWarn = pillBase + 'bg-secondary-container text-on-secondary-container border-secondary';
- const pillMuted = pillBase + 'bg-surface text-on-surface-variant border-outline-variant';
+ const pb = 'inline-flex items-center px-sm py-0.5 rounded-full border font-mono text-mono-sm tracking-wide ';
+ const pOk = pb + 'bg-primary-container text-on-primary-container border-primary';
+ const pWarn = pb + 'bg-secondary-container text-on-secondary-container border-secondary';
+ const pMuted = pb + 'bg-surface text-on-surface-variant border-outline-variant';
  const preworkPill = document.getElementById('prework-lock-pill');
  if (preworkPill) {
   const g01 = hasMatter ? String(gates['01'] || '').toUpperCase() : '';
@@ -293,31 +293,27 @@ function refreshRailGateBadges(state) {
   const isHeld = hasMatter && (g01.includes('HOLD') || g01.includes('HELD'));
   if (isLocked) {
    preworkPill.textContent = 'LOCKED · STAGE 01';
-   preworkPill.className = pillOk;
+   preworkPill.className = pOk;
   } else if (isHeld) {
    preworkPill.textContent = 'HELD · STAGE 01';
-   preworkPill.className = pillWarn;
+   preworkPill.className = pWarn;
   } else {
    preworkPill.textContent = 'UNLOCKED · STAGE 01';
-   preworkPill.className = pillMuted;
+   preworkPill.className = pMuted;
   }
  }
- const momRailBadge = document.getElementById('mom-rail-badge');
- if (momRailBadge) {
-  const momBase = 'font-mono text-mono-sm px-sm py-xs rounded border tabular-nums ';
+ const mom = document.getElementById('mom-rail-badge');
+ if (mom) {
+  const mb = 'font-mono text-mono-sm px-sm py-xs rounded border tabular-nums ';
   const g01b = hasMatter ? String(gates['01b'] || '').toUpperCase() : '';
   const sc = hasMatter && state.viability_score != null && state.viability_score !== '' ? Number(state.viability_score) : null;
-  const hasSc = sc != null && !isNaN(sc);
-  if (!hasMatter) {
-   momRailBadge.textContent = 'AWAITING SCORE';
-   momRailBadge.className = momBase + 'bg-surface-container text-on-surface-variant border-outline-variant';
-  } else if (!hasSc) {
-   momRailBadge.textContent = 'NOT RUN · PENDING';
-   momRailBadge.className = momBase + 'bg-surface-container text-on-surface-variant border-outline-variant';
+  if (!hasMatter || sc == null || isNaN(sc)) {
+   mom.textContent = hasMatter ? 'NOT RUN · PENDING' : 'AWAITING SCORE';
+   mom.className = mb + 'bg-surface-container text-on-surface-variant border-outline-variant';
   } else {
-   const vTxt = (g01b && g01b !== 'PENDING' ? g01b : 'SCORED').replace(/_/g, ' ');
-   momRailBadge.textContent = sc.toFixed(1) + ' / 100 · ' + vTxt;
-   momRailBadge.className = momBase + (vTxt.includes('HOLD')
+   const v = (g01b && g01b !== 'PENDING' ? g01b : 'SCORED').replace(/_/g, ' ');
+   mom.textContent = sc.toFixed(1) + ' / 100 · ' + v;
+   mom.className = mb + (v.includes('HOLD')
     ? 'bg-secondary-container text-on-secondary-container border-secondary'
     : 'bg-tertiary-container text-on-tertiary-container border-tertiary');
   }
@@ -326,16 +322,15 @@ function refreshRailGateBadges(state) {
  if (pilotPill) {
   if (!hasMatter) {
    pilotPill.textContent = 'NO QUOTE ACTIVE';
-   pilotPill.className = pillMuted;
+   pilotPill.className = pMuted;
   } else {
    const p = resolveMatterPricing(state);
    if (p.tier === 'PILOT_ZERO') {
     pilotPill.textContent = 'ACTIVE · $0 PILOT';
-    pilotPill.className = pillOk;
+    pilotPill.className = pOk;
    } else {
-    const tierShort = String(p.tierLabel || 'Partner (-25%)').toUpperCase();
-    pilotPill.textContent = 'STANDARD · ' + tierShort;
-    pilotPill.className = pillMuted;
+    pilotPill.textContent = 'STANDARD · ' + String(p.tierLabel || 'Partner (-25%)').toUpperCase();
+    pilotPill.className = pMuted;
    }
   }
  }
@@ -343,13 +338,13 @@ function refreshRailGateBadges(state) {
  if (freezePill) {
   if (!hasMatter) {
    freezePill.textContent = 'NO MATTER';
-   freezePill.className = pillMuted;
+   freezePill.className = pMuted;
   } else if (state.frozenRelease) {
    freezePill.textContent = 'FROZEN · SHIPPED';
-   freezePill.className = pillOk;
+   freezePill.className = pOk;
   } else {
    freezePill.textContent = 'UNFROZEN · DRAFT';
-   freezePill.className = pillMuted;
+   freezePill.className = pMuted;
   }
  }
  const progressFill = document.getElementById('fd-rail-progress-fill');
@@ -2214,74 +2209,74 @@ function mountInspectorEntityMetadata() {
  anchor.insertAdjacentElement('afterend', box);
  let pendingEntity = null;
  function computeEntityPatch(cur, newEntity) {
- const patch = { entity: newEntity };
- let rateCardChanges = false;
- let oldQuote = Number(cur.quote_usd || 0);
- let newQuote = oldQuote;
- if (!cur.quote_breakdown) {
- const oldProf = profileForEntity(cur.entity || 'SpatialOps');
- const newProf = profileForEntity(newEntity);
- patch.full_value_usd = newProf.fullDefault;
- patch.overhead_floor_usd = newProf.floorDefault;
- newQuote = computeTierQuote(newProf.fullDefault, newProf.floorDefault, cur.pricing_tier);
- patch.quote_usd = newQuote;
- rateCardChanges = (oldProf.fullDefault !== newProf.fullDefault || oldProf.floorDefault !== newProf.floorDefault);
- }
- return { patch: patch, rateCardChanges: rateCardChanges, oldQuote: oldQuote, newQuote: newQuote };
+  const patch = { entity: newEntity };
+  let rateCardChanges = false;
+  let oldQuote = Number(cur.quote_usd || 0);
+  let newQuote = oldQuote;
+  if (!cur.quote_breakdown) {
+   const oldProf = profileForEntity(cur.entity || 'SpatialOps');
+   const newProf = profileForEntity(newEntity);
+   patch.full_value_usd = newProf.fullDefault;
+   patch.overhead_floor_usd = newProf.floorDefault;
+   newQuote = computeTierQuote(newProf.fullDefault, newProf.floorDefault, cur.pricing_tier);
+   patch.quote_usd = newQuote;
+   rateCardChanges = (oldProf.fullDefault !== newProf.fullDefault || oldProf.floorDefault !== newProf.floorDefault);
+  }
+  return { patch: patch, rateCardChanges: rateCardChanges, oldQuote: oldQuote, newQuote: newQuote };
  }
  function syncMeta(state) {
- const s = state || loadState();
- populateEntityOptions(s);
- const targetVal = s.entity || 'SpatialOps';
- const hasOpt = Array.from(select.options).some(function (o) { return o.value === targetVal; });
- select.value = hasOpt ? targetVal : (select.options[0] ? select.options[0].value : 'FieldIT-WhiteLabel');
- archiveBtn.textContent = s.archived ? 'Unarchive' : 'Archive';
- archiveBtn.title = s.archived ? 'Restore archived matter to active portfolio' : 'Archive this matter (hidden by default in portfolio)';
- confirmBox.hidden = true;
- pendingEntity = null;
+  const s = state || loadState();
+  populateEntityOptions(s);
+  const targetVal = s.entity || 'SpatialOps';
+  const hasOpt = Array.from(select.options).some(function (o) { return o.value === targetVal; });
+  select.value = hasOpt ? targetVal : (select.options[0] ? select.options[0].value : 'FieldIT-WhiteLabel');
+  archiveBtn.textContent = s.archived ? 'Unarchive' : 'Archive';
+  archiveBtn.title = s.archived ? 'Restore archived matter to active portfolio' : 'Archive this matter (hidden by default in portfolio)';
+  confirmBox.hidden = true;
+  pendingEntity = null;
  }
  window.__fdSyncInspectorMeta = syncMeta;
  syncMeta(loadState());
  applyBtn.addEventListener('click', function () {
- const cur = loadState();
- const targetEntity = select.value;
- if (!targetEntity || targetEntity === _fdEnt(cur.entity)) {
- showToast('Matter is already assigned to ' + (ENTITY_DISPLAY[targetEntity] || targetEntity), 'ok');
- return;
- }
- const plan = computeEntityPatch(cur, targetEntity);
- pendingEntity = targetEntity;
- if (plan.rateCardChanges) {
- confirmMsg.textContent =
- 'Reassign ' + cur.matter_id + ' from ' + _fdEnt(cur.entity) + ' to ' + targetEntity +
- '? Rate-card defaults will update quote from ' + fmtUsd(plan.oldQuote, 2) + ' to ' + fmtUsd(plan.newQuote, 2) + '.';
- } else {
- confirmMsg.textContent =
- 'Reassign ' + cur.matter_id + ' from ' + _fdEnt(cur.entity) + ' to ' + targetEntity + '?';
- }
- confirmBox.hidden = false;
+  const cur = loadState();
+  const targetEntity = select.value;
+  if (!targetEntity || targetEntity === _fdEnt(cur.entity)) {
+   showToast('Matter is already assigned to ' + (ENTITY_DISPLAY[targetEntity] || targetEntity), 'ok');
+   return;
+  }
+  const plan = computeEntityPatch(cur, targetEntity);
+  pendingEntity = targetEntity;
+  if (plan.rateCardChanges) {
+   confirmMsg.textContent =
+    'Reassign ' + cur.matter_id + ' from ' + _fdEnt(cur.entity) + ' to ' + targetEntity +
+    '? Rate-card defaults will update quote from ' + fmtUsd(plan.oldQuote, 2) + ' to ' + fmtUsd(plan.newQuote, 2) + '.';
+  } else {
+   confirmMsg.textContent =
+    'Reassign ' + cur.matter_id + ' from ' + _fdEnt(cur.entity) + ' to ' + targetEntity + '?';
+  }
+  confirmBox.hidden = false;
  });
  cancelConfirmBtn.addEventListener('click', function () {
- syncMeta(loadState());
+  syncMeta(loadState());
  });
  okConfirmBtn.addEventListener('click', function () {
- if (!pendingEntity) return;
- const cur = loadState();
- const plan = computeEntityPatch(cur, pendingEntity);
- const next = saveState(plan.patch, 'Entity reassigned to ' + pendingEntity);
- applyEntityVisuals(pendingEntity);
- hydrateDynamicMatterDOM(next);
- syncMeta(next);
- showToast('Matter reassigned to ' + (ENTITY_DISPLAY[pendingEntity] || pendingEntity), 'ok');
+  if (!pendingEntity) return;
+  const cur = loadState();
+  const plan = computeEntityPatch(cur, pendingEntity);
+  const next = saveState(plan.patch, 'Entity reassigned to ' + pendingEntity);
+  applyEntityVisuals(pendingEntity);
+  hydrateDynamicMatterDOM(next);
+  syncMeta(next);
+  showToast('Matter reassigned to ' + (ENTITY_DISPLAY[pendingEntity] || pendingEntity), 'ok');
  });
  archiveBtn.addEventListener('click', function () {
- const cur = loadState();
- openMatterCloseoutModal({
- mode: cur.archived ? 'reopen' : 'closeout',
- matterId: cur.matter_id,
- stateSnapshot: cur,
- triggerEl: archiveBtn
- });
+  const cur = loadState();
+  openMatterCloseoutModal({
+   mode: cur.archived ? 'reopen' : 'closeout',
+   matterId: cur.matter_id,
+   stateSnapshot: cur,
+   triggerEl: archiveBtn
+  });
  });
 }
 function startLiveHealthPolling() {
@@ -2301,7 +2296,7 @@ async function refreshLiveHealthTelemetry(forceRefresh) {
  const res = await apiFetch(url, { method: 'GET' });
  if (res && res.ok && res.data) {
  if (typeof applyHealthTelemetryToUI === 'function') {
- applyHealthTelemetryToUI(res.data);
+  applyHealthTelemetryToUI(res.data);
  }
  return res.data;
  }
@@ -2309,11 +2304,11 @@ async function refreshLiveHealthTelemetry(forceRefresh) {
  status: 'offline',
  dependencies_status: 'offline',
  dependencies: {
- n8n: { status: 'offline', detail: (res && res.error) || 'Backend unreachable' },
- colab: { status: 'offline', detail: 'Backend unreachable' },
- ollama_generate: { status: 'offline', cooldown_remaining_s: 0 },
- ollama_embed: { status: 'offline', cooldown_remaining_s: 0 },
- gemini_embed: { status: 'offline', cooldown_remaining_s: 0 }
+  n8n: { status: 'offline', detail: (res && res.error) || 'Backend unreachable' },
+  colab: { status: 'offline', detail: 'Backend unreachable' },
+  ollama_generate: { status: 'offline', cooldown_remaining_s: 0 },
+  ollama_embed: { status: 'offline', cooldown_remaining_s: 0 },
+  gemini_embed: { status: 'offline', cooldown_remaining_s: 0 }
  },
  pending_queues: { total_pending: 0, vault_nomic: { pending_count: 0 }, shared_gemini: { pending_count: 0 } }
  };
@@ -2391,29 +2386,29 @@ function openSystemDiagnosticsDrawer(triggerEl) {
  backdrop.hidden = true;
  backdrop.innerHTML =
  '<aside id="fd-diagnostics-drawer" class="fd-diag-drawer" role="dialog" aria-modal="true" aria-labelledby="fd-diag-title" hidden>' +
- '<div class="fd-portfolio-header">' +
- '<div class="fd-portfolio-title-wrap">' +
- '<span class="material-symbols-outlined text-primary" aria-hidden="true">monitor_heart</span>' +
- '<h2 id="fd-diag-title" class="fd-portfolio-title">System Diagnostics</h2>' +
- '<span id="fd-diag-overall-badge" class="fd-portfolio-count">CHECKING</span>' +
- '</div>' +
- '<div class="flex items-center gap-2">' +
- '<button id="fd-diag-refresh-btn" type="button" class="fd-portfolio-page-btn" title="Force live dependency probe">Refresh Probes</button>' +
- '<button id="fd-diag-close-btn" type="button" class="fd-portfolio-close" aria-label="Close System Diagnostics">' +
- '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>' +
- '</button>' +
- '</div>' +
- '</div>' +
- '<div id="fd-diag-body" class="fd-diag-body">' +
- '<div class="text-xs font-mono text-slate-400">Loading live dependency telemetry...</div>' +
- '</div>' +
- '<div class="fd-portfolio-footer">' +
- '<div class="flex flex-wrap items-center gap-2">' +
- '<button id="fd-diag-download-events" type="button" class="fd-portfolio-page-btn">Download Events (JSONL)</button>' +
- '<button id="fd-diag-download-bundle" type="button" class="fd-portfolio-page-btn">Download Diagnostics JSON</button>' +
- '</div>' +
- '<span id="fd-diag-updated-at" class="text-[10px] font-mono text-slate-400"></span>' +
- '</div>' +
+  '<div class="fd-portfolio-header">' +
+  '<div class="fd-portfolio-title-wrap">' +
+   '<span class="material-symbols-outlined text-primary" aria-hidden="true">monitor_heart</span>' +
+   '<h2 id="fd-diag-title" class="fd-portfolio-title">System Diagnostics</h2>' +
+   '<span id="fd-diag-overall-badge" class="fd-portfolio-count">CHECKING</span>' +
+  '</div>' +
+  '<div class="flex items-center gap-2">' +
+   '<button id="fd-diag-refresh-btn" type="button" class="fd-portfolio-page-btn" title="Force live dependency probe">Refresh Probes</button>' +
+   '<button id="fd-diag-close-btn" type="button" class="fd-portfolio-close" aria-label="Close System Diagnostics">' +
+   '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span>' +
+   '</button>' +
+  '</div>' +
+  '</div>' +
+  '<div id="fd-diag-body" class="fd-diag-body">' +
+  '<div class="text-xs font-mono text-slate-400">Loading live dependency telemetry...</div>' +
+  '</div>' +
+  '<div class="fd-portfolio-footer">' +
+  '<div class="flex flex-wrap items-center gap-2">' +
+   '<button id="fd-diag-download-events" type="button" class="fd-portfolio-page-btn">Download Events (JSONL)</button>' +
+   '<button id="fd-diag-download-bundle" type="button" class="fd-portfolio-page-btn">Download Diagnostics JSON</button>' +
+  '</div>' +
+  '<span id="fd-diag-updated-at" class="text-[10px] font-mono text-slate-400"></span>' +
+  '</div>' +
  '</aside>';
  document.body.appendChild(backdrop);
  const drawer = backdrop.querySelector('#fd-diagnostics-drawer') || backdrop;
@@ -2421,8 +2416,8 @@ function openSystemDiagnosticsDrawer(triggerEl) {
  labelledBy: 'fd-diag-title',
  initialFocus: '#fd-diag-close-btn',
  onClose: function () {
- backdrop.hidden = true;
- announceStatus('System Diagnostics closed');
+  backdrop.hidden = true;
+  announceStatus('System Diagnostics closed');
  }
  });
  backdrop._fdDialog = dialog;
@@ -2437,25 +2432,25 @@ function openSystemDiagnosticsDrawer(triggerEl) {
  const refreshBtn = backdrop.querySelector('#fd-diag-refresh-btn');
  if (refreshBtn) {
  refreshBtn.addEventListener('click', async function () {
- refreshBtn.disabled = true;
- refreshBtn.textContent = 'Probing...';
- const data = await refreshLiveHealthTelemetry(true);
- renderDiagnosticsBody(backdrop, data);
- refreshBtn.disabled = false;
- refreshBtn.textContent = 'Refresh Probes';
- announceStatus('System Diagnostics probes refreshed');
+  refreshBtn.disabled = true;
+  refreshBtn.textContent = 'Probing...';
+  const data = await refreshLiveHealthTelemetry(true);
+  renderDiagnosticsBody(backdrop, data);
+  refreshBtn.disabled = false;
+  refreshBtn.textContent = 'Refresh Probes';
+  announceStatus('System Diagnostics probes refreshed');
  });
  }
  const dlEventsBtn = backdrop.querySelector('#fd-diag-download-events');
  if (dlEventsBtn) {
  dlEventsBtn.addEventListener('click', function () {
- _triggerDownloadUrl('/api/events?format=jsonl', 'flightdeck_events.jsonl');
+  _triggerDownloadUrl('/api/events?format=jsonl', 'flightdeck_events.jsonl');
  });
  }
  const dlBundleBtn = backdrop.querySelector('#fd-diag-download-bundle');
  if (dlBundleBtn) {
  dlBundleBtn.addEventListener('click', function () {
- _triggerDownloadUrl('/api/diagnostics/export', 'flightdeck_diagnostics.json');
+  _triggerDownloadUrl('/api/diagnostics/export', 'flightdeck_diagnostics.json');
  });
  }
  }
@@ -2511,14 +2506,14 @@ function renderDiagnosticsBody(backdrop, health) {
  const detail = item.info.detail || item.info.last_error || '';
  return (
  '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
- '<div>' +
- '<span class="text-slate-200 font-semibold">' + escapeHtml(item.label) + '</span>' +
- (detail ? '<div class="text-[10px] text-slate-400">' + escapeHtml(detail) + '</div>' : '') +
- '</div>' +
- '<div class="text-right shrink-0">' +
- '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + escapeHtml(st) + '</span>' +
- '<div class="text-[10px] text-slate-400">' + escapeHtml(cdText) + '</div>' +
- '</div>' +
+  '<div>' +
+  '<span class="text-slate-200 font-semibold">' + escapeHtml(item.label) + '</span>' +
+  (detail ? '<div class="text-[10px] text-slate-400">' + escapeHtml(detail) + '</div>' : '') +
+  '</div>' +
+  '<div class="text-right shrink-0">' +
+  '<span class="' + _diagToneClass(st) + ' font-bold uppercase">' + escapeHtml(st) + '</span>' +
+  '<div class="text-[10px] text-slate-400">' + escapeHtml(cdText) + '</div>' +
+  '</div>' +
  '</div>'
  );
  }).join('');
@@ -2538,11 +2533,11 @@ function renderDiagnosticsBody(backdrop, health) {
  ].map(function (d) {
  return (
  '<div class="flex items-center justify-between gap-2 text-xs font-mono py-1 border-b border-slate-800/80 last:border-b-0">' +
- '<span class="text-slate-200 font-semibold">' + escapeHtml(d.label) + '</span>' +
- '<div class="text-right">' +
- '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + escapeHtml(d.status) + '</span>' +
- '<div class="text-[10px] text-slate-400">' + escapeHtml(d.meta) + '</div>' +
- '</div>' +
+  '<span class="text-slate-200 font-semibold">' + escapeHtml(d.label) + '</span>' +
+  '<div class="text-right">' +
+  '<span class="' + _diagToneClass(d.status) + ' font-bold uppercase">' + escapeHtml(d.status) + '</span>' +
+  '<div class="text-[10px] text-slate-400">' + escapeHtml(d.meta) + '</div>' +
+  '</div>' +
  '</div>'
  );
  }).join('');
@@ -2557,18 +2552,18 @@ function renderDiagnosticsBody(backdrop, health) {
  '</section>' +
  '<section class="fd-diag-card">' +
  '<div class="flex items-center justify-between gap-2">' +
- '<div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Pending Vector Queues</div>' +
- '<span class="text-xs font-mono ' + (totalPending > 0 ? 'fd-tone-degraded' : 'fd-tone-ok') + '">' + totalPending + ' staged</span>' +
+  '<div class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Pending Vector Queues</div>' +
+  '<span class="text-xs font-mono ' + (totalPending > 0 ? 'fd-tone-degraded' : 'fd-tone-ok') + '">' + totalPending + ' staged</span>' +
  '</div>' +
  '<div class="text-xs font-mono text-slate-300 flex justify-between">' +
- '<span>vault_nomic_pending.json</span><span>' + vaultCount + '</span>' +
+  '<span>vault_nomic_pending.json</span><span>' + vaultCount + '</span>' +
  '</div>' +
  '<div class="text-xs font-mono text-slate-300 flex justify-between">' +
- '<span>shared_gemini_pending.json</span><span>' + sharedCount + '</span>' +
+  '<span>shared_gemini_pending.json</span><span>' + sharedCount + '</span>' +
  '</div>' +
  '<div class="flex items-center justify-between gap-2 pt-1">' +
- '<button id="fd-diag-replay-btn" type="button" class="fd-portfolio-page-btn">Replay Pending Queues</button>' +
- '<span id="fd-diag-replay-result" class="text-[10px] font-mono text-slate-400"></span>' +
+  '<button id="fd-diag-replay-btn" type="button" class="fd-portfolio-page-btn">Replay Pending Queues</button>' +
+  '<span id="fd-diag-replay-result" class="text-[10px] font-mono text-slate-400"></span>' +
  '</div>' +
  '</section>';
  const replayBtn = body.querySelector('#fd-diag-replay-btn');
@@ -2579,16 +2574,16 @@ function renderDiagnosticsBody(backdrop, health) {
  replayBtn.textContent = 'Replaying...';
  if (replayResult) replayResult.textContent = '';
  const res = await apiFetch('/api/diagnostics/replay-pending', {
- method: 'POST',
- headers: { 'Content-Type': 'application/json' },
- body: JSON.stringify({})
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({})
  });
  replayBtn.disabled = false;
  replayBtn.textContent = 'Replay Pending Queues';
  if (!res.ok) {
- if (replayResult) replayResult.textContent = 'Error: ' + (res.error || ('HTTP ' + res.status));
- showToast('Replay failed: ' + (res.error || res.status), 'hold');
- return;
+  if (replayResult) replayResult.textContent = 'Error: ' + (res.error || ('HTTP ' + res.status));
+  showToast('Replay failed: ' + (res.error || res.status), 'hold');
+  return;
  }
  const d = res.data || {};
  const replayedTotal = Number((d.replayed_vault || 0) + (d.replayed_shared || 0));
@@ -2599,7 +2594,7 @@ function renderDiagnosticsBody(backdrop, health) {
  showToast('Pending queue replay complete (' + replayedTotal + ' replayed)', 'ok');
  const fresh = await refreshLiveHealthTelemetry(false);
  if (fresh && !backdrop.hidden) {
- renderDiagnosticsBody(backdrop, fresh);
+  renderDiagnosticsBody(backdrop, fresh);
  }
  });
  }
@@ -2630,14 +2625,14 @@ function _resolveTriageListForMatter(state) {
  const items = Array.from(document.querySelectorAll('.triage-item'));
  if (items.length) {
  return items.map(function (el) {
- const pill = el.querySelector(':scope > span:last-child');
- const pillText = pill ? String(pill.textContent || '').toUpperCase() : '';
- const resolved = pillText.includes('HARDENED') || pillText.includes('RESOLVED');
- return {
- id: el.dataset.triageId || '',
- priority: String(el.dataset.priority || 'P3').toUpperCase(),
- status: resolved ? 'RESOLVED' : 'OPEN'
- };
+  const pill = el.querySelector(':scope > span:last-child');
+  const pillText = pill ? String(pill.textContent || '').toUpperCase() : '';
+  const resolved = pillText.includes('HARDENED') || pillText.includes('RESOLVED');
+  return {
+  id: el.dataset.triageId || '',
+  priority: String(el.dataset.priority || 'P3').toUpperCase(),
+  status: resolved ? 'RESOLVED' : 'OPEN'
+  };
  });
  }
  }
@@ -2694,8 +2689,8 @@ function computeCloseoutReadiness(state, options) {
  key: 'p1',
  ready: p1Ready,
  label: p1Open > 0
- ? ('Stage 05 P1 blockers cleared or waived (' + p1Open + ' open)')
- : 'Stage 05 P1 blockers cleared (0 open)',
+  ? ('Stage 05 P1 blockers cleared or waived (' + p1Open + ' open)')
+  : 'Stage 05 P1 blockers cleared (0 open)',
  statusText: p1Open === 0 ? 'Ready' : (p1Waived ? 'Waived' : (p1Open + ' open')),
  p1Open: p1Open
  }
@@ -2871,15 +2866,15 @@ function openMatterCloseoutModal(options) {
  backdrop.hidden = true;
  backdrop.innerHTML =
  '<div id="fd-closeout-modal" class="fd-closeout-panel fd-modal-panel" hidden role="dialog" aria-modal="true" aria-labelledby="fd-closeout-modal-title">' +
- '<div class="fd-closeout-header">' +
- '<div class="fd-closeout-title-wrap">' +
- '<span class="fd-closeout-title-dot" aria-hidden="true"></span>' +
- '<h2 id="fd-closeout-modal-title" class="fd-closeout-title">Closeout &amp; Archive</h2>' +
- '</div>' +
- '<button id="fd-closeout-close-btn" type="button" class="fd-closeout-close" aria-label="Close modal">&times;</button>' +
- '</div>' +
- '<div id="fd-closeout-modal-body" class="fd-closeout-body"></div>' +
- '<div id="fd-closeout-modal-footer" class="fd-closeout-footer"></div>' +
+  '<div class="fd-closeout-header">' +
+  '<div class="fd-closeout-title-wrap">' +
+   '<span class="fd-closeout-title-dot" aria-hidden="true"></span>' +
+   '<h2 id="fd-closeout-modal-title" class="fd-closeout-title">Closeout &amp; Archive</h2>' +
+  '</div>' +
+  '<button id="fd-closeout-close-btn" type="button" class="fd-closeout-close" aria-label="Close modal">&times;</button>' +
+  '</div>' +
+  '<div id="fd-closeout-modal-body" class="fd-closeout-body"></div>' +
+  '<div id="fd-closeout-modal-footer" class="fd-closeout-footer"></div>' +
  '</div>';
  document.body.appendChild(backdrop);
  const panelEl = backdrop.querySelector('#fd-closeout-modal');
@@ -2887,21 +2882,21 @@ function openMatterCloseoutModal(options) {
  labelledBy: 'fd-closeout-modal-title',
  initialFocus: '#fd-closeout-close-btn',
  canClose: function () {
- return typeof backdrop._canClose === 'function' ? backdrop._canClose() : true;
+  return typeof backdrop._canClose === 'function' ? backdrop._canClose() : true;
  },
  onClose: function () {
- backdrop.hidden = true;
+  backdrop.hidden = true;
  }
  });
  backdrop.addEventListener('click', function (ev) {
  if (ev.target === backdrop && typeof backdrop._close === 'function') {
- backdrop._close();
+  backdrop._close();
  }
  });
  const closeBtn = backdrop.querySelector('#fd-closeout-close-btn');
  if (closeBtn) {
  closeBtn.addEventListener('click', function () {
- if (typeof backdrop._close === 'function') backdrop._close();
+  if (typeof backdrop._close === 'function') backdrop._close();
  });
  }
  }
@@ -2921,30 +2916,30 @@ function openMatterCloseoutModal(options) {
  if (isActive) {
  const localSyncPatch = Object.assign({}, localPatch || {});
  if (updated.gates && typeof updated.gates === 'object') {
- localSyncPatch.gates = updated.gates;
+  localSyncPatch.gates = updated.gates;
  }
  if (typeof updated.archived === 'boolean') {
- localSyncPatch.archived = updated.archived;
+  localSyncPatch.archived = updated.archived;
  }
  if (typeof updated.frozenRelease === 'boolean') {
- localSyncPatch.frozenRelease = updated.frozenRelease;
+  localSyncPatch.frozenRelease = updated.frozenRelease;
  }
  if (updated.updated_at) {
- localSyncPatch.updated_at = updated.updated_at;
+  localSyncPatch.updated_at = updated.updated_at;
  }
  const merged = saveLocalOnly(localSyncPatch);
  if (typeof recordMatterSyncedAt === 'function') {
- recordMatterSyncedAt(targetMid, updated.updated_at || new Date().toISOString());
+  recordMatterSyncedAt(targetMid, updated.updated_at || new Date().toISOString());
  }
  refreshStepperVisuals(merged);
  refreshRailGateBadges(merged);
  refreshLifecycleStatusBar(merged);
  if (typeof _syncStage05FreezeVisuals === 'function') _syncStage05FreezeVisuals(merged);
  if (typeof window.__fdSyncInspectorMeta === 'function') {
- window.__fdSyncInspectorMeta(merged);
+  window.__fdSyncInspectorMeta(merged);
  }
  if (typeof window.__fdHydrateRailInspector === 'function') {
- window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged, { forceRefresh: true });
+  window.__fdHydrateRailInspector(merged.selectedStage || '03-m1', merged, { forceRefresh: true });
  }
  }
  if (typeof window.__fdRefreshLaunchpadMatters === 'function') {
@@ -2967,23 +2962,23 @@ function openMatterCloseoutModal(options) {
  body: JSON.stringify(reqBody)
  })
  .then(function (res) {
- busy = false;
- if (!res || !res.ok) {
- errorMsg = 'Lifecycle update failed: ' + ((res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || ('HTTP ' + (res ? res.status : 0)));
- showToast(errorMsg, 'error');
- renderModal();
- return;
- }
- const serverState = (res.data && res.data.state) ? res.data.state : res.data;
- applyPersistedState(serverState, payload);
- showToast(successToast, tone || 'ok');
- closeModal();
+  busy = false;
+  if (!res || !res.ok) {
+  errorMsg = 'Lifecycle update failed: ' + ((res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || ('HTTP ' + (res ? res.status : 0)));
+  showToast(errorMsg, 'error');
+  renderModal();
+  return;
+  }
+  const serverState = (res.data && res.data.state) ? res.data.state : res.data;
+  applyPersistedState(serverState, payload);
+  showToast(successToast, tone || 'ok');
+  closeModal();
  })
  .catch(function (err) {
- busy = false;
- errorMsg = 'Lifecycle update error: ' + (err && err.message ? err.message : 'network error');
- showToast(errorMsg, 'error');
- renderModal();
+  busy = false;
+  errorMsg = 'Lifecycle update error: ' + (err && err.message ? err.message : 'network error');
+  showToast(errorMsg, 'error');
+  renderModal();
  });
  }
  function postFailHard(reason) {
@@ -2997,25 +2992,25 @@ function openMatterCloseoutModal(options) {
  body: JSON.stringify({ matter_id: targetMid, reason: reason })
  })
  .then(function (res) {
- busy = false;
- if (!res || !res.ok || !res.data || res.data.status !== 'failed_hard') {
- errorMsg = 'Fail Hard failed: ' + ((res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || ('HTTP ' + (res ? res.status : 0)));
- showToast(errorMsg, 'error');
- renderModal();
- return;
- }
- applyPersistedState(res.data.state || {}, {
- selectedStage: '05',
- frozenRelease: true
- });
- showToast('Matter ' + targetMid + ' marked FAILED_HARD · post-mortem logged in Stage 05', 'hold');
- closeModal();
+  busy = false;
+  if (!res || !res.ok || !res.data || res.data.status !== 'failed_hard') {
+  errorMsg = 'Fail Hard failed: ' + ((res && (res.errorMessage || (res.data && (res.data.message || res.data.error)))) || ('HTTP ' + (res ? res.status : 0)));
+  showToast(errorMsg, 'error');
+  renderModal();
+  return;
+  }
+  applyPersistedState(res.data.state || {}, {
+  selectedStage: '05',
+  frozenRelease: true
+  });
+  showToast('Matter ' + targetMid + ' marked FAILED_HARD · post-mortem logged in Stage 05', 'hold');
+  closeModal();
  })
  .catch(function (err) {
- busy = false;
- errorMsg = 'Fail Hard error: ' + (err && err.message ? err.message : 'network error');
- showToast(errorMsg, 'error');
- renderModal();
+  busy = false;
+  errorMsg = 'Fail Hard error: ' + (err && err.message ? err.message : 'network error');
+  showToast(errorMsg, 'error');
+  renderModal();
  });
  }
  function renderModal() {
@@ -3088,19 +3083,19 @@ function openMatterCloseoutModal(options) {
  reopenConfirmBtn.textContent = busy ? 'Reopening…' : 'Reopen Matter';
  reopenConfirmBtn.disabled = busy;
  reopenConfirmBtn.addEventListener('click', function () {
- const shouldUnfreeze = Boolean(unfreezeInput.checked);
- const patch = { archived: false };
- if (shouldUnfreeze) {
- patch.frozenRelease = false;
- }
- patch.event = shouldUnfreeze
- ? 'Matter reopened and release unfrozen'
- : 'Matter restored from archive';
- postStateUpdate(
- patch,
- shouldUnfreeze ? ('Matter ' + targetMid + ' reopened & unfrozen') : ('Matter ' + targetMid + ' restored to active portfolio'),
- 'ok'
- );
+  const shouldUnfreeze = Boolean(unfreezeInput.checked);
+  const patch = { archived: false };
+  if (shouldUnfreeze) {
+  patch.frozenRelease = false;
+  }
+  patch.event = shouldUnfreeze
+  ? 'Matter reopened and release unfrozen'
+  : 'Matter restored from archive';
+  postStateUpdate(
+  patch,
+  shouldUnfreeze ? ('Matter ' + targetMid + ' reopened & unfrozen') : ('Matter ' + targetMid + ' restored to active portfolio'),
+  'ok'
+  );
  });
  actionsWrap.appendChild(reopenConfirmBtn);
  footerEl.appendChild(cancelBtn);
@@ -3131,26 +3126,26 @@ function openMatterCloseoutModal(options) {
  leftWrap.appendChild(labelSpan);
  row.appendChild(leftWrap);
  if (item.key === 'p1' && item.p1Open > 0) {
- const waiveLabel = document.createElement('label');
- waiveLabel.className = 'fd-closeout-waive-label';
- const cb = document.createElement('input');
- cb.type = 'checkbox';
- cb.id = 'fd-closeout-waive-p1';
- cb.checked = waiveP1;
- cb.addEventListener('change', function () {
- waiveP1 = cb.checked;
- renderModal();
- });
- const cbTxt = document.createElement('span');
- cbTxt.textContent = 'Waive P1';
- waiveLabel.appendChild(cb);
- waiveLabel.appendChild(cbTxt);
- row.appendChild(waiveLabel);
+  const waiveLabel = document.createElement('label');
+  waiveLabel.className = 'fd-closeout-waive-label';
+  const cb = document.createElement('input');
+  cb.type = 'checkbox';
+  cb.id = 'fd-closeout-waive-p1';
+  cb.checked = waiveP1;
+  cb.addEventListener('change', function () {
+  waiveP1 = cb.checked;
+  renderModal();
+  });
+  const cbTxt = document.createElement('span');
+  cbTxt.textContent = 'Waive P1';
+  waiveLabel.appendChild(cb);
+  waiveLabel.appendChild(cbTxt);
+  row.appendChild(waiveLabel);
  } else {
- const statusSpan = document.createElement('span');
- statusSpan.className = 'fd-closeout-row-status' + (item.ready ? '' : ' is-warn');
- statusSpan.textContent = item.statusText;
- row.appendChild(statusSpan);
+  const statusSpan = document.createElement('span');
+  statusSpan.className = 'fd-closeout-row-status' + (item.ready ? '' : ' is-warn');
+  statusSpan.textContent = item.statusText;
+  row.appendChild(statusSpan);
  }
  list.appendChild(row);
  });
@@ -3214,13 +3209,13 @@ function openMatterCloseoutModal(options) {
  freezeBtn.disabled = busy;
  freezeBtn.addEventListener('click', function () {
  postStateUpdate(
- {
- frozenRelease: true,
- gates: { '05': 'SHIPPED_V1_1' },
- event: waiveP1 ? 'Release v1.1 frozen via Closeout Modal (P1 waived)' : 'Release v1.1 frozen via Closeout Modal'
- },
- 'Release v1.1 frozen for ' + targetMid,
- 'ok'
+  {
+  frozenRelease: true,
+  gates: { '05': 'SHIPPED_V1_1' },
+  event: waiveP1 ? 'Release v1.1 frozen via Closeout Modal (P1 waived)' : 'Release v1.1 frozen via Closeout Modal'
+  },
+  'Release v1.1 frozen for ' + targetMid,
+  'ok'
  );
  });
  const archiveBtn = document.createElement('button');
@@ -3231,14 +3226,14 @@ function openMatterCloseoutModal(options) {
  archiveBtn.disabled = busy;
  archiveBtn.addEventListener('click', function () {
  postStateUpdate(
- {
- frozenRelease: true,
- archived: true,
- gates: { '05': 'SHIPPED_V1_1' },
- event: waiveP1 ? 'Matter frozen & archived via Closeout Modal (P1 waived)' : 'Matter frozen & archived via Closeout Modal'
- },
- 'Matter ' + targetMid + ' frozen & archived',
- 'ok'
+  {
+  frozenRelease: true,
+  archived: true,
+  gates: { '05': 'SHIPPED_V1_1' },
+  event: waiveP1 ? 'Matter frozen & archived via Closeout Modal (P1 waived)' : 'Matter frozen & archived via Closeout Modal'
+  },
+  'Matter ' + targetMid + ' frozen & archived',
+  'ok'
  );
  });
  actionsWrap.appendChild(freezeBtn);
@@ -3256,8 +3251,8 @@ function openMatterCloseoutModal(options) {
  .then(function (remote) {
  if (seq !== fetchSeq || backdrop.hidden || !remote || remote.matter_id !== targetMid) return;
  if (Array.isArray(remote.triage)) {
- window.__fdLastRemoteTriageByMatter = window.__fdLastRemoteTriageByMatter || {};
- window.__fdLastRemoteTriageByMatter[targetMid] = remote.triage;
+  window.__fdLastRemoteTriageByMatter = window.__fdLastRemoteTriageByMatter || {};
+  window.__fdLastRemoteTriageByMatter[targetMid] = remote.triage;
  }
  modalState = Object.assign({}, modalState, remote);
  renderModal();
@@ -3379,9 +3374,9 @@ function _renderBillingDunningStrip(statusData) {
  left.className = 'fd-dunning-left';
  left.innerHTML =
  '<svg class="fd-dunning-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
- '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>' +
- '<line x1="12" y1="9" x2="12" y2="13"/>' +
- '<line x1="12" y1="17" x2="12.01" y2="17"/>' +
+  '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>' +
+  '<line x1="12" y1="9" x2="12" y2="13"/>' +
+  '<line x1="12" y1="17" x2="12.01" y2="17"/>' +
  '</svg>';
  const msgEl = document.createElement('p');
  msgEl.id = 'fd-dunning-message';
@@ -3394,9 +3389,9 @@ function _renderBillingDunningStrip(statusData) {
  portalBtn.textContent = 'Update Payment Method';
  portalBtn.addEventListener('click', function () {
  _openStripePortalViaApi(portalBtn, function (errMsg) {
- if (typeof showToast === 'function') {
- showToast(errMsg, 'error', { force: true });
- }
+  if (typeof showToast === 'function') {
+  showToast(errMsg, 'error', { force: true });
+  }
  });
  });
  strip.appendChild(left);
@@ -3570,9 +3565,9 @@ function openBillingRecoveryModal(resOrPayload, opts) {
  iconWrap.setAttribute('aria-hidden', 'true');
  iconWrap.innerHTML =
  '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
- '<circle cx="12" cy="12" r="10"/>' +
- '<line x1="12" y1="8" x2="12" y2="12"/>' +
- '<line x1="12" y1="16" x2="12.01" y2="16"/>' +
+  '<circle cx="12" cy="12" r="10"/>' +
+  '<line x1="12" y1="8" x2="12" y2="12"/>' +
+  '<line x1="12" y1="16" x2="12.01" y2="16"/>' +
  '</svg>';
  const titleWrap = document.createElement('div');
  titleWrap.className = 'fd-billing-recovery-title-wrap';
@@ -3653,14 +3648,14 @@ function openBillingRecoveryModal(resOrPayload, opts) {
  portalBtn.addEventListener('click', function () {
  const fb = backdrop.querySelector('#fd-billing-recovery-feedback');
  if (fb) {
- fb.hidden = true;
- fb.textContent = '';
+  fb.hidden = true;
+  fb.textContent = '';
  }
  _openStripePortalViaApi(portalBtn, function (errMsg) {
- if (fb) {
- fb.hidden = false;
- fb.textContent = errMsg;
- }
+  if (fb) {
+  fb.hidden = false;
+  fb.textContent = errMsg;
+  }
  });
  });
  footer.appendChild(dismissBtn);
@@ -3673,18 +3668,18 @@ function openBillingRecoveryModal(resOrPayload, opts) {
  document.body.appendChild(backdrop);
  backdrop.addEventListener('click', function (ev) {
  if (ev.target === backdrop) {
- closeBillingRecoveryModal();
+  closeBillingRecoveryModal();
  }
  });
  document.addEventListener('keydown', function (ev) {
  if (backdrop.hidden) return;
  if (ev.key === 'Escape') {
- ev.preventDefault();
- closeBillingRecoveryModal();
- return;
+  ev.preventDefault();
+  closeBillingRecoveryModal();
+  return;
  }
  if (ev.key === 'Tab' && typeof window.trapTabFocus === 'function') {
- window.trapTabFocus(ev, modal);
+  window.trapTabFocus(ev, modal);
  }
  });
  }
