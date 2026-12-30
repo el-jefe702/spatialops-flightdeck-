@@ -5,7 +5,9 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -558,6 +560,9 @@ def test_playwright_tma_multi_upload_preview_modal_delete_and_offline_queue(
 
 def test_tma_photo_fetch_queue_dedup_priority_and_blob_cleanup_vm() -> None:
     """Verify bounded concurrency (max 4), in-flight dedup, preview priority, blob revocation, and render guard."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node runtime not available")
     tma_js_path = ASSETS_DIR / "flightdeck-tma-app.js"
     node_script = r"""
 const fs = require('fs');
@@ -1010,9 +1015,9 @@ runAll().catch((err) => {
   process.exit(1);
 });
 """
-    env = {"TMA_JS_PATH": str(tma_js_path)}
+    env = {**os.environ, "TMA_JS_PATH": str(tma_js_path)}
     proc = subprocess.run(
-        ["node"],
+        [node_bin],
         input=node_script,
         text=True,
         capture_output=True,

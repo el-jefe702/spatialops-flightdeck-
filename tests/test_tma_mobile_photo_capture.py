@@ -6,7 +6,9 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -452,6 +454,9 @@ def test_playwright_mobile_tma_photo_capture_resizes_oversized_image_and_updates
 
 def test_tma_batch_upload_updates_progress_label_without_rebuilding_photo_list_vm() -> None:
     """Batch uploading B=5 photos updates #tma-btn-capture-photo-label on every file without rebuilding #tma-site-photos-list until files change."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node runtime not available")
     tma_js_path = ASSETS_DIR / "flightdeck-tma-app.js"
     node_script = r"""
 const fs = require('fs');
@@ -693,12 +698,13 @@ run().catch((err) => {
   process.exit(1);
 });
 """
+    env = {**os.environ, "TMA_JS_PATH": str(tma_js_path)}
     proc = subprocess.run(
-        ["node"],
+        [node_bin],
         input=node_script,
         text=True,
         capture_output=True,
-        env={"TMA_JS_PATH": str(tma_js_path)},
+        env=env,
         timeout=30,
         check=False,
     )
