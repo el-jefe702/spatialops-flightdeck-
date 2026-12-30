@@ -1955,4 +1955,3 @@ def test_frozen_matter_rejects_mismatched_revision_and_strips_echoed_revision(
     assert after["revision"] == "v1.1"
     assert after["archived"] is True
     assert after["frozenRelease"] is True
-
