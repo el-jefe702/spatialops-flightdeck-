@@ -1525,12 +1525,15 @@ def compile_dynamic_template(
             raise ValueError("Template payload must be a JSON object")
         raw_loaded = raw_obj
 
-    if tenant_id and _doc_helpers.get_tenant_shared_defaults(tenant_id):
-        raw_loaded = _doc_helpers.merge_tenant_template_defaults(
+    if tenant_id or effective_slug:
+        unified_payload = _doc_helpers.resolve_unified_template_payload(
+            tenant_id or effective_slug,
+            template_name,
             raw_loaded,
-            tenant_id,
-            template_name=template_name,
+            fallback_tenant_id=effective_slug if tenant_id else None,
         )
+        if unified_payload or raw_loaded is not None:
+            raw_loaded = unified_payload
 
     loaded_payload: dict[str, Any] | None = None
     if raw_loaded is not None:

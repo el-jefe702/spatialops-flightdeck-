@@ -426,26 +426,15 @@ def load_merged_tenant_payload(
     base_payload: dict[str, Any] | None = None,
     fallback_tenant_id: str | None = None,
 ) -> dict[str, Any]:
-    """Merge base_payload -> saved tenant_template_defaults -> explicit_payload."""
+    """Merge base_payload < __shared__ < per-template defaults < explicit_payload."""
     canonical = resolve_canonical_template_name(template_name)
-    merged: dict[str, Any] = copy.deepcopy(base_payload) if isinstance(base_payload, dict) else {}
-    saved: dict[str, Any] | None = None
-    if tenant_id:
-        saved = db.get_tenant_template_default(tenant_id, canonical)
-    if (
-        saved is None
-        and fallback_tenant_id
-        and fallback_tenant_id != tenant_id
-        and fallback_tenant_id not in (db.DEFAULT_TENANT_ID, "spatialops-internal")
-    ):
-        saved = db.get_tenant_template_default(fallback_tenant_id, canonical)
-    if saved and saved.get("enabled", True):
-        saved_defaults = saved.get("defaults")
-        if isinstance(saved_defaults, dict) and saved_defaults:
-            merged = deep_merge_payload(merged, saved_defaults)
-    if isinstance(explicit_payload, dict) and explicit_payload:
-        merged = deep_merge_payload(merged, explicit_payload)
-    return merged
+    return doc_helpers.resolve_unified_template_payload(
+        tenant_id,
+        canonical,
+        explicit_payload,
+        base_payload=base_payload,
+        fallback_tenant_id=fallback_tenant_id,
+    )
 
 
 def _check_preview_rate_limit(bucket_key: str) -> tuple[bool, int]:
@@ -767,13 +756,14 @@ def compile_template_preview(
 
     brand = _apply_draft_brand_preview(brand, draft_brand, white_label=effective_wl)
 
-    # Merge example payload -> saved tenant defaults -> draft overrides
+    # Merge example payload < __shared__ < per-template defaults < draft overrides
     base_example = load_example_payload(canonical)
     merged = load_merged_tenant_payload(
         effective_tenant_id,
         canonical,
         payload_overrides,
         base_payload=base_example,
+        fallback_tenant_id=clean_slug if effective_tenant_id != clean_slug else None,
     )
 
     # Validate merged payload against Draft-07 JSON Schema

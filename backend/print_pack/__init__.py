@@ -37,7 +37,6 @@ except ImportError:  # pragma: no cover - package-style import fallback
 from doc_helpers import (
     ensure_within_data_dir,
     matter_dir,
-    merge_tenant_template_defaults,
     safe_join,
     safe_slug,
     strip_forbidden_markers,
@@ -160,10 +159,11 @@ def compile_print_pack(
     )
     effective_slug = brand.get("tenant_slug") or tenant_slug
 
-    merged_payload = merge_tenant_template_defaults(
+    merged_payload = doc_helpers.resolve_unified_template_payload(
+        tenant_id or effective_slug,
+        f"print_pack_{entry['key']}",
         raw_payload,
-        tenant_id,
-        template_name=entry["key"],
+        fallback_tenant_id=effective_slug if tenant_id else None,
     )
     sanitized = sanitize_print_pack_payload(merged_payload, white_label=effective_wl, escape_typst=False)
 

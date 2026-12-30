@@ -1670,6 +1670,19 @@ def handle_upload_tenant_logo(
     self._send_json(status_code, resp)
 
 
+def _canonicalize_template_defaults_tenant_id(raw_tid: str) -> str:
+    """Normalize a bare white-label slug to canonical tenant-fieldit-<slug>."""
+    tid = db.validate_tenant_id(raw_tid)
+    if tid in (db.DEFAULT_TENANT_ID, "spatialops-internal") or tid.startswith("tenant-"):
+        return tid
+    existing_brand = db.get_tenant_brand(tid)
+    if existing_brand is not None:
+        existing_tid = str(existing_brand.get("tenant_id") or "").strip()
+        if existing_tid.startswith("tenant-"):
+            return db.validate_tenant_id(existing_tid)
+    return db.validate_tenant_id(f"{db.FIELDIT_TENANT_ID_PREFIX}{tid}")
+
+
 def _resolve_verified_template_defaults_tenant(
     self: Any,
     qs: dict[str, list[str]],
@@ -1710,7 +1723,7 @@ def _resolve_verified_template_defaults_tenant(
             return None
         scoped_tid = db.validate_tenant_id(principal.tenant_id)
         for cand in validated_explicit:
-            if cand != scoped_tid:
+            if not matches_principal_tenant_slug(cand, scoped_tid):
                 self._send_json(
                     403,
                     {
@@ -1723,17 +1736,18 @@ def _resolve_verified_template_defaults_tenant(
         return scoped_tid
 
     if validated_explicit:
-        if len(set(validated_explicit)) > 1:
+        canonical_explicit = [_canonicalize_template_defaults_tenant_id(c) for c in validated_explicit]
+        if len(set(canonical_explicit)) > 1:
             self._send_json(
                 403,
                 {"error": "FORBIDDEN_TENANT_SCOPE", "message": "Conflicting tenant_id values in request."},
                 send_body=send_body,
             )
             return None
-        return validated_explicit[0]
+        return canonical_explicit[0]
 
     try:
-        return db.get_current_tenant_id()
+        return _canonicalize_template_defaults_tenant_id(db.get_current_tenant_id())
     except ValueError as exc:
         self._send_json(400, {"error": "missing_tenant_id", "detail": str(exc)}, send_body=send_body)
         return None
@@ -1775,7 +1789,7 @@ def handle_get_tenant_template_defaults(
         return True
 
     with STATE_LOCK:
-        record = db.get_tenant_template_defaults(tenant_id)
+        record = doc_helpers.get_tenant_shared_defaults_record(tenant_id)
     self._send_json(200, _build_template_defaults_payload(tenant_id, record), send_body=send_body)
     return True
 

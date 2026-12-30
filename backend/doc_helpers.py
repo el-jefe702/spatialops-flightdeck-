@@ -1764,11 +1764,88 @@ def list_typst_templates(templates_dir: str | None = None) -> list[dict[str, Any
     return discovered
 
 
-def get_tenant_shared_defaults(tenant_id: str | None) -> dict[str, str]:
+_PRINT_PACK_DEFAULT_NAME_MAP: dict[str, str] = {
+    "datasheet": "print_pack_datasheet",
+    "brochure": "print_pack_brochure",
+    "workbook": "print_pack_workbook",
+    "cards": "print_pack_cards",
+}
+
+
+def _normalize_template_default_name(template_name: str) -> str:
+    clean = str(template_name or "").strip().lower()
+    return _PRINT_PACK_DEFAULT_NAME_MAP.get(clean, clean)
+
+
+def _candidate_tenant_default_ids(
+    tenant_id: str | None,
+    fallback_tenant_id: str | None = None,
+) -> list[str]:
+    """Return ordered, deduplicated tenant_id keys (canonical first, bare-slug fallback second)."""
+    candidates: list[str] = []
+
+    def _add(raw_tid: str | None, *, skip_default: bool = False) -> None:
+        tid = str(raw_tid or "").strip()
+        if not tid:
+            return
+        if skip_default and tid in (db.DEFAULT_TENANT_ID, "spatialops-internal"):
+            return
+        low = tid.lower()
+        prefix = db.FIELDIT_TENANT_ID_PREFIX
+        if low.startswith(prefix):
+            if tid not in candidates:
+                candidates.append(tid)
+            bare = low[len(prefix):]
+            if bare:
+                try:
+                    valid_bare = str(db.validate_tenant_slug(bare))
+                except ValueError:
+                    valid_bare = ""
+                if valid_bare and valid_bare not in candidates:
+                    candidates.append(valid_bare)
+            return
+        if tid in (db.DEFAULT_TENANT_ID, "spatialops-internal") or low.startswith("tenant-"):
+            if tid not in candidates:
+                candidates.append(tid)
+            return
+        try:
+            valid_bare = str(db.validate_tenant_slug(low))
+        except ValueError:
+            valid_bare = ""
+        if valid_bare:
+            canonical = f"{prefix}{valid_bare}"
+            if canonical not in candidates:
+                candidates.append(canonical)
+            if valid_bare not in candidates:
+                candidates.append(valid_bare)
+        elif tid not in candidates:
+            candidates.append(tid)
+
+    _add(tenant_id)
+    _add(fallback_tenant_id, skip_default=True)
+    return candidates
+
+
+def get_tenant_shared_defaults_record(
+    tenant_id: str | None,
+    *,
+    fallback_tenant_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Return the raw __shared__ tenant_template_defaults row (canonical first, bare-slug fallback)."""
+    for cand in _candidate_tenant_default_ids(tenant_id, fallback_tenant_id):
+        rec = db.get_tenant_template_defaults(cand)
+        if rec is not None:
+            return rec
+    return None
+
+
+def get_tenant_shared_defaults(
+    tenant_id: str | None,
+    *,
+    fallback_tenant_id: str | None = None,
+) -> dict[str, str]:
     """Return saved shared_defaults strings for tenant_id, or empty dict if unconfigured."""
-    if not tenant_id or not str(tenant_id).strip():
-        return {}
-    rec = db.get_tenant_template_defaults(str(tenant_id).strip())
+    rec = get_tenant_shared_defaults_record(tenant_id, fallback_tenant_id=fallback_tenant_id)
     if not rec:
         return {}
     raw_defaults = rec.get("shared_defaults")
@@ -1782,15 +1859,47 @@ def get_tenant_shared_defaults(tenant_id: str | None) -> dict[str, str]:
     return out
 
 
+def deep_merge_payload(base: dict[str, Any], overrides: dict[str, Any]) -> dict[str, Any]:
+    """Deep-merge overrides onto base (dicts merge recursively; scalars and lists replace)."""
+    merged = copy.deepcopy(base)
+    for k, v in overrides.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = deep_merge_payload(merged[k], v)
+        else:
+            merged[k] = copy.deepcopy(v)
+    return merged
+
+
+def get_tenant_per_template_default(
+    tenant_id: str | None,
+    template_name: str,
+    *,
+    fallback_tenant_id: str | None = None,
+) -> dict[str, Any] | None:
+    """Fetch per-template saved defaults (canonical first, bare-slug fallback)."""
+    canonical_tname = _normalize_template_default_name(template_name)
+    if not canonical_tname:
+        return None
+    for cand in _candidate_tenant_default_ids(tenant_id, fallback_tenant_id):
+        try:
+            saved = db.get_tenant_template_default(cand, canonical_tname)
+        except ValueError:
+            saved = None
+        if saved is not None:
+            return saved
+    return None
+
+
 def merge_tenant_template_defaults(
     payload: dict[str, Any] | None,
     tenant_id: str | None,
     *,
     template_name: str = "",
+    fallback_tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Merge saved tenant_template_defaults as base defaults under explicit payload overrides."""
     merged: dict[str, Any] = copy.deepcopy(payload) if isinstance(payload, dict) else {}
-    defaults = get_tenant_shared_defaults(tenant_id)
+    defaults = get_tenant_shared_defaults(tenant_id, fallback_tenant_id=fallback_tenant_id)
     if not defaults:
         return merged
 
@@ -1855,6 +1964,43 @@ def merge_tenant_template_defaults(
             merged["signatory_name"] = sig_name
         if sig_title and _is_blank(merged.get("signatory_title")):
             merged["signatory_title"] = sig_title
+
+    return merged
+
+
+def resolve_unified_template_payload(
+    tenant_id: str | None,
+    template_name: str,
+    explicit_payload: dict[str, Any] | None = None,
+    *,
+    base_payload: dict[str, Any] | None = None,
+    fallback_tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """Merge payload with deterministic precedence: base < __shared__ < per-template < explicit."""
+    canonical_tname = _normalize_template_default_name(template_name)
+    merged: dict[str, Any] = copy.deepcopy(base_payload) if isinstance(base_payload, dict) else {}
+
+    shared_overlay = merge_tenant_template_defaults(
+        {},
+        tenant_id,
+        template_name=canonical_tname,
+        fallback_tenant_id=fallback_tenant_id,
+    )
+    if shared_overlay:
+        merged = deep_merge_payload(merged, shared_overlay)
+
+    saved = get_tenant_per_template_default(
+        tenant_id,
+        canonical_tname,
+        fallback_tenant_id=fallback_tenant_id,
+    )
+    if saved and saved.get("enabled", True):
+        saved_defaults = saved.get("defaults")
+        if isinstance(saved_defaults, dict) and saved_defaults:
+            merged = deep_merge_payload(merged, saved_defaults)
+
+    if isinstance(explicit_payload, dict) and explicit_payload:
+        merged = deep_merge_payload(merged, explicit_payload)
 
     return merged
 
@@ -2491,12 +2637,12 @@ def compile_lifecycle_template(
     if payload:
         merged_payload.update(payload)
 
-    has_tenant_defaults = bool(get_tenant_shared_defaults(tenant_id))
-    if has_tenant_defaults:
-        merged_payload = merge_tenant_template_defaults(
+    if tenant_id or effective_slug:
+        merged_payload = resolve_unified_template_payload(
+            tenant_id or effective_slug,
+            template_name,
             merged_payload,
-            tenant_id,
-            template_name=template_name,
+            fallback_tenant_id=effective_slug if tenant_id else None,
         )
 
     merged_payload = sanitize_payload(merged_payload, white_label=effective_white_label)
