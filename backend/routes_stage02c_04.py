@@ -1001,22 +1001,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         build_log_raw = blf.read()
             pdf_bytes = result.pdf_bytes
             pdf_sha256 = result.pdf_sha256
-            doc_helpers.put_matter_bytes(
-                mid, pdf_name, pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="root"
-            )
-            if not doc_helpers.is_s3_enabled():
-                doc_helpers.put_matter_bytes(
-                    mid, pdf_name, pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="workspace"
-                )
-            if build_log_raw:
-                doc_helpers.put_matter_text(
-                    mid,
-                    build_log_name,
-                    build_log_raw,
-                    tenant_id=tenant_id,
-                    content_type="application/json; charset=utf-8",
-                    scope="workspace",
-                )
             compiled_at = db.utc_now()
             meta_payload = typst_runner.build_sidecar_metadata(
                 pdf_name,
@@ -1036,13 +1020,34 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 },
             )
             meta_json = json.dumps(meta_payload, indent=2)
-            doc_helpers.put_matter_text(
-                mid, meta_name, meta_json, tenant_id=tenant_id, content_type="application/json; charset=utf-8", scope="root"
-            )
-            if not doc_helpers.is_s3_enabled():
-                doc_helpers.put_matter_text(
-                    mid, meta_name, meta_json, tenant_id=tenant_id, content_type="application/json; charset=utf-8", scope="workspace"
+            stage02c_uploads: list[dict[str, Any]] = [
+                {
+                    "filename": pdf_name,
+                    "data": pdf_raw,
+                    "content_type": "application/pdf",
+                    "scope": "root",
+                    "local_scopes": ("root", "workspace"),
+                },
+            ]
+            if build_log_raw:
+                stage02c_uploads.append(
+                    {
+                        "filename": build_log_name,
+                        "text": build_log_raw,
+                        "content_type": "application/json; charset=utf-8",
+                        "scope": "workspace",
+                    }
                 )
+            stage02c_uploads.append(
+                {
+                    "filename": meta_name,
+                    "text": meta_json,
+                    "content_type": "application/json; charset=utf-8",
+                    "scope": "root",
+                    "local_scopes": ("root", "workspace"),
+                }
+            )
+            doc_helpers.put_matter_batch(mid, stage02c_uploads, tenant_id=tenant_id)
             pdf_url = (
                 f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
                 f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
@@ -1788,22 +1793,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         inv_build_log_raw = blf.read()
             pdf_bytes = result.pdf_bytes
             pdf_sha256 = result.pdf_sha256
-            inv_put = doc_helpers.put_matter_bytes(
-                mid, inv_pdf_name, inv_pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="root"
-            )
-            if not doc_helpers.is_s3_enabled():
-                doc_helpers.put_matter_bytes(
-                    mid, inv_pdf_name, inv_pdf_raw, tenant_id=tenant_id, content_type="application/pdf", scope="workspace"
-                )
-            if inv_build_log_raw:
-                doc_helpers.put_matter_text(
-                    mid,
-                    inv_build_log_name,
-                    inv_build_log_raw,
-                    tenant_id=tenant_id,
-                    content_type="application/json; charset=utf-8",
-                    scope="workspace",
-                )
         except typst_runner.TypstError as e:
             self._send_json(500, e.to_error_payload())
             return True
@@ -1829,14 +1818,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 "stage": "03-m2",
                 "staged_at": staged_at_now,
             },
-        )
-        doc_helpers.put_matter_text(
-            mid,
-            inv_meta_name,
-            json.dumps(meta_payload, indent=2),
-            tenant_id=tenant_id,
-            content_type="application/json; charset=utf-8",
-            scope="root",
         )
 
         greeting = f"{client_name}," if client_name else "Hello,"
@@ -1900,14 +1881,46 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "attachment_sha256": result.pdf_sha256,
             "staged_at": staged_at_now,
         }
-        doc_helpers.put_matter_text(
-            mid,
-            inv_draft_name,
-            json.dumps(draft_payload, indent=2),
-            tenant_id=tenant_id,
-            content_type="application/json; charset=utf-8",
-            scope="root",
+        invoice_uploads: list[dict[str, Any]] = [
+            {
+                "filename": inv_pdf_name,
+                "data": inv_pdf_raw,
+                "content_type": "application/pdf",
+                "scope": "root",
+                "local_scopes": ("root", "workspace"),
+            },
+        ]
+        if inv_build_log_raw:
+            invoice_uploads.append(
+                {
+                    "filename": inv_build_log_name,
+                    "text": inv_build_log_raw,
+                    "content_type": "application/json; charset=utf-8",
+                    "scope": "workspace",
+                }
+            )
+        invoice_uploads.extend(
+            [
+                {
+                    "filename": inv_meta_name,
+                    "text": json.dumps(meta_payload, indent=2),
+                    "content_type": "application/json; charset=utf-8",
+                    "scope": "root",
+                },
+                {
+                    "filename": inv_draft_name,
+                    "text": json.dumps(draft_payload, indent=2),
+                    "content_type": "application/json; charset=utf-8",
+                    "scope": "root",
+                },
+            ]
         )
+        try:
+            invoice_put_results = doc_helpers.put_matter_batch(mid, invoice_uploads, tenant_id=tenant_id)
+        except Exception as e:
+            self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(e), "stderr": str(e)})
+            return True
+        inv_put = invoice_put_results[0]
 
         state_patch: dict[str, Any] = {
             "matter_id": mid,

@@ -413,3 +413,279 @@ def test_filter_manifest_artifacts_case_insensitive_and_preserves_list_matter_fi
         f"{mid}_Deliverable_{rev}.meta.json",
         f"INV-{mid}_{rev}_gmail_draft.json",
     }.issubset(raw_names)
+
+
+def _install_fake_botocore(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    if "botocore" not in sys.modules:
+        botocore_mod = types.ModuleType("botocore")
+        botocore_exc_mod = types.ModuleType("botocore.exceptions")
+
+        class _FakeClientError(Exception):
+            def __init__(self, code: str = "404") -> None:
+                super().__init__(code)
+                self.response = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+
+        setattr(botocore_exc_mod, "ClientError", _FakeClientError)
+        setattr(botocore_mod, "exceptions", botocore_exc_mod)
+        monkeypatch.setitem(sys.modules, "botocore", botocore_mod)
+        monkeypatch.setitem(sys.modules, "botocore.exceptions", botocore_exc_mod)
+
+
+def test_put_matter_batch_and_persist_typst_artifacts_run_concurrently_in_s3_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    import threading
+    import time
+
+    _install_fake_botocore(monkeypatch)
+    doc_helpers.reset_storage_cache()
+    monkeypatch.setenv("S3_BUCKET", "flightdeck-batch-test")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "http://minio:9000")
+
+    head_bucket_calls = 0
+    head_lock = threading.Lock()
+
+    class _CountingHeadClient:
+        def head_bucket(self, Bucket: str) -> dict[str, Any]:
+            nonlocal head_bucket_calls
+            with head_lock:
+                head_bucket_calls += 1
+            return {}
+
+    monkeypatch.setattr(doc_helpers, "_get_s3_client", lambda: _CountingHeadClient())
+
+    sleep_s = 0.08
+    state_lock = threading.Lock()
+    in_flight = 0
+    max_in_flight = 0
+    stored: dict[str, tuple[bytes, str | None]] = {}
+
+    def _slow_put_key_bytes(key: str, data: bytes, content_type: str | None = None) -> dict[str, Any]:
+        nonlocal in_flight, max_in_flight
+        with state_lock:
+            in_flight += 1
+            if in_flight > max_in_flight:
+                max_in_flight = in_flight
+        try:
+            time.sleep(sleep_s)
+            with state_lock:
+                stored[key] = (bytes(data), content_type)
+            return {
+                "storage": "s3",
+                "bucket": "flightdeck-batch-test",
+                "key": key,
+                "uri": f"s3://flightdeck-batch-test/{key}",
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        finally:
+            with state_lock:
+                in_flight -= 1
+
+    monkeypatch.setattr(doc_helpers, "put_key_bytes", _slow_put_key_bytes)
+
+    tid = "tenant-parallel"
+    mid = "MAT-20261230-201"
+    uploads = [
+        {"filename": f"{mid}_Doc.pdf", "data": b"%PDF-1.7\nbody\n", "content_type": "application/pdf"},
+        {"filename": f"{mid}_Doc.meta.json", "text": '{"ok": true}', "content_type": "application/json; charset=utf-8"},
+        {"filename": f"{mid}_Doc_build_log.json", "text": '{"warnings": []}', "content_type": "application/json; charset=utf-8"},
+        {"filename": f"{mid}_Draft.json", "text": '{"mode": "PLAIN_TEXT"}', "content_type": "application/json; charset=utf-8"},
+    ]
+
+    t0 = time.perf_counter()
+    results = doc_helpers.put_matter_batch(mid, uploads, tenant_id=tid)
+    elapsed = time.perf_counter() - t0
+
+    # Cold-cache bucket verification must happen exactly once before worker submission
+    assert head_bucket_calls == 1
+    # 4 uploads with 80ms simulated RTT must complete near 1 RTT, failing if executed serially (>= 320ms)
+    assert elapsed < sleep_s * 2.5, f"Expected parallel upload (~{sleep_s:.2f}s), took {elapsed:.3f}s"
+    assert max_in_flight >= 2, f"Expected concurrent S3 PUTs, saw max_in_flight={max_in_flight}"
+
+    # Verify exact input ordering and required metadata fields
+    assert len(results) == 4
+    expected_keys = [doc_helpers.matter_object_key(mid, u["filename"], tenant_id=tid) for u in uploads]
+    assert [r["key"] for r in results] == expected_keys
+    for res, expected_key in zip(results, expected_keys, strict=True):
+        assert set(res.keys()) == {"storage", "bucket", "key", "uri", "bytes", "sha256"}
+        assert res["storage"] == "s3"
+        assert res["bucket"] == "flightdeck-batch-test"
+        assert res["uri"] == f"s3://flightdeck-batch-test/{expected_key}"
+        assert expected_key in stored
+
+    # Verify persist_typst_artifacts also executes its 3 uploads concurrently and cleans up on success
+    in_flight = 0
+    max_in_flight = 0
+    pdf_path = tmp_path / f"{mid}_Brief_v1.1.pdf"
+    meta_path = tmp_path / f"{mid}_Brief_v1.1.meta.json"
+    log_path = tmp_path / f"{mid}_Brief_v1.1_build_log.json"
+    pdf_path.write_bytes(b"%PDF-1.7\nbrief\n")
+    meta_path.write_text('{"pdf_bytes": 15}', encoding="utf-8")
+    log_path.write_text('{"warnings": []}', encoding="utf-8")
+
+    t1 = time.perf_counter()
+    persisted = doc_helpers.persist_typst_artifacts(
+        mid,
+        str(pdf_path),
+        meta_path=str(meta_path),
+        build_log_path=str(log_path),
+        tenant_id=tid,
+        cleanup_in_s3=True,
+    )
+    elapsed_persist = time.perf_counter() - t1
+
+    assert elapsed_persist < sleep_s * 2.2, f"persist_typst_artifacts ran serially ({elapsed_persist:.3f}s)"
+    assert max_in_flight >= 2
+    assert persisted["storage"] == "s3"
+    assert persisted["pdf"]["key"].endswith(f"{mid}_Brief_v1.1.pdf")
+    assert persisted["meta"]["key"].endswith(f"{mid}_Brief_v1.1.meta.json")
+    assert persisted["build_log"]["key"].endswith(f"{mid}_Brief_v1.1_build_log.json")
+    assert not pdf_path.exists()
+    assert not meta_path.exists()
+    assert not log_path.exists()
+
+
+def test_put_matter_batch_validates_all_items_up_front_before_any_io(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    doc_helpers.reset_storage_cache()
+    monkeypatch.setenv("S3_BUCKET", "flightdeck-validate-test")
+    called: list[str] = []
+
+    def _unexpected_put(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        called.append(str(args))
+        raise AssertionError("put_matter_bytes must not be called when validation fails")
+
+    monkeypatch.setattr(doc_helpers, "put_matter_bytes", _unexpected_put)
+    monkeypatch.setattr(doc_helpers, "ensure_s3_bucket", lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("ensure_s3_bucket should not run")))
+
+    mid = "MAT-20261230-202"
+    with pytest.raises(ValueError, match="invalid_filename"):
+        doc_helpers.put_matter_batch(
+            mid,
+            [
+                {"filename": "valid.txt", "text": "ok"},
+                {"filename": "../escape.txt", "text": "bad"},
+            ],
+            tenant_id="internal",
+        )
+    with pytest.raises(ValueError, match="forbidden_file_type"):
+        doc_helpers.put_matter_batch(
+            mid,
+            [
+                {"filename": "valid.txt", "text": "ok"},
+                {"filename": "leak.sqlite3", "data": b"db"},
+            ],
+            tenant_id="internal",
+        )
+    assert called == []
+
+
+def test_persist_typst_artifacts_failure_propagates_and_preserves_temp_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import hashlib
+
+    _install_fake_botocore(monkeypatch)
+    doc_helpers.reset_storage_cache()
+    monkeypatch.setenv("S3_BUCKET", "flightdeck-fail-test")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "http://minio:9000")
+
+    class _OkHeadClient:
+        def head_bucket(self, Bucket: str) -> dict[str, Any]:
+            return {}
+
+    monkeypatch.setattr(doc_helpers, "_get_s3_client", lambda: _OkHeadClient())
+
+    def _failing_put_key_bytes(key: str, data: bytes, content_type: str | None = None) -> dict[str, Any]:
+        if key.endswith(".meta.json"):
+            raise RuntimeError("simulated S3 PUT failure for sidecar")
+        return {
+            "storage": "s3",
+            "bucket": "flightdeck-fail-test",
+            "key": key,
+            "uri": f"s3://flightdeck-fail-test/{key}",
+            "bytes": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+
+    monkeypatch.setattr(doc_helpers, "put_key_bytes", _failing_put_key_bytes)
+
+    mid = "MAT-20261230-203"
+    pdf_path = tmp_path / f"{mid}_Fail_v1.1.pdf"
+    meta_path = tmp_path / f"{mid}_Fail_v1.1.meta.json"
+    log_path = tmp_path / f"{mid}_Fail_v1.1_build_log.json"
+    pdf_path.write_bytes(b"%PDF-1.7\nkeep\n")
+    meta_path.write_text('{"keep": true}', encoding="utf-8")
+    log_path.write_text('{"warnings": []}', encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="simulated S3 PUT failure for sidecar"):
+        doc_helpers.persist_typst_artifacts(
+            mid,
+            str(pdf_path),
+            meta_path=str(meta_path),
+            build_log_path=str(log_path),
+            tenant_id="internal",
+            cleanup_in_s3=True,
+        )
+
+    # All temporary local files must remain intact when any upload in the batch fails
+    assert pdf_path.is_file()
+    assert meta_path.is_file()
+    assert log_path.is_file()
+
+
+def test_put_matter_batch_local_mode_writes_sequentially_without_thread_pool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    doc_helpers.reset_storage_cache()
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_S3_BUCKET", raising=False)
+    data_dir = tmp_path / "data"
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+
+    def _forbid_pool(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("ThreadPoolExecutor must not be used in local mode")
+
+    monkeypatch.setattr(doc_helpers, "ThreadPoolExecutor", _forbid_pool)
+
+    tid = "internal"
+    mid = "MAT-20261230-204"
+    results = doc_helpers.put_matter_batch(
+        mid,
+        [
+            {
+                "filename": f"{mid}_Out.pdf",
+                "data": b"%PDF-1.7\nlocal\n",
+                "content_type": "application/pdf",
+                "scope": "root",
+                "local_scopes": ("root", "workspace"),
+            },
+            {
+                "filename": f"{mid}_Out_build_log.json",
+                "text": '{"warnings": []}',
+                "content_type": "application/json; charset=utf-8",
+                "scope": "workspace",
+            },
+        ],
+        tenant_id=tid,
+    )
+
+    tdir = data_dir / "tenants" / tid
+    mdir = tdir / mid
+    assert len(results) == 2
+    assert results[0]["storage"] == "local"
+    assert results[0]["uri"] == str(tdir / f"{mid}_Out.pdf")
+    assert (tdir / f"{mid}_Out.pdf").read_bytes() == b"%PDF-1.7\nlocal\n"
+    assert (mdir / f"{mid}_Out.pdf").read_bytes() == b"%PDF-1.7\nlocal\n"
+    assert (mdir / f"{mid}_Out_build_log.json").read_text(encoding="utf-8") == '{"warnings": []}'
+    assert not (tdir / f"{mid}_Out_build_log.json").exists()
+

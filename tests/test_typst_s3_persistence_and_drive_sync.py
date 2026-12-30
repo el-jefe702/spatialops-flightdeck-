@@ -461,3 +461,221 @@ def test_stage05_bundle_urls_preserve_tenant_id_in_shell_and_core_js() -> None:
     raw_re = re.compile(r"\.href\s*=\s*'/api/stage05/bundle\?matter_id=")
     assert not raw_re.search(shell_js), "Found unwrapped /api/stage05/bundle href in flightdeck-shell.js"
     assert not raw_re.search(core_js), "Found unwrapped /api/stage05/bundle href in flightdeck-core.js"
+
+
+def test_stage02c_stage03m2_and_stage02_batch_uploads_run_concurrently_in_s3_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import time
+    import routes_stage02
+
+    _data_dir, fake_s3 = _init_temp_env(monkeypatch, tmp_path, s3_enabled=True)
+    assert fake_s3 is not None
+    _install_mock_compile_typst(monkeypatch)
+
+    sleep_s = 0.06
+    orig_put_key_bytes = doc_helpers.put_key_bytes
+    in_flight_lock = threading.Lock()
+    in_flight = 0
+    max_in_flight = 0
+
+    def _delayed_put_key_bytes(key: str, data: bytes, content_type: str | None = None) -> dict[str, Any]:
+        nonlocal in_flight, max_in_flight
+        with in_flight_lock:
+            in_flight += 1
+            if in_flight > max_in_flight:
+                max_in_flight = in_flight
+        try:
+            time.sleep(sleep_s)
+            return orig_put_key_bytes(key, data, content_type=content_type)
+        finally:
+            with in_flight_lock:
+                in_flight -= 1
+
+    monkeypatch.setattr(doc_helpers, "put_key_bytes", _delayed_put_key_bytes)
+
+    gmail_calls: list[tuple[dict[str, Any], str]] = []
+
+    def _fake_create_gmail_draft(draft_payload: dict[str, Any], attachment_path: str) -> dict[str, Any]:
+        gmail_calls.append((draft_payload, attachment_path))
+        return {"mode": "mock_gmail", "status": "STAGED"}
+
+    monkeypatch.setattr(integrations, "create_gmail_draft", _fake_create_gmail_draft)
+
+    tid = "tenant-s3-batch"
+    mid = "MAT-20261230-301"
+    db.create_matter(
+        tid,
+        mid,
+        entity="SpatialOps",
+        isolated=False,
+        nickname="Batch Parallel Test",
+        intake_summary="Vertical laser cut jewelry stand",
+    )
+    db.update_state(
+        tid,
+        {
+            "matter_id": mid,
+            "gates": {"01": "LOCKED", "02": "FILES_PRODUCED", "02c": "PASS", "03-m1": "APPROVED"},
+            "quote_usd": 1200.0,
+            "full_value_usd": 1200.0,
+        },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    # 1. Stage 02 generate (.scad + .svg uploaded concurrently via put_matter_batch)
+    in_flight = 0
+    max_in_flight = 0
+    h_s02 = _FakeHandler("/api/stage02/generate", tenant_id=tid)
+    assert routes_stage02.handle_post_stage02(h_s02, "/api/stage02/generate", {"matter_id": mid}) is True
+    assert h_s02.status_code == 200, f"Stage 02 generate failed: {h_s02.status_code} {h_s02.payload}"
+    assert max_in_flight >= 2, "Expected .scad and .svg uploads to overlap concurrently"
+    s02_listed = {item["name"] for item in doc_helpers.list_matter_objects(mid, tenant_id=tid)}
+    assert any(name.endswith(".scad") for name in s02_listed)
+    assert any(name.endswith(".svg") for name in s02_listed)
+
+    # 2. Stage 02c compile (PDF + build_log + .meta.json uploaded concurrently)
+    in_flight = 0
+    max_in_flight = 0
+    h_02c = _FakeHandler("/api/stage02c/compile", tenant_id=tid)
+    assert routes_stage02c_04.handle_post_stage02c_04(h_02c, "/api/stage02c/compile", {"matter_id": mid}) is True
+    assert h_02c.status_code == 200, f"Stage 02c compile failed: {h_02c.status_code} {h_02c.payload}"
+    assert max_in_flight >= 2, "Expected Stage 02c PDF/log/meta uploads to overlap concurrently"
+    s02c_listed = {item["name"] for item in doc_helpers.list_matter_objects(mid, tenant_id=tid)}
+    pdf_02c = h_02c.payload["pdf_file"]
+    assert pdf_02c in s02c_listed
+    assert pdf_02c[:-4] + ".meta.json" in s02c_listed
+    assert h_02c.payload["build_log"] in s02c_listed
+
+    # 3. Stage 03-M2 invoice (pre-compile .typ + 4 concurrent post-compile PUTs + S3 URI passed to Gmail draft)
+    in_flight = 0
+    max_in_flight = 0
+    t0 = time.perf_counter()
+    h_inv = _FakeHandler("/api/stage03m2/invoice", tenant_id=tid)
+    assert routes_stage02c_04.handle_post_stage02c_04(h_inv, "/api/stage03m2/invoice", {"matter_id": mid}) is True
+    inv_elapsed = time.perf_counter() - t0
+    assert h_inv.status_code == 200, f"Stage 03-M2 invoice failed: {h_inv.status_code} {h_inv.payload}"
+    assert max_in_flight >= 2, "Expected Stage 03-M2 post-compile 4 uploads to overlap concurrently"
+    # 1 pre-compile PUT + 1 parallel batch RTT (~2 RTTs), strictly faster than 5 serial RTTs (5 * 0.06 = 0.30s)
+    assert inv_elapsed < sleep_s * 4.2, f"Stage 03-M2 invoice uploads appear serial ({inv_elapsed:.3f}s)"
+
+    inv_pdf = h_inv.payload["invoice_pdf"]
+    inv_stem = inv_pdf[:-4]
+    inv_listed = {item["name"] for item in doc_helpers.list_matter_objects(mid, tenant_id=tid)}
+    for expected_name in (
+        f"{inv_stem}.typ",
+        inv_pdf,
+        f"{inv_stem}_build_log.json",
+        f"{inv_stem}.meta.json",
+        f"{inv_stem}_gmail_draft.json",
+    ):
+        assert expected_name in inv_listed, f"Missing {expected_name} in S3 after Stage 03-M2"
+
+    assert len(gmail_calls) == 1
+    assert gmail_calls[0][1] == f"s3://flightdeck-test-bucket/{doc_helpers.matter_object_key(mid, inv_pdf, tenant_id=tid)}"
+
+    # 4. Stage 03-M2 compile failure must still keep the pre-compile .typ file in S3
+    mid_fail = "MAT-20261230-302"
+    db.create_matter(tid, mid_fail, entity="SpatialOps", isolated=False, nickname="Invoice Compile Fail")
+    db.update_state(
+        tid,
+        {
+            "matter_id": mid_fail,
+            "gates": {"01": "LOCKED", "02": "FILES_PRODUCED", "02c": "PASS", "03-m1": "APPROVED"},
+            "quote_usd": 500.0,
+            "full_value_usd": 500.0,
+        },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    def _boom_compile(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("mock compile failure")
+
+    monkeypatch.setattr(typst_runner, "compile_typst", _boom_compile)
+    h_fail = _FakeHandler("/api/stage03m2/invoice", tenant_id=tid)
+    assert routes_stage02c_04.handle_post_stage02c_04(h_fail, "/api/stage03m2/invoice", {"matter_id": mid_fail}) is True
+    assert h_fail.status_code == 500
+    fail_listed = {item["name"] for item in doc_helpers.list_matter_objects(mid_fail, tenant_id=tid)}
+    assert any(name.endswith(".typ") for name in fail_listed), "Pre-compile .typ must be preserved on compile failure"
+    assert not any(name.endswith(".pdf") for name in fail_listed)
+
+
+def test_stage02c_stage03m2_and_stage02_local_mode_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import routes_stage02
+
+    data_dir, _ = _init_temp_env(monkeypatch, tmp_path, s3_enabled=False)
+    _install_mock_compile_typst(monkeypatch)
+
+    gmail_calls: list[tuple[dict[str, Any], str]] = []
+    monkeypatch.setattr(
+        integrations,
+        "create_gmail_draft",
+        lambda payload, path: (gmail_calls.append((payload, path)) or {"mode": "mock_gmail", "status": "STAGED"}),
+    )
+
+    tid = "internal"
+    mid = "MAT-20261230-303"
+    db.create_matter(
+        tid,
+        mid,
+        entity="SpatialOps",
+        isolated=False,
+        nickname="Local Parity Test",
+        intake_summary="Vertical laser cut jewelry stand",
+    )
+    db.update_state(
+        tid,
+        {
+            "matter_id": mid,
+            "gates": {"01": "LOCKED", "02": "FILES_PRODUCED", "02c": "PASS", "03-m1": "APPROVED"},
+            "quote_usd": 900.0,
+            "full_value_usd": 900.0,
+        },
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    tdir = data_dir / "tenants" / tid
+    mdir = tdir / mid
+
+    # 1. Stage 02 generate writes .scad and .svg into workspace scope
+    h_s02 = _FakeHandler("/api/stage02/generate", tenant_id=tid)
+    assert routes_stage02.handle_post_stage02(h_s02, "/api/stage02/generate", {"matter_id": mid}) is True
+    assert h_s02.status_code == 200
+    assert any(p.name.endswith(".scad") for p in mdir.iterdir())
+    assert any(p.name.endswith(".svg") for p in mdir.iterdir())
+
+    # 2. Stage 02c compile writes root+workspace for PDF & meta, workspace for build_log
+    h_02c = _FakeHandler("/api/stage02c/compile", tenant_id=tid)
+    assert routes_stage02c_04.handle_post_stage02c_04(h_02c, "/api/stage02c/compile", {"matter_id": mid}) is True
+    assert h_02c.status_code == 200
+    pdf_02c = h_02c.payload["pdf_file"]
+    meta_02c = pdf_02c[:-4] + ".meta.json"
+    log_02c = h_02c.payload["build_log"]
+    assert (tdir / pdf_02c).is_file() and (mdir / pdf_02c).is_file()
+    assert (tdir / pdf_02c).read_bytes() == (mdir / pdf_02c).read_bytes()
+    assert (tdir / meta_02c).is_file() and (mdir / meta_02c).is_file()
+    assert (tdir / meta_02c).read_bytes() == (mdir / meta_02c).read_bytes()
+    assert (mdir / log_02c).is_file()
+
+    # 3. Stage 03-M2 invoice writes root+workspace for PDF, workspace for build_log, root for .typ/.meta.json/draft
+    h_inv = _FakeHandler("/api/stage03m2/invoice", tenant_id=tid)
+    assert routes_stage02c_04.handle_post_stage02c_04(h_inv, "/api/stage03m2/invoice", {"matter_id": mid}) is True
+    assert h_inv.status_code == 200
+    inv_pdf = h_inv.payload["invoice_pdf"]
+    inv_stem = inv_pdf[:-4]
+    assert (tdir / inv_pdf).is_file() and (mdir / inv_pdf).is_file()
+    assert (tdir / inv_pdf).read_bytes() == (mdir / inv_pdf).read_bytes()
+    assert (mdir / f"{inv_stem}_build_log.json").is_file()
+    assert (tdir / f"{inv_stem}.typ").is_file()
+    assert (tdir / f"{inv_stem}.meta.json").is_file()
+    assert (tdir / f"{inv_stem}_gmail_draft.json").is_file()
+    assert len(gmail_calls) == 1
+    assert gmail_calls[0][1] == str(tdir / inv_pdf)
+
