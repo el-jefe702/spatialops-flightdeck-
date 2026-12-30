@@ -36,7 +36,9 @@ except ImportError:  # pragma: no cover - package-style import fallback
     from backend import typst_runner  # type: ignore[no-redef]
 from doc_helpers import (
     ensure_within_data_dir,
+    is_s3_enabled,
     matter_dir,
+    persist_typst_artifacts,
     safe_join,
     safe_slug,
     strip_forbidden_markers,
@@ -44,6 +46,43 @@ from doc_helpers import (
     typst_escape,
     validate_matter_id,
 )
+
+_ORIG_IS_S3_ENABLED = is_s3_enabled
+_ORIG_PERSIST_TYPST_ARTIFACTS = persist_typst_artifacts
+
+
+def _is_s3_enabled() -> bool:
+    if is_s3_enabled is not _ORIG_IS_S3_ENABLED:
+        return bool(is_s3_enabled())
+    return bool(doc_helpers.is_s3_enabled())
+
+
+def _persist_typst_artifacts(
+    matter_id: str,
+    pdf_path: str,
+    meta_path: str | None = None,
+    build_log_path: str | None = None,
+    *,
+    tenant_id: str | None = None,
+    cleanup_in_s3: bool = True,
+) -> dict[str, Any]:
+    if persist_typst_artifacts is not _ORIG_PERSIST_TYPST_ARTIFACTS:
+        return persist_typst_artifacts(
+            matter_id,
+            pdf_path,
+            meta_path,
+            build_log_path,
+            tenant_id=tenant_id,
+            cleanup_in_s3=cleanup_in_s3,
+        )
+    return doc_helpers.persist_typst_artifacts(
+        matter_id,
+        pdf_path,
+        meta_path,
+        build_log_path,
+        tenant_id=tenant_id,
+        cleanup_in_s3=cleanup_in_s3,
+    )
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(os.path.dirname(_SCRIPT_DIR)))
@@ -140,6 +179,7 @@ def compile_print_pack(
     build_log_path: str | None = None,
     strict_warnings: bool | None = None,
     meta_path: str | None = None,
+    persist_to_storage: bool = False,
 ) -> dict[str, Any]:
     """Deterministically compile a Commercial Print Pack template to PDF + .meta.json sidecar."""
     entry = resolve_template_entry(template_key)
@@ -202,7 +242,7 @@ def compile_print_pack(
     out_build_log_abs = os.path.abspath(build_log_path or default_build_log)
     helper_template = os.path.join(root_dir, "templates", "print_pack_helpers.typ")
 
-    s3_matter_mode = bool(matter_id) and doc_helpers.is_s3_enabled()
+    s3_matter_mode = bool(persist_to_storage and matter_id and _is_s3_enabled())
     with contextlib.ExitStack() as stack:
         if s3_matter_mode:
             s3_tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_s3_"))
@@ -264,15 +304,16 @@ def compile_print_pack(
         )
         typst_runner.write_sidecar_metadata(compile_meta_abs, meta_payload)
 
-        if s3_matter_mode and matter_id:
-            doc_helpers.persist_typst_artifacts(
-                matter_id,
-                compile_pdf_abs,
-                compile_meta_abs,
-                compile_build_log_abs,
-                tenant_id=tenant_id,
-                cleanup_in_s3=True,
-            )
+        if persist_to_storage and matter_id:
+            if s3_matter_mode or doc_helpers.matches_matter_root_file(pdf_name, matter_id):
+                _persist_typst_artifacts(
+                    matter_id,
+                    compile_pdf_abs,
+                    compile_meta_abs,
+                    compile_build_log_abs,
+                    tenant_id=tenant_id,
+                    cleanup_in_s3=True,
+                )
 
     return {
         "status": "PASS",
@@ -313,12 +354,13 @@ def compile_print_pack_batch(
     typst_bin: str = "typst",
     project_root: str | None = None,
     strict_warnings: bool | None = None,
+    persist_to_storage: bool = False,
 ) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
     if not isinstance(items, list) or not items:
         raise ValueError("Batch items must be a non-empty list")
 
-    os.makedirs(output_dir, exist_ok=True)
+    s3_mode = bool(persist_to_storage and _is_s3_enabled())
     results: list[dict[str, Any]] = []
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
@@ -329,8 +371,8 @@ def compile_print_pack_batch(
         item_mode = str(item.get("output_mode") or item_payload.get("output_mode") or "digital").strip().lower()
         item_size = str(item.get("page_size") or item_payload.get("page_size") or "us-letter").strip().lower()
         item_wl = bool(item.get("white_label", white_label))
+        item_tenant_id = item.get("tenant_id") or tenant_id
         slug = safe_slug(str(item.get("filename_prefix") or f"print_pack_{entry['key']}_{item_mode}_{idx + 1}"))
-        out_pdf = safe_join(output_dir, f"{slug}.pdf")
 
         effective_mid = matter_id if matter_id is not None else item.get("matter_id")
         if effective_mid is not None and (
@@ -339,6 +381,16 @@ def compile_print_pack_batch(
             effective_mid = validate_matter_id(effective_mid)
         else:
             effective_mid = None
+
+        if effective_mid and item_tenant_id and not s3_mode:
+            item_out_dir = matter_dir(str(item_tenant_id), effective_mid)
+        else:
+            item_out_dir = output_dir
+            if not (effective_mid and s3_mode):
+                os.makedirs(item_out_dir, exist_ok=True)
+        out_pdf = safe_join(item_out_dir, f"{slug}.pdf")
+
+        item_created_at = item.get("created_at") if item.get("created_at") is not None else created_at
 
         res = compile_print_pack(
             entry["key"],
@@ -350,13 +402,14 @@ def compile_print_pack_batch(
             output_mode=item_mode,
             page_size=item_size,
             creation_timestamp=item.get("creation_timestamp", creation_timestamp),
-            created_at=created_at,
+            created_at=item_created_at,
             typst_bin=typst_bin,
             project_root=project_root,
-            tenant_id=item.get("tenant_id") or tenant_id,
+            tenant_id=item_tenant_id,
             tenant_slug=item.get("tenant_slug") or tenant_slug,
             matter_id=effective_mid,
             strict_warnings=item.get("strict_warnings", strict_warnings),
+            persist_to_storage=persist_to_storage,
         )
         results.append(res)
 
@@ -469,7 +522,11 @@ def _resolve_output_target(
                     handler._send_json(guard_code, guard_err)
                     return None
                 state = fresh_state
-        out_dir = matter_dir(tenant_id, resolved_mid)
+        out_dir = (
+            safe_join(tenant_dir(tenant_id, create=False), safe_slug(resolved_mid))
+            if _is_s3_enabled()
+            else matter_dir(tenant_id, resolved_mid)
+        )
         return _PrintPackOutputTarget(
             out_dir,
             entity,
@@ -571,7 +628,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             with contextlib.ExitStack() as stack:
                 compile_dir = (
                     stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_http_"))
-                    if (resolved_matter_id and doc_helpers.is_s3_enabled())
+                    if (resolved_matter_id and _is_s3_enabled())
                     else out_dir
                 )
                 out_pdf = safe_join(compile_dir, f"{prefix}.pdf")
@@ -590,6 +647,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                     creation_timestamp=creation_ts,
                     created_at=created_at,
                     strict_warnings=strict_warnings_opt,
+                    persist_to_storage=True,
                 )
         except LookupError as exc:
             handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
@@ -608,6 +666,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         return True
 
     # POST /api/print-pack/batch
+    import template_schemas
+
     items = body.get("items")
     sanitized_items: list[Any] = []
     if isinstance(items, list):
@@ -617,68 +677,132 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             tenant_slug=tenant_slug,
             entity=entity,
         )
-        for item in items:
-            if isinstance(item, dict):
-                ok_item_scope, item_slug, _ = resolve_brand_tenant_scope(handler, item)
-                if not ok_item_scope:
+        for item_index, item in enumerate(items):
+            if not isinstance(item, dict):
+                handler._send_json(
+                    422,
+                    {"status": "ERROR", "error": f"Batch item {item_index} must be a JSON object"},
+                )
+                return True
+            ok_item_scope, item_slug, _ = resolve_brand_tenant_scope(handler, item)
+            if not ok_item_scope:
+                return True
+            item_entity = item.get("entity")
+            if item_entity is not None and str(item_entity).strip() != "":
+                if not db.require_avenue_access(handler, str(item_entity)):
                     return True
-                item_entity = item.get("entity")
-                if item_entity is not None and str(item_entity).strip() != "":
-                    if not db.require_avenue_access(handler, str(item_entity)):
-                        return True
-                item_copy = dict(item)
-                raw_item_mid = item.get("matter_id")
-                if raw_item_mid is not None and (
-                    not isinstance(raw_item_mid, str) or raw_item_mid.strip() != ""
-                ):
-                    try:
-                        item_mid = validate_matter_id(raw_item_mid)
-                    except ValueError as exc:
-                        handler._send_json(400, {"status": "ERROR", "error": str(exc)})
-                        return True
-                    ok_matter_access, scoped_mid = db.check_matter_access(handler, item_mid)
-                    if not ok_matter_access:
-                        return True
-                    item_resolved_mid = scoped_mid or item_mid
-                    try:
-                        with db.STATE_LOCK:
-                            item_state = db.get_state(tenant_id, item_resolved_mid)
-                            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                                "POST /api/print-pack/batch", item_state, matter_id=item_resolved_mid
-                            )
-                            if not ok_guard:
-                                handler._send_json(guard_code, guard_err)
-                                return True
-                    except LookupError:
-                        handler._send_json(
-                            404,
-                            {
-                                "status": "ERROR",
-                                "error": "matter_not_found",
-                                "matter_id": item_resolved_mid,
-                            },
+            item_copy = dict(item)
+            item_resolved_entity = str(item_entity or entity)
+            raw_item_mid = item.get("matter_id")
+            if raw_item_mid is not None and (
+                not isinstance(raw_item_mid, str) or raw_item_mid.strip() != ""
+            ):
+                try:
+                    item_mid = validate_matter_id(raw_item_mid)
+                except ValueError as exc:
+                    handler._send_json(400, {"status": "ERROR", "error": str(exc)})
+                    return True
+                ok_matter_access, scoped_mid = db.check_matter_access(handler, item_mid)
+                if not ok_matter_access:
+                    return True
+                item_resolved_mid = scoped_mid or item_mid
+                try:
+                    with db.STATE_LOCK:
+                        item_state = db.get_state(tenant_id, item_resolved_mid)
+                except LookupError:
+                    handler._send_json(
+                        404,
+                        {
+                            "status": "ERROR",
+                            "error": "matter_not_found",
+                            "matter_id": item_resolved_mid,
+                        },
+                    )
+                    return True
+                item_matter_entity = str(item_entity or item_state.get("entity") or entity)
+                if not db.require_avenue_access(handler, item_matter_entity):
+                    return True
+                try:
+                    with db.STATE_LOCK:
+                        fresh_item_state = db.get_state(tenant_id, item_resolved_mid)
+                        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                            "POST /api/print-pack/batch", fresh_item_state, matter_id=item_resolved_mid
                         )
-                        return True
-                    item_copy["matter_id"] = item_resolved_mid
-                elif "matter_id" in item_copy:
-                    item_copy["matter_id"] = None
-                if item_slug is not None:
-                    item_copy["tenant_slug"] = item_slug
-                if wl_locked or is_white_label_locked(
-                    handler,
-                    tenant_id=tenant_id,
-                    tenant_slug=item_slug or tenant_slug,
-                    entity=str(item_entity or entity),
-                ):
-                    item_copy["white_label"] = True
-                sanitized_items.append(item_copy)
-            else:
-                sanitized_items.append(item)
+                        if not ok_guard:
+                            handler._send_json(guard_code, guard_err)
+                            return True
+                        item_state = fresh_item_state
+                except LookupError:
+                    handler._send_json(
+                        404,
+                        {
+                            "status": "ERROR",
+                            "error": "matter_not_found",
+                            "matter_id": item_resolved_mid,
+                        },
+                    )
+                    return True
+                item_resolved_entity = item_matter_entity
+                item_copy["matter_id"] = item_resolved_mid
+                if item_entity is None or str(item_entity).strip() == "":
+                    item_copy["entity"] = item_matter_entity
+                if item_state.get("created_at") is not None:
+                    item_copy["created_at"] = item_state.get("created_at")
+            elif "matter_id" in item_copy:
+                item_copy["matter_id"] = None
+
+            item_t_key = str(item_copy.get("template") or item_copy.get("template_key") or "").strip()
+            item_raw_payload = item_copy.get("payload") if isinstance(item_copy.get("payload"), dict) else {}
+            item_effective_slug = item_slug or tenant_slug
+            try:
+                item_entry = resolve_template_entry(item_t_key)
+                item_canonical_name = f"print_pack_{item_entry['key']}"
+                item_merged_payload = template_schemas.load_merged_tenant_payload(
+                    item_effective_slug or tenant_id,
+                    item_canonical_name,
+                    item_raw_payload,
+                    fallback_tenant_id=tenant_id if item_effective_slug else None,
+                )
+            except LookupError as exc:
+                handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
+                return True
+            except ValueError as exc:
+                handler._send_json(422, {"status": "ERROR", "error": str(exc)})
+                return True
+
+            item_schema_errors = template_schemas.validate_template_payload(
+                item_canonical_name, item_merged_payload
+            )
+            if item_schema_errors:
+                handler._send_json(
+                    422,
+                    {
+                        "status": "ERROR",
+                        "error": "schema_validation_failed",
+                        "template": item_canonical_name,
+                        "item_index": item_index,
+                        "errors": item_schema_errors,
+                    },
+                )
+                return True
+
+            item_copy["template"] = item_entry["key"]
+            item_copy["payload"] = item_merged_payload
+            if item_slug is not None:
+                item_copy["tenant_slug"] = item_slug
+            if wl_locked or is_white_label_locked(
+                handler,
+                tenant_id=tenant_id,
+                tenant_slug=item_effective_slug,
+                entity=item_resolved_entity,
+            ):
+                item_copy["white_label"] = True
+            sanitized_items.append(item_copy)
     try:
         with contextlib.ExitStack() as stack:
             batch_out_dir = (
                 stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_batch_"))
-                if (resolved_matter_id and doc_helpers.is_s3_enabled())
+                if (resolved_matter_id and _is_s3_enabled())
                 else out_dir
             )
             result = compile_print_pack_batch(
@@ -693,6 +817,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 creation_timestamp=creation_ts,
                 created_at=created_at,
                 strict_warnings=strict_warnings_opt,
+                persist_to_storage=True,
             )
     except LookupError as exc:
         handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
