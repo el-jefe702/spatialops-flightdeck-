@@ -53,10 +53,37 @@ class _FakeHTTPResponse:
         return False
 
 
+class _ClockProxy:
+    """Module-local time proxy so tests never mutate stdlib time.monotonic globally."""
+
+    def __init__(self, clock: dict[str, float]) -> None:
+        self._clock = clock
+
+    def monotonic(self) -> float:
+        return self._clock["t"]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
 def _reset_all() -> None:
     ollama_helpers.reset_ollama_circuit_breaker()
     integrations.reset_embed_circuit_breaker()
     colab_cad_client.reset_cad_circuit_breakers()
+    asset_generator.colab_cad_client.reset_cad_circuit_breakers()
+    onboarding_assist.colab_cad_client.reset_cad_circuit_breakers()
+    onboarding_assist.integrations.reset_embed_circuit_breaker()
+    onboarding_assist.ollama_helpers.reset_ollama_circuit_breaker()
+
+
+@pytest.fixture(autouse=True)
+def _reset_breakers_and_db_around_tests() -> Any:
+    _reset_all()
+    try:
+        yield
+    finally:
+        _reset_all()
+        db.reset_init_state()
 
 
 # ---------------------------------------------------------------------------
@@ -187,8 +214,9 @@ def test_generate_cad_enforces_shared_15s_deadline_across_colab_gemini_ollama(
     monkeypatch.setenv("OLLAMA_MAX_TIMEOUT", "15")
 
     clock = {"t": 100.0}
-    monkeypatch.setattr(colab_cad_client.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(ollama_helpers.time, "monotonic", lambda: clock["t"])
+    clock_proxy = _ClockProxy(clock)
+    monkeypatch.setattr(colab_cad_client, "time", clock_proxy)
+    monkeypatch.setattr(ollama_helpers, "time", clock_proxy)
     monkeypatch.setattr(colab_cad_client, "validate_colab_url", lambda u: u)
 
     recorded: list[tuple[str, float]] = []
@@ -229,8 +257,9 @@ def test_generate_cad_skips_subsequent_stages_when_remaining_below_half_second(
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
 
     clock = {"t": 200.0}
-    monkeypatch.setattr(colab_cad_client.time, "monotonic", lambda: clock["t"])
-    monkeypatch.setattr(ollama_helpers.time, "monotonic", lambda: clock["t"])
+    clock_proxy = _ClockProxy(clock)
+    monkeypatch.setattr(colab_cad_client, "time", clock_proxy)
+    monkeypatch.setattr(ollama_helpers, "time", clock_proxy)
     monkeypatch.setattr(colab_cad_client, "validate_colab_url", lambda u: u)
 
     called_urls: list[str] = []
@@ -264,7 +293,7 @@ def test_embed_gemini_batch_300_items_enforces_15s_deadline_and_marks_remaining_
     monkeypatch.delenv("GEMINI_EMBED_BATCH_TIMEOUT", raising=False)
 
     clock = {"t": 300.0}
-    monkeypatch.setattr(integrations.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(integrations, "time", _ClockProxy(clock))
 
     chunk_timeouts: list[float] = []
 
@@ -396,7 +425,7 @@ def test_run_onboarding_assist_passes_remaining_budget_to_gemini_and_ollama(
     _setup_tenant_with_consent(monkeypatch, tmp_path)
 
     clock = {"t": 500.0}
-    monkeypatch.setattr(onboarding_assist.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(onboarding_assist, "time", _ClockProxy(clock))
 
     def slow_scrape(url: str, *, timeout: float | None = None) -> dict[str, Any]:
         assert timeout is not None and timeout <= 8.0
@@ -450,7 +479,7 @@ def test_run_onboarding_assist_degrades_to_deterministic_scrape_proposals_when_b
     _setup_tenant_with_consent(monkeypatch, tmp_path)
 
     clock = {"t": 700.0}
-    monkeypatch.setattr(onboarding_assist.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(onboarding_assist, "time", _ClockProxy(clock))
 
     def very_slow_scrape(url: str, *, timeout: float | None = None) -> dict[str, Any]:
         clock["t"] += 14.8  # leaves 0.2s (< 0.5s)
