@@ -465,6 +465,9 @@ const env = createStudioEnv({
     if (url.startsWith('/api/tenant/template-defaults') && opts.method === 'PUT') {
       return { ok: true, status: 200, data: JSON.parse(opts.body) };
     }
+    if (url.includes('/defaults') && opts.method === 'PUT') {
+      return { ok: true, status: 200, data: JSON.parse(opts.body) };
+    }
     return { ok: true, status: 200, data: {} };
   }
 });
@@ -475,6 +478,12 @@ setTimeout(async () => {
 
   async function saveAndCheckClean() {
     env.byId['btn-save-template-defaults'].click();
+    await new Promise(r => setTimeout(r, 15));
+    return env.byId['brand-unsaved-badge'].hidden && env.byId['template-unsaved-indicator'].hidden;
+  }
+
+  async function savePerTemplateAndCheckClean() {
+    env.byId['btn-save-per-template-defaults'].click();
     await new Promise(r => setTimeout(r, 15));
     return env.byId['brand-unsaved-badge'].hidden && env.byId['template-unsaved-indicator'].hidden;
   }
@@ -540,11 +549,11 @@ setTimeout(async () => {
   schemaInput.value = 'Regional Hub';
   schemaInput.dispatch('input');
   results.schemaFormDirty = checkDirty();
-  await saveAndCheckClean();
+  results.schemaFormClearedAfterPerSave = await savePerTemplateAndCheckClean();
 
   env.byId['btn-reset-template-defaults'].click();
   results.resetBtnDirty = checkDirty();
-  await saveAndCheckClean();
+  results.resetBtnClearedAfterPerSave = await savePerTemplateAndCheckClean();
 
   // Saving template defaults must NOT clear unrelated wizard dirty state
   env.byId['input-brand-name'].value = 'Apex Modified';
@@ -682,3 +691,316 @@ def test_engine_backward_compatible_legacy_schema_fallbacks() -> None:
                 "schemas": {"doc_issuer": "SpatialOps Parent Leak"},
             },
         )
+
+
+def test_js_per_template_save_clears_dirty_state_and_navigation_guards() -> None:
+    result = _run_node(
+        _HARNESS
+        + """
+const catalog = [
+  { name: 'discovery_brief', title: 'Discovery Brief', stage: '01', filename: 'discovery_brief.typ' },
+  { name: 'field_runsheet', title: 'Field Runsheet', stage: 'general', filename: 'field_runsheet.typ' }
+];
+const schemaPayload = {
+  type: 'object',
+  properties: {
+    site_name: { type: 'string', title: 'Site Name', default: 'HQ' }
+  }
+};
+
+const env = createStudioEnv({
+  confirmResult: false,
+  apiHandler(url, opts) {
+    if (url === '/api/templates') return { ok: true, status: 200, data: { templates: catalog } };
+    if (url.startsWith('/api/templates/defaults')) return { ok: true, status: 200, data: { defaults: {} } };
+    if (url.includes('/schema')) return { ok: true, status: 200, data: schemaPayload };
+    if (url.startsWith('/api/tenant/template-defaults') && (!opts.method || opts.method === 'GET')) {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          enabled_templates: ['discovery_brief'],
+          shared_defaults: { issuer_line: 'Apex Field Systems', default_classification: 'CLIENT-ISOLATED' }
+        }
+      };
+    }
+    if (url === '/api/templates/discovery_brief/defaults' && opts.method === 'PUT') {
+      return { ok: true, status: 200, data: JSON.parse(opts.body) };
+    }
+    return { ok: true, status: 200, data: {} };
+  }
+});
+
+setTimeout(async () => {
+  const out = {};
+  const schemaInput = env.byId['template-schema-form'].querySelectorAll('[data-schema-path]')[0];
+  schemaInput.value = 'Regional Hub';
+  schemaInput.dispatch('input');
+
+  out.dirtyBeforeSave = !env.byId['template-unsaved-indicator'].hidden && !env.byId['brand-unsaved-badge'].hidden;
+  const unloadDirty = env.windowObj.dispatch('beforeunload');
+  out.beforeUnloadPreventedWhenDirty = unloadDirty.defaultPrevented === true;
+
+  env.byId['btn-save-per-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+
+  out.tplIndicatorHiddenAfterSave = env.byId['template-unsaved-indicator'].hidden === true;
+  out.brandBadgeHiddenAfterSave = env.byId['brand-unsaved-badge'].hidden === true;
+
+  const unloadClean = env.windowObj.dispatch('beforeunload');
+  out.beforeUnloadAllowedAfterSave = unloadClean.defaultPrevented === false;
+
+  const confirmsBefore = env.confirmCalls.length;
+  env.byId['saved-tenants-select'].value = 'other-tenant';
+  env.byId['saved-tenants-select'].dispatch('change');
+  await new Promise(r => setTimeout(r, 15));
+  out.noDiscardModalAfterSave = env.confirmCalls.length === confirmsBefore;
+
+  console.log(JSON.stringify(out));
+}, 50);
+"""
+    )
+    for key, val in result.items():
+        assert val is True, f"Expected {key} to be True, got {val!r}"
+
+
+def test_js_split_dirty_flags_preserve_other_unsaved_sections() -> None:
+    result = _run_node(
+        _HARNESS
+        + """
+const catalog = [
+  { name: 'discovery_brief', title: 'Discovery Brief', stage: '01', filename: 'discovery_brief.typ' },
+  { name: 'field_runsheet', title: 'Field Runsheet', stage: 'general', filename: 'field_runsheet.typ' }
+];
+const schemaPayload = {
+  type: 'object',
+  properties: {
+    site_name: { type: 'string', title: 'Site Name', default: 'HQ' }
+  }
+};
+
+const env = createStudioEnv({
+  confirmResult: false,
+  apiHandler(url, opts) {
+    if (url === '/api/templates') return { ok: true, status: 200, data: { templates: catalog } };
+    if (url.startsWith('/api/templates/defaults')) return { ok: true, status: 200, data: { defaults: {} } };
+    if (url.includes('/schema')) return { ok: true, status: 200, data: schemaPayload };
+    if (url.startsWith('/api/tenant/template-defaults') && (!opts.method || opts.method === 'GET')) {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          enabled_templates: ['discovery_brief'],
+          shared_defaults: { issuer_line: 'Apex Field Systems', default_classification: 'CLIENT-ISOLATED' }
+        }
+      };
+    }
+    if (url.startsWith('/api/tenant/template-defaults') && opts.method === 'PUT') {
+      return { ok: true, status: 200, data: JSON.parse(opts.body) };
+    }
+    if (url.includes('/defaults') && opts.method === 'PUT') {
+      return { ok: true, status: 200, data: JSON.parse(opts.body) };
+    }
+    return { ok: true, status: 200, data: {} };
+  }
+});
+
+setTimeout(async () => {
+  const out = {};
+  const schemaInput = env.byId['template-schema-form'].querySelectorAll('[data-schema-path]')[0];
+
+  // 1. Both shared and per-template dirty: saving per-template keeps both indicators active
+  env.byId['input-default-issuer-line'].value = 'Apex Ops West';
+  env.byId['input-default-issuer-line'].dispatch('input');
+  schemaInput.value = 'West Hub';
+  schemaInput.dispatch('input');
+
+  env.byId['btn-save-per-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.perSaveKeepsTplIndicatorWhenSharedDirty = !env.byId['template-unsaved-indicator'].hidden;
+  out.perSaveKeepsBrandBadgeWhenSharedDirty = !env.byId['brand-unsaved-badge'].hidden;
+
+  // Saving shared defaults now clears both indicators
+  env.byId['btn-save-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.bothCleanAfterSharedSave = env.byId['template-unsaved-indicator'].hidden && env.byId['brand-unsaved-badge'].hidden;
+
+  // 2. Both shared and per-template dirty: saving shared keeps both indicators active
+  env.byId['input-default-issuer-line'].value = 'Apex Ops East';
+  env.byId['input-default-issuer-line'].dispatch('input');
+  schemaInput.value = 'East Hub';
+  schemaInput.dispatch('input');
+
+  env.byId['btn-save-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.sharedSaveKeepsTplIndicatorWhenPerDirty = !env.byId['template-unsaved-indicator'].hidden;
+  out.sharedSaveKeepsBrandBadgeWhenPerDirty = !env.byId['brand-unsaved-badge'].hidden;
+
+  // Saving per-template defaults now clears both indicators
+  env.byId['btn-save-per-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.bothCleanAfterPerSave = env.byId['template-unsaved-indicator'].hidden && env.byId['brand-unsaved-badge'].hidden;
+
+  // 3. Wizard dirty + per-template dirty: saving per-template hides template indicator but keeps brand badge
+  env.byId['input-brand-name'].value = 'Apex Field Modified';
+  env.byId['input-brand-name'].dispatch('input');
+  schemaInput.value = 'South Hub';
+  schemaInput.dispatch('input');
+
+  env.byId['btn-save-per-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.perSaveHidesTplIndicatorWhenOnlyWizardDirty = env.byId['template-unsaved-indicator'].hidden === true;
+  out.perSaveKeepsBrandBadgeWhenWizardDirty = !env.byId['brand-unsaved-badge'].hidden;
+
+  console.log(JSON.stringify(out));
+}, 50);
+"""
+    )
+    for key, val in result.items():
+        assert val is True, f"Expected {key} to be True, got {val!r}"
+
+
+def test_js_per_template_save_failure_preserves_dirty_state() -> None:
+    result = _run_node(
+        _HARNESS
+        + """
+const catalog = [
+  { name: 'discovery_brief', title: 'Discovery Brief', stage: '01', filename: 'discovery_brief.typ' }
+];
+const schemaPayload = {
+  type: 'object',
+  properties: {
+    site_code: { type: 'string', title: 'Site Code', maxLength: 5, default: 'HQ01' }
+  }
+};
+
+let putCalls = 0;
+const env = createStudioEnv({
+  confirmResult: false,
+  apiHandler(url, opts) {
+    if (url === '/api/templates') return { ok: true, status: 200, data: { templates: catalog } };
+    if (url.startsWith('/api/templates/defaults')) return { ok: true, status: 200, data: { defaults: {} } };
+    if (url.includes('/schema')) return { ok: true, status: 200, data: schemaPayload };
+    if (url.startsWith('/api/tenant/template-defaults') && (!opts.method || opts.method === 'GET')) {
+      return { ok: true, status: 200, data: { enabled_templates: ['discovery_brief'], shared_defaults: {} } };
+    }
+    if (url === '/api/templates/discovery_brief/defaults' && opts.method === 'PUT') {
+      putCalls += 1;
+      return { ok: false, status: 500, data: { detail: 'Database unavailable' } };
+    }
+    return { ok: true, status: 200, data: {} };
+  }
+});
+
+setTimeout(async () => {
+  const out = {};
+  const schemaInput = env.byId['template-schema-form'].querySelectorAll('[data-schema-path]')[0];
+
+  // 1. Validation failure preserves perTemplateDirty without issuing PUT
+  schemaInput.value = 'TOOLONG123';
+  schemaInput.dispatch('input');
+  env.byId['btn-save-per-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.noPutOnValidationFailure = putCalls === 0;
+  out.dirtyPreservedOnValidationFailure = !env.byId['template-unsaved-indicator'].hidden && !env.byId['brand-unsaved-badge'].hidden;
+
+  // 2. Failed PUT /api/templates/<name>/defaults preserves perTemplateDirty and beforeunload guard
+  schemaInput.value = 'HQ02';
+  schemaInput.dispatch('input');
+  env.byId['btn-save-per-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.putAttempted = putCalls === 1;
+  out.dirtyPreservedOnApiError = !env.byId['template-unsaved-indicator'].hidden && !env.byId['brand-unsaved-badge'].hidden;
+  const unloadEv = env.windowObj.dispatch('beforeunload');
+  out.beforeUnloadPreservedOnApiError = unloadEv.defaultPrevented === true;
+
+  console.log(JSON.stringify(out));
+}, 50);
+"""
+    )
+    for key, val in result.items():
+        assert val is True, f"Expected {key} to be True, got {val!r}"
+
+
+def test_js_template_switch_clears_per_template_dirty_only() -> None:
+    result = _run_node(
+        _HARNESS
+        + """
+const catalog = [
+  { name: 'discovery_brief', title: 'Discovery Brief', stage: '01', filename: 'discovery_brief.typ' },
+  { name: 'field_runsheet', title: 'Field Runsheet', stage: 'general', filename: 'field_runsheet.typ' }
+];
+const schemaPayload = {
+  type: 'object',
+  properties: {
+    site_name: { type: 'string', title: 'Site Name', default: 'HQ' }
+  }
+};
+
+const env = createStudioEnv({
+  confirmResult: false,
+  apiHandler(url, opts) {
+    if (url === '/api/templates') return { ok: true, status: 200, data: { templates: catalog } };
+    if (url.startsWith('/api/templates/defaults')) return { ok: true, status: 200, data: { defaults: {} } };
+    if (url.includes('/schema')) return { ok: true, status: 200, data: schemaPayload };
+    if (url.startsWith('/api/tenant/template-defaults') && (!opts.method || opts.method === 'GET')) {
+      return { ok: true, status: 200, data: { enabled_templates: ['discovery_brief'], shared_defaults: {} } };
+    }
+    if (url.startsWith('/api/tenant/template-defaults') && opts.method === 'PUT') {
+      return { ok: true, status: 200, data: JSON.parse(opts.body) };
+    }
+    return { ok: true, status: 200, data: {} };
+  }
+});
+
+setTimeout(async () => {
+  const out = {};
+
+  // 1. Only perTemplateDirty -> switching template clears unsaved indicators
+  let schemaInput = env.byId['template-schema-form'].querySelectorAll('[data-schema-path]')[0];
+  schemaInput.value = 'Unsaved Site';
+  schemaInput.dispatch('input');
+  out.dirtyBeforeSwitch = !env.byId['template-unsaved-indicator'].hidden && !env.byId['brand-unsaved-badge'].hidden;
+
+  env.byId['template-select'].value = 'field_runsheet';
+  env.byId['template-select'].dispatch('change');
+  await new Promise(r => setTimeout(r, 20));
+  out.cleanAfterSwitch = env.byId['template-unsaved-indicator'].hidden && env.byId['brand-unsaved-badge'].hidden;
+
+  // 2. sharedTemplatesDirty + perTemplateDirty -> switching clears perTemplateDirty but preserves sharedTemplatesDirty
+  env.byId['input-default-issuer-line'].value = 'Shared Unsaved Issuer';
+  env.byId['input-default-issuer-line'].dispatch('input');
+  schemaInput = env.byId['template-schema-form'].querySelectorAll('[data-schema-path]')[0];
+  schemaInput.value = 'Another Unsaved Site';
+  schemaInput.dispatch('input');
+
+  env.byId['template-select'].value = 'discovery_brief';
+  env.byId['template-select'].dispatch('change');
+  await new Promise(r => setTimeout(r, 20));
+  out.sharedDirtyPreservedOnSwitch = !env.byId['template-unsaved-indicator'].hidden && !env.byId['brand-unsaved-badge'].hidden;
+
+  // Saving shared defaults now clears everything (confirming perTemplateDirty was cleared by the switch)
+  env.byId['btn-save-template-defaults'].click();
+  await new Promise(r => setTimeout(r, 20));
+  out.cleanAfterSavingSharedFollowingSwitch = env.byId['template-unsaved-indicator'].hidden && env.byId['brand-unsaved-badge'].hidden;
+
+  // 3. wizardDirty + perTemplateDirty -> switching clears template indicator while preserving brand badge
+  env.byId['input-brand-name'].value = 'Wizard Unsaved Name';
+  env.byId['input-brand-name'].dispatch('input');
+  schemaInput = env.byId['template-schema-form'].querySelectorAll('[data-schema-path]')[0];
+  schemaInput.value = 'Yet Another Site';
+  schemaInput.dispatch('input');
+
+  env.byId['template-select'].value = 'field_runsheet';
+  env.byId['template-select'].dispatch('change');
+  await new Promise(r => setTimeout(r, 20));
+  out.tplIndicatorClearedOnSwitchWithWizardDirty = env.byId['template-unsaved-indicator'].hidden === true;
+  out.wizardDirtyPreservedOnSwitch = !env.byId['brand-unsaved-badge'].hidden;
+
+  console.log(JSON.stringify(out));
+}, 50);
+"""
+    )
+    for key, val in result.items():
+        assert val is True, f"Expected {key} to be True, got {val!r}"
+
