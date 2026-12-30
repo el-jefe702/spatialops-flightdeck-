@@ -590,3 +590,86 @@ def test_flags_fail_open_error_alert_and_non_atomic_redis_release(tmp_path: Path
     }
     redis_findings = lint_n8n_workflows.lint_file(_write_workflow(tmp_path, "bad_redis.json", bad_redis_wf))
     assert any(f["rule"] == "redis-non-atomic-lock-release" for f in redis_findings)
+
+
+def test_directory_lint_validates_cross_file_execute_workflow_references(tmp_path: Path) -> None:
+    n8n_dir = tmp_path / "n8n"
+    n8n_dir.mkdir()
+
+    target_wf = {
+        "id": "CMBEj0ILCA4a8fL6",
+        "name": "WF_Billing_Checkout_Portal",
+        "nodes": [
+            {
+                "id": "trig-1",
+                "name": "When Executed by Another Workflow",
+                "type": "n8n-nodes-base.executeWorkflowTrigger",
+                "parameters": {},
+            }
+        ],
+        "connections": {},
+    }
+    valid_caller = {
+        "id": "OG1VuU1FG25wg9hy",
+        "name": "WF_03_Rev_Invoicer",
+        "nodes": [
+            {
+                "id": "exec-1",
+                "name": "Invoke WF_Billing_Checkout_Portal",
+                "type": "n8n-nodes-base.executeWorkflow",
+                "parameters": {
+                    "source": "database",
+                    "workflowId": {"__rl": True, "mode": "id", "value": "CMBEj0ILCA4a8fL6"},
+                },
+            }
+        ],
+        "connections": {},
+    }
+
+    _write_workflow(n8n_dir, "WF_Billing_Checkout_Portal.json", target_wf)
+    _write_workflow(n8n_dir, "WF_03_Rev_Invoicer.json", valid_caller)
+
+    ok_proc = subprocess.run(
+        [sys.executable, str(LINTER_SCRIPT), str(n8n_dir)],
+        capture_output=True,
+        text=True,
+    )
+    assert ok_proc.returncode == 0, ok_proc.stderr
+
+    # Replace target with a placeholder/unknown workflowId -> directory lint fails closed
+    bad_caller = {
+        "id": "OG1VuU1FG25wg9hy",
+        "name": "WF_03_Rev_Invoicer",
+        "nodes": [
+            {
+                "id": "exec-1",
+                "name": "Invoke WF_Billing_Checkout_Portal",
+                "type": "n8n-nodes-base.executeWorkflow",
+                "parameters": {
+                    "source": "database",
+                    "workflowId": {"__rl": True, "mode": "id", "value": "bChK9pQ2mN7vX4rL"},
+                },
+            },
+            {
+                "id": "exec-2",
+                "name": "Invoke Unknown String Ref",
+                "type": "n8n-nodes-base.executeWorkflow",
+                "parameters": {
+                    "source": "database",
+                    "workflowId": "nonExistentId99",
+                },
+            },
+        ],
+        "connections": {},
+    }
+    _write_workflow(n8n_dir, "WF_03_Rev_Invoicer.json", bad_caller)
+
+    bad_proc = subprocess.run(
+        [sys.executable, str(LINTER_SCRIPT), str(n8n_dir)],
+        capture_output=True,
+        text=True,
+    )
+    assert bad_proc.returncode == 1
+    assert "execute-workflow-unknown-target" in bad_proc.stderr
+    assert "bChK9pQ2mN7vX4rL" in bad_proc.stderr
+    assert "nonExistentId99" in bad_proc.stderr

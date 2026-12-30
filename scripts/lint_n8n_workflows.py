@@ -562,6 +562,65 @@ def lint_workflow_data(workflow: dict[str, Any], source: str = "<memory>") -> li
     return findings
 
 
+def extract_execute_workflow_targets(workflow: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(node_name, target_workflow_id)`` for static database executeWorkflow nodes."""
+    targets: list[tuple[str, str]] = []
+    nodes = workflow.get("nodes")
+    if not isinstance(nodes, list):
+        return targets
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.executeWorkflow":
+            continue
+        node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+        params = node.get("parameters")
+        if not isinstance(params, dict):
+            params = {}
+        source_mode = str(params.get("source") or "database").strip().lower()
+        if source_mode not in ("", "database"):
+            continue
+        wf_ref = params.get("workflowId")
+        if isinstance(wf_ref, dict):
+            target_id = str(wf_ref.get("value") or "").strip()
+        elif isinstance(wf_ref, str):
+            target_id = wf_ref.strip()
+        else:
+            target_id = ""
+        if target_id.startswith("="):
+            continue
+        targets.append((node_name, target_id))
+    return targets
+
+
+def lint_cross_workflow_references(
+    workflows_by_source: list[tuple[str, dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """Verify every executeWorkflow target ID resolves to a tracked workflow ID."""
+    tracked_ids: set[str] = {
+        str(wf.get("id") or "").strip()
+        for _, wf in workflows_by_source
+        if str(wf.get("id") or "").strip()
+    }
+    findings: list[dict[str, Any]] = []
+    for source, wf in workflows_by_source:
+        workflow_name = str(wf.get("name") or "<unnamed>")
+        for node_name, target_id in extract_execute_workflow_targets(wf):
+            if not target_id or target_id not in tracked_ids:
+                findings.append(
+                    {
+                        "rule": "execute-workflow-unknown-target",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": node_name,
+                        "mode": "",
+                        "message": (
+                            f"executeWorkflow node '{node_name}' references unknown workflowId "
+                            f"'{target_id}'; target must match a tracked workflow id."
+                        ),
+                    }
+                )
+    return findings
+
+
 def lint_file(path: pathlib.Path) -> list[dict[str, Any]]:
     """Parse and lint a single exported n8n workflow JSON file."""
     source = str(path)
@@ -647,8 +706,20 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     all_findings: list[dict[str, Any]] = []
+    collected_workflows: list[tuple[str, dict[str, Any]]] = []
+    is_directory_run = any(p.is_dir() for p in target_paths)
     for file_path in files:
         all_findings.extend(lint_file(file_path))
+        if is_directory_run:
+            try:
+                parsed = json.loads(file_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+            for wf in _extract_workflows(parsed):
+                collected_workflows.append((str(file_path), wf))
+
+    if is_directory_run and collected_workflows:
+        all_findings.extend(lint_cross_workflow_references(collected_workflows))
 
     if args.as_json:
         print(json.dumps({"files_checked": len(files), "findings": all_findings}, indent=2))
