@@ -98,7 +98,6 @@
           "name": { "type": "string" },
           "hex": { "type": "string" },
           "role": { "type": "string" },
-          "paired_with": { "type": "string" },
           "contrast_ratio": { "type": "string" },
           "wcag_level": { "type": "string" }
         }

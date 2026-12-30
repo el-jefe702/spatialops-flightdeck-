@@ -42,12 +42,6 @@
       "default": "v1.0",
       "maxLength": 24
     },
-    "classification": {
-      "type": "string",
-      "title": "Classification",
-      "default": "DIGITAL BROCHURE",
-      "maxLength": 64
-    },
     "cover": {
       "type": "object",
       "title": "Cover Panel",

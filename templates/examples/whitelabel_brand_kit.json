@@ -19,7 +19,6 @@
       "name": "Midnight Slate",
       "hex": "#0F172A",
       "role": "Masthead banner & dark surface backdrop",
-      "paired_with": "#F8FAFC",
       "contrast_ratio": "17.4:1",
       "wcag_level": "AAA"
     },
@@ -28,7 +27,6 @@
       "name": "Steel Panel",
       "hex": "#1E293B",
       "role": "Table header bar, metadata pills & framing",
-      "paired_with": "#F8FAFC",
       "contrast_ratio": "13.9:1",
       "wcag_level": "AAA"
     },
@@ -37,7 +35,6 @@
       "name": "Dispatch Sky",
       "hex": "#38BDF8",
       "role": "Primary accent, section bars & keyline rules",
-      "paired_with": "#0F172A",
       "contrast_ratio": "9.2:1",
       "wcag_level": "AAA"
     },
@@ -46,7 +43,6 @@
       "name": "Slate Muted Accent",
       "hex": "#64748B",
       "role": "Section indices & callout left border",
-      "paired_with": "#F8FAFC",
       "contrast_ratio": "4.8:1",
       "wcag_level": "AA"
     },
@@ -55,7 +51,6 @@
       "name": "Primary Ink",
       "hex": "#0F172A",
       "role": "Light-surface body copy & table rows",
-      "paired_with": "#FFFFFF",
       "contrast_ratio": "17.9:1",
       "wcag_level": "AAA"
     },
@@ -64,7 +59,6 @@
       "name": "Secondary Metadata",
       "hex": "#94A3B8",
       "role": "Subtitles, timestamps & dark-surface captions",
-      "paired_with": "#0F172A",
       "contrast_ratio": "6.4:1",
       "wcag_level": "AA"
     }

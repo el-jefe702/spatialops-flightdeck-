@@ -96,7 +96,16 @@
           "title": { "type": "string" },
           "duration": { "type": "string" },
           "objective": { "type": "string" },
-          "steps": { "type": "array", "items": { "type": "string" } },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": ["string", "object"],
+              "properties": {
+                "text": { "type": "string" },
+                "note": { "type": "string" }
+              }
+            }
+          },
           "callout_title": { "type": "string" },
           "callout_body": { "type": "string" },
           "notes_title": { "type": "string" },
