@@ -1234,8 +1234,8 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     runtimeFontFirstFetchCount,
     runtimeFontSecondFromCache: Boolean(runtimeFontRes2 && runtimeFontRes2.cached),
     runtimeFontSecondFetchCount,
-    hasCoreJs: precachedAtInstall.includes('/assets/flightdeck-core.js'),
-    hasFontsCss: precachedAtInstall.includes('/assets/fonts/fonts.css'),
+    hasCoreJs: precachedAtInstall.includes('/assets/flightdeck-core.js?v=3'),
+    hasFontsCss: precachedAtInstall.includes('/assets/fonts/fonts.css?v=2'),
     precacheCount: precachedAtInstall.length,
     woff2Count: precachedAtInstall.filter(u => u.endsWith('.woff2')).length
   }}) + '\\n');
@@ -1244,7 +1244,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     out = _run_node(script)
     assert out["skipWaitingCalled"] is True
     assert out["claimCalled"] is True
-    assert out["activeCaches"] == ["flightdeck-static-v5"]
+    assert out["activeCaches"] == ["flightdeck-static-v6"]
     assert out["apiResponded"] is False
     assert out["coreFontFromCache"] is True
     assert out["runtimeFontFirstFromNetwork"] is True

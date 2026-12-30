@@ -117,7 +117,8 @@ def test_static_exports_and_sw_precache_budget() -> None:
     raw_total = 0
     gz1_total = 0
     for url in urls:
-        rel = "index.html" if url == "/" else url.lstrip("/")
+        path_only = url.split("?", 1)[0]
+        rel = "index.html" if path_only == "/" else path_only.lstrip("/")
         data = (DASHBOARD_DIR / rel).read_bytes()
         raw_total += len(data)
         gz1_total += len(gzip.compress(data, compresslevel=1))
