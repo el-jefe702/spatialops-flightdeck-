@@ -723,4 +723,3 @@ def test_stage_zola_project_allows_whitelabel_logo_under_checkout_root_and_rejec
                 resolved_logo_path=True,
                 project_root=str(checkout_root),
             )
-
