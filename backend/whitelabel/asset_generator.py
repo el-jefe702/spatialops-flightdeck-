@@ -16,6 +16,7 @@ import base64
 import binascii
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -342,6 +343,9 @@ def _call_gemini_image_api(
     except GenerativeProviderError:
         raise
     except urllib.error.HTTPError as exc:
+        status_code = getattr(exc, "code", None)
+        if isinstance(status_code, int) and (status_code == 429 or status_code >= 500):
+            colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
         err_body = ""
         try:
             try:
@@ -354,6 +358,11 @@ def _call_gemini_image_api(
         safe_msg = sanitize_error_text(f"HTTP {exc.code}: {err_body or exc.reason}", secrets=[api_key])
         raise GenerativeProviderError(f"Gemini image generation failed ({safe_msg}).") from None
     except Exception as exc:
+        if (
+            isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException))
+            and "redirect (" not in str(exc).lower()
+        ):
+            colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
         safe_msg = sanitize_error_text(exc, secrets=[api_key])
         raise GenerativeProviderError(f"Gemini image generation unreachable ({safe_msg}).") from None
 
@@ -366,7 +375,9 @@ def _call_gemini_image_api(
     if not isinstance(parsed, dict):
         raise GenerativeProviderError("Gemini returned non-object JSON payload.")
 
-    return _extract_image_from_gemini_response(parsed)
+    image_bytes, mime_type = _extract_image_from_gemini_response(parsed)
+    colab_cad_client._clear_cad_backend_cooldown("gemini")
+    return image_bytes, mime_type
 
 
 def generate_staged_draft(

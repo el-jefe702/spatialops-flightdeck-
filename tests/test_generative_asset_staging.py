@@ -86,6 +86,7 @@ def _init_temp_data(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Pa
     monkeypatch.setenv("FLIGHTDECK_TENANTS_DIR", str(tenants_dir))
     db.reset_init_state()
     db.init_db()
+    ag.colab_cad_client.reset_cad_circuit_breakers()
     return data_dir, assets_dir
 
 
@@ -434,15 +435,18 @@ def test_provider_errors_redact_api_key(
 
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
 
-    h = _DummyHandler("/api/tenants/apex-field/generative/draft")
-    assert routes_branding.handle_post_branding(
-        h,
-        "/api/tenants/apex-field/generative/draft",
-        {"slot": "mark", "prompt": "minimalist geometric emblem"},
-    ) is True
-    assert h.status_code == 502
-    assert secret_key not in h.json_body["message"]
-    assert "[REDACTED]" in h.json_body["message"]
+    try:
+        h = _DummyHandler("/api/tenants/apex-field/generative/draft")
+        assert routes_branding.handle_post_branding(
+            h,
+            "/api/tenants/apex-field/generative/draft",
+            {"slot": "mark", "prompt": "minimalist geometric emblem"},
+        ) is True
+        assert h.status_code == 502
+        assert secret_key not in h.json_body["message"]
+        assert "[REDACTED]" in h.json_body["message"]
+    finally:
+        ag.colab_cad_client.reset_cad_circuit_breakers()
 
 
 def test_typst_and_zola_compile_paths_are_offline_and_deterministic_with_frozen_asset(

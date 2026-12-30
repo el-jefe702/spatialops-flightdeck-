@@ -499,15 +499,16 @@ class _BrandHTMLParser(HTMLParser):
                     self.font_hints.append(cleaned)
 
 
-def scrape_public_website(raw_url: str) -> dict[str, Any]:
+def scrape_public_website(raw_url: str, *, timeout: float | None = None) -> dict[str, Any]:
     """Fetch a public HTTPS page with strict SSRF protections and extract sanitized brand tokens."""
     current_url = str(raw_url or "").strip()
     raw_bytes = b""
     final_url = current_url
     final_host = ""
+    requested_budget = SCRAPE_TIMEOUT_SECONDS if timeout is None else timeout
     total_budget = ollama_helpers.clamp_timeout_value(
+        requested_budget,
         SCRAPE_TIMEOUT_SECONDS,
-        8.0,
         min_value=0.5,
         max_value=SCRAPE_HARD_MAX_TIMEOUT_SECONDS,
     )
@@ -586,6 +587,9 @@ def scrape_public_website(raw_url: str) -> dict[str, Any]:
         "text_excerpt": text_excerpt,
         "bytes_read": len(raw_bytes),
     }
+
+
+_ORIG_SCRAPE_PUBLIC_WEBSITE = scrape_public_website
 
 
 def _read_bounded_response(resp: Any, max_bytes: int) -> bytes:
@@ -889,7 +893,12 @@ def _normalize_history(raw_messages: Any) -> list[dict[str, str]]:
     return out
 
 
-def run_onboarding_assist(slug: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+def run_onboarding_assist(
+    slug: str,
+    body: dict[str, Any],
+    *,
+    timeout: float | None = None,
+) -> tuple[int, dict[str, Any]]:
     """Handle POST /api/tenants/<slug>/onboarding/assist and /onboarding/scrape."""
     clean_slug = tb.validate_tenant_slug(slug)
     isolated = resolve_tenant_isolation(clean_slug, body)
@@ -926,10 +935,43 @@ def run_onboarding_assist(slug: str, body: dict[str, Any]) -> tuple[int, dict[st
                 "cloud_egress_consent": False,
             }
 
+    total_budget = (
+        ollama_helpers.clamp_timeout_value(
+            timeout,
+            ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+            min_value=0.5,
+            max_value=ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+        )
+        if timeout is not None
+        else ollama_helpers.parse_timeout_env(
+            "ONBOARDING_ASSIST_TIMEOUT",
+            ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+            min_value=0.5,
+            max_value=ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+        )
+    )
+    deadline = time.monotonic() + total_budget
+    min_stage_budget = 0.5
+
     scraped: dict[str, Any] | None = None
     if scrape_url:
+        remaining_scrape = deadline - time.monotonic()
+        if remaining_scrape < min_stage_budget:
+            return 422, {
+                "ok": False,
+                "error": "scrape_failed",
+                "message": "Public site scrape timed out.",
+                "isolated": isolated,
+            }
+        scrape_timeout = min(SCRAPE_TIMEOUT_SECONDS, remaining_scrape)
         try:
-            scraped = scrape_public_website(scrape_url)
+            if scrape_public_website is _ORIG_SCRAPE_PUBLIC_WEBSITE:
+                scraped = scrape_public_website(scrape_url, timeout=scrape_timeout)
+            else:
+                try:
+                    scraped = scrape_public_website(scrape_url, timeout=scrape_timeout)
+                except TypeError:
+                    scraped = scrape_public_website(scrape_url)
         except SSRFBlockedError as exc:
             return 400, {
                 "ok": False,
@@ -986,52 +1028,88 @@ def run_onboarding_assist(slug: str, body: dict[str, Any]) -> tuple[int, dict[st
     degraded = False
     raw_llm_text = ""
 
+    remaining_llm = deadline - time.monotonic()
     if not isolated and use_gemini:
         provider_used = "gemini"
         gemini_model = os.environ.get("GEMINI_ONBOARDING_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-        gemini_res = _call_gemini_json(system_prompt, llm_messages, model=gemini_model)
-        model_used = str(gemini_res.get("model") or gemini_model)
-        if not gemini_res.get("ok"):
+        if remaining_llm < min_stage_budget:
+            model_used = gemini_model
             if scraped is None:
-                status_code = 503 if gemini_res.get("error") == "gemini_not_configured" else 502
-                return status_code, {
+                return 504, {
                     "ok": False,
-                    "error": gemini_res.get("error") or "gemini_unavailable",
-                    "message": str(gemini_res.get("message") or "Gemini inference unavailable."),
+                    "error": "gemini_timeout",
+                    "message": "Onboarding assistant request deadline exceeded before Gemini inference.",
                     "provider": "gemini",
                     "model": model_used,
                     "isolated": False,
                 }
             degraded = True
         else:
-            raw_llm_text = str(gemini_res.get("content") or "")
+            gemini_timeout = min(GEMINI_TIMEOUT_SECONDS, remaining_llm)
+            gemini_res = _call_gemini_json(
+                system_prompt,
+                llm_messages,
+                model=gemini_model,
+                timeout=gemini_timeout,
+            )
+            model_used = str(gemini_res.get("model") or gemini_model)
+            if not gemini_res.get("ok"):
+                if scraped is None:
+                    status_code = 503 if gemini_res.get("error") == "gemini_not_configured" else 502
+                    return status_code, {
+                        "ok": False,
+                        "error": gemini_res.get("error") or "gemini_unavailable",
+                        "message": str(gemini_res.get("message") or "Gemini inference unavailable."),
+                        "provider": "gemini",
+                        "model": model_used,
+                        "isolated": False,
+                    }
+                degraded = True
+            else:
+                raw_llm_text = str(gemini_res.get("content") or "")
     else:
         provider_used = "ollama"
-        ollama_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-        ollama_messages.extend(llm_messages)
-        ollama_res = ollama_helpers.ollama_chat(
-            ollama_messages,
-            temperature=0.2,
-            num_predict=1024,
-            timeout=8.0,
-            format_mode="json",
-            source="onboarding_assist",
-        )
-        model_used = str(ollama_res.get("model") or os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct"))
-        if not ollama_res.get("ok"):
+        default_ollama_model = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct")
+        if remaining_llm < min_stage_budget:
+            model_used = default_ollama_model
             degraded = True
             if scraped is None:
                 return 503, {
                     "ok": False,
                     "degraded": True,
-                    "error": str(ollama_res.get("error") or "ollama_unavailable"),
-                    "message": str(ollama_res.get("message") or "Local Ollama assistant is currently unavailable."),
+                    "error": "ollama_timeout",
+                    "message": "Onboarding assistant request deadline exceeded before local Ollama inference.",
                     "provider": "ollama",
                     "model": model_used,
                     "isolated": isolated,
                 }
         else:
-            raw_llm_text = str(ollama_res.get("content") or "")
+            ollama_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+            ollama_messages.extend(llm_messages)
+            ollama_timeout = min(8.0, remaining_llm)
+            ollama_res = ollama_helpers.ollama_chat(
+                ollama_messages,
+                temperature=0.2,
+                num_predict=1024,
+                timeout=ollama_timeout,
+                format_mode="json",
+                source="onboarding_assist",
+            )
+            model_used = str(ollama_res.get("model") or default_ollama_model)
+            if not ollama_res.get("ok"):
+                degraded = True
+                if scraped is None:
+                    return 503, {
+                        "ok": False,
+                        "degraded": True,
+                        "error": str(ollama_res.get("error") or "ollama_unavailable"),
+                        "message": str(ollama_res.get("message") or "Local Ollama assistant is currently unavailable."),
+                        "provider": "ollama",
+                        "model": model_used,
+                        "isolated": isolated,
+                    }
+            else:
+                raw_llm_text = str(ollama_res.get("content") or "")
 
     parsed_llm = _extract_json_object(raw_llm_text)
     raw_proposed: dict[str, Any] = {}
