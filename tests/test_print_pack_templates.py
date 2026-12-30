@@ -935,3 +935,389 @@ def test_print_pack_enforces_brand_tenant_scope_white_label_lock_and_defaults_pr
     assert captured_compile["tenant_slug"] == "acme-wl"
     assert captured_compile["payload"]["card_mode"] == "rack_card"
     assert captured_compile["payload"]["title"] == "Slug Precedence Default"
+
+
+# ----------------------------------------------------------------------------
+# S3 Persistence, Local Dual-Scope Writes, Batch Routing & Schema Validation
+# ----------------------------------------------------------------------------
+
+
+def test_print_pack_s3_persistence_and_direct_caller_default(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    _stub_typst_compile(monkeypatch, calls)
+
+    tenant_id = "alpha"
+    mid = "MAT-20261230-101"
+    db.create_matter(tenant_id, mid, entity="SpatialOps", nickname="S3 Matter")
+
+    persisted: list[dict[str, Any]] = []
+
+    def _spy_persist(
+        matter_id: str,
+        pdf_path: str,
+        meta_path: str | None = None,
+        build_log_path: str | None = None,
+        *,
+        tenant_id: str | None = None,
+        cleanup_in_s3: bool = True,
+    ) -> dict[str, Any]:
+        persisted.append(
+            {
+                "matter_id": matter_id,
+                "pdf_name": Path(pdf_path).name,
+                "meta_name": Path(meta_path).name if meta_path else None,
+                "build_log_name": Path(build_log_path).name if build_log_path else None,
+                "pdf_exists": Path(pdf_path).is_file(),
+                "meta_exists": bool(meta_path and Path(meta_path).is_file()),
+                "tenant_id": tenant_id,
+                "cleanup_in_s3": cleanup_in_s3,
+            }
+        )
+        return {"storage": "s3", "pdf": {"key": Path(pdf_path).name}}
+
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: True)
+    monkeypatch.setattr(doc_helpers, "persist_typst_artifacts", _spy_persist)
+
+    # 1. Direct caller with default persist_to_storage=False does NOT call persist_typst_artifacts
+    direct_pdf = tmp_path / "direct_local.pdf"
+    direct_res = print_pack.compile_print_pack(
+        "datasheet",
+        {"title": "Direct Call"},
+        str(direct_pdf),
+        entity="SpatialOps",
+        tenant_id=tenant_id,
+        matter_id=mid,
+        creation_timestamp=0,
+    )
+    assert direct_res["status"] == "PASS"
+    assert direct_pdf.is_file()
+    assert persisted == []
+
+    # 2. HTTP single compile with matter_id calls persist_typst_artifacts(cleanup_in_s3=True)
+    h_single = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_single,
+        "/api/print-pack/compile",
+        {
+            "matter_id": mid,
+            "template": "datasheet",
+            "filename_prefix": f"{mid}_s3_single",
+            "payload": {"title": "S3 Single"},
+        },
+    ) is True
+    assert h_single.status_code == 200
+    assert len(persisted) == 1
+    assert persisted[0]["matter_id"] == mid
+    assert persisted[0]["tenant_id"] == tenant_id
+    assert persisted[0]["pdf_name"] == f"{mid}_s3_single.pdf"
+    assert persisted[0]["meta_name"] == f"{mid}_s3_single.meta.json"
+    assert persisted[0]["pdf_exists"] is True
+    assert persisted[0]["meta_exists"] is True
+    assert persisted[0]["cleanup_in_s3"] is True
+    assert not (data_dir / "tenants" / tenant_id / mid).exists()
+
+    # 3. HTTP batch compile with per-item matter_id calls persist_typst_artifacts(cleanup_in_s3=True)
+    h_batch = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_batch,
+        "/api/print-pack/batch",
+        {
+            "entity": "SpatialOps",
+            "items": [
+                {
+                    "template": "cards",
+                    "matter_id": mid,
+                    "filename_prefix": f"{mid}_s3_batch_cards",
+                    "payload": {"person_name": "S3 Batch"},
+                }
+            ],
+        },
+    ) is True
+    assert h_batch.status_code == 200
+    assert len(persisted) == 2
+    assert persisted[1]["matter_id"] == mid
+    assert persisted[1]["tenant_id"] == tenant_id
+    assert persisted[1]["pdf_name"] == f"{mid}_s3_batch_cards.pdf"
+    assert persisted[1]["cleanup_in_s3"] is True
+    assert not (data_dir / "tenants" / tenant_id / mid).exists()
+
+
+def test_print_pack_local_dual_scope_writes_for_compile_and_batch(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    _stub_typst_compile(monkeypatch)
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: False)
+
+    tenant_id = "alpha"
+    mid = "MAT-20261230-202"
+    db.create_matter(tenant_id, mid, entity="SpatialOps", nickname="Local Dual Scope")
+
+    # 1. Single matter-scoped compile writes both root and workspace copies
+    h_single = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_single,
+        "/api/print-pack/compile",
+        {
+            "matter_id": mid,
+            "template": "datasheet",
+            "filename_prefix": f"{mid}_local_single",
+            "payload": {"title": "Dual Scope Single"},
+        },
+    ) is True
+    assert h_single.status_code == 200
+
+    tdir = data_dir / "tenants" / tenant_id
+    mdir = tdir / mid
+    for fname in (
+        f"{mid}_local_single.pdf",
+        f"{mid}_local_single.meta.json",
+        f"{mid}_local_single_build_log.json",
+    ):
+        assert (tdir / fname).is_file(), f"Missing root copy: {fname}"
+        assert (mdir / fname).is_file(), f"Missing workspace copy: {fname}"
+
+    # 2. Batch compile with per-item matter_id writes both root and workspace copies
+    h_batch = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_batch,
+        "/api/print-pack/batch",
+        {
+            "entity": "SpatialOps",
+            "items": [
+                {
+                    "template": "brochure",
+                    "matter_id": mid,
+                    "filename_prefix": f"{mid}_local_batch",
+                    "payload": {"title": "Dual Scope Batch"},
+                }
+            ],
+        },
+    ) is True
+    assert h_batch.status_code == 200
+    for fname in (
+        f"{mid}_local_batch.pdf",
+        f"{mid}_local_batch.meta.json",
+        f"{mid}_local_batch_build_log.json",
+    ):
+        assert (tdir / fname).is_file(), f"Missing batch root copy: {fname}"
+        assert (mdir / fname).is_file(), f"Missing batch workspace copy: {fname}"
+    assert not (tdir / "print_pack" / f"{mid}_local_batch.pdf").exists()
+
+
+def test_print_pack_batch_per_item_matter_routing_mixed_standalone_and_created_at(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    _stub_typst_compile(monkeypatch)
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: False)
+
+    tenant_id = "alpha"
+    mid = "MAT-20261230-303"
+    created_state = db.create_matter(tenant_id, mid, entity="SpatialOps", nickname="Mixed Batch Matter")
+    expected_created_at = created_state["created_at"]
+
+    persist_calls: list[str] = []
+    real_persist = doc_helpers.persist_typst_artifacts
+
+    def _spy_persist(matter_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        persist_calls.append(matter_id)
+        return real_persist(matter_id, *args, **kwargs)
+
+    monkeypatch.setattr(doc_helpers, "persist_typst_artifacts", _spy_persist)
+
+    h_mixed = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_mixed,
+        "/api/print-pack/batch",
+        {
+            "entity": "SpatialOps",
+            "items": [
+                {
+                    "template": "datasheet",
+                    "filename_prefix": "standalone_promo",
+                    "payload": {"title": "Standalone Promo"},
+                },
+                {
+                    "template": "cards",
+                    "matter_id": mid,
+                    "filename_prefix": f"{mid}_item_cards",
+                    "payload": {"person_name": "Matter Card"},
+                },
+            ],
+        },
+    ) is True
+    assert h_mixed.status_code == 200
+    assert h_mixed.payload["count"] == 2
+
+    tdir = data_dir / "tenants" / tenant_id
+    pp_dir = tdir / "print_pack"
+    mdir = tdir / mid
+
+    # Standalone item stays in tenants/<tenant_id>/print_pack/
+    assert (pp_dir / "standalone_promo.pdf").is_file()
+    assert (pp_dir / "standalone_promo.meta.json").is_file()
+    assert not (mdir / "standalone_promo.pdf").exists()
+
+    # Matter-scoped item routes to matter_dir and persists through persist_typst_artifacts
+    assert (mdir / f"{mid}_item_cards.pdf").is_file()
+    assert (mdir / f"{mid}_item_cards.meta.json").is_file()
+    assert not (pp_dir / f"{mid}_item_cards.pdf").exists()
+    assert persist_calls == [mid]
+
+    # Per-item matter created_at timestamp propagated into sidecar
+    matter_meta = json.loads((mdir / f"{mid}_item_cards.meta.json").read_text(encoding="utf-8"))
+    assert matter_meta["matter_id"] == mid
+    assert matter_meta["build_timestamp"] == expected_created_at
+
+
+def test_print_pack_batch_rejects_frozen_matter_and_invalid_schema_before_compiling(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    _stub_typst_compile(monkeypatch, calls)
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: False)
+
+    tenant_id = "alpha"
+    active_mid = "MAT-20261230-401"
+    frozen_mid = "MAT-20261230-402"
+    db.create_matter(tenant_id, active_mid, entity="SpatialOps", nickname="Active Matter")
+    db.create_matter(tenant_id, frozen_mid, entity="SpatialOps", nickname="Frozen Matter")
+    db.update_state(tenant_id, {"matter_id": frozen_mid, "frozenRelease": True})
+
+    # 1. Frozen per-item matter at index 1 rejects with 409 before item 0 compiles
+    h_frozen = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_frozen,
+        "/api/print-pack/batch",
+        {
+            "entity": "SpatialOps",
+            "items": [
+                {
+                    "template": "datasheet",
+                    "matter_id": active_mid,
+                    "filename_prefix": f"{active_mid}_should_not_compile",
+                    "payload": {"title": "Valid First Item"},
+                },
+                {
+                    "template": "cards",
+                    "matter_id": frozen_mid,
+                    "filename_prefix": f"{frozen_mid}_frozen_item",
+                    "payload": {"person_name": "Frozen Item"},
+                },
+            ],
+        },
+    ) is True
+    assert h_frozen.status_code == 409
+    assert h_frozen.payload["error"] == "MATTER_FROZEN"
+    assert h_frozen.payload["matter_id"] == frozen_mid
+    assert calls == []
+    assert not (data_dir / "tenants" / tenant_id / active_mid / f"{active_mid}_should_not_compile.pdf").exists()
+
+    # 2. Invalid schema field (qr_url: 12345) at index 1 returns HTTP 422 before item 0 compiles
+    h_invalid = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_invalid,
+        "/api/print-pack/batch",
+        {
+            "entity": "SpatialOps",
+            "items": [
+                {
+                    "template": "datasheet",
+                    "filename_prefix": "valid_before_schema_error",
+                    "payload": {"title": "Valid Item 0"},
+                },
+                {
+                    "template": "cards",
+                    "filename_prefix": "invalid_qr_cards",
+                    "payload": {"qr_url": 12345},
+                },
+            ],
+        },
+    ) is True
+    assert h_invalid.status_code == 422
+    assert h_invalid.payload["error"] == "schema_validation_failed"
+    assert h_invalid.payload["template"] == "print_pack_cards"
+    assert h_invalid.payload["item_index"] == 1
+    assert isinstance(h_invalid.payload["errors"], list) and len(h_invalid.payload["errors"]) >= 1
+    assert calls == []
+    assert not (data_dir / "tenants" / tenant_id / "print_pack" / "valid_before_schema_error.pdf").exists()
+
+
+def test_print_pack_standalone_without_matter_id_unchanged_and_merges_batch_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    _stub_typst_compile(monkeypatch)
+
+    tenant_id = "promo-tenant"
+    db.upsert_tenant_template_default(
+        tenant_id,
+        "print_pack_cards",
+        {"card_mode": "rack_card", "person_name": "Default Operator"},
+        enabled=True,
+    )
+
+    persist_calls: list[Any] = []
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: True)
+    monkeypatch.setattr(
+        doc_helpers,
+        "persist_typst_artifacts",
+        lambda *args, **kwargs: persist_calls.append((args, kwargs)) or {},
+    )
+
+    # Standalone compile without matter_id stays in tenants/<tenant_id>/print_pack/
+    h_single = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_single,
+        "/api/print-pack/compile",
+        {
+            "template": "datasheet",
+            "filename_prefix": "standalone_s3_noop",
+            "payload": {"title": "Standalone Compile"},
+        },
+    ) is True
+    assert h_single.status_code == 200
+    pp_dir = data_dir / "tenants" / tenant_id / "print_pack"
+    assert (pp_dir / "standalone_s3_noop.pdf").is_file()
+    assert (pp_dir / "standalone_s3_noop.meta.json").is_file()
+
+    # Standalone batch merges tenant defaults and does not call persist_typst_artifacts
+    captured_payloads: list[dict[str, Any]] = []
+    real_compile = print_pack.compile_print_pack
+
+    def _spy_compile(template_key: str, payload: dict[str, Any] | None, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        captured_payloads.append(dict(payload or {}))
+        return real_compile(template_key, payload, *args, **kwargs)
+
+    monkeypatch.setattr(print_pack, "compile_print_pack", _spy_compile)
+
+    h_batch = _FakeHandler(tenant_id=tenant_id)
+    assert print_pack.handle_post_print_pack(
+        h_batch,
+        "/api/print-pack/batch",
+        {
+            "items": [
+                {
+                    "template": "cards",
+                    "filename_prefix": "standalone_batch_defaults",
+                    "payload": {},
+                }
+            ]
+        },
+    ) is True
+    assert h_batch.status_code == 200
+    assert (pp_dir / "standalone_batch_defaults.pdf").is_file()
+    assert (pp_dir / "standalone_batch_defaults.meta.json").is_file()
+    assert persist_calls == []
+    assert captured_payloads and captured_payloads[0]["card_mode"] == "rack_card"
+    assert captured_payloads[0]["person_name"] == "Default Operator"
