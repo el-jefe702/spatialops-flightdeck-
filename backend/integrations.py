@@ -43,11 +43,15 @@ except ImportError:
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
 _OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
 _CIRCUIT_LOCK: threading.Lock = getattr(_OTHER_INT_MOD, "_CIRCUIT_LOCK", None) or threading.Lock()
-_EMBED_BREAKER_STATE: dict[str, float] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
+_EMBED_BREAKER_STATE: dict[str, Any] = getattr(_OTHER_INT_MOD, "_EMBED_BREAKER_STATE", None) or {
     "gemini_trip_until": 0.0,
+    "gemini_state": "closed",
+    "gemini_probe_in_flight": False,
 }
 _EMBED_BREAKER_STATE.setdefault("gemini_trip_until", 0.0)
-_GEMINI_EMBED_TRIP_UNTIL = _EMBED_BREAKER_STATE["gemini_trip_until"]
+_EMBED_BREAKER_STATE.setdefault("gemini_state", "closed")
+_EMBED_BREAKER_STATE.setdefault("gemini_probe_in_flight", False)
+_GEMINI_EMBED_TRIP_UNTIL = float(_EMBED_BREAKER_STATE["gemini_trip_until"])
 _QDRANT_ENSURED_LOCK = threading.Lock()
 _QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
 
@@ -62,10 +66,70 @@ def _set_gemini_embed_trip_until(val: float) -> None:
     _GEMINI_EMBED_TRIP_UNTIL = float(val)
 
 
-def is_gemini_embed_circuit_open() -> bool:
-    """Return True while the shared Gemini embedding circuit breaker is in cooldown."""
+def _acquire_gemini_embed_breaker_slot() -> tuple[bool, bool]:
+    """Acquire permission to call Gemini embeddings under the shared circuit breaker.
+
+    Returns (allowed, is_probe):
+      - (True, False): breaker is closed; proceed normally.
+      - (True, True): cooldown expired; caller acquired the single-flight half-open probe slot.
+      - (False, False): breaker is open or another half-open probe is already in flight.
+    """
+    now = time.monotonic()
     with _CIRCUIT_LOCK:
-        return time.monotonic() < _get_gemini_embed_trip_until()
+        trip_until = _get_gemini_embed_trip_until()
+        state = str(_EMBED_BREAKER_STATE.get("gemini_state", "closed"))
+        if now < trip_until:
+            _EMBED_BREAKER_STATE["gemini_state"] = "open"
+            return False, False
+        if state == "half_open":
+            if _EMBED_BREAKER_STATE.get("gemini_probe_in_flight"):
+                return False, False
+            _EMBED_BREAKER_STATE["gemini_probe_in_flight"] = True
+            return True, True
+        if state == "open" or trip_until > 0.0:
+            _EMBED_BREAKER_STATE["gemini_state"] = "half_open"
+            _EMBED_BREAKER_STATE["gemini_probe_in_flight"] = True
+            return True, True
+        return True, False
+
+
+def _record_gemini_embed_breaker_success(is_probe: bool = False) -> None:
+    """Close the shared Gemini embedding circuit breaker and clear any in-flight half-open probe slot."""
+    with _CIRCUIT_LOCK:
+        if is_probe or _EMBED_BREAKER_STATE.get("gemini_state") == "half_open":
+            _EMBED_BREAKER_STATE["gemini_state"] = "closed"
+            _set_gemini_embed_trip_until(0.0)
+            _EMBED_BREAKER_STATE["gemini_probe_in_flight"] = False
+
+
+def _trip_gemini_embed_circuit_breaker(cooldown: float) -> None:
+    """Trip the shared Gemini embedding circuit breaker for cooldown seconds."""
+    with _CIRCUIT_LOCK:
+        _set_gemini_embed_trip_until(time.monotonic() + cooldown)
+        _EMBED_BREAKER_STATE["gemini_state"] = "open"
+        _EMBED_BREAKER_STATE["gemini_probe_in_flight"] = False
+
+
+def _release_gemini_embed_probe_slot(reopen: bool = True, cooldown: float = 15.0) -> None:
+    """Release an in-flight Gemini half-open probe slot, optionally re-opening for cooldown."""
+    with _CIRCUIT_LOCK:
+        if not _EMBED_BREAKER_STATE.get("gemini_probe_in_flight"):
+            return
+        _EMBED_BREAKER_STATE["gemini_probe_in_flight"] = False
+        _EMBED_BREAKER_STATE["gemini_state"] = "open"
+        if reopen:
+            _set_gemini_embed_trip_until(time.monotonic() + cooldown)
+
+
+def is_gemini_embed_circuit_open() -> bool:
+    """Return True while the shared Gemini embedding circuit breaker is in cooldown or probing."""
+    now = time.monotonic()
+    with _CIRCUIT_LOCK:
+        if now < _get_gemini_embed_trip_until():
+            return True
+        if _EMBED_BREAKER_STATE.get("gemini_state") == "half_open" and _EMBED_BREAKER_STATE.get("gemini_probe_in_flight"):
+            return True
+        return False
 
 
 def reset_embed_circuit_breaker() -> None:
@@ -73,6 +137,8 @@ def reset_embed_circuit_breaker() -> None:
     ollama_helpers.reset_ollama_circuit_breaker()
     with _CIRCUIT_LOCK:
         _set_gemini_embed_trip_until(0.0)
+        _EMBED_BREAKER_STATE["gemini_state"] = "closed"
+        _EMBED_BREAKER_STATE["gemini_probe_in_flight"] = False
 
 
 def get_embed_breaker_state() -> dict[str, dict[str, Any]]:
@@ -81,6 +147,10 @@ def get_embed_breaker_state() -> dict[str, dict[str, Any]]:
     ollama_state = ollama_helpers.get_ollama_gen_breaker_state()
     with _CIRCUIT_LOCK:
         gemini_until = _get_gemini_embed_trip_until()
+        gemini_probing = (
+            _EMBED_BREAKER_STATE.get("gemini_state") == "half_open"
+            and bool(_EMBED_BREAKER_STATE.get("gemini_probe_in_flight"))
+        )
     gemini_rem = max(0.0, round(gemini_until - now, 1))
     return {
         "ollama_embed": {
@@ -89,7 +159,7 @@ def get_embed_breaker_state() -> dict[str, dict[str, Any]]:
             "model": os.environ.get("OLLAMA_EMBED_MODEL", "nomic-embed-text"),
         },
         "gemini_embed": {
-            "circuit_open": gemini_rem > 0.0,
+            "circuit_open": gemini_rem > 0.0 or gemini_probing,
             "cooldown_remaining_s": gemini_rem,
             "model": SHARED_REQUIRED_EMBED_MODEL,
             "configured": bool((os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()),
@@ -887,9 +957,9 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return [], "gemini_key_unset"
-    with _CIRCUIT_LOCK:
-        if time.monotonic() < _get_gemini_embed_trip_until():
-            return [], "gemini_circuit_open"
+    allowed, is_probe = _acquire_gemini_embed_breaker_slot()
+    if not allowed:
+        return [], "gemini_circuit_open"
     timeout = ollama_helpers.parse_timeout_env("GEMINI_EMBED_TIMEOUT", 6.0)
     cooldown = ollama_helpers.parse_positive_float_env("GEMINI_CIRCUIT_COOLDOWN", 15.0)
     payload = {
@@ -903,19 +973,26 @@ def embed_gemini_768(text: str) -> tuple[list, str]:
         headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
+    succeeded = False
+    tripped = False
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             vec = (json.loads(resp.read().decode("utf-8")).get("embedding") or {}).get("values") or []
             if len(vec) == 768:
+                _record_gemini_embed_breaker_success(is_probe)
+                succeeded = True
                 return vec, SHARED_REQUIRED_EMBED_MODEL
     except Exception as _exc:
-        with _CIRCUIT_LOCK:
-            _set_gemini_embed_trip_until(time.monotonic() + cooldown)
+        _trip_gemini_embed_circuit_breaker(cooldown)
+        tripped = True
         print(f"[flightdeck-integrations] gemini embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
+    finally:
+        if is_probe and not succeeded and not tripped:
+            _release_gemini_embed_probe_slot(reopen=True, cooldown=cooldown)
     return [], "gemini_error"
 
 
-def embed_gemini_batch(texts: list[str]) -> list[tuple[list, str]]:
+def embed_gemini_batch(texts: list[str], *, timeout: float | None = None) -> list[tuple[list, str]]:
     """Batch-embed texts using models/gemini-embedding-001 :batchEmbedContents (768-D)."""
     if not texts:
         return []
@@ -925,51 +1002,89 @@ def embed_gemini_batch(texts: list[str]) -> list[tuple[list, str]]:
     api_key = (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
     if not api_key:
         return [([], "gemini_key_unset") for _ in texts]
-    with _CIRCUIT_LOCK:
-        if time.monotonic() < _get_gemini_embed_trip_until():
-            return [([], "gemini_circuit_open") for _ in texts]
+    allowed, is_probe = _acquire_gemini_embed_breaker_slot()
+    if not allowed:
+        return [([], "gemini_circuit_open") for _ in texts]
 
-    timeout = ollama_helpers.parse_timeout_env("GEMINI_EMBED_TIMEOUT", 6.0)
+    per_chunk_timeout = ollama_helpers.parse_timeout_env("GEMINI_EMBED_TIMEOUT", 6.0)
+    batch_budget = (
+        ollama_helpers.clamp_timeout_value(
+            timeout,
+            ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+            min_value=0.5,
+            max_value=ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+        )
+        if timeout is not None
+        else ollama_helpers.parse_timeout_env(
+            "GEMINI_EMBED_BATCH_TIMEOUT",
+            ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+            min_value=0.5,
+            max_value=ollama_helpers.OUTBOUND_HTTP_MAX_TIMEOUT,
+        )
+    )
+    deadline = time.monotonic() + batch_budget
     cooldown = ollama_helpers.parse_positive_float_env("GEMINI_CIRCUIT_COOLDOWN", 15.0)
     results: list[tuple[list, str]] = []
     batch_size = 100
-    for start in range(0, len(texts), batch_size):
-        batch = texts[start : start + batch_size]
-        with _CIRCUIT_LOCK:
-            if time.monotonic() < _get_gemini_embed_trip_until():
-                results.extend([([], "gemini_circuit_open") for _ in batch])
-                continue
-        payload = {
-            "requests": [
-                {
-                    "model": SHARED_REQUIRED_EMBED_MODEL,
-                    "content": {"parts": [{"text": str(t or "")[:4000]}]},
-                    "outputDimensionality": 768,
-                }
-                for t in batch
-            ]
-        }
-        req = urllib.request.Request(
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                embeddings = json.loads(resp.read().decode("utf-8")).get("embeddings") or []
-            for idx in range(len(batch)):
-                item = embeddings[idx] if idx < len(embeddings) else {}
-                vec = (item or {}).get("values") or []
-                if len(vec) == 768:
-                    results.append((vec, SHARED_REQUIRED_EMBED_MODEL))
-                else:
-                    results.append(([], "gemini_error"))
-        except Exception as _exc:
-            with _CIRCUIT_LOCK:
-                _set_gemini_embed_trip_until(time.monotonic() + cooldown)
-            print(f"[flightdeck-integrations] gemini batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}", flush=True)
-            results.extend([([], "gemini_error") for _ in batch])
+    succeeded = False
+    tripped = False
+    try:
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            if start == 0:
+                chunk_timeout = min(per_chunk_timeout, batch_budget)
+            else:
+                with _CIRCUIT_LOCK:
+                    if time.monotonic() < _get_gemini_embed_trip_until():
+                        results.extend([([], "gemini_circuit_open") for _ in batch])
+                        continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    results.extend([([], "gemini_timeout")] * (len(texts) - start))
+                    break
+                chunk_timeout = min(per_chunk_timeout, remaining)
+            payload = {
+                "requests": [
+                    {
+                        "model": SHARED_REQUIRED_EMBED_MODEL,
+                        "content": {"parts": [{"text": str(t or "")[:4000]}]},
+                        "outputDimensionality": 768,
+                    }
+                    for t in batch
+                ]
+            }
+            req = urllib.request.Request(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=chunk_timeout) as resp:
+                    embeddings = json.loads(resp.read().decode("utf-8")).get("embeddings") or []
+                chunk_ok = False
+                for idx in range(len(batch)):
+                    item = embeddings[idx] if idx < len(embeddings) else {}
+                    vec = (item or {}).get("values") or []
+                    if len(vec) == 768:
+                        results.append((vec, SHARED_REQUIRED_EMBED_MODEL))
+                        chunk_ok = True
+                    else:
+                        results.append(([], "gemini_error"))
+                if chunk_ok and is_probe and not succeeded:
+                    _record_gemini_embed_breaker_success(is_probe=True)
+                    succeeded = True
+            except Exception as _exc:
+                _trip_gemini_embed_circuit_breaker(cooldown)
+                tripped = True
+                print(
+                    f"[flightdeck-integrations] gemini batch embed tripped circuit breaker ({cooldown:.0f}s): {_exc}",
+                    flush=True,
+                )
+                results.extend([([], "gemini_error") for _ in batch])
+    finally:
+        if is_probe and not succeeded and not tripped:
+            _release_gemini_embed_probe_slot(reopen=True, cooldown=cooldown)
     return results
 
 

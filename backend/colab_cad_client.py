@@ -421,11 +421,30 @@ def generate_cad(
     temperature: float = 0.25,
     matter_id: str | None = None,
     isolated: bool | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
     effective_isolated, isolation_mode, resolved_matter_id = resolve_cad_isolation(
         matter_id=matter_id,
         isolated=isolated,
     )
+    total_budget = (
+        ollama_helpers.clamp_timeout_value(
+            timeout,
+            _CAD_UPSTREAM_MAX_TIMEOUT,
+            min_value=0.5,
+            max_value=_CAD_UPSTREAM_MAX_TIMEOUT,
+        )
+        if timeout is not None
+        else ollama_helpers.parse_timeout_env(
+            "CAD_TOTAL_TIMEOUT",
+            _CAD_UPSTREAM_MAX_TIMEOUT,
+            min_value=0.5,
+            max_value=_CAD_UPSTREAM_MAX_TIMEOUT,
+        )
+    )
+    deadline = time.monotonic() + total_budget
+    min_stage_budget = 0.5
+
     colab_url = os.getenv("FLIGHTDECK_COLAB_URL", "").strip().rstrip("/")
     colab_key = os.getenv("FLIGHTDECK_COLAB_KEY", "").strip()
     gemini_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
@@ -442,88 +461,104 @@ def generate_cad(
     if not effective_isolated:
         # 1. Optional Colab Multi-Model GPU Worker (only when verified INTERNAL & URL validated)
         if colab_url and not _is_cad_backend_cooling_down("colab"):
-            validated_colab_url: str | None = None
-            try:
-                validated_colab_url = validate_colab_url(colab_url)
-                colab_timeout = _clamp_cad_timeout("COLAB_CAD_TIMEOUT", _COLAB_CAD_DEFAULT_TIMEOUT)
-                headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
-                resp = _post_json(
-                    f"{validated_colab_url}/v1/chat/completions",
-                    payload={
-                        "model": model_alias,
-                        "messages": messages,
-                        "max_tokens": max_tokens,
-                        "temperature": temperature,
-                        "repeat_penalty": 1.1,
-                        "min_p": 0.05,
-                    },
-                    headers=headers,
-                    timeout=colab_timeout,
-                )
-                _clear_cad_backend_cooldown("colab")
-                return {
-                    "backend": "colab",
-                    "model": str(resp.get("model") or model_alias),
-                    "content": str(resp["choices"][0]["message"]["content"]),
-                    "isolated": False,
-                    "isolation_mode": isolation_mode,
-                    "matter_id": resolved_matter_id,
-                }
-            except Exception as exc:
-                safe_msg = sanitize_error_text(exc, secrets=[colab_key])
-                if validated_colab_url is not None:
-                    cooldown = _trip_cad_backend_cooldown("colab", "COLAB_CAD_CIRCUIT_COOLDOWN")
-                    print(
-                        f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); cooldown {cooldown:.0f}s, trying Gemini/Ollama.",
-                        flush=True,
+            remaining = deadline - time.monotonic()
+            if remaining >= min_stage_budget:
+                validated_colab_url: str | None = None
+                try:
+                    validated_colab_url = validate_colab_url(colab_url)
+                    colab_timeout = min(
+                        _clamp_cad_timeout("COLAB_CAD_TIMEOUT", _COLAB_CAD_DEFAULT_TIMEOUT),
+                        remaining,
                     )
-                else:
-                    print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
+                    headers = {"Authorization": f"Bearer {colab_key}"} if colab_key else {}
+                    resp = _post_json(
+                        f"{validated_colab_url}/v1/chat/completions",
+                        payload={
+                            "model": model_alias,
+                            "messages": messages,
+                            "max_tokens": max_tokens,
+                            "temperature": temperature,
+                            "repeat_penalty": 1.1,
+                            "min_p": 0.05,
+                        },
+                        headers=headers,
+                        timeout=colab_timeout,
+                    )
+                    _clear_cad_backend_cooldown("colab")
+                    return {
+                        "backend": "colab",
+                        "model": str(resp.get("model") or model_alias),
+                        "content": str(resp["choices"][0]["message"]["content"]),
+                        "isolated": False,
+                        "isolation_mode": isolation_mode,
+                        "matter_id": resolved_matter_id,
+                    }
+                except Exception as exc:
+                    safe_msg = sanitize_error_text(exc, secrets=[colab_key])
+                    if validated_colab_url is not None:
+                        cooldown = _trip_cad_backend_cooldown("colab", "COLAB_CAD_CIRCUIT_COOLDOWN")
+                        print(
+                            f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); cooldown {cooldown:.0f}s, trying Gemini/Ollama.",
+                            flush=True,
+                        )
+                    else:
+                        print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
 
         # 2. Primary cloud path: Gemini API (only when verified INTERNAL)
         if gemini_key and not _is_cad_backend_cooling_down("gemini"):
-            try:
-                gemini_timeout = _clamp_cad_timeout("GEMINI_CAD_TIMEOUT", _GEMINI_CAD_DEFAULT_TIMEOUT)
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
-                resp = _post_json(
-                    url,
-                    payload={
-                        "systemInstruction": {"parts": [{"text": system_prompt}]},
-                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                        "generationConfig": {
-                            "temperature": temperature,
-                            "maxOutputTokens": max_tokens,
+            remaining = deadline - time.monotonic()
+            if remaining >= min_stage_budget:
+                try:
+                    gemini_timeout = min(
+                        _clamp_cad_timeout("GEMINI_CAD_TIMEOUT", _GEMINI_CAD_DEFAULT_TIMEOUT),
+                        remaining,
+                    )
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
+                    resp = _post_json(
+                        url,
+                        payload={
+                            "systemInstruction": {"parts": [{"text": system_prompt}]},
+                            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                            "generationConfig": {
+                                "temperature": temperature,
+                                "maxOutputTokens": max_tokens,
+                            },
                         },
-                    },
-                    headers={"x-goog-api-key": gemini_key},
-                    timeout=gemini_timeout,
-                )
-                text = resp["candidates"][0]["content"]["parts"][0]["text"]
-                _clear_cad_backend_cooldown("gemini")
-                return {
-                    "backend": "gemini",
-                    "model": gemini_model,
-                    "content": str(text),
-                    "isolated": False,
-                    "isolation_mode": isolation_mode,
-                    "matter_id": resolved_matter_id,
-                }
-            except Exception as exc:
-                cooldown = _trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
-                safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
-                print(
-                    f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); cooldown {cooldown:.0f}s, falling back to local Ollama.",
-                    flush=True,
-                )
+                        headers={"x-goog-api-key": gemini_key},
+                        timeout=gemini_timeout,
+                    )
+                    text = resp["candidates"][0]["content"]["parts"][0]["text"]
+                    _clear_cad_backend_cooldown("gemini")
+                    return {
+                        "backend": "gemini",
+                        "model": gemini_model,
+                        "content": str(text),
+                        "isolated": False,
+                        "isolation_mode": isolation_mode,
+                        "matter_id": resolved_matter_id,
+                    }
+                except Exception as exc:
+                    cooldown = _trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
+                    safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
+                    print(
+                        f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); cooldown {cooldown:.0f}s, falling back to local Ollama.",
+                        flush=True,
+                    )
 
     # 3. Local Ollama (mandatory for CLIENT-ISOLATED/unknown matters; fallback for INTERNAL)
     # Routed through shared ollama_helpers.ollama_chat (model resolution + timeout clamp + 15s circuit breaker)
+    remaining = deadline - time.monotonic()
+    if remaining < min_stage_budget:
+        raise RuntimeError(
+            "CAD generation deadline exceeded (remaining budget below 0.5s); skipping local Ollama fallback."
+        )
+    effective_ollama_timeout = min(ollama_timeout, remaining)
     res = ollama_helpers.ollama_chat(
         messages,
         model=fallback_model,
         temperature=temperature,
         num_predict=max_tokens,
-        timeout=ollama_timeout,
+        timeout=effective_ollama_timeout,
         source="colab_cad_client ollama",
         post_json=_post_json,
         resolve_model=(_post_json is _ORIG_POST_JSON),

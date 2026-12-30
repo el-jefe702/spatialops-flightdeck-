@@ -743,6 +743,8 @@ def test_health_and_cad_timeout_env_vars_fallback_without_value_error(
 
     assert health_diagnostics._probe_timeout() == 0.8
     assert health_diagnostics._probe_ttl() == 10.0
+    assert cad_client._clamp_cad_timeout("COLAB_CAD_TIMEOUT", cad_client._COLAB_CAD_DEFAULT_TIMEOUT) == 15.0
+    assert cad_client._clamp_cad_timeout("GEMINI_CAD_TIMEOUT", cad_client._GEMINI_CAD_DEFAULT_TIMEOUT) == 15.0
 
     # Verify generate_cad parses malformed COLAB_CAD_TIMEOUT and GEMINI_CAD_TIMEOUT cleanly
     db_path = tmp_path / "flightdeck.db"
@@ -768,8 +770,9 @@ def test_health_and_cad_timeout_env_vars_fallback_without_value_error(
         out = cad_client.generate_cad("make a cube", matter_id="MAT-20261227-001")
         assert out["backend"] == "gemini"
         assert len(seen_timeouts) == 2
-        assert seen_timeouts[0][1] == 15.0
-        assert seen_timeouts[1][1] == 15.0
+        assert seen_timeouts[0][1] == pytest.approx(15.0, abs=1.0)
+        assert 0.5 <= seen_timeouts[0][1] <= 15.0
+        assert 0.5 <= seen_timeouts[1][1] <= seen_timeouts[0][1]
     finally:
         cad_client.reset_cad_circuit_breakers()
         ollama_helpers.reset_ollama_circuit_breaker()
