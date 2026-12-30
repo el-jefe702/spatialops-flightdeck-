@@ -447,7 +447,13 @@ def stage_zola_project(
         or bool(tenant_slug)
     )
     if effective_white_label:
-        branding.assert_no_parent_brand_marks(loaded_brand, source=f"zola:{loaded_brand['entity']}")
+        branding.assert_no_parent_brand_marks(
+            loaded_brand,
+            source=f"zola:{loaded_brand['entity']}",
+            resolved_logo_path=True,
+            tenant_id=tenant_id,
+            tenant_slug=loaded_brand.get("tenant_slug") or tenant_slug,
+        )
 
     src_templates = os.path.abspath(templates_dir or DEFAULT_ZOLA_TEMPLATES_DIR)
     os.makedirs(stage_dir, exist_ok=True)

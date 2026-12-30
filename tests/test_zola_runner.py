@@ -552,3 +552,175 @@ def test_compile_zola_site_enforces_validate_compiled_site(
     assert log_data["error_code"] == "zola_security_violation"
     assert log_data["status"] == "ERROR"
     assert log_data["violations"]
+
+
+_MINIMAL_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _valid_whitelabel_tenant_brand(logo_path: str = "logo.png") -> dict[str, str]:
+    return {
+        "entity": "it_whitelabel",
+        "display_name": "Acme Field Services",
+        "tagline": "Independent Field Engineering",
+        "issuer_line": "Issued by Acme Field Services",
+        "logo_path": logo_path,
+        "primary": "#38BDF8",
+        "background": "#0F172A",
+        "accent": "#22D3EE",
+        "panel": "#1E293B",
+        "masthead_text": "#F8FAFC",
+        "rule": "#334155",
+        "muted": "#94A3B8",
+        "text": "#0F172A",
+        "font_heading": "Inter",
+        "font_body": "Inter",
+        "font_mono": "JetBrains Mono",
+        "font_caption": "Inter",
+    }
+
+
+def test_stage_zola_project_allows_whitelabel_logo_under_default_flightdeck_tenant_assets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import tempfile
+
+    db_mod = branding._get_db_module()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(db_mod, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db_mod, "DB_PATH", str(data_dir / "flightdeck.db"))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_TENANT_ASSETS_DIR", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_TENANT_LOGOS_DIR", raising=False)
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    db_mod.init_db()
+
+    slug = "acme-repro-hostpath"
+    assets_root = Path(branding.get_tenant_assets_dir())
+    assert assets_root.name == "flightdeck_tenant_assets"
+    logo_file = assets_root / slug / "logo.png"
+    logo_file.parent.mkdir(parents=True, exist_ok=True)
+    logo_file.write_bytes(_MINIMAL_PNG)
+
+    db_mod.upsert_tenant_brand(slug, _valid_whitelabel_tenant_brand(logo_path="logo.png"))
+
+    stage_dir = tmp_path / "stage_acme"
+    info = zola_runner.stage_zola_project(
+        str(stage_dir),
+        "it_whitelabel",
+        white_label=True,
+        tenant_slug=slug,
+        source_date_epoch=1767225600,
+    )
+
+    assert info["white_label"] is True
+    staged_logo = stage_dir / "static" / "brand" / "logo.png"
+    assert staged_logo.is_file()
+    assert staged_logo.read_bytes() == _MINIMAL_PNG
+
+    config_toml = (stage_dir / "config.toml").read_text(encoding="utf-8")
+    assert 'logo_path = "brand/logo.png"' in config_toml
+    assert 'logo_url = "brand/logo.png"' in config_toml
+    assert "flightdeck_tenant_assets" not in config_toml
+    assert not branding.contains_parent_brand(config_toml)
+
+    brand_css = (stage_dir / "static" / "brand.css").read_text(encoding="utf-8")
+    assert "brand/logo.png" in brand_css
+    assert "flightdeck_tenant_assets" not in brand_css
+    assert not branding.contains_parent_brand(brand_css)
+
+
+def test_stage_zola_project_allows_whitelabel_logo_under_checkout_root_and_rejects_parent_marks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    checkout_root = tmp_path / "spatialops-flightdeck-"
+    benign_logo = checkout_root / "templates" / "assets" / "brand" / "logo.png"
+    benign_logo.parent.mkdir(parents=True, exist_ok=True)
+    benign_logo.write_bytes(_MINIMAL_PNG)
+
+    parent_rel_logo = checkout_root / "templates" / "assets" / "brand" / "spatialops_logo.png"
+    parent_rel_logo.write_bytes(_MINIMAL_PNG)
+
+    parent_file_logo = tmp_path / "flightdeck_tenant_assets" / "acme" / "flightdeck-logo.png"
+    parent_file_logo.parent.mkdir(parents=True, exist_ok=True)
+    parent_file_logo.write_bytes(_MINIMAL_PNG)
+
+    monkeypatch.setattr(zola_runner.branding, "_PROJECT_ROOT", str(checkout_root))
+
+    # 1. Benign logo under a checkout path containing 'spatialops-flightdeck-' succeeds
+    #    even when neither tenant_id nor tenant_slug is provided.
+    benign_brand = _valid_whitelabel_tenant_brand(logo_path=str(benign_logo))
+    monkeypatch.setattr(zola_runner.branding, "load_brand", lambda *a, **kw: dict(benign_brand))
+
+    stage_ok = tmp_path / "stage_checkout_ok"
+    info = zola_runner.stage_zola_project(
+        str(stage_ok),
+        "it_whitelabel",
+        white_label=True,
+        source_date_epoch=1767225600,
+    )
+    assert info["white_label"] is True
+    assert (stage_ok / "static" / "brand" / "logo.png").read_bytes() == _MINIMAL_PNG
+    config_toml = (stage_ok / "config.toml").read_text(encoding="utf-8")
+    assert 'logo_path = "brand/logo.png"' in config_toml
+    assert 'logo_url = "brand/logo.png"' in config_toml
+    assert "spatialops-flightdeck-" not in config_toml
+    assert not branding.contains_parent_brand(config_toml)
+    brand_css = (stage_ok / "static" / "brand.css").read_text(encoding="utf-8")
+    assert "spatialops-flightdeck-" not in brand_css
+    assert not branding.contains_parent_brand(brand_css)
+
+    # 2. Parent-marked filename ('flightdeck-logo.png') fails closed (with and without tenant args)
+    bad_file_brand = _valid_whitelabel_tenant_brand(logo_path=str(parent_file_logo))
+    monkeypatch.setattr(zola_runner.branding, "load_brand", lambda *a, **kw: dict(bad_file_brand))
+    with pytest.raises(ValueError, match="forbidden parent brand mark"):
+        zola_runner.stage_zola_project(
+            str(tmp_path / "stage_bad_filename"),
+            "it_whitelabel",
+            white_label=True,
+        )
+
+    # 3. Parent-marked store-relative path under checkout root fails closed
+    bad_rel_brand = _valid_whitelabel_tenant_brand(logo_path=str(parent_rel_logo))
+    monkeypatch.setattr(zola_runner.branding, "load_brand", lambda *a, **kw: dict(bad_rel_brand))
+    with pytest.raises(ValueError, match="forbidden parent brand mark"):
+        zola_runner.stage_zola_project(
+            str(tmp_path / "stage_bad_relpath"),
+            "it_whitelabel",
+            white_label=True,
+        )
+
+    # 4. Relative logo_path containing parent mark still fails closed even with resolved_logo_path=True
+    with pytest.raises(ValueError, match="forbidden parent brand mark"):
+        branding.assert_no_parent_brand_marks(
+            _valid_whitelabel_tenant_brand(logo_path="templates/assets/brand/spatialops_logo.png"),
+            source="test:relative",
+            resolved_logo_path=True,
+            project_root=str(checkout_root),
+        )
+
+    # 5. Default resolved_logo_path=False preserves strict full-string check on logo_path
+    with pytest.raises(ValueError, match="forbidden parent brand mark"):
+        branding.assert_no_parent_brand_marks(
+            _valid_whitelabel_tenant_brand(logo_path="/tmp/flightdeck_tenant_assets/acme/logo.png"),
+            source="test:default-strict",
+        )
+
+    # 6. Text fields remain unconditionally checked even when resolved_logo_path=True
+    for field in ("display_name", "tagline", "issuer_line"):
+        bad_text_brand = _valid_whitelabel_tenant_brand(logo_path=str(benign_logo))
+        bad_text_brand[field] = "Powered by FlightDeck"
+        with pytest.raises(ValueError, match="forbidden parent brand mark"):
+            branding.assert_no_parent_brand_marks(
+                bad_text_brand,
+                source=f"test:{field}",
+                resolved_logo_path=True,
+                project_root=str(checkout_root),
+            )
+
