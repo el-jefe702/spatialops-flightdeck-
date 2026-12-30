@@ -347,10 +347,17 @@ def test_letterhead_validates_watermark_body_and_section_callout_table() -> None
         ],
     }
     assert template_schemas.validate_template_payload("letterhead", valid_payload) == []
+    assert (
+        template_schemas.validate_template_payload(
+            "letterhead",
+            {"body": "Single body paragraph."},
+        )
+        == []
+    )
 
     invalid_payload = {
         "watermark_text": 999,
-        "body": "should-be-a-list",
+        "body": 123,
         "sections": [
             {
                 "callout": {"title": 123, "body": False},
@@ -365,6 +372,12 @@ def test_letterhead_validates_watermark_body_and_section_callout_table() -> None
     assert "$.sections[0].callout.title" in paths
     assert "$.sections[0].callout.body" in paths
     assert "$.sections[0].table.total_row_idx" in paths
+
+    invalid_body_items = template_schemas.validate_template_payload(
+        "letterhead",
+        {"body": ["ok", 456]},
+    )
+    assert any(e["path"] == "$.body[1]" for e in invalid_body_items)
 
 
 def test_removed_unread_fields_remain_backwards_compatible_with_additional_properties() -> None:
