@@ -3,7 +3,16 @@
   'use strict';
 
   const IMAGE_EXTS = { '.png': true, '.jpg': true, '.jpeg': true, '.webp': true, '.svg': true };
-  const TEXT_EXTS = { '.json': true, '.md': true, '.csv': true, '.txt': true };
+  const TEXT_EXTS = {
+    '.json': true,
+    '.md': true,
+    '.csv': true,
+    '.txt': true,
+    '.scad': true,
+    '.typ': true,
+    '.yaml': true,
+    '.yml': true
+  };
   const BLOCKED_DB_RE = /(?:^flightdeck\.db(?:-wal|-shm|-journal)?$|\.sqlite(?:3)?(?:-wal|-shm|-journal)?$|\.db-(?:wal|shm|journal)$)/i;
 
   const DYNAMIC_TEMPLATES = [
@@ -624,6 +633,10 @@
   }
 
   function _selectGalleryTemplate(tpl) {
+    const prevTpl = lbState.selectedTemplate;
+    const templateChanged = Boolean(
+      prevTpl && (prevTpl.key !== tpl.key || prevTpl.category !== tpl.category)
+    );
     lbState.selectedTemplate = tpl;
     const els = _getEls();
     if (els.ppTemplateList) {
@@ -646,7 +659,9 @@
       els.ppCompileBtn.disabled = false;
       els.ppCompileBtn.textContent = 'Compile & Preview ' + tpl.title;
     }
-    if (!lbState.compiledPreview) {
+    if (templateChanged && lbState.compiledPreview) {
+      _invalidateCompiledPreview();
+    } else if (!lbState.compiledPreview) {
       const brandSel = _getSelectedBrandConfig();
       _updateHeaderMetadata({
         name: tpl.title,
@@ -656,6 +671,10 @@
         inlineUrl: '',
         downloadUrl: ''
       });
+      const recompileBtn = document.getElementById('fd-lb-pp-recompile-btn');
+      if (recompileBtn) {
+        recompileBtn.textContent = 'Compile & Preview ' + tpl.title;
+      }
     }
   }
 
@@ -780,6 +799,53 @@
         _renderPrintPackTemplateCards();
         return [];
       });
+  }
+
+  function _invalidateCompiledPreview() {
+    const els = _getEls();
+    lbState.compiledPreview = null;
+    const tplTitle = lbState.selectedTemplate ? lbState.selectedTemplate.title : 'Print Pack Gallery';
+    const brandSel = _getSelectedBrandConfig();
+    _updateHeaderMetadata({
+      name: tplTitle,
+      bytes: null,
+      brand: brandSel.brand_override,
+      whiteLabel: brandSel.white_label,
+      inlineUrl: '',
+      downloadUrl: ''
+    });
+    if (els.ppStatusEl) {
+      els.ppStatusEl.textContent = 'Configuration changed. Recompile required.';
+    }
+    if (els.ppPreviewWrap) {
+      els.ppPreviewWrap.textContent = '';
+      const notice = document.createElement('div');
+      notice.className = 'fd-lightbox-empty';
+
+      const title = document.createElement('div');
+      title.className = 'fd-lightbox-fallback-title';
+      title.textContent = 'Configuration changed';
+
+      const copy = document.createElement('p');
+      copy.className = 'fd-lightbox-fallback-copy';
+      copy.textContent = 'Configuration changed. Click Compile & Preview to render updated PDF.';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'fd-lb-pp-recompile-btn';
+      btn.className = 'fd-lightbox-action-btn fd-lightbox-action-primary';
+      btn.textContent = lbState.selectedTemplate
+        ? ('Compile & Preview ' + lbState.selectedTemplate.title)
+        : 'Compile & Preview';
+      btn.addEventListener('click', function () {
+        _compileSelectedTemplate();
+      });
+
+      notice.appendChild(title);
+      notice.appendChild(copy);
+      notice.appendChild(btn);
+      els.ppPreviewWrap.appendChild(notice);
+    }
   }
 
   function _renderCompiledPreview(info) {
@@ -1344,24 +1410,12 @@
         if (els.ppWhiteLabel && !_isTenantWhiteLabelMode()) {
           els.ppWhiteLabel.checked = els.ppBrandSelect.value === 'FieldIT-WhiteLabel';
         }
-        const brandSel = _getSelectedBrandConfig();
-        _updateHeaderMetadata({
-          name: lbState.selectedTemplate ? lbState.selectedTemplate.title : 'Print Pack Gallery',
-          bytes: lbState.compiledPreview ? lbState.compiledPreview.pdfBytes : null,
-          brand: brandSel.brand_override,
-          whiteLabel: brandSel.white_label
-        });
+        _invalidateCompiledPreview();
       });
     }
     if (els.ppWhiteLabel) {
       els.ppWhiteLabel.addEventListener('change', function () {
-        const brandSel = _getSelectedBrandConfig();
-        _updateHeaderMetadata({
-          name: lbState.selectedTemplate ? lbState.selectedTemplate.title : 'Print Pack Gallery',
-          bytes: lbState.compiledPreview ? lbState.compiledPreview.pdfBytes : null,
-          brand: brandSel.brand_override,
-          whiteLabel: brandSel.white_label
-        });
+        _invalidateCompiledPreview();
       });
     }
 
