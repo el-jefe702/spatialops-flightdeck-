@@ -616,6 +616,7 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
       const factors = { margin: b.margin, repeatability: b.repeatability, speed: b.speed };
       const st = {
         matter_id: b.matter_id,
+        updated_at: '2026-12-30T10:05:00Z',
         viability_score: score,
         viability_factors: factors,
         gates: { '01b': verdict }
@@ -645,7 +646,7 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
     matter_id: 'MAT-20261226-001',
     viability_score: null,
     viability_factors: null,
-    gates: {}
+    gates: { '01b': 'PILOT_PASS' }
   });
 
   // 1. Unscored matter stays clean (no 0.0 / HOLD_REVIEW)
@@ -701,8 +702,9 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
   const frozenDisabled = runBtn.disabled;
   runBtn.disabled = false;
 
-  // 4. Wiring Run Viability Score button submits POST /api/stage01b/score and hydrates result
+  // 4. Wiring Run Viability Score button submits POST /api/stage01b/score, syncs updated_at, and hydrates result
   env.sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-001', frozenRelease: false, gates: {} });
+  env.sandbox.setMatterUpdatedAt('MAT-20261226-001', '2026-12-30T10:00:00Z');
   env.load('flightdeck-actions.js');
   marginIn.value = '60';
   repeatIn.value = '50';
@@ -719,7 +721,8 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
     badge: badge.textContent,
     weighted: weighted.textContent,
     persistedScore: env.sandbox.loadState().viability_score,
-    persistedFactors: env.sandbox.loadState().viability_factors
+    persistedFactors: env.sandbox.loadState().viability_factors,
+    syncedUpdatedAt: env.sandbox.getMatterSyncMeta('MAT-20261226-001').updated_at
   };
 
   // 5. Remote snapshot normalization preserves viability_score (including 0 and null) and viability_factors
@@ -778,6 +781,7 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
         "weighted": "51.5 / 100",
         "persistedScore": 51.5,
         "persistedFactors": {"margin": 60, "repeatability": 50, "speed": 40},
+        "syncedUpdatedAt": "2026-12-30T10:05:00Z",
     }
     assert out["normZero"] == {"score": 0, "factors": {"margin": 0, "repeatability": 0, "speed": 0}}
     assert out["normNull"] == {"score": None, "factors": None}
