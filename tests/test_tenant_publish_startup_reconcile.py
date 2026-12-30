@@ -1,6 +1,7 @@
 """Tests for persistent tenant volume mount and idempotent startup bundle reconciliation."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import signal
@@ -343,7 +344,9 @@ def test_parallel_reconciliation_concurrency_and_error_isolation(
 
     def _tracking_render_css(slug: str, brand: dict[str, str], logo_url: str = "") -> str:
         nonlocal active_count, max_active
-        assert not db.STATE_LOCK.locked(), "STATE_LOCK must not be held during brand rendering"
+        acquired = db.STATE_LOCK.acquire(timeout=1.0)
+        assert acquired, "STATE_LOCK must not be held by current thread during brand rendering"
+        db.STATE_LOCK.release()
         with active_lock:
             active_count += 1
             if active_count > max_active:
@@ -420,19 +423,20 @@ def test_warm_skip_parity_and_zero_n_plus_one_db_queries(
     monkeypatch.setattr(db, "get_tenant_brand", _counting_get_tenant_brand)
     monkeypatch.setattr(brand_publisher, "_load_page_templates", _counting_load_templates)
 
-    # Cold portal-only batch: 0 per-tenant db.get_tenant_brand calls and 1 batch template load
+    # Cold portal-only batch: 1 locked db.get_tenant_brand re-read per tenant and 1 batch template load
     first = brand_publisher.publish_all_tenant_brands(
         output_dir=str(tenants_dir),
         workers=4,
     )
     assert len(first) == len(slugs)
     assert all(item["status"] == "published" for item in first)
-    assert get_brand_calls == 0
+    assert get_brand_calls == len(slugs)
     assert template_load_calls == 1
 
     releases_before = {slug: os.readlink(tenants_dir / slug) for slug in slugs}
 
-    # Warm skip batch: all unchanged bundles skipped without swapping symlinks, 0 db.get_tenant_brand calls
+    # Warm skip batch: all unchanged bundles skipped without swapping symlinks,
+    # 1 locked db.get_tenant_brand re-read per tenant
     second = brand_publisher.publish_all_tenant_brands(
         output_dir=str(tenants_dir),
         workers=4,
@@ -442,7 +446,7 @@ def test_warm_skip_parity_and_zero_n_plus_one_db_queries(
         item["status"] == "skipped" and item["skipped"] is True and item["published"] is True
         for item in second
     )
-    assert get_brand_calls == 0
+    assert get_brand_calls == 2 * len(slugs)
     for slug in slugs:
         assert os.readlink(tenants_dir / slug) == releases_before[slug]
 
@@ -609,3 +613,294 @@ while true; do sleep 1 & wait $!; done
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=3)
+
+
+def _probe_flock_from_subprocess(lock_path: Path) -> str:
+    """Attempt a non-blocking exclusive flock on lock_path from a child OS process."""
+    probe_code = (
+        "import fcntl, sys\n"
+        "fh = open(sys.argv[1], 'a+b')\n"
+        "try:\n"
+        "    try:\n"
+        "        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except BlockingIOError:\n"
+        "        print('LOCKED')\n"
+        "        raise SystemExit(0)\n"
+        "    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)\n"
+        "    print('ACQUIRED')\n"
+        "finally:\n"
+        "    fh.close()\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", probe_code, str(lock_path)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    return completed.stdout.strip()
+
+
+def test_tenant_lock_cross_process_exclusion_reentrancy_and_lockfile_location(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, tenants_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    lock_path = tenants_dir / ".locks" / "alpha-lock.lock"
+    other_lock_path = tenants_dir / ".locks" / "beta-lock.lock"
+
+    with brand_publisher.tenant_lock("alpha-lock", output_dir=str(tenants_dir)) as outer_slug:
+        assert outer_slug == "alpha-lock"
+        # Lockfile lives under .locks/ and never as a public tenant directory
+        assert lock_path.is_file()
+        assert not (tenants_dir / "alpha-lock.lock").exists()
+        assert not (tenants_dir / "alpha-lock").exists()
+
+        # Re-entrant acquisition in the same thread must not self-deadlock
+        with brand_publisher.tenant_lock("alpha-lock", output_dir=str(tenants_dir)) as inner_slug:
+            assert inner_slug == "alpha-lock"
+            assert _probe_flock_from_subprocess(lock_path) == "LOCKED"
+
+        # Exiting the inner re-entrant block must keep the outer cross-process lock held
+        assert _probe_flock_from_subprocess(lock_path) == "LOCKED"
+
+        # Different tenant slugs can lock in parallel from another OS process
+        assert _probe_flock_from_subprocess(other_lock_path) == "ACQUIRED"
+
+    # Exiting the outermost block releases both fcntl.flock and threading.Lock
+    assert _probe_flock_from_subprocess(lock_path) == "ACQUIRED"
+    # Verify non-blocking flock succeeds in-process too
+    with open(lock_path, "a+b") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def test_reconciliation_skips_deleted_tenant_cleanly_after_acquiring_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, tenants_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    db.upsert_tenant_brand("alpha-keep", _sample_tenant_config("Alpha Keep", primary="#10B981"))
+    db.upsert_tenant_brand("beta-deleted", _sample_tenant_config("Beta Deleted", primary="#F59E0B"))
+
+    orig_list = db.list_tenant_brands
+
+    def _list_then_delete(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = orig_list(*args, **kwargs)
+        # Simulate another process deleting beta-deleted after the initial list snapshot
+        db.delete_tenant_brand("beta-deleted")
+        return rows
+
+    monkeypatch.setattr(db, "list_tenant_brands", _list_then_delete)
+
+    results = brand_publisher.publish_all_tenant_brands(
+        output_dir=str(tenants_dir),
+        workers=2,
+        isolate_errors=False,
+    )
+    by_slug = {item["subdomain_slug"]: item for item in results}
+
+    assert by_slug["alpha-keep"]["status"] == "published"
+    assert by_slug["alpha-keep"]["published"] is True
+    assert (tenants_dir / "alpha-keep" / "brand.css").is_file()
+
+    assert by_slug["beta-deleted"]["status"] == "skipped"
+    assert by_slug["beta-deleted"]["skipped"] is True
+    assert by_slug["beta-deleted"]["published"] is False
+    assert not (tenants_dir / "beta-deleted").exists()
+
+
+def test_multiprocess_reconciliation_does_not_roll_back_concurrent_brand_update(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir, tenants_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    slug = "race-brand"
+    db.upsert_tenant_brand(slug, _sample_tenant_config("V1 Startup Brand", primary="#10B981"))
+    brand_publisher.publish_tenant_brand(slug, output_dir=str(tenants_dir))
+
+    snapshot_marker = tmp_path / "child_snapshot_ready.txt"
+    child_script = tmp_path / "run_reconcile_child.py"
+    child_script.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "from pathlib import Path",
+                f"repo_root = Path({str(REPO_ROOT)!r})",
+                "for p in (repo_root, repo_root / 'backend', repo_root / 'scripts'):",
+                "    if str(p) not in sys.path:",
+                "        sys.path.insert(0, str(p))",
+                "import db",
+                "import publish_tenant_brands",
+                "orig_list = db.list_tenant_brands",
+                "def _wrapped_list(*args, **kwargs):",
+                "    rows = orig_list(*args, **kwargs)",
+                f"    Path({str(snapshot_marker)!r}).write_text('ready', encoding='utf-8')",
+                "    return rows",
+                "db.list_tenant_brands = _wrapped_list",
+                f"raise SystemExit(publish_tenant_brands.main(['--output-dir', {str(tenants_dir)!r}, '--workers', '1']))",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    env = os.environ.copy()
+    env["FLIGHTDECK_DATA_DIR"] = str(data_dir)
+    env["FLIGHTDECK_DB_PATH"] = str(data_dir / "flightdeck.db")
+    env["FLIGHTDECK_TENANTS_DIR"] = str(tenants_dir)
+    env["FLIGHTDECK_TENANT_LOGOS_DIR"] = str(data_dir / "tenant_logos")
+
+    # Hold the cross-process tenant lock while the child startup reconciler snapshots v1
+    with brand_publisher.tenant_lock(slug, output_dir=str(tenants_dir)):
+        child = subprocess.Popen(
+            [sys.executable, str(child_script)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            # Wait until child has captured the stale v1 snapshot from db.list_tenant_brands()
+            # and is now blocked waiting for the cross-process fcntl.flock.
+            assert _wait_for_file(snapshot_marker, timeout=8.0) == "ready"
+            time.sleep(0.15)
+            assert child.poll() is None, "Child reconciler should block on cross-process tenant_lock"
+
+            # Perform live v2 brand update and publish while holding the lock
+            db.upsert_tenant_brand(slug, _sample_tenant_config("V2 Live Brand", primary="#EF4444"))
+            pub_v2 = brand_publisher.publish_tenant_brand(slug, output_dir=str(tenants_dir))
+            assert pub_v2["status"] == "published"
+        except Exception:
+            child.kill()
+            child.wait(timeout=5)
+            raise
+
+    # Lock released: child acquires lock, re-reads fresh v2 row, and skips overwriting
+    stdout, stderr = child.communicate(timeout=15)
+    assert child.returncode == 0, f"Child failed (rc={child.returncode}): {stderr}"
+    payload = json.loads(stdout)
+    assert payload["ok"] is True
+    assert len(payload["published"]) == 1
+    assert payload["published"][0]["subdomain_slug"] == slug
+    assert payload["published"][0]["status"] == "skipped"
+
+    bundle_link = tenants_dir / slug
+    assert bundle_link.is_symlink()
+    assert bundle_link.resolve().is_dir()
+    css_text = (bundle_link / "brand.css").read_text(encoding="utf-8")
+    meta = json.loads((bundle_link / "brand.json").read_text(encoding="utf-8"))
+    assert "--fd-brand-primary: #EF4444;" in css_text
+    assert meta["display_name"] == "V2 Live Brand"
+
+
+def test_multiprocess_concurrent_publishes_never_prune_active_release_or_dangle_symlink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir, tenants_dir = _setup_isolated_env(monkeypatch, tmp_path)
+    slug = "prune-race"
+    db.upsert_tenant_brand(slug, _sample_tenant_config("Prune Race Init", primary="#10B981"))
+    brand_publisher.publish_tenant_brand(slug, output_dir=str(tenants_dir))
+
+    worker_script = tmp_path / "publish_worker_child.py"
+    worker_script.write_text(
+        "\n".join(
+            [
+                "import sys",
+                "from pathlib import Path",
+                f"repo_root = Path({str(REPO_ROOT)!r})",
+                "for p in (repo_root, repo_root / 'backend', repo_root / 'scripts'):",
+                "    if str(p) not in sys.path:",
+                "        sys.path.insert(0, str(p))",
+                "import brand_publisher",
+                "import db",
+                "worker_id = int(sys.argv[1])",
+                "iterations = int(sys.argv[2])",
+                "slug = sys.argv[3]",
+                "out_dir = sys.argv[4]",
+                "palette = ['#10B981', '#38BDF8', '#F59E0B', '#EF4444', '#A855F7', '#EC4899']",
+                "for i in range(iterations):",
+                "    color = palette[(worker_id + i) % len(palette)]",
+                "    cfg = {",
+                "        'entity': 'it_whitelabel',",
+                "        'display_name': f'Worker {worker_id} Iter {i}',",
+                "        'tagline': 'MANAGED RACK & FIBER OPERATIONS',",
+                "        'issuer_line': f'Worker {worker_id} · Field Operations',",
+                "        'logo_path': '',",
+                "        'primary': color,",
+                "        'background': '#0B132B',",
+                "        'accent': '#F59E0B',",
+                "        'panel': '#1C2541',",
+                "        'masthead_text': '#F8FAFC',",
+                "        'rule': color,",
+                "        'muted': '#94A3B8',",
+                "        'text': '#0F172A',",
+                "        'font_heading': 'Inter',",
+                "        'font_body': 'Inter',",
+                "        'font_mono': 'JetBrains Mono',",
+                "        'font_caption': 'Inter',",
+                "    }",
+                "    with brand_publisher.tenant_lock(slug, output_dir=out_dir):",
+                "        with db.STATE_LOCK:",
+                "            db.upsert_tenant_brand(slug, cfg)",
+                "        if worker_id == 0 and i % 2 == 0:",
+                "            res = brand_publisher.publish_all_tenant_brands(",
+                "                output_dir=out_dir, skip_unchanged=False, isolate_errors=False, workers=1",
+                "            )",
+                "            assert res and res[0]['status'] == 'published'",
+                "        else:",
+                "            res = brand_publisher.publish_tenant_brand(slug, output_dir=out_dir)",
+                "            assert res['status'] == 'published'",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    env = os.environ.copy()
+    env["FLIGHTDECK_DATA_DIR"] = str(data_dir)
+    env["FLIGHTDECK_DB_PATH"] = str(data_dir / "flightdeck.db")
+    env["FLIGHTDECK_TENANTS_DIR"] = str(tenants_dir)
+    env["FLIGHTDECK_TENANT_LOGOS_DIR"] = str(data_dir / "tenant_logos")
+
+    procs = [
+        subprocess.Popen(
+            [sys.executable, str(worker_script), str(wid), "6", slug, str(tenants_dir)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for wid in range(3)
+    ]
+
+    bundle_link = tenants_dir / slug
+    try:
+        # Continuously verify the symlink never dangles while 3 OS processes publish concurrently
+        while any(p.poll() is None for p in procs):
+            assert bundle_link.is_symlink(), "Tenant symlink missing during concurrent publishes"
+            target = bundle_link.resolve()
+            assert target.is_dir(), f"Dangling tenant symlink detected -> {target}"
+            assert (bundle_link / "brand.css").is_file()
+            meta = json.loads((bundle_link / "brand.json").read_text(encoding="utf-8"))
+            assert meta["subdomain_slug"] == slug
+            time.sleep(0.01)
+
+        for idx, p in enumerate(procs):
+            _, stderr = p.communicate(timeout=15)
+            assert p.returncode == 0, f"Worker process {idx} failed (rc={p.returncode}): {stderr}"
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+
+    # Final state: valid symlink pointing to the single remaining active release directory
+    assert bundle_link.is_symlink()
+    final_target = bundle_link.resolve()
+    assert final_target.is_dir()
+    assert (bundle_link / "brand.css").is_file()
+    assert (bundle_link / "brand.json").is_file()
+
+    releases_root = tenants_dir / ".releases"
+    remaining = sorted(os.listdir(releases_root))
+    assert remaining == [final_target.name], (
+        f"Expected only active release {final_target.name!r} in .releases, found {remaining!r}"
+    )

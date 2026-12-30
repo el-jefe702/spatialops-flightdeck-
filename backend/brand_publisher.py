@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 import concurrent.futures
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import html
 import io
@@ -24,7 +25,7 @@ import sys
 import tempfile
 import threading
 import zlib
-from typing import Any
+from typing import Any, BinaryIO
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.environ.get("FLIGHTDECK_ROOT", os.path.dirname(_SCRIPT_DIR))
@@ -69,14 +70,43 @@ def get_tenant_lock(subdomain_slug: str) -> threading.Lock:
         return lock
 
 
-@contextmanager
-def tenant_lock(subdomain_slug: str) -> Iterator[str]:
-    """Serialize mutating disk and publish operations for a single tenant.
+def _resolve_tenant_locks_dir(output_dir: str | None = None) -> str:
+    """Resolve and create the per-tenant lockfile directory under the tenants root.
 
+    Uses <tenants_root>/.locks whenever output_dir or FLIGHTDECK_TENANTS_DIR is
+    configured or DEFAULT_TENANTS_OUTPUT_DIR is writable. Falls back to
+    <db.DATA_DIR>/.locks only when the unconfigured default path is not writable
+    (e.g. non-root unit tests that only isolate db.DATA_DIR).
+    """
+    explicit_dir = output_dir or os.environ.get("FLIGHTDECK_TENANTS_DIR")
+    tenants_root = os.path.abspath(explicit_dir or DEFAULT_TENANTS_OUTPUT_DIR)
+    locks_dir = os.path.join(tenants_root, ".locks")
+    try:
+        os.makedirs(locks_dir, exist_ok=True)
+        return locks_dir
+    except PermissionError:
+        if explicit_dir:
+            raise
+        fallback_dir = os.path.join(os.path.abspath(db.DATA_DIR), ".locks")
+        os.makedirs(fallback_dir, exist_ok=True)
+        return fallback_dir
+
+
+@contextmanager
+def tenant_lock(
+    subdomain_slug: str,
+    *,
+    output_dir: str | None = None,
+) -> Iterator[str]:
+    """Serialize mutating disk and publish operations for a single tenant across threads and processes.
+
+    Acquires the in-process threading.Lock and an exclusive POSIX fcntl.flock on
+    <tenants_root>/.locks/<slug>.lock, releasing both in reverse order on exit.
     Re-entrant per thread so nested operations (e.g. build_and_publish_tenant_site
     calling publish_tenant_site -> publish_tenant_brand, or approve_and_freeze_draft
-    calling save_tenant_asset) never self-deadlock while concurrent threads for the
-    same tenant serialize cleanly and different tenants execute in parallel.
+    calling save_tenant_asset) never self-deadlock while concurrent threads and OS
+    processes for the same tenant serialize cleanly and different tenants execute in
+    parallel.
     """
     slug = db.validate_tenant_slug(subdomain_slug)
     held: set[str] | None = getattr(_HELD_TENANT_LOCKS, "slugs", None)
@@ -88,12 +118,29 @@ def tenant_lock(subdomain_slug: str) -> Iterator[str]:
         return
     lock = get_tenant_lock(slug)
     lock.acquire()
-    held.add(slug)
+    lock_fh: BinaryIO | None = None
+    flock_acquired = False
     try:
-        yield slug
+        locks_dir = _resolve_tenant_locks_dir(output_dir)
+        lock_path = os.path.join(locks_dir, f"{slug}.lock")
+        lock_fh = open(lock_path, "a+b")
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        flock_acquired = True
+        held.add(slug)
+        try:
+            yield slug
+        finally:
+            held.discard(slug)
     finally:
-        held.discard(slug)
-        lock.release()
+        try:
+            if lock_fh is not None:
+                try:
+                    if flock_acquired:
+                        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                finally:
+                    lock_fh.close()
+        finally:
+            lock.release()
 
 
 def get_tenants_output_dir() -> str:
@@ -1185,7 +1232,7 @@ def publish_tenant_brand(
 ) -> dict[str, Any]:
     """Validate a tenant_brands row and atomically publish its static Nginx bundle."""
     slug = db.validate_tenant_slug(extract_canonical_tenant_slug(subdomain_slug) or subdomain_slug)
-    with tenant_lock(slug):
+    with tenant_lock(slug, output_dir=output_dir):
         if row is None:
             with db.STATE_LOCK:
                 row = db.get_tenant_brand(slug)
@@ -1511,11 +1558,21 @@ def publish_all_tenant_brands(
         raw_slug = str(row.get("subdomain_slug") or "").strip()
         try:
             slug = db.validate_tenant_slug(raw_slug)
-            with tenant_lock(slug):
+            with tenant_lock(slug, output_dir=output_dir):
+                with db.STATE_LOCK:
+                    fresh_row = db.get_tenant_brand(slug)
+                if fresh_row is None:
+                    return {
+                        "status": "skipped",
+                        "published": False,
+                        "skipped": True,
+                        "subdomain_slug": slug,
+                        "subdomain_url": build_subdomain_url(slug),
+                    }
                 status_info = get_tenant_publish_status(
-                    slug, output_dir=output_dir, row=row
+                    slug, output_dir=output_dir, row=fresh_row
                 )
-                site_enabled = bool(row.get("site_enabled"))
+                site_enabled = bool(fresh_row.get("site_enabled"))
                 site_dir = os.path.join(tenants_root, slug, "site")
                 site_index_path = os.path.join(site_dir, "index.html")
                 has_site_index = (
@@ -1535,7 +1592,7 @@ def publish_all_tenant_brands(
 
                 if recover_sites and site_missing:
                     whitelabel_engine = _load_whitelabel_engine()
-                    raw_site_cfg = row.get("site_config")
+                    raw_site_cfg = fresh_row.get("site_config")
                     site_overrides: dict[str, Any] = {"enabled": True}
                     if isinstance(raw_site_cfg, dict):
                         for key in ("title", "description", "index_body", "extra_pages"):
@@ -1564,7 +1621,7 @@ def publish_all_tenant_brands(
                     slug,
                     output_dir=output_dir,
                     dashboard_dir=dashboard_dir,
-                    row=row,
+                    row=fresh_row,
                     page_templates=preloaded_templates,
                 )
         except Exception as exc:
