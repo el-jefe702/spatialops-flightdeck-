@@ -7,6 +7,7 @@ import json
 import mimetypes
 import re
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -553,3 +554,471 @@ def test_playwright_tma_multi_upload_preview_modal_delete_and_offline_queue(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_tma_photo_fetch_queue_dedup_priority_and_blob_cleanup_vm() -> None:
+    """Verify bounded concurrency (max 4), in-flight dedup, preview priority, blob revocation, and render guard."""
+    tma_js_path = ASSETS_DIR / "flightdeck-tma-app.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const tmaSrc = fs.readFileSync(process.env.TMA_JS_PATH, 'utf8');
+
+function makeNode(tag, id) {
+  let _text = '';
+  const listeners = {};
+  const node = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: id || '',
+    className: '',
+    hidden: false,
+    disabled: false,
+    src: '',
+    alt: '',
+    title: '',
+    value: '',
+    dataset: {},
+    style: { setProperty: () => {} },
+    children: [],
+    parentNode: null,
+    parentElement: null,
+    isConnected: true,
+    clearCount: 0,
+    classList: {
+      add: () => {},
+      remove: () => {},
+      toggle: () => {},
+      contains: () => false
+    },
+    setAttribute: function (k, v) { this['attr_' + k] = String(v); },
+    getAttribute: function (k) { return this['attr_' + k] || null; },
+    addEventListener: function (ev, fn) {
+      listeners[ev] = listeners[ev] || [];
+      listeners[ev].push(fn);
+    },
+    dispatchEvent: function (ev, arg) {
+      (listeners[ev] || []).forEach((fn) => fn(arg || {}));
+    },
+    focus: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild: function (child) {
+      if (!child) return child;
+      child.parentNode = this;
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    },
+    get textContent() { return _text; },
+    set textContent(v) {
+      _text = String(v == null ? '' : v);
+      if (_text === '') {
+        this.clearCount += 1;
+        this.children.forEach((c) => {
+          c.isConnected = false;
+          c.parentNode = null;
+          c.parentElement = null;
+        });
+        this.children = [];
+      }
+    }
+  };
+  return node;
+}
+
+function createHarness(opts) {
+  const options = opts || {};
+  const elements = {};
+  const ids = [
+    'tma-site-photos-list',
+    'tma-photo-count-badge',
+    'tma-photo-count-text',
+    'tma-stage02c-photo-warning',
+    'tma-btn-capture-photo',
+    'tma-btn-capture-photo-label',
+    'tma-photo-preview-modal',
+    'tma-photo-preview-title',
+    'tma-photo-preview-meta',
+    'tma-photo-preview-img',
+    'tma-photo-preview-prev',
+    'tma-photo-preview-next',
+    'tma-photo-preview-counter',
+    'tma-photo-preview-delete',
+    'tma-photo-preview-close',
+    'tma-toast'
+  ];
+  ids.forEach((id) => { elements[id] = makeNode('div', id); });
+
+  const winListeners = {};
+  const blobSeq = { n: 0 };
+  const createdUrls = [];
+  const revokedUrls = [];
+  const fileRequests = [];
+  const pendingFileResponses = [];
+  let activeFileFetches = 0;
+  let maxConcurrentFileFetches = 0;
+  const matterFilesMap = options.matterFilesMap || {};
+  let offlineMutations = Array.isArray(options.offlineMutations) ? options.offlineMutations : [];
+  let autoResolveFiles = options.autoResolveFiles !== false;
+
+  const doc = {
+    readyState: 'complete',
+    documentElement: { dataset: {}, style: { setProperty: () => {} }, classList: { add: () => {}, remove: () => {} } },
+    activeElement: null,
+    getElementById: (id) => elements[id] || null,
+    createElement: (tag) => makeNode(tag, ''),
+    createElementNS: (_ns, tag) => makeNode(tag, ''),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {}
+  };
+
+  function makeFileResponse(url) {
+    return {
+      ok: true,
+      status: 200,
+      blob: () => Promise.resolve({ type: 'image/jpeg', size: 1024, _url: url })
+    };
+  }
+
+  function fakeFetch(url, init) {
+    const u = String(url || '');
+    if (u.indexOf('/api/stage02/file?') !== -1) {
+      const parsed = new URL('http://localhost' + u);
+      const mid = parsed.searchParams.get('matter_id') || '';
+      const name = parsed.searchParams.get('name') || '';
+      fileRequests.push({ matterId: mid, name: name, url: u });
+      activeFileFetches += 1;
+      if (activeFileFetches > maxConcurrentFileFetches) {
+        maxConcurrentFileFetches = activeFileFetches;
+      }
+      if (autoResolveFiles) {
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            activeFileFetches -= 1;
+            resolve(makeFileResponse(u));
+          }, 5);
+        });
+      }
+      return new Promise((resolve) => {
+        pendingFileResponses.push({
+          matterId: mid,
+          name: name,
+          url: u,
+          finish: () => {
+            activeFileFetches -= 1;
+            resolve(makeFileResponse(u));
+          }
+        });
+      });
+    }
+    if (u.indexOf('/api/state?matter_id=') !== -1) {
+      const parsed = new URL('http://localhost' + u);
+      const mid = parsed.searchParams.get('matter_id') || '';
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({
+          matter_id: mid,
+          nickname: 'Site ' + mid,
+          entity: 'FieldIT-WhiteLabel',
+          isolated: true,
+          selectedStage: '02c',
+          gates: { '00': 'LOCKED', '01': 'LOCKED', '03-m1': 'APPROVED' }
+        })
+      });
+    }
+    if (u.indexOf('/api/stage02/files?matter_id=') !== -1) {
+      const parsed = new URL('http://localhost' + u);
+      const mid = parsed.searchParams.get('matter_id') || '';
+      const files = matterFilesMap[mid] || [];
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ matter_id: mid, files: files })
+      });
+    }
+    if (u.indexOf('/api/stage02/delete') !== -1) {
+      const body = JSON.parse((init && init.body) || '{}');
+      const mid = body.matter_id || '';
+      const delName = body.name || '';
+      matterFilesMap[mid] = (matterFilesMap[mid] || []).filter((f) => f.name !== delName);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ deleted: delName, files: matterFilesMap[mid] })
+      });
+    }
+    if (u.indexOf('/api/matters') !== -1) {
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ matters: [] }) });
+    }
+    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+  }
+
+  const sandbox = {
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+    document: doc,
+    URL: {
+      createObjectURL: (blob) => {
+        blobSeq.n += 1;
+        const out = 'blob:tma-test/' + blobSeq.n + ':' + (blob && blob._url ? blob._url : '');
+        createdUrls.push(out);
+        return out;
+      },
+      revokeObjectURL: (url) => {
+        revokedUrls.push(url);
+      }
+    },
+    URLSearchParams: URLSearchParams,
+    fetch: fakeFetch,
+    withTenantUrl: (u) => u,
+    readOfflineMutations: () => new Promise((resolve) => setTimeout(() => resolve(offlineMutations.slice()), 2)),
+    setTimeout: setTimeout,
+    clearTimeout: clearTimeout,
+    Promise: Promise,
+    Math: Math,
+    Date: Date,
+    JSON: JSON,
+    Object: Object,
+    Array: Array,
+    String: String,
+    Number: Number,
+    Boolean: Boolean,
+    RegExp: RegExp,
+    Error: Error,
+    encodeURIComponent: encodeURIComponent,
+    decodeURIComponent: decodeURIComponent
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.location = { search: '', href: 'http://localhost/tma.html', origin: 'http://localhost' };
+  sandbox.addEventListener = (ev, fn) => {
+    winListeners[ev] = winListeners[ev] || [];
+    winListeners[ev].push(fn);
+  };
+  sandbox.dispatchWindowEvent = (ev) => {
+    (winListeners[ev] || []).forEach((fn) => fn({ type: ev }));
+  };
+  sandbox.setOfflineMutations = (items) => { offlineMutations = items; };
+  sandbox.setAutoResolveFiles = (v) => { autoResolveFiles = v; };
+
+  vm.createContext(sandbox);
+  vm.runInContext(tmaSrc, sandbox);
+
+  return {
+    sandbox,
+    app: sandbox.FlightDeckTmaApp,
+    elements,
+    createdUrls,
+    revokedUrls,
+    fileRequests,
+    pendingFileResponses,
+    getMaxConcurrent: () => maxConcurrentFileFetches,
+    getActiveFetches: () => activeFileFetches
+  };
+}
+
+function makePhotos(count) {
+  const out = [];
+  for (let i = 1; i <= count; i++) {
+    const num = String(i).padStart(2, '0');
+    out.push({ name: 'photo_' + num + '.jpg', bytes: 4096 + i });
+  }
+  return out;
+}
+
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+  }
+}
+
+async function runAll() {
+  // 1. P = 20 photos: exactly 20 requests, max concurrency <= 4, 0 discarded wave-1 blobs,
+  //    and unchanged empty IDB reconcile does NOT trigger a second renderSitePhotosSection rebuild.
+  {
+    const mid = 'MAT-20261230-001';
+    const h = createHarness({
+      matterFilesMap: { [mid]: makePhotos(20) },
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    h.elements['tma-site-photos-list'].clearCount = 0;
+    await h.app.loadMatterDetail(mid);
+    await wait(120);
+
+    assert.strictEqual(h.fileRequests.length, 20, 'Expected exactly 20 GET /api/stage02/file requests, got ' + h.fileRequests.length);
+    assert.ok(h.getMaxConcurrent() <= 4, 'Expected peak concurrency <= 4, got ' + h.getMaxConcurrent());
+    assert.strictEqual(h.getMaxConcurrent(), 4, 'Expected queue to utilize up to 4 concurrent slots, got ' + h.getMaxConcurrent());
+    assert.strictEqual(h.createdUrls.length, 20, 'Expected 20 created object URLs (0 discarded wave-1 blobs), got ' + h.createdUrls.length);
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 20, 'Expected 20 cached blob URLs');
+    assert.strictEqual(h.elements['tma-site-photos-list'].clearCount, 1, 'Expected exactly 1 gallery render when IDB queue is unchanged/empty');
+
+    // Verify reconcilePendingPhotos DOES re-render when an actual pending photo appears in IDB
+    h.sandbox.setOfflineMutations([{
+      id: 77,
+      idempotencyKey: 'idem-77',
+      url: '/api/stage02/save',
+      body: JSON.stringify({
+        matter_id: mid,
+        name: 'offline_new.jpg',
+        base64_data: 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+      })
+    }]);
+    await h.app.reconcilePendingPhotos(mid);
+    assert.strictEqual(h.elements['tma-site-photos-list'].clearCount, 2, 'Expected gallery re-render when pending photos actually change');
+  }
+
+  // 2. Preview modal deduplication (in-flight reuse) + priority promotion for queued photo
+  {
+    const mid = 'MAT-20261230-002';
+    const h = createHarness({
+      matterFilesMap: { [mid]: makePhotos(10) },
+      offlineMutations: [],
+      autoResolveFiles: false
+    });
+    await h.app.loadMatterDetail(mid);
+    await flushMicrotasks();
+
+    // First 4 are in flight, 6 are queued
+    assert.strictEqual(h.fileRequests.length, 4, 'Expected 4 initial in-flight photo requests');
+    assert.strictEqual(h.pendingFileResponses.length, 4);
+
+    // Open preview modal on photo_02.jpg (index 1, currently in flight) -> 0 duplicate requests
+    h.app.openPhotoPreviewModal(1, null);
+    await flushMicrotasks();
+    assert.strictEqual(h.fileRequests.length, 4, 'Preview on in-flight photo must issue 0 duplicate requests');
+
+    // Request preview for photo_09.jpg (currently queued at back) -> 0 duplicate requests, promoted to front
+    const preview09Promise = h.app.loadPhotoPreviewSource({ matter_id: mid, name: 'photo_09.jpg', pending: false });
+    await flushMicrotasks();
+    assert.strictEqual(h.fileRequests.length, 4, 'Preview on queued photo must not exceed concurrency cap of 4');
+
+    // Finish photo_01.jpg -> next started request MUST be photo_09.jpg (promoted ahead of photo_05..08)
+    h.pendingFileResponses.shift().finish();
+    await flushMicrotasks();
+    assert.strictEqual(h.fileRequests.length, 5, 'Expected 5th request to start after 1st completed');
+    assert.strictEqual(h.fileRequests[4].name, 'photo_09.jpg', 'Expected promoted preview photo_09.jpg to start next, got ' + h.fileRequests[4].name);
+
+    // Finish photo_02.jpg -> preview modal img.src should receive its blob URL
+    const req02 = h.pendingFileResponses.find((r) => r.name === 'photo_02.jpg');
+    req02.finish();
+    await flushMicrotasks();
+    assert.strictEqual(
+      h.elements['tma-photo-preview-img'].src,
+      h.app.state.photoBlobUrls[mid + ':photo_02.jpg'],
+      'Preview modal should reuse in-flight thumbnail blob URL'
+    );
+
+    // Finish photo_09.jpg -> preview09Promise resolves with cached blob URL
+    const req09 = h.pendingFileResponses.find((r) => r.name === 'photo_09.jpg');
+    req09.finish();
+    const url09 = await preview09Promise;
+    assert.ok(url09 && url09.startsWith('blob:tma-test/'), 'Expected resolved blob URL for photo_09.jpg');
+  }
+
+  // 3. Switching across M = 5 matters with P = 10 photos each revokes all 40 prior-matter blobs,
+  //    leaves only 10 active entries, and pagehide revokes the remaining 10.
+  {
+    const matterFilesMap = {};
+    const mids = [];
+    for (let m = 1; m <= 5; m++) {
+      const mid = 'MAT-20261230-10' + m;
+      mids.push(mid);
+      matterFilesMap[mid] = makePhotos(10);
+    }
+    const h = createHarness({
+      matterFilesMap: matterFilesMap,
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    for (let i = 0; i < mids.length; i++) {
+      await h.app.loadMatterDetail(mids[i]);
+      await wait(60);
+    }
+
+    assert.strictEqual(h.revokedUrls.length, 40, 'Expected 40 prior-matter blobs revoked across 5 matters, got ' + h.revokedUrls.length);
+    const remainingKeys = Object.keys(h.app.state.photoBlobUrls);
+    assert.strictEqual(remainingKeys.length, 10, 'Expected exactly 10 active blob URLs for final matter, got ' + remainingKeys.length);
+    assert.ok(remainingKeys.every((k) => k.startsWith(mids[4] + ':')), 'All remaining blob URLs must belong to final matter');
+
+    // Page unload revokes remaining 10
+    h.sandbox.dispatchWindowEvent('pagehide');
+    assert.strictEqual(h.revokedUrls.length, 50, 'Expected pagehide to revoke remaining 10 blobs');
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 0, 'Expected 0 active blob URLs after pagehide');
+  }
+
+  // 4. Late blobs discarded without creating object URLs after matter switch or photo delete,
+  //    and disconnected thumbHost still caches valid blob URL.
+  {
+    const midA = 'MAT-20261230-201';
+    const midB = 'MAT-20261230-202';
+    const h = createHarness({
+      matterFilesMap: {
+        [midA]: makePhotos(6),
+        [midB]: makePhotos(2)
+      },
+      offlineMutations: [],
+      autoResolveFiles: false
+    });
+    await h.app.loadMatterDetail(midA);
+    await flushMicrotasks();
+    assert.strictEqual(h.pendingFileResponses.length, 4);
+
+    // Detach first thumbHost while in flight -> blob should STILL be cached in photoBlobUrls
+    const firstRow = h.elements['tma-site-photos-list'].children[0];
+    const firstThumbHost = firstRow.children[0].children[0];
+    firstThumbHost.isConnected = false;
+    h.pendingFileResponses.shift().finish();
+    await flushMicrotasks();
+    assert.ok(h.app.state.photoBlobUrls[midA + ':photo_01.jpg'], 'Disconnected thumbHost must still cache resolved blob URL');
+
+    // Delete photo_02.jpg while its fetch is in flight -> late blob must NOT create an object URL
+    const req02 = h.pendingFileResponses.find((r) => r.name === 'photo_02.jpg');
+    const createdBeforeDelete = h.createdUrls.length;
+    await h.app.deleteSitePhoto('photo_02.jpg');
+    req02.finish();
+    await flushMicrotasks();
+    assert.strictEqual(h.createdUrls.length, createdBeforeDelete, 'Deleted photo late blob must not call URL.createObjectURL');
+    assert.strictEqual(h.app.state.photoBlobUrls[midA + ':photo_02.jpg'], undefined);
+
+    // Switch to midB while midA requests are still in flight -> queued midA items cancelled & late blobs discarded
+    const staleMidAResponses = h.pendingFileResponses.filter((r) => r.matterId === midA && r !== req02);
+    await h.app.loadMatterDetail(midB);
+    await flushMicrotasks();
+    const createdBeforeStale = h.createdUrls.length;
+    staleMidAResponses.forEach((r) => r.finish());
+    await flushMicrotasks();
+    assert.strictEqual(h.createdUrls.length, createdBeforeStale, 'Stale prior-matter blobs must not call URL.createObjectURL');
+    assert.ok(
+      Object.keys(h.app.state.photoBlobUrls).every((k) => k.startsWith(midB + ':')),
+      'No prior-matter blob URLs may be inserted after matter switch'
+    );
+  }
+
+  console.log('OK');
+}
+
+runAll().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    env = {"TMA_JS_PATH": str(tma_js_path)}
+    proc = subprocess.run(
+        ["node"],
+        input=node_script,
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node VM photo queue test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert proc.stdout.strip() == "OK"
