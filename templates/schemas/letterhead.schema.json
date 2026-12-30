@@ -135,12 +135,21 @@
       "title": "Watermark Image Path",
       "maxLength": 256
     },
+    "watermark_text": {
+      "type": "string",
+      "title": "Watermark Text",
+      "maxLength": 80
+    },
     "stamp_image": {
       "type": "string",
       "title": "Stamp Image Path",
       "maxLength": 256
     },
     "paragraphs": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "body": {
       "type": "array",
       "items": { "type": "string" }
     },
@@ -152,7 +161,25 @@
           "number": { "type": "string" },
           "heading": { "type": "string" },
           "paragraphs": { "type": "array", "items": { "type": "string" } },
-          "bullets": { "type": "array", "items": { "type": "string" } }
+          "bullets": { "type": "array", "items": { "type": "string" } },
+          "callout": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "body": { "type": "string" }
+            }
+          },
+          "table": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string" },
+              "columns": { "type": "array", "items": { "type": "string" } },
+              "aligns": { "type": "array", "items": { "type": "string" } },
+              "headers": { "type": "array", "items": { "type": "string" } },
+              "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+              "total_row_idx": { "type": "integer" }
+            }
+          }
         }
       }
     },

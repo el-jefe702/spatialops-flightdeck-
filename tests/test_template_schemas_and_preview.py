@@ -158,6 +158,240 @@ def test_schema_validator_rejects_bad_types_and_enums() -> None:
     assert "$.page_size" in paths
 
 
+_TYPST_SHARED_HELPER_KEYS = frozenset(
+    {"brand", "output_mode", "page_size", "show_crop_marks", "white_label"}
+)
+_TYPST_HELPER_OBJECT_PROPS = {
+    # Keys consumed by templates/print_pack_helpers.typ:resolve_brand(data)
+    "brand": frozenset(
+        {
+            "accent",
+            "background",
+            "display_name",
+            "entity",
+            "font_body",
+            "font_caption",
+            "font_heading",
+            "font_mono",
+            "issuer_line",
+            "masthead_text",
+            "muted",
+            "panel",
+            "primary",
+            "rule",
+            "tagline",
+            "text",
+        }
+    ),
+    # Keys consumed by templates/brand_theme.typ:kpi_grid(kpis)
+    "kpis": frozenset({"label", "note", "value"}),
+}
+
+
+def _collect_schema_keys(
+    node: dict[str, Any], *, parent_key: str | None = None
+) -> tuple[set[str], set[str]]:
+    all_keys: set[str] = set()
+    helper_keys: set[str] = set()
+    props = node.get("properties")
+    if isinstance(props, dict):
+        for prop_name, prop_schema in props.items():
+            all_keys.add(prop_name)
+            if (
+                parent_key in _TYPST_HELPER_OBJECT_PROPS
+                and prop_name in _TYPST_HELPER_OBJECT_PROPS[parent_key]
+            ):
+                helper_keys.add(prop_name)
+            if isinstance(prop_schema, dict):
+                child_all, child_helper = _collect_schema_keys(prop_schema, parent_key=prop_name)
+                all_keys |= child_all
+                helper_keys |= child_helper
+    items = node.get("items")
+    if isinstance(items, dict):
+        item_all, item_helper = _collect_schema_keys(items, parent_key=parent_key)
+        all_keys |= item_all
+        helper_keys |= item_helper
+    return all_keys, helper_keys
+
+
+def _extract_typst_field_reads(typ_text: str) -> tuple[str, set[str], set[str]]:
+    root_match = re.search(
+        r"#let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:load_payload|pp_load_payload)\b",
+        typ_text,
+    )
+    root_var = root_match.group(1) if root_match else "data"
+
+    get_matches = re.findall(
+        r'\bget_(?:str|list|dict)\s*\(\s*([A-Za-z_][A-Za-z0-9_.-]*)\s*,\s*"([^"]+)"',
+        typ_text,
+    )
+    at_matches = re.findall(
+        r'\b([A-Za-z_][A-Za-z0-9_.-]*)\.at\s*\(\s*"([^"]+)"',
+        typ_text,
+    )
+
+    top_keys: set[str] = set()
+    all_keys: set[str] = set()
+    for obj, key in get_matches + at_matches:
+        if obj == "sys.inputs":
+            continue
+        all_keys.add(key)
+        if obj == root_var:
+            top_keys.add(key)
+    return root_var, top_keys, all_keys
+
+
+@pytest.mark.parametrize("template_name", sorted(EXPECTED_11_TEMPLATES))
+def test_schema_matches_typst_template_field_reads(template_name: str) -> None:
+    typ_path = REPO_ROOT / "templates" / f"{template_name}.typ"
+    typ_text = typ_path.read_text(encoding="utf-8")
+    schema = template_schemas.load_template_schema(template_name)
+
+    assert schema.get("additionalProperties") is True, (
+        f"{template_name}.schema.json must keep root additionalProperties=true"
+    )
+
+    _, typ_top_keys, typ_all_keys = _extract_typst_field_reads(typ_text)
+    schema_top_keys = set(schema.get("properties", {}).keys())
+    schema_all_keys, schema_helper_keys = _collect_schema_keys(schema)
+
+    missing_top = sorted(typ_top_keys - schema_top_keys)
+    assert missing_top == [], (
+        f"{template_name}.typ reads top-level keys missing from schema: {missing_top}"
+    )
+
+    unread_top = sorted((schema_top_keys - typ_top_keys) - _TYPST_SHARED_HELPER_KEYS)
+    assert unread_top == [], (
+        f"{template_name}.schema.json declares unread top-level keys: {unread_top}"
+    )
+
+    missing_nested = sorted(typ_all_keys - schema_all_keys)
+    assert missing_nested == [], (
+        f"{template_name}.typ reads nested keys missing from schema: {missing_nested}"
+    )
+
+    unread_nested = sorted(
+        (schema_all_keys - typ_all_keys) - _TYPST_SHARED_HELPER_KEYS - schema_helper_keys
+    )
+    assert unread_nested == [], (
+        f"{template_name}.schema.json declares unread nested keys: {unread_nested}"
+    )
+
+
+def test_print_pack_workbook_validates_structured_steps_and_rejects_invalid_types() -> None:
+    valid_payload = {
+        "title": "Field Commissioning Workbook",
+        "modules": [
+            {
+                "number": "01",
+                "title": "Rack Power Verification",
+                "steps": [
+                    "Verify dual PDU feeds before energising switches",
+                    {
+                        "text": "Confirm UPS load sharing on Bank A and Bank B",
+                        "note": "Target < 65% continuous load",
+                    },
+                ],
+            }
+        ],
+    }
+    assert template_schemas.validate_template_payload("print_pack_workbook", valid_payload) == []
+
+    invalid_payload = {
+        "modules": [
+            {
+                "number": "01",
+                "title": "Invalid Steps",
+                "steps": [
+                    123,
+                    True,
+                    {"text": 42, "note": ["not-a-string"]},
+                ],
+            }
+        ]
+    }
+    errs = template_schemas.validate_template_payload("print_pack_workbook", invalid_payload)
+    paths = {e["path"] for e in errs}
+    assert "$.modules[0].steps[0]" in paths
+    assert "$.modules[0].steps[1]" in paths
+    assert "$.modules[0].steps[2].text" in paths
+    assert "$.modules[0].steps[2].note" in paths
+
+
+def test_letterhead_validates_watermark_body_and_section_callout_table() -> None:
+    valid_payload = {
+        "watermark_text": "CONFIDENTIAL DRAFT",
+        "body": [
+            "Opening correspondence paragraph.",
+            "Second fallback body paragraph.",
+        ],
+        "sections": [
+            {
+                "number": "01",
+                "heading": "Deployment Summary",
+                "paragraphs": ["Section overview."],
+                "bullets": ["Rack A verified"],
+                "callout": {
+                    "title": "Safety Notice",
+                    "body": "Confirm lockout/tagout prior to breaker transfer.",
+                },
+                "table": {
+                    "title": "Circuit Schedule",
+                    "columns": ["1fr", "auto"],
+                    "aligns": ["left", "right"],
+                    "headers": ["Circuit", "Load"],
+                    "rows": [["PDU-A1", "12A"], ["Total", "12A"]],
+                    "total_row_idx": 1,
+                },
+            }
+        ],
+    }
+    assert template_schemas.validate_template_payload("letterhead", valid_payload) == []
+
+    invalid_payload = {
+        "watermark_text": 999,
+        "body": "should-be-a-list",
+        "sections": [
+            {
+                "callout": {"title": 123, "body": False},
+                "table": {"title": "Bad Table", "total_row_idx": "last"},
+            }
+        ],
+    }
+    errs = template_schemas.validate_template_payload("letterhead", invalid_payload)
+    paths = {e["path"] for e in errs}
+    assert "$.watermark_text" in paths
+    assert "$.body" in paths
+    assert "$.sections[0].callout.title" in paths
+    assert "$.sections[0].callout.body" in paths
+    assert "$.sections[0].table.total_row_idx" in paths
+
+
+def test_removed_unread_fields_remain_backwards_compatible_with_additional_properties() -> None:
+    assert (
+        template_schemas.validate_template_payload(
+            "print_pack_brochure",
+            {"doc_code": "BR-01", "classification": "LEGACY SAVED DEFAULT"},
+        )
+        == []
+    )
+    assert (
+        template_schemas.validate_template_payload(
+            "whitelabel_brand_kit",
+            {
+                "palette": [
+                    {
+                        "token": "brand_bg",
+                        "hex": "#0F172A",
+                        "paired_with": "#F8FAFC",
+                    }
+                ]
+            },
+        )
+        == []
+    )
+
+
 def test_get_schema_endpoint_returns_200_for_all_templates_and_404_for_partials() -> None:
     for name in sorted(EXPECTED_11_TEMPLATES):
         h = _FakeHandler()
