@@ -1665,6 +1665,11 @@ def save_tenant_asset(
                 except (ValueError, TypeError) as exc:
                     print(f"[tenant-branding] failed syncing asset metadata into studio_kit_json: {exc}", flush=True)
 
+            existing_tid = (
+                str(existing_row.get("tenant_id") or "").strip() or None
+                if existing_row is not None
+                else None
+            )
             if clean_slot == "logo":
                 rel_logo_path = f"{clean_slug}/{clean_slot}{ext}"
                 db.update_tenant_brand_logo(
@@ -1673,6 +1678,7 @@ def save_tenant_asset(
                     canonical_ctype,
                     fallback_config=logo_defaults,
                     studio_kit_json=updated_kit_json,
+                    owner_tenant_id=existing_tid,
                 )
             elif existing_row is not None and updated_kit_json is not None:
                 validated = branding.validate_tenant_brand_config(
@@ -1683,7 +1689,7 @@ def save_tenant_asset(
                     validated,
                     logo_mime=existing_row.get("logo_mime") or None,
                     studio_kit_json=updated_kit_json,
-                    tenant_id=str(existing_row.get("tenant_id") or "").strip() or None,
+                    tenant_id=existing_tid,
                 )
 
     return meta
@@ -2085,6 +2091,11 @@ def build_and_publish_tenant_site(
                 raise ValueError("Field 'source_date_epoch' must be a non-negative integer.") from exc
 
         # Ensure tenant_brands DB row exists and reflects site_enabled=True before compiling/publishing.
+        resolved_tenant_id = (
+            str(db_row.get("tenant_id") or "").strip() or None
+            if db_row is not None
+            else (str(kit.get("tenant_id") or "").strip() or None if isinstance(kit, dict) else None)
+        )
         if db_row is None and kit is not None:
             validated = branding.validate_tenant_brand_config(
                 clean_slug,
@@ -2093,16 +2104,23 @@ def build_and_publish_tenant_site(
             )
             serialized_kit = json.dumps(kit)
             with db.STATE_LOCK:
-                db.upsert_tenant_brand(
+                persisted_row = db.upsert_tenant_brand(
                     clean_slug,
                     validated,
                     studio_kit_json=serialized_kit,
+                    tenant_id=resolved_tenant_id,
                     site_enabled=True,
                     site_config=site_cfg,
                 )
+                resolved_tenant_id = str(persisted_row.get("tenant_id") or "").strip() or resolved_tenant_id
         else:
             with db.STATE_LOCK:
-                db.update_tenant_site_settings(clean_slug, site_enabled=True, site_config=site_cfg)
+                db.update_tenant_site_settings(
+                    clean_slug,
+                    site_enabled=True,
+                    site_config=site_cfg,
+                    tenant_id=resolved_tenant_id,
+                )
 
         matter_id = doc_helpers.validate_matter_id(
             overrides.get("matter_id") or DEFAULT_SITE_MATTER_ID
@@ -2198,6 +2216,7 @@ def build_and_publish_tenant_site(
                 site_enabled=True,
                 site_config=site_cfg,
                 studio_kit_json=updated_kit_json,
+                tenant_id=resolved_tenant_id,
             )
 
         return {
