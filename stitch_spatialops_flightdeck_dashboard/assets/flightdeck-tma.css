@@ -14,6 +14,7 @@
   --tma-warn: #F59E0B;
   --tma-danger: #FF5449;
   --tma-border: rgba(148, 163, 184, 0.24);
+  --tma-border-control: #64748B;
   --tma-border-strong: rgba(0, 242, 255, 0.45);
   --tma-radius: 8px;
   --tma-touch: 44px;
@@ -43,6 +44,7 @@ html.fd-tma-light {
   --fd-text-muted: var(--tma-muted);
   --fd-accent-error: var(--tma-danger);
   --tma-border: rgba(15, 23, 42, 0.16);
+  --tma-border-control: #64748B;
   --tma-border-strong: rgba(3, 105, 161, 0.55);
 }
 
@@ -77,7 +79,7 @@ html.fd-tma-light .fd-auth-drawer-label {
 html.fd-tma-light .fd-auth-token-input {
   background-color: var(--tma-surface);
   color: var(--tma-text);
-  border-color: var(--tma-border);
+  border-color: var(--tma-border-control);
 }
 
 html.fd-tma-light .fd-auth-token-input::placeholder {
@@ -877,7 +879,7 @@ html.fd-tma-light .tma-btn-ghost:focus-visible {
   min-height: var(--tma-touch);
   padding: 10px 12px;
   border-radius: var(--tma-radius);
-  border: 1px solid var(--tma-border);
+  border: 1px solid var(--tma-border-control);
   background: var(--tma-bg);
   color: var(--tma-text);
   font-family: 'Inter', sans-serif;

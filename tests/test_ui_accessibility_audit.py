@@ -1,6 +1,13 @@
+import functools
 from html.parser import HTMLParser
+import http.server
+import json
 from pathlib import Path
 import re
+import socketserver
+import threading
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
@@ -930,3 +937,285 @@ def test_shared_base_css_consolidated_in_polish_and_not_duplicated_inline() -> N
             assert not inline_styles, (
                 f"{rel}: expected no inline <style> blocks after consolidating shared CSS"
             )
+
+
+def test_semantic_control_border_tokens_defined_in_desktop_and_tma_css() -> None:
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    tma_css = (DASHBOARD_DIR / "assets" / "flightdeck-tma.css").read_text(encoding="utf-8")
+
+    # Desktop tokens in :root (hairline divider token unchanged)
+    assert "--fd-border-hairline: var(--fd-brand-border, #1E293B);" in polish_css
+    assert "--fd-border-control: #64748B;" in polish_css
+    assert "--fd-border-control-hover: #94A3B8;" in polish_css
+
+    # Shared desktop controls use --fd-border-control at rest and --fd-border-control-hover on hover
+    assert ".fd-li-input { background-color: transparent; border: 1px solid transparent;" not in polish_css
+    for snippet in (
+        "select.fd-input { background-color: var(--fd-bg-canvas); border: 1px solid var(--fd-border-control);",
+        "select.fd-input:hover { border-color: var(--fd-border-control-hover); }",
+        ".fd-auth-token-input{",
+        "border:1px solid var(--fd-border-control);",
+        ".fd-li-input { background-color: transparent; border: 1px solid var(--fd-border-control);",
+        ".fd-li-select { background-color: #0F172A; border: 1px solid var(--fd-border-control);",
+        ".fd-portfolio-search{width:100%;padding:8px 36px 8px 34px;background:var(--fd-bg-canvas);border:1px solid var(--fd-border-control);",
+        ".fd-portfolio-select{padding:4px 8px;border-radius:4px;border:1px solid var(--fd-border-control);",
+        ".fd-brand-select { appearance: auto; padding: 5px 10px; border-radius: 4px; background: #111C33; color: #F8FAFC; border: 1px solid var(--fd-border-control);",
+        ".fd-brand-select:hover { border-color: var(--fd-border-control-hover); }",
+        'button[role="switch"].border-outline-variant{border-color:var(--fd-border-control)}',
+        'button[role="switch"].border-outline-variant:hover',
+    ):
+        assert snippet in polish_css, f"flightdeck-polish.css missing expected control border rule: {snippet}"
+
+    # TMA dark and light themes define --tma-border-control and apply it to controls
+    root_block = re.search(r":root\s*\{[^}]*\}", tma_css, re.DOTALL)
+    light_block = re.search(r"html\.fd-tma-light\s*\{[^}]*\}", tma_css, re.DOTALL)
+    assert root_block is not None and light_block is not None
+    assert "--tma-border-control: #64748B;" in root_block.group(0)
+    assert "--tma-border-control: #64748B;" in light_block.group(0)
+    assert "border: 1px solid var(--tma-border-control);" in tma_css
+    assert re.search(
+        r"html\.fd-tma-light\s+\.fd-auth-token-input\s*\{[^}]*border-color:\s*var\(--tma-border-control\);",
+        tma_css,
+        re.DOTALL,
+    ) is not None
+    assert re.search(
+        r"\.tma-select:focus\s*\{[^}]*border-color:\s*var\(--tma-accent\);",
+        tma_css,
+        re.DOTALL,
+    ) is not None
+
+
+class _AuditStaticHandler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path.startswith("/api/") or path == "/healthz":
+            if path == "/api/matters":
+                payload: dict[str, object] = {
+                    "matters": [
+                        {
+                            "matter_id": "MAT-20261228-001",
+                            "nickname": "Alpha Site",
+                            "entity": "SpatialOps",
+                            "selectedStage": "03",
+                            "isolated": False,
+                        }
+                    ]
+                }
+            elif path in ("/api/health", "/healthz"):
+                payload = {"status": "ok", "ok": True}
+            elif path == "/api/templates":
+                payload = {"templates": []}
+            else:
+                payload = {"ok": True}
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/":
+            self.path = "/index.html"
+        super().do_GET()
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
+class _AuditThreadingServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+    daemon_threads = True
+
+
+_SC1411_CONTROL_AUDIT_JS = r"""
+() => {
+  const parseRgba = (str) => {
+    if (!str || str === 'transparent') return [0, 0, 0, 0];
+    const m = str.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    return [parseFloat(m[1]), parseFloat(m[2]), parseFloat(m[3]), m[4] === undefined ? 1 : parseFloat(m[4])];
+  };
+  const composite = (fg, bg) => {
+    const a = fg[3];
+    return [
+      fg[0] * a + bg[0] * (1 - a),
+      fg[1] * a + bg[1] * (1 - a),
+      fg[2] * a + bg[2] * (1 - a),
+      1,
+    ];
+  };
+  const relLum = ([r, g, b]) => {
+    const f = (c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const contrast = (c1, c2) => {
+    const l1 = relLum(c1);
+    const l2 = relLum(c2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const effectiveBg = (el) => {
+    const chain = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+      if (bg && bg[3] > 0) chain.push(bg);
+      if (bg && bg[3] >= 1) break;
+      cur = cur.parentElement;
+    }
+    let acc = [11, 10, 16, 1];
+    for (let i = chain.length - 1; i >= 0; i--) {
+      acc = composite(chain[i], acc);
+    }
+    return acc;
+  };
+  const isVisible = (el) => {
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1) return false;
+    if (el.classList.contains('sr-only')) return false;
+    return true;
+  };
+
+  const exemptNativeTypes = new Set(['hidden', 'checkbox', 'radio', 'file', 'range', 'color', 'submit', 'button']);
+  const results = [];
+  let exemptNativeCount = 0;
+
+  for (const el of document.querySelectorAll('input, select, textarea, [role="switch"]')) {
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'input' && exemptNativeTypes.has(type)) {
+      if (type === 'checkbox' || type === 'radio') exemptNativeCount += 1;
+      continue;
+    }
+    if (!isVisible(el)) continue;
+
+    const cs = getComputedStyle(el);
+    const bw = parseFloat(cs.borderTopWidth) || 0;
+    const bc = parseRgba(cs.borderTopColor);
+    const ownBg = effectiveBg(el);
+    const parentBg = el.parentElement ? effectiveBg(el.parentElement) : ownBg;
+    const borderEff = bc ? composite(bc, parentBg) : ownBg;
+    const ratioOwn = bw > 0 ? contrast(borderEff, ownBg) : contrast(ownBg, parentBg);
+    const ratioParent = bw > 0 ? contrast(borderEff, parentBg) : contrast(ownBg, parentBg);
+    results.push({
+      tag,
+      type,
+      role: el.getAttribute('role') || '',
+      id: el.id || '',
+      borderWidth: bw,
+      borderColor: cs.borderTopColor,
+      ratioOwn: Number(ratioOwn.toFixed(2)),
+      ratioParent: Number(ratioParent.toFixed(2)),
+      ratio: Number(Math.max(ratioOwn, ratioParent).toFixed(2)),
+    });
+  }
+  return { controls: results, exemptNativeCount };
+}
+"""
+
+
+def test_sc1411_control_border_nontext_contrast_all_views_and_tma_themes() -> None:
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    handler = functools.partial(_AuditStaticHandler, directory=str(DASHBOARD_DIR))
+    server = _AuditThreadingServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+
+    views: list[tuple[str, str, str | None]] = [
+        ("index", "/index.html", None),
+        ("pipeline", "/pipeline.html", None),
+        ("branding", "/branding.html", None),
+        ("stage_00", "/stage_00_intake_router_canonical_json/code.html", None),
+        ("stage_01", "/stage_01_build_solution_planner_01b/code.html", None),
+        ("stage_02", "/stage_02_build_doc_executor_02b/code.html", None),
+        ("stage_02c", "/stage_02c_pre_compile_qa_colab_status/code.html", None),
+        ("stage_03", "/stage_03_rev_invoicer_mode_1_mode_2/code.html", None),
+        ("stage_04", "/stage_04_drive_catalog_architect/code.html", None),
+        ("stage_05", "/stage_05_self_improvement_architect/code.html", None),
+        ("tma_dark", "/tma.html", "dark"),
+        ("tma_light", "/tma.html", "light"),
+    ]
+
+    failures: list[tuple[str, dict[str, object]]] = []
+    switch_ratios: dict[str, float] = {}
+    total_controls = 0
+    total_exempt_native = 0
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            try:
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                for view_name, route, tma_theme in views:
+                    if tma_theme is not None:
+                        page.set_viewport_size({"width": 390, "height": 844})
+                    else:
+                        page.set_viewport_size({"width": 1440, "height": 900})
+
+                    page.goto(base_url + route, wait_until="load")
+                    page.wait_for_timeout(200)
+
+                    if tma_theme == "light":
+                        page.evaluate("document.documentElement.classList.add('fd-tma-light')")
+                    elif tma_theme == "dark":
+                        page.evaluate("document.documentElement.classList.remove('fd-tma-light')")
+
+                    if tma_theme is not None:
+                        intake_btn = page.locator("nav.tma-tabbar button", has_text="Intake")
+                        if intake_btn.count() > 0:
+                            intake_btn.first.click()
+                            page.wait_for_timeout(120)
+
+                    audit = page.evaluate(_SC1411_CONTROL_AUDIT_JS)
+                    controls = audit["controls"]
+                    total_controls += len(controls)
+                    total_exempt_native += audit["exemptNativeCount"]
+
+                    for ctrl in controls:
+                        if ctrl["ratio"] < 3.0:
+                            failures.append((view_name, ctrl))
+                        if ctrl["role"] == "switch" and ctrl["id"]:
+                            switch_ratios[ctrl["id"]] = ctrl["ratio"]
+
+                    # Verify keyboard focus indicator preserved on Stage 03 switch & TMA input
+                    if view_name == "stage_03":
+                        page.locator("#m1-pilot-zero").focus()
+                        page.keyboard.press("Shift+Tab")
+                        page.keyboard.press("Tab")
+                        focus_info = page.evaluate(
+                            "() => { const el = document.activeElement; const cs = getComputedStyle(el); return { outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineColor: cs.outlineColor }; }"
+                        )
+                        assert focus_info["outlineStyle"] == "solid" and focus_info["outlineWidth"] == "2px", (
+                            f"Expected 2px solid keyboard focus outline on Stage 03, got {focus_info}"
+                        )
+                    elif view_name == "tma_light":
+                        tma_input = page.locator(".tma-input").first
+                        if tma_input.count() > 0:
+                            tma_input.focus()
+                            focused_border = page.evaluate(
+                                "() => getComputedStyle(document.querySelector('.tma-input')).borderTopColor"
+                            )
+                            assert focused_border == "rgb(3, 105, 161)", (
+                                f"TMA light-mode focus border should use --tma-accent (#0369A1), got {focused_border}"
+                            )
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert total_controls >= 44, f"Expected at least 44 audited controls across 11 views, found {total_controls}"
+    assert total_exempt_native >= 1, "Expected native checkbox/radio controls to be recognized and exempted"
+    assert not failures, f"WCAG 2.2 SC 1.4.11 non-text contrast failures (< 3.0:1): {failures}"
+
+    for switch_id in ("planner-lock-switch", "m1-pilot-zero", "freeze-toggle"):
+        assert switch_id in switch_ratios, f"Expected switch #{switch_id} to be audited"
+        assert switch_ratios[switch_id] >= 3.75, (
+            f"Switch #{switch_id} track contrast {switch_ratios[switch_id]}:1 below expected >= 3.75:1"
+        )
