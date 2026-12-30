@@ -675,6 +675,7 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
     metricScore: metricScore.textContent,
     metricVerdict: metricVerdict.textContent,
     badge: badge.textContent,
+    badgeClass: badge.className,
     weighted: weighted.textContent,
     margin: marginIn.value,
     repeat: repeatIn.value,
@@ -719,6 +720,7 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
     metricScore: metricScore.textContent,
     metricVerdict: metricVerdict.textContent,
     badge: badge.textContent,
+    badgeClass: badge.className,
     weighted: weighted.textContent,
     persistedScore: env.sandbox.loadState().viability_score,
     persistedFactors: env.sandbox.loadState().viability_factors,
@@ -761,6 +763,7 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
         "speed": "",
         "disabled": False,
     }
+    assert "bg-tertiary-container" in out["scoredFocused"].pop("badgeClass")
     assert out["scoredFocused"] == {
         "metricScore": "79.3 / 100",
         "metricVerdict": "PILOT PASS",
@@ -772,6 +775,10 @@ def test_stage01b_million_o_meter_hydration_and_scoring_action() -> None:
     }
     assert out["marginAfterBlur"] == "82"
     assert out["frozenDisabled"] is True
+    hold_badge_cls = out["afterSubmit"].pop("badgeClass")
+    assert "bg-secondary-container" in hold_badge_cls
+    assert "text-on-secondary-container" in hold_badge_cls
+    assert "border-secondary" in hold_badge_cls
     assert out["afterSubmit"] == {
         "callCount": 1,
         "reqBody": {"matter_id": "MAT-20261226-001", "margin": 60, "repeatability": 50, "speed": 40},
