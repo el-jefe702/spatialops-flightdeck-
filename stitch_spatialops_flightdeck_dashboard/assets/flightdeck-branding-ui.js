@@ -207,6 +207,8 @@
       document_schemas: DEFAULT_SELECTED_SCHEMAS.slice(),
       latestKit: null,
       wizardDirty: false,
+      sharedTemplatesDirty: false,
+      perTemplateDirty: false,
       templatesDirty: false,
       isDirty: false,
       lastSelectedTenant: '',
@@ -265,6 +267,7 @@
   }
 
   function syncDirtyUI() {
+    state.templatesDirty = Boolean(state.sharedTemplatesDirty || state.perTemplateDirty);
     state.isDirty = Boolean(state.wizardDirty || state.templatesDirty);
     const badge = $('brand-unsaved-badge');
     if (badge) badge.hidden = !state.isDirty;
@@ -278,13 +281,20 @@
       state.wizardDirty = true;
     } else {
       state.wizardDirty = false;
+      state.sharedTemplatesDirty = false;
+      state.perTemplateDirty = false;
       state.templatesDirty = false;
     }
     syncDirtyUI();
   }
 
-  function setTemplatesDirty(dirty) {
-    state.templatesDirty = Boolean(dirty);
+  function setSharedTemplatesDirty(dirty) {
+    state.sharedTemplatesDirty = Boolean(dirty);
+    syncDirtyUI();
+  }
+
+  function setPerTemplateDirty(dirty) {
+    state.perTemplateDirty = Boolean(dirty);
     syncDirtyUI();
   }
 
@@ -3417,6 +3427,7 @@
         }
         state.activeSchema = res.data;
         renderSchemaForm(res.data, templateName);
+        setPerTemplateDirty(false);
       })
       .catch(function (err) {
         showStatus('Schema fetch failed: ' + (err && err.message ? err.message : 'error'), true);
@@ -3476,10 +3487,10 @@
     input.dataset.schemaType = propSchema.type || 'string';
     if (propSchema.description) input.title = propSchema.description;
     input.addEventListener('input', function () {
-      setTemplatesDirty(true);
+      setPerTemplateDirty(true);
     });
     input.addEventListener('change', function () {
-      setTemplatesDirty(true);
+      setPerTemplateDirty(true);
     });
     wrap.appendChild(input);
 
@@ -3639,6 +3650,7 @@
       if (res && res.ok && res.data) {
         state.savedTemplateDefaults[tname] = res.data;
         setTemplateEnabled(tname, enabled, { markDirty: false });
+        setPerTemplateDirty(false);
         showStatus('Saved schema-validated defaults for "' + tname + '" (' + slug + ').', false);
       } else {
         const detail = (res && res.data && (res.data.detail || res.data.error)) || 'Save failed';
@@ -4000,7 +4012,7 @@
           state.enabledTemplates = [];
         }
         renderTemplateSwitches();
-        setTemplatesDirty(true);
+        setSharedTemplatesDirty(true);
       });
     }
 
@@ -4015,12 +4027,12 @@
       if (!el) return;
       el.addEventListener('input', function () {
         readTemplateDefaultsIntoState();
-        setTemplatesDirty(true);
+        setSharedTemplatesDirty(true);
       });
       if (el.tagName === 'SELECT') {
         el.addEventListener('change', function () {
           readTemplateDefaultsIntoState();
-          setTemplatesDirty(true);
+          setSharedTemplatesDirty(true);
         });
       }
     });
@@ -4032,7 +4044,7 @@
         if (tname) {
           setTemplateEnabled(tname, Boolean(perTplToggle.checked), { markDirty: true });
         } else {
-          setTemplatesDirty(true);
+          setSharedTemplatesDirty(true);
         }
       });
     }
@@ -4060,7 +4072,7 @@
         if (state.selectedTemplate && state.activeSchema) {
           delete state.savedTemplateDefaults[state.selectedTemplate];
           renderSchemaForm(state.activeSchema, state.selectedTemplate);
-          setTemplatesDirty(true);
+          setPerTemplateDirty(true);
           showStatus('Reset form fields to schema defaults (save to persist).', false);
         }
       });
@@ -4198,7 +4210,7 @@
     }
     renderTemplateSwitches();
     if (opts.markDirty) {
-      setTemplatesDirty(true);
+      setSharedTemplatesDirty(true);
     }
   }
 
@@ -4243,7 +4255,7 @@
         }
         row.classList.toggle('is-enabled', cb.checked);
         updateEnableAllState();
-        setTemplatesDirty(true);
+        setSharedTemplatesDirty(true);
       });
 
       const info = document.createElement('div');
@@ -4349,7 +4361,7 @@
           writeTemplateDefaultsIntoForm();
           renderTemplateSwitches();
         }
-        setTemplatesDirty(false);
+        setSharedTemplatesDirty(false);
         if (!silent) {
           showStatus('Saved Typst template defaults (' + state.enabledTemplates.length + ' / ' + state.templatesCatalog.length + ' templates enabled).', false);
         }
