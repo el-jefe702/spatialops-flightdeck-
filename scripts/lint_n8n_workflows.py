@@ -13,8 +13,12 @@ Checks exported n8n workflows for:
 6. Silent ``'internal'`` / ``"internal"`` fallbacks for ``tenant_id`` or ``X-Tenant-Id``.
 7. Missing ``X-Tenant-Id`` header on tenant-scoped FlightDeck / Print Runner / Tier 3
    worker HTTP callback nodes.
-8. Fail-open error alert gating in ``errorTrigger`` workflows.
+8. Fail-open error alert gating and dead-end ``Set`` / ``NoOp`` sinks in ``errorTrigger``
+   workflows.
 9. Non-atomic Redis ``GET`` -> ``IF`` -> ``DEL`` lock release chains.
+10. Active ``errorWorkflow`` callers outside the strictly internal infrastructure allowlist
+    omitting ``$execution.customData.set`` propagation for ``tenant_id``, ``isolation``,
+    and ``is_external_tenant``.
 """
 
 from __future__ import annotations
@@ -45,6 +49,17 @@ FAIL_OPEN_EXTERNAL_TENANT_RE = re.compile(
     r"""Boolean\s*\(\s*tenantId\s*\)\s*&&\s*!INTERNAL_TENANT_IDS\.has\s*\(""",
 )
 HTTP_NODE_TYPES = frozenset({"n8n-nodes-base.httpRequest", "n8n-nodes-base.httpRequestTool"})
+INFRASTRUCTURE_ERROR_ALERT_ALLOWLIST = frozenset(
+    {
+        "uCMJICS5EbQRQt48",  # Automated Pipeline Checks (Pre-Flight Gate)
+        "WMStuQYXo6NEiHtb",  # FlightDeck Colab URL Sync
+    }
+)
+ERROR_WORKFLOW_DEAD_END_SINK_TYPES = frozenset({"n8n-nodes-base.set", "n8n-nodes-base.noOp"})
+REQUIRED_ERROR_CUSTOM_DATA_KEYS = ("tenant_id", "isolation", "is_external_tenant")
+CUSTOM_DATA_SET_KEY_RE = re.compile(
+    r"""\$execution\s*(?:\?\.|\.)\s*customData\s*(?:\?\.|\.)\s*set\s*\(\s*['"]([A-Za-z0-9_]+)['"]""",
+)
 
 
 def strip_js_comments(code: str) -> str:
@@ -555,6 +570,69 @@ def lint_workflow_data(workflow: dict[str, Any], source: str = "<memory>") -> li
                         "message": (
                             f"Error workflow Telegram node '{tg_name}' must be gated behind an IF "
                             "node checking 'allow_internal_telegram' and 'is_external_tenant'."
+                        ),
+                    }
+                )
+
+        # Rule: Reject dead-end Set or NoOp sinks in errorTrigger workflows
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_type = str(node.get("type") or "")
+            if node_type not in ERROR_WORKFLOW_DEAD_END_SINK_TYPES:
+                continue
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+            if not _outgoing_targets(node_name):
+                findings.append(
+                    {
+                        "rule": "error-workflow-dead-end-sink",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": node_name,
+                        "mode": "",
+                        "message": (
+                            f"Error workflow node '{node_name}' ({node_type}) is a dead-end sink "
+                            "with zero outgoing connections; connect it to a durable audit sink "
+                            "(e.g. n8n-nodes-base.redis)."
+                        ),
+                    }
+                )
+    else:
+        # Rule: Callers routing to an errorWorkflow outside the infra allowlist must propagate
+        # tenant_id, isolation, and is_external_tenant via $execution.customData.set(...)
+        raw_settings = workflow.get("settings")
+        settings: dict[str, Any] = raw_settings if isinstance(raw_settings, dict) else {}
+        error_workflow_id = str(settings.get("errorWorkflow") or "").strip()
+        wf_id = str(workflow.get("id") or "").strip()
+        if error_workflow_id and wf_id not in INFRASTRUCTURE_ERROR_ALERT_ALLOWLIST:
+            propagated_keys: set[str] = set()
+            for node in nodes:
+                if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.code":
+                    continue
+                params = node.get("parameters")
+                if not isinstance(params, dict):
+                    continue
+                js_code = params.get("jsCode")
+                if not isinstance(js_code, str) or not js_code.strip():
+                    continue
+                cleaned_js = strip_js_comments(js_code)
+                for match in CUSTOM_DATA_SET_KEY_RE.finditer(cleaned_js):
+                    propagated_keys.add(match.group(1))
+            missing_keys = [
+                key for key in REQUIRED_ERROR_CUSTOM_DATA_KEYS if key not in propagated_keys
+            ]
+            if missing_keys:
+                findings.append(
+                    {
+                        "rule": "error-context-missing-custom-data",
+                        "source": source,
+                        "workflow": workflow_name,
+                        "node": "<workflow>",
+                        "mode": "",
+                        "message": (
+                            f"Workflow '{workflow_name}' routes failures to errorWorkflow "
+                            f"'{error_workflow_id}' but omits $execution.customData.set for "
+                            f"{', '.join(missing_keys)}."
                         ),
                     }
                 )

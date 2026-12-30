@@ -219,6 +219,20 @@
           "responseCode": 400
         }
       }
+    },
+    {
+      "id": "code-set-execution-error-context",
+      "name": "Set Execution Error Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        412,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $input.all().map((item, index) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const tenantId = String(inp.tenant_id ?? '').trim();\n  const isExternal =\n    inp.is_external_tenant === true ||\n    inp.isolation_guard_applied !== true ||\n    inp.internal_connectors_allowed === false ||\n    !tenantId;\n  const isolation = (!isExternal && inp.isolation === 'INTERNAL' && inp.isolated !== true)\n    ? 'INTERNAL'\n    : 'CLIENT-ISOLATED';\n  if (typeof $execution !== 'undefined' && $execution?.customData && typeof $execution.customData.set === 'function') {\n    $execution.customData.set('tenant_id', tenantId);\n    $execution.customData.set('isolation', isolation);\n    $execution.customData.set('is_external_tenant', String(isExternal));\n  }\n  return {\n    json: inp,\n    pairedItem: { item: index },\n  };\n});"
+      }
     }
   ],
   "connections": {
@@ -284,9 +298,9 @@
       "main": [
         [
           {
+            "node": "Set Execution Error Context",
             "type": "main",
-            "index": 0,
-            "node": "Has Matter ID?"
+            "index": 0
           }
         ],
         [
@@ -294,6 +308,17 @@
             "node": "Respond Tenant Rejected (400)",
             "type": "main",
             "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Execution Error Context": {
+      "main": [
+        [
+          {
+            "type": "main",
+            "index": 0,
+            "node": "Has Matter ID?"
           }
         ]
       ]
