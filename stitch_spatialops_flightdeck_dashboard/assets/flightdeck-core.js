@@ -2082,8 +2082,10 @@ function hasActiveAuthBanner() {
  const slot = _byId('fd-auth-notification-slot');
  return bar && slot ? Boolean(!bar.hidden && !slot.hidden) : Boolean((bar && !bar.hidden) || (slot && !slot.hidden));
 }
+const _isTmaAuthHost = () => Boolean(_byId('tma-auth-banner') && document.body && document.body.dataset && document.body.dataset.tmaApp === 'true');
 function showAuthNotification(status, message, data) {
  const displayText = _formatAuthNotificationText(status, message, data);
+ if (_isTmaAuthHost()) return displayText;
  const authKey = String(status || 403) + ':' + displayText;
  if (_authBannerDismissedKey && _authBannerDismissedKey === authKey) return displayText;
  const slot = _mountAuthNotificationSlot();
@@ -2129,10 +2131,11 @@ function toggleAuthDrawer(forceOpen) {
  const tokenInput = slot._tokenInput || _byId('fd-auth-token-input');
  if (!drawer) return false;
  const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : Boolean(drawer.hidden);
+ const tma = _isTmaAuthHost();
  const bannerHost = _qs('[data-auth-banner-slot]');
- if (bannerHost) bannerHost.hidden = false;
- slot.hidden = false;
- if (bar) bar.hidden = false;
+ if (bannerHost) bannerHost.hidden = tma && !nextOpen;
+ slot.hidden = tma && !nextOpen;
+ if (bar) bar.hidden = tma;
  drawer.hidden = !nextOpen;
  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', String(nextOpen));
  if (nextOpen && tokenInput && typeof tokenInput.focus === 'function') tokenInput.focus();
@@ -2143,45 +2146,28 @@ if (typeof window !== 'undefined') {
 }
 function _handleNonOidcAuthStatus(res) {
  if (!res) return res;
- if (res.ok) {
-  if (getAuthToken() && hasActiveAuthBanner()) {
-   hideAuthNotification(false);
-  }
-  return res;
- }
+ if (res.ok) { if (getAuthToken() && hasActiveAuthBanner()) hideAuthNotification(false); return res; }
  const status = Number(res.status) || 0;
  const data = res.data;
- const fallbackMsg = isTelegramAuthError(status, data)
-  ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.'
-  : 'Request failed';
+ const isTg = isTelegramAuthError(status, data);
+ const fallbackMsg = isTg ? 'Telegram session expired or unauthorized. Reopen the Mini App from Telegram.' : 'Request failed';
  let errorMessage = res.errorMessage || extractApiErrorMessage(data, status, fallbackMsg);
+ const noMsg = !data || (!data.message && !data.error);
+ const tma = _isTmaAuthHost();
+ const notify = (c) => (tma ? _formatAuthNotificationText(c, errorMessage, data) : showAuthNotification(c, errorMessage, data));
  if (status === 401) {
   clearAuthCredentials();
-  if (!data || (!data.message && !data.error)) errorMessage = isTelegramAuthError(status, data) ? _TMA_401_MSG : _AUTH_401_MSG;
-  errorMessage = showAuthNotification(401, errorMessage, data);
+  if (noMsg) errorMessage = isTg ? _TMA_401_MSG : _AUTH_401_MSG;
+  errorMessage = notify(401);
  } else if (status === 402) {
-  if (!data || (!data.message && !data.error)) {
-   errorMessage = 'Active workspace subscription or quota required (HTTP 402).';
-  }
+  if (noMsg) errorMessage = 'Active workspace subscription or quota required (HTTP 402).';
  } else if (status === 403) {
-  if (!data || (!data.message && !data.error)) {
-   errorMessage = isTelegramAuthError(status, data)
-    ? fallbackMsg
-    : 'Permission denied for your tenant or role (HTTP 403).';
-  }
-  const handledByPaywallModal = isBillingPaywallResponse(status, data) &&
-   typeof window !== 'undefined' &&
-   typeof window.openBillingRecoveryModal === 'function';
-  if (!handledByPaywallModal) {
-   errorMessage = showAuthNotification(403, errorMessage, data);
+  if (noMsg) errorMessage = isTg ? fallbackMsg : 'Permission denied for your tenant or role (HTTP 403).';
+  if (!(isBillingPaywallResponse(status, data) && typeof window !== 'undefined' && typeof window.openBillingRecoveryModal === 'function')) {
+   errorMessage = notify(403);
   }
  }
- return {
-  ok: false,
-  status: status,
-  data: data,
-  errorMessage: errorMessage
- };
+ return { ok: false, status, data, errorMessage };
 }
 function getAuthToken() {
  if (_memoryAuthToken) return _memoryAuthToken;
@@ -4994,7 +4980,6 @@ function refreshStage03PricingUI(state) {
  }
  refreshStage03Mode2GateUI(s);
 }
-// Health telemetry hydration
 function normalizeHealthStatus(raw) {
  const s = String(raw || 'unknown').toLowerCase();
  if (s === 'ok' || s === 'degraded' || s === 'offline' || s === 'unconfigured') return s;
@@ -5103,7 +5088,6 @@ function applyHealthTelemetryToUI(health) {
   }
  }
 }
-// Shared live step timeline & async job runner
 const _ACTIVE_STAGE_JOBS = {};
 function _fmtElapsed(ms) {
  const secs = Math.max(0, Number(ms || 0)) / 1000;
@@ -5370,7 +5354,6 @@ window.FlightDeckJobRunner = {
  run: runAsyncStageJob,
  applyHealthTelemetryToUI: applyHealthTelemetryToUI
 };
-/* --- Shared Dirty-State Registry, Debounced Draft Autosave & Switch Guard --- */
 const CANONICAL_MATTER_ID_RE = /^MAT-\d{8}-\d{3}$/;
 const FD_LOCAL_DEBOUNCE_MS = 300;
 const FD_REMOTE_DEBOUNCE_MS = 1500;

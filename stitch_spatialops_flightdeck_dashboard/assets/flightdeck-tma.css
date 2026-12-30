@@ -392,8 +392,13 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   width: 100%;
 }
 
+#tma-view-status {
+  padding-bottom: calc(var(--tma-nav-h) + env(safe-area-inset-bottom, 0px) + 24px);
+}
+
 .tma-status-footer {
-  padding: 8px 4px 2px;
+  padding: 12px 4px calc(16px + env(safe-area-inset-bottom, 0px));
+  margin-bottom: 8px;
   border-top: 1px solid var(--tma-border);
   text-align: center;
 }
@@ -645,6 +650,25 @@ html.fd-tma-light .tma-btn-danger:focus-visible {
   min-height: 36px;
   padding: 6px 10px;
   font-size: 12px;
+}
+
+.tma-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--tma-muted);
+}
+
+.tma-btn-ghost:hover,
+.tma-btn-ghost:focus-visible {
+  background: rgba(255, 84, 73, 0.12);
+  border-color: transparent;
+  color: var(--tma-text);
+}
+
+html.fd-tma-light .tma-btn-ghost:hover,
+html.fd-tma-light .tma-btn-ghost:focus-visible {
+  background: rgba(185, 28, 28, 0.08);
+  color: var(--tma-text);
 }
 
 .tma-btn .material-symbols-outlined {
