@@ -301,6 +301,7 @@ def _run_stage02c_zola_site_build(
     site_manifest_name: str,
     is_async: bool,
     non_blocking: bool,
+    route_key: str = "POST /api/stage02c/compile-site",
 ) -> str:
     """Compile and persist a Stage 02c Zola static site without mutating Gate 02c."""
     ctx.check_canceled()
@@ -439,6 +440,13 @@ def _run_stage02c_zola_site_build(
         )
         manifest_file = str(site_tree_res.get("manifest_name") or site_manifest_name)
         with STATE_LOCK:
+            cur = db.get_state(tenant_id, mid)
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                route_key, cur, matter_id=mid
+            )
+            if not ok_guard:
+                ctx.data["error_result"] = guard_err
+                raise stage_guards.PreconditionConflictError(guard_code, guard_err)
             updated_state = db.update_state(
                 tenant_id,
                 {
@@ -471,7 +479,7 @@ def _run_stage02c_zola_site_build(
             "site_tree_persisted": True,
         }
         return f"Compiled static site {site_zip_name} ({result.file_count} files)"
-    except job_runner.JobCanceledError:
+    except (job_runner.JobCanceledError, stage_guards.PreconditionConflictError):
         raise
     except Exception as exc:
         print(
@@ -495,6 +503,13 @@ def _run_stage02c_zola_site_build(
             )
         )[:240]
         with STATE_LOCK:
+            cur = db.get_state(tenant_id, mid)
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                route_key, cur, matter_id=mid
+            )
+            if not ok_guard:
+                ctx.data["error_result"] = guard_err
+                raise stage_guards.PreconditionConflictError(guard_code, guard_err)
             updated_state = db.update_state(
                 tenant_id,
                 {
@@ -1102,6 +1117,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 site_manifest_name=site_manifest_name,
                 is_async=is_async,
                 non_blocking=True,
+                route_key="POST /api/stage02c/compile",
             )
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
@@ -1300,6 +1316,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 site_manifest_name=site_manifest_name,
                 is_async=is_async,
                 non_blocking=False,
+                route_key="POST /api/stage02c/compile-site",
             )
 
         def _finalize_02c_site(ctx: job_runner.JobContext) -> dict[str, Any]:
@@ -1338,6 +1355,9 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             _step_prepare_site_payload(sync_ctx)
             _step_zola_site_build_standalone(sync_ctx)
             self._send_json(200, _finalize_02c_site(sync_ctx))
+        except stage_guards.PreconditionConflictError as exc:
+            self._send_json(exc.http_status, exc.error_payload)
+            return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "matter_id": mid})
         except Exception as e:
@@ -2575,22 +2595,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         mdir = matter_dir(tenant_id, mid) if matter_scoped else ""
         allowed_asset_roots = [project_root] + ([mdir] if mdir else [])
         compile_assets: dict[str, str] = {}
-        for asset_field in ("signature_image", "watermark_image", "stamp_image"):
-            raw_asset = sanitized_payload.get(asset_field)
-            if raw_asset is None or not str(raw_asset).strip():
-                continue
-            try:
-                resolved_asset = resolve_letterhead_asset_path(raw_asset, allowed_asset_roots)
-            except ValueError as exc:
-                self._send_json(400, {"error": "invalid_asset_path", "field": asset_field, "detail": str(exc)})
-                return True
-            if branding.is_within_typst_root(resolved_asset):
-                rel_asset = branding.typst_asset_path(resolved_asset)
-            else:
-                rel_asset = f"/assets/{asset_field}_{os.path.basename(resolved_asset)}"
-            compile_assets[rel_asset] = resolved_asset
-            sanitized_payload[asset_field] = rel_asset
-
         ts_override = body.get("creation_timestamp")
         if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
             ts_override = body.get("build_timestamp")
@@ -2600,6 +2604,51 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         )
 
         with contextlib.ExitStack() as stack:
+            s3_asset_stage_dir: str | None = None
+            for asset_field in ("signature_image", "watermark_image", "stamp_image"):
+                raw_asset = sanitized_payload.get(asset_field)
+                if raw_asset is None or not str(raw_asset).strip():
+                    continue
+                try:
+                    resolved_asset = resolve_letterhead_asset_path(raw_asset, allowed_asset_roots)
+                except ValueError as exc:
+                    resolved_asset = ""
+                    if matter_scoped and doc_helpers.is_s3_enabled():
+                        raw_str = str(raw_asset).strip()
+                        ext = os.path.splitext(raw_str)[1].lower()
+                        if (
+                            "\x00" not in raw_str
+                            and "/" not in raw_str
+                            and "\\" not in raw_str
+                            and ".." not in raw_str
+                            and ext in doc_helpers._LETTERHEAD_IMAGE_EXTS
+                        ):
+                            try:
+                                asset_bytes = doc_helpers.get_matter_bytes(mid, raw_str, tenant_id=tenant_id)
+                            except ValueError:
+                                asset_bytes = None
+                            if asset_bytes is not None:
+                                if s3_asset_stage_dir is None:
+                                    s3_asset_stage_dir = stack.enter_context(
+                                        tempfile.TemporaryDirectory(prefix="flightdeck_letterhead_assets_")
+                                    )
+                                try:
+                                    staged_path = safe_join(s3_asset_stage_dir, os.path.basename(raw_str))
+                                    with open(staged_path, "wb") as afh:
+                                        afh.write(asset_bytes)
+                                    resolved_asset = resolve_letterhead_asset_path(raw_str, [s3_asset_stage_dir])
+                                except ValueError:
+                                    resolved_asset = ""
+                    if not resolved_asset:
+                        self._send_json(400, {"error": "invalid_asset_path", "field": asset_field, "detail": str(exc)})
+                        return True
+                if branding.is_within_typst_root(resolved_asset):
+                    rel_asset = branding.typst_asset_path(resolved_asset)
+                else:
+                    rel_asset = f"/assets/{asset_field}_{os.path.basename(resolved_asset)}"
+                compile_assets[rel_asset] = resolved_asset
+                sanitized_payload[asset_field] = rel_asset
+
             raw_fname = str(body.get("filename") or "").strip()
             if matter_scoped:
                 stem = safe_slug(os.path.splitext(raw_fname)[0]) if raw_fname else f"{mid}_Letterhead_{rev}"
@@ -2691,17 +2740,28 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                         f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
                         f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
                     )
+                    ok_guard = True
+                    guard_code = 200
+                    guard_err: dict[str, Any] = {}
                     try:
                         with STATE_LOCK:
-                            state = db.update_state(
-                                tenant_id,
-                                {
-                                    "matter_id": mid,
-                                    "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
-                                },
+                            cur = db.get_state(tenant_id, mid)
+                            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                                "POST /api/templates/letterhead/compile", cur, matter_id=mid
                             )
+                            if ok_guard:
+                                state = db.update_state(
+                                    tenant_id,
+                                    {
+                                        "matter_id": mid,
+                                        "event": f"Compiled letterhead {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']})",
+                                    },
+                                )
                     except LookupError:
                         self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+                        return True
+                    if not ok_guard:
+                        self._send_json(guard_code, guard_err)
                         return True
 
                 resp_body: dict[str, Any] = {
@@ -2832,36 +2892,46 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         tdir = tenant_dir(tenant_id, create=True)
         mdir = matter_dir(tenant_id, mid)
 
-        raw_payload_file = body.get("payload_file")
-        resolved_payload_file: str | None = None
-        if raw_payload_file is not None and str(raw_payload_file).strip():
-            cand_pf = str(raw_payload_file).strip()
-            examples_dir = os.path.join(branding._PROJECT_ROOT, "templates", "examples")
-            try:
-                if os.path.isabs(cand_pf):
-                    if branding._is_within_dir(cand_pf, examples_dir):
-                        resolved_payload_file = os.path.realpath(cand_pf)
-                    else:
-                        resolved_payload_file = ensure_within_data_dir(cand_pf, base_dir=tdir)
-                else:
-                    cand_in_examples = os.path.join(branding._PROJECT_ROOT, cand_pf.lstrip("/"))
-                    if os.path.isfile(cand_in_examples) and branding._is_within_dir(cand_in_examples, examples_dir):
-                        resolved_payload_file = os.path.realpath(cand_in_examples)
-                    else:
-                        resolved_payload_file = safe_join(mdir, os.path.basename(cand_pf))
-            except ValueError:
-                self._send_json(400, {"status": "ERROR", "error": "invalid_payload_file"})
-                return True
-            if not resolved_payload_file or not os.path.isfile(resolved_payload_file):
-                self._send_json(404, {"status": "ERROR", "error": "payload_file_not_found"})
-                return True
-
         spec = branding.DYNAMIC_TEMPLATES[template_name]
         stem = spec["output_stem"]
         pdf_name = f"{mid}_{stem}_{rev}.pdf"
         meta_name = typst_runner.sidecar_meta_path(pdf_name)
         build_log_name = f"{mid}_{stem}_{rev}_build_log.json"
         with contextlib.ExitStack() as stack:
+            raw_payload_file = body.get("payload_file")
+            resolved_payload_file: str | None = None
+            if raw_payload_file is not None and str(raw_payload_file).strip():
+                cand_pf = str(raw_payload_file).strip()
+                examples_dir = os.path.join(branding._PROJECT_ROOT, "templates", "examples")
+                try:
+                    if os.path.isabs(cand_pf):
+                        if branding._is_within_dir(cand_pf, examples_dir):
+                            resolved_payload_file = os.path.realpath(cand_pf)
+                        else:
+                            resolved_payload_file = ensure_within_data_dir(cand_pf, base_dir=tdir)
+                    else:
+                        cand_in_examples = os.path.join(branding._PROJECT_ROOT, cand_pf.lstrip("/"))
+                        if os.path.isfile(cand_in_examples) and branding._is_within_dir(cand_in_examples, examples_dir):
+                            resolved_payload_file = os.path.realpath(cand_in_examples)
+                        elif doc_helpers.is_s3_enabled():
+                            raw_pf_bytes = doc_helpers.get_matter_bytes(mid, cand_pf, tenant_id=tenant_id)
+                            if raw_pf_bytes is not None:
+                                pf_stage_dir = stack.enter_context(
+                                    tempfile.TemporaryDirectory(prefix="flightdeck_payload_s3_")
+                                )
+                                staged_pf = safe_join(pf_stage_dir, os.path.basename(cand_pf))
+                                with open(staged_pf, "wb") as pfh:
+                                    pfh.write(raw_pf_bytes)
+                                resolved_payload_file = staged_pf
+                        else:
+                            resolved_payload_file = safe_join(mdir, os.path.basename(cand_pf))
+                except ValueError:
+                    self._send_json(400, {"status": "ERROR", "error": "invalid_payload_file"})
+                    return True
+                if not resolved_payload_file or not os.path.isfile(resolved_payload_file):
+                    self._send_json(404, {"status": "ERROR", "error": "payload_file_not_found"})
+                    return True
+
             compile_dir = (
                 stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_dynamic_"))
                 if doc_helpers.is_s3_enabled()
@@ -3118,20 +3188,31 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 self._send_json(500, {"status": "ERROR", "exit_code": 1, "error": str(exc)})
                 return True
 
+        ok_guard = True
+        guard_code = 200
+        guard_err: dict[str, Any] = {}
         try:
             with STATE_LOCK:
-                updated_state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "event": (
-                            f"Stage {spec['stage']} compiled {result['pdf_file']} "
-                            f"({result['pdf_bytes']} bytes · brand={result['brand']})"
-                        ),
-                    },
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    f"POST {path}", cur, matter_id=mid
                 )
+                if ok_guard:
+                    updated_state = db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "event": (
+                                f"Stage {spec['stage']} compiled {result['pdf_file']} "
+                                f"({result['pdf_bytes']} bytes · brand={result['brand']})"
+                            ),
+                        },
+                    )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
             return True
         pdf_url = (
             f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
