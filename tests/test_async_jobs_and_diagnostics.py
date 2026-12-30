@@ -32,6 +32,7 @@ import integrations  # noqa: E402
 import job_runner as jr  # noqa: E402
 import ollama_helpers  # noqa: E402
 import recursive_self_improve as rsi  # noqa: E402
+import request_helpers  # noqa: E402
 import routes_get  # noqa: E402
 import routes_stage01  # noqa: E402
 import routes_stage02  # noqa: E402
@@ -1604,10 +1605,12 @@ def test_jobs_api_tenant_scoping_and_write_rbac_e2e(
         server.server_close()
 
 
-def test_diagnostics_export_respects_tenant_job_scope(
+def test_diagnostics_export_includes_all_tenant_jobs_and_requires_admin(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
 
     with db.tenant_scope("tenant-victim"):
         victim_job = jr.start_job(
@@ -1630,7 +1633,34 @@ def test_diagnostics_export_respects_tenant_job_scope(
 
     exported_ids = {j["job_id"] for j in bundle["jobs"]}
     assert attacker_job["job_id"] in exported_ids
-    assert victim_job["job_id"] not in exported_ids
+    assert victim_job["job_id"] in exported_ids
+
+    admin_key = db.create_tenant_api_key(
+        tenant_id="internal",
+        role="internal_admin",
+        allowed_avenues=["SpatialOps"],
+        label="Diagnostics Admin",
+    )["api_key"]
+    non_admin_key = db.create_tenant_api_key(
+        tenant_id="tenant-attacker",
+        role="tenant_operator",
+        allowed_avenues=["SpatialOps"],
+        label="Diagnostics Non-Admin",
+    )["api_key"]
+
+    server, port = _start_api_server()
+    try:
+        st_forbidden, _ = _http_json(port, "GET", "/api/diagnostics/export", token=non_admin_key)
+        assert st_forbidden == 403
+
+        st_ok, export_resp = _http_json(port, "GET", "/api/diagnostics/export", token=admin_key)
+        assert st_ok == 200
+        http_job_ids = {j["job_id"] for j in export_resp["jobs"]}
+        assert attacker_job["job_id"] in http_job_ids
+        assert victim_job["job_id"] in http_job_ids
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_is_record_shared_blocked_variants() -> None:
@@ -1910,3 +1940,186 @@ def test_async_stage_jobs_body_only_tenant_id_enforces_isolation_e2e(
         server.shutdown()
         server.server_close()
         jr.reset_job_runner()
+
+
+def test_numeric_request_helpers_reject_invalid_values() -> None:
+    assert request_helpers.parse_query_limit({}, default=50) == 50
+    assert request_helpers.parse_query_limit({"limit": [""]}, default=50) == 50
+    assert request_helpers.parse_query_limit({"limit": ["25"]}, default=50) == 25
+    assert request_helpers.parse_query_limit({"limit": 10}, default=50) == 10
+
+    for bad_lim in (
+        {"limit": ["abc"]},
+        {"limit": ["true"]},
+        {"limit": ["false"]},
+        {"limit": ["nan"]},
+        {"limit": ["inf"]},
+        {"limit": ["-inf"]},
+        {"limit": ["1.5"]},
+        {"limit": True},
+        {"limit": False},
+        {"limit": [True]},
+        {"limit": float("nan")},
+        {"limit": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            request_helpers.parse_query_limit(bad_lim, default=50)
+
+    assert request_helpers.parse_float_field(0, field="x") == 0.0
+    assert request_helpers.parse_float_field(12.5, field="x") == 12.5
+    assert request_helpers.parse_float_field(" 8.25 ", field="x") == 8.25
+    assert request_helpers.parse_float_field(None, field="x", default=3.5) == 3.5
+
+    for bad_val in (
+        None,
+        True,
+        False,
+        "true",
+        "false",
+        "abc",
+        "",
+        "   ",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+        "inf",
+        "-inf",
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        [],
+        {},
+    ):
+        with pytest.raises(ValueError):
+            request_helpers.parse_float_field(bad_val, field="x")
+
+
+@pytest.mark.parametrize("bad_limit", ["abc", "true", "false", "nan", "inf", "-inf", "1.5"])
+def test_malformed_limit_query_returns_400_invalid_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    bad_limit: str,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+
+    for route in ("/api/jobs", "/api/diagnostics/export", "/api/events"):
+        h_bad = _FakeHandler(f"{route}?limit={bad_limit}")
+        routes_get.handle_get(h_bad)
+        assert h_bad.status_code == 400, f"{route}?limit={bad_limit} returned {h_bad.status_code}"
+        assert h_bad.payload["error"] == "invalid_limit"
+
+    # Valid and empty limits keep working
+    for route in ("/api/jobs?limit=5", "/api/jobs?limit=", "/api/diagnostics/export?limit=10", "/api/events?limit=10"):
+        h_ok = _FakeHandler(route)
+        routes_get.handle_get(h_ok)
+        assert h_ok.status_code == 200, f"{route} returned {h_ok.status_code}: {h_ok.payload}"
+
+
+def test_stage01b_stage03m1_and_stage03m2_reject_invalid_numeric_payloads(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+
+    mid = "MAT-20261230-901"
+    db.create_matter("internal", mid, entity="SpatialOps", isolated=False)
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "intake_summary": "Numeric validation test matter",
+            "gates": {"01": "LOCKED", "01b": "PILOT_PASS"},
+        },
+        allow_protected_gates=True,
+    )
+
+    bad_values: tuple[Any, ...] = ("not-a-number", True, False, None, float("nan"), float("inf"), float("-inf"), "NaN", "Infinity")
+
+    # 1. Stage 01b score
+    for field in ("margin", "repeatability", "speed"):
+        for bad_val in bad_values:
+            h = _FakeHandler("/api/stage01b/score")
+            body: dict[str, Any] = {"matter_id": mid, "margin": 80, "repeatability": 75, "speed": 70}
+            body[field] = bad_val
+            assert routes_stage01.handle_post_stage01(h, "/api/stage01b/score", body) is True
+            assert h.status_code == 400, f"stage01b {field}={bad_val!r} returned {h.status_code}"
+
+    # 2. Stage 03-M1 quote
+    for field in ("overhead_floor_usd", "tax_rate_pct", "deposit_value", "full_value_usd"):
+        for bad_val in bad_values:
+            h = _FakeHandler("/api/stage03m1/quote")
+            body = {"matter_id": mid, field: bad_val}
+            assert routes_stage01.handle_post_stage01(h, "/api/stage03m1/quote", body) is True
+            assert h.status_code == 400, f"stage03m1 {field}={bad_val!r} returned {h.status_code}"
+            assert h.payload["error"] == "invalid_parameter"
+
+    # Valid numeric strings/ints/floats on Stage 03-M1 still succeed
+    h_q_ok = _FakeHandler("/api/stage03m1/quote")
+    assert (
+        routes_stage01.handle_post_stage01(
+            h_q_ok,
+            "/api/stage03m1/quote",
+            {
+                "matter_id": mid,
+                "overhead_floor_usd": "100.5",
+                "tax_rate_pct": 8.25,
+                "deposit_value": 50,
+                "full_value_usd": "500",
+            },
+        )
+        is True
+    )
+    assert h_q_ok.status_code == 200
+
+    # Approve 03-m1 and satisfy upstream gates so Stage 03-M2 invoice precondition passes
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PASS"}},
+        allow_quote_approval=True,
+        allow_protected_gates=True,
+    )
+
+    # 3. Stage 03-M2 invoice
+    for field in ("tax_rate_pct", "deposit_value", "overhead_floor_usd", "full_value_usd", "quote_usd"):
+        for bad_val in bad_values:
+            h = _FakeHandler("/api/stage03m2/invoice")
+            body = {"matter_id": mid, field: bad_val}
+            assert routes_stage02c_04.handle_post_stage02c_04(h, "/api/stage03m2/invoice", body) is True
+            assert h.status_code == 400, f"stage03m2 {field}={bad_val!r} returned {h.status_code}"
+            assert h.payload["error"] == "invalid_parameter"
+
+
+def test_tenant_template_defaults_reads_use_readonly_sqlite_connection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    db.upsert_tenant_template_default(
+        "internal",
+        "invoice_pdf",
+        {"payment_terms": "Net 30"},
+        enabled=True,
+    )
+
+    orig_get_conn = db.get_conn
+    readonly_flags: list[bool] = []
+
+    def _spy_get_conn(*, readonly: bool = False) -> Any:
+        readonly_flags.append(readonly)
+        return orig_get_conn(readonly=readonly)
+
+    monkeypatch.setattr(db, "get_conn", _spy_get_conn)
+
+    rows = db.list_tenant_template_defaults("internal")
+    assert len(rows) == 1
+    assert rows[0]["template_name"] == "invoice_pdf"
+
+    single = db.get_tenant_template_default("internal", "invoice_pdf")
+    assert single is not None
+    assert single["defaults"] == {"payment_terms": "Net 30"}
+
+    assert readonly_flags == [True, True]

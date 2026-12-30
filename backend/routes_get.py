@@ -28,6 +28,7 @@ import recursive_self_improve as rsi
 from request_helpers import (
     extract_canonical_tenant_slug,
     matches_principal_tenant_slug,
+    parse_query_limit,
     resolve_tenant_or_400,
 )
 import stage_guards
@@ -203,7 +204,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         if not ok_tid:
             return
         stage_filter = (qs.get("stage", [""])[0] or "").strip() or None
-        lim = int(qs.get("limit", ["50"])[0] or "50")
+        try:
+            lim = parse_query_limit(qs, default=50)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_limit", "message": str(exc)}, send_body=send_body)
+            return
         all_tenants_flag = (
             job_tenant_id is None
             and str(qs.get("all_tenants", ["0"])[0] or "0").strip().lower() in {"1", "true", "yes"}
@@ -244,7 +249,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
     if path == "/api/diagnostics/export":
         if not db.require_admin(self, send_body=send_body):
             return
-        lim = int(qs.get("limit", ["200"])[0] or "200")
+        try:
+            lim = parse_query_limit(qs, default=200)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_limit", "message": str(exc)}, send_body=send_body)
+            return
         bundle = health_diagnostics.build_diagnostics_export(matter_id=matter_id, event_limit=lim)
         raw = json.dumps(bundle, indent=2).encode("utf-8")
         self.send_response(200)
@@ -321,7 +330,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
         if tenant_id is None:
             return
-        lim = int(qs.get("limit", ["200"])[0] or "200")
+        try:
+            lim = parse_query_limit(qs, default=200)
+        except ValueError as exc:
+            self._send_json(400, {"error": "invalid_limit", "message": str(exc)}, send_body=send_body)
+            return
         fmt = (qs.get("format", ["json"])[0] or "json").lower()
         principal = db.get_handler_principal(self)
         if matter_id is not None:
