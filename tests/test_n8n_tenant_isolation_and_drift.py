@@ -1945,3 +1945,237 @@ def test_n8n_linter_rejects_dead_end_error_sinks_and_missing_caller_custom_data(
     # 4. All 24 tracked n8n/*.json workflows pass lint_n8n_workflows with 0 issues
     for wf_path in sorted(N8N_DIR.glob("*.json")):
         assert lint_n8n_workflows.lint_file(wf_path) == [], wf_path.name
+
+
+def _run_telegram_parse_command_node(
+    text: str,
+    *,
+    user_id: int = 7935209535,
+    chat_id: int = 7935209535,
+    username: str = "operator",
+) -> list[dict[str, Any]]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    js_code = _get_node(wf, "Parse Command")["parameters"]["jsCode"]
+    items = [{"message": {"chat": {"id": chat_id}, "from": {"id": user_id, "username": username}, "text": text}}]
+    harness = (
+        "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
+        "const $input = { all: () => inputItems, first: () => inputItems[0], item: inputItems[0] };\n"
+        "const $getWorkflowStaticData = () => ({});\n"
+        "const fn = new Function('$input', '$getWorkflowStaticData', " + json.dumps(js_code) + ");\n"
+        "const out = fn($input, $getWorkflowStaticData);\n"
+        "process.stdout.write(JSON.stringify(out.map(x => x.json)));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(items)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def _eval_n8n_expression_with_nodes(
+    expr: str,
+    item: dict[str, Any],
+    *,
+    named_nodes: dict[str, list[dict[str, Any]]] | None = None,
+) -> Any:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    stripped = expr.strip()
+    assert stripped.startswith("={{") and stripped.endswith("}}")
+    js_expr = stripped[3:-2].strip()
+    harness = (
+        "const $json = JSON.parse(process.argv[1]);\n"
+        "const namedNodes = JSON.parse(process.argv[2]);\n"
+        "const $ = (name) => {\n"
+        "  const arr = (namedNodes[name] || []).map(j => ({ json: j }));\n"
+        "  return { all: () => arr, first: () => arr[0], item: arr[0] };\n"
+        "};\n"
+        "const fn = new Function('$json', '$', 'return (' + process.argv[3] + ');');\n"
+        "const val = fn($json, $);\n"
+        "process.stdout.write(JSON.stringify(val === undefined ? null : val));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(item), json.dumps(named_nodes or {}), js_expr],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_telegram_router_wo_requires_explicit_external_tenant_and_gates_http_wo() -> None:
+    wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    iso_gate = _get_node(wf, "Isolation Guard Passed?")
+    wo_gate = _get_node(wf, "Valid /wo Tenant?")
+    http_wo = _get_node(wf, "HTTP /wo")
+    reply_invalid = _get_node(wf, "Reply Invalid /wo")
+    reply_help = _get_node(wf, "Reply /help")
+
+    # Graph wiring: Command Router /wo -> Valid /wo Tenant? -> HTTP /wo (true) / Reply Invalid /wo (false)
+    cmd_wo_targets = [e["node"] for e in wf["connections"]["Command Router"]["main"][1]]
+    assert cmd_wo_targets == ["Valid /wo Tenant?"]
+    assert [e["node"] for e in wf["connections"]["Valid /wo Tenant?"]["main"][0]] == ["HTTP /wo"]
+    assert [e["node"] for e in wf["connections"]["Valid /wo Tenant?"]["main"][1]] == ["Reply Invalid /wo"]
+    assert [e["node"] for e in wf["connections"]["Isolation Guard Passed?"]["main"][1]] == ["Reply Invalid /wo"]
+
+    # HTTP /wo jsonBody must contain no 'spatialops' fallback literal
+    http_wo_body_expr = str(http_wo["parameters"]["jsonBody"])
+    assert "spatialops" not in http_wo_body_expr.lower()
+
+    # Reply /help must document /wo <tenant_id> <details>
+    assert "/wo <tenant_id> <details>" in str(reply_help["parameters"]["text"])
+
+    # 1. Valid external tenant passes both gates and forwards tenant_id + work order details
+    [parsed_ok] = _run_telegram_parse_command_node("/wo acme-fieldit Replace AP at Site 4")
+    [guarded_ok] = _run_isolation_guard([parsed_ok])
+    assert guarded_ok["tenant_id"] == "acme-fieldit"
+    assert guarded_ok["is_external_tenant"] is True
+    assert guarded_ok["tenant_vault_collection"] == "tenant_acme-fieldit_768d"
+    assert _eval_if_node(iso_gate, guarded_ok) is True
+    assert _eval_if_node(wo_gate, guarded_ok) is True
+    forwarded_body = json.loads(_eval_n8n_expression(http_wo_body_expr, guarded_ok))
+    assert forwarded_body["tenant_id"] == "acme-fieldit"
+    assert forwarded_body["args"] == "Replace AP at Site 4"
+    assert forwarded_body["avenue"] == "FieldIT"
+    assert forwarded_body["isolation"] == "CLIENT-ISOLATED"
+
+    # 2. Missing, malformed, or internal tenant_id fails closed before HTTP /wo and emits only static usage error
+    for bad_cmd in (
+        "/wo",
+        "/wo ../evil Replace AP at Site 4",
+        "/wo spatialops Replace AP at Site 4",
+        "/wo internal Replace AP at Site 4",
+    ):
+        [parsed_bad] = _run_telegram_parse_command_node(bad_cmd)
+        [guarded_bad] = _run_isolation_guard([parsed_bad])
+        assert _eval_if_node(iso_gate, guarded_bad) is False
+        assert _eval_if_node(wo_gate, guarded_bad) is False
+        reject_text = _eval_n8n_expression_with_nodes(
+            str(reply_invalid["parameters"]["text"]),
+            guarded_bad,
+            named_nodes={"Parse Command": [parsed_bad]},
+        )
+        assert "/wo <tenant_id> <details>" in reject_text
+        assert "Replace AP at Site 4" not in reject_text
+        assert "../evil" not in reject_text
+
+
+def test_telegram_router_reply_wo_redacts_upstream_payload_and_errors() -> None:
+    wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    reply_wo = _get_node(wf, "Reply /wo")
+    reply_expr = str(reply_wo["parameters"]["text"])
+
+    assert "JSON.stringify($json" not in reply_expr
+    assert "$json.error.message" not in reply_expr
+
+    # 1. Success response emits only matter_id, tenant_id, stage, and status
+    upstream_ok = {
+        "ok": True,
+        "matter_id": "MAT-20261230-042",
+        "tenant_id": "acme-fieldit",
+        "stage": "00b-fieldit-wo",
+        "status": "dispatched",
+        "client_name": "Top Secret Hospital Network",
+        "summary": "Confidential rack wiring and firewall credentials",
+        "rawText": "/wo acme-fieldit secret site address 123 Main St",
+        "email": "dispatch-admin@secret-client.example",
+        "arbitrary_field": "SHOULD_NEVER_LEAK",
+    }
+    rendered_ok = _eval_n8n_expression_with_nodes(
+        reply_expr,
+        upstream_ok,
+        named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "acme-fieldit"}]},
+    )
+    assert "MAT-20261230-042" in rendered_ok
+    assert "acme-fieldit" in rendered_ok
+    assert "00b-fieldit-wo" in rendered_ok
+    assert "dispatched" in rendered_ok
+    for forbidden in (
+        "Top Secret Hospital Network",
+        "Confidential rack wiring",
+        "123 Main St",
+        "dispatch-admin@secret-client.example",
+        "SHOULD_NEVER_LEAK",
+    ):
+        assert forbidden not in rendered_ok
+
+    # 2. Upstream webhook error returns generic failure status + safe code only
+    upstream_err = {
+        "error": {
+            "httpCode": "502",
+            "message": "RAW_UPSTREAM_BODY_LEAK_TOKEN_999",
+            "stack": "Error: secret stack trace at /app/internal.js:42",
+        }
+    }
+    rendered_err = _eval_n8n_expression_with_nodes(
+        reply_expr,
+        upstream_err,
+        named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "acme-fieldit"}]},
+    )
+    assert "502" in rendered_err
+    assert "RAW_UPSTREAM_BODY_LEAK_TOKEN_999" not in rendered_err
+    assert "secret stack trace" not in rendered_err
+
+    # 3. Unsafe error code falls back to UPSTREAM_ERROR
+    unsafe_err = {"error": {"code": "bad code with spaces / secret", "message": "LEAKED_BODY"}}
+    rendered_unsafe = _eval_n8n_expression_with_nodes(
+        reply_expr,
+        unsafe_err,
+        named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "acme-fieldit"}]},
+    )
+    assert "UPSTREAM_ERROR" in rendered_unsafe
+    assert "LEAKED_BODY" not in rendered_unsafe
+    assert "secret" not in rendered_unsafe
+
+
+def test_n8n_drift_check_catches_telegram_router_wo_tenant_and_redaction_regressions(tmp_path: Path) -> None:
+    n8n_copy = tmp_path / "n8n"
+    n8n_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Baseline passes with 0 findings
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    router_path = n8n_copy / "SpatialOps_FlightDeck_Telegram_Router.json"
+    router_data = json.loads(router_path.read_text(encoding="utf-8"))
+
+    # 1. Reintroduce unconditional tenant_id: 'spatialops' in Parse Command
+    parse_node = _get_node(router_data, "Parse Command")
+    parse_node["parameters"]["jsCode"] = parse_node["parameters"]["jsCode"].replace(
+        "tenant_id: tenantId,", "tenant_id: 'spatialops',"
+    )
+
+    # 2. Restore 'spatialops' fallback in HTTP /wo
+    http_wo = _get_node(router_data, "HTTP /wo")
+    http_wo["parameters"]["jsonBody"] = http_wo["parameters"]["jsonBody"].replace(
+        "tenant_id: $json.tenant_id,", "tenant_id: $json.tenant_id || 'spatialops',"
+    )
+
+    # 3. Restore raw JSON.stringify($json...) in Reply /wo
+    reply_wo = _get_node(router_data, "Reply /wo")
+    reply_wo["parameters"]["text"] = (
+        "={{ $json.error ? '❌ */wo failed:* ' + ($json.error.message || 'Upstream request failed') "
+        ": '✅ */wo dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}"
+    )
+
+    # 4. Bypass Valid /wo Tenant? gate by wiring Command Router directly to HTTP /wo
+    router_data["connections"]["Command Router"]["main"][1] = [
+        {"node": "HTTP /wo", "type": "main", "index": 0}
+    ]
+
+    router_path.write_text(json.dumps(router_data, indent=2) + "\n", encoding="utf-8")
+
+    findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    rules_by_source = {(f["rule"], f["source"]) for f in findings}
+    assert ("telegram-router-wo-spatialops-default", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
+    assert ("telegram-router-wo-spatialops-fallback", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
+    assert ("telegram-router-wo-raw-json-reply", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
+    assert ("telegram-router-wo-unredacted-reply", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
+    assert ("telegram-router-wo-missing-tenant-gate", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source

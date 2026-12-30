@@ -1307,6 +1307,117 @@ def check_n8n_directory(
                     }
                 )
 
+        # Telegram Router /wo FieldIT tenant isolation & reply redaction checks
+        parse_cmd_node = _node_by_name(telegram_router, "Parse Command")
+        parse_cmd_js = str(((parse_cmd_node or {}).get("parameters") or {}).get("jsCode") or "")
+        parse_cmd_cleaned = lint_n8n_workflows.strip_js_comments(parse_cmd_js)
+        if parse_cmd_node is None or re.search(
+            r"\btenant_id\s*:\s*['\"]spatialops['\"]", parse_cmd_cleaned, re.IGNORECASE
+        ):
+            findings.append(
+                {
+                    "rule": "telegram-router-wo-spatialops-default",
+                    "source": tg_src,
+                    "message": (
+                        "Telegram Router 'Parse Command' must not unconditionally assign "
+                        "tenant_id: 'spatialops'; /wo requires an explicit external tenant_id."
+                    ),
+                }
+            )
+        if parse_cmd_node is not None:
+            parse_tenants = _extract_js_string_set(parse_cmd_js, "INTERNAL_TENANT_IDS")
+            if (
+                CANONICAL_TENANT_ID_REGEX_LITERAL not in parse_cmd_cleaned
+                or (canonical_internal_tenants is not None and parse_tenants != canonical_internal_tenants)
+            ):
+                findings.append(
+                    {
+                        "rule": "telegram-router-wo-tenant-guard-drift",
+                        "source": tg_src,
+                        "message": (
+                            "Telegram Router 'Parse Command' must validate /wo tenant_id with "
+                            f"{CANONICAL_TENANT_ID_REGEX_LITERAL} and INTERNAL_TENANT_IDS "
+                            "synchronized with WF_Common_Isolation_Guard.json."
+                        ),
+                    }
+                )
+
+        http_wo_node = _node_by_name(telegram_router, "HTTP /wo")
+        http_wo_body = str(((http_wo_node or {}).get("parameters") or {}).get("jsonBody") or "")
+        if (
+            http_wo_node is None
+            or re.search(r"['\"]spatialops['\"]", http_wo_body, re.IGNORECASE)
+            or not re.search(r"\btenant_id\s*:\s*\$json\.tenant_id\b", http_wo_body)
+        ):
+            findings.append(
+                {
+                    "rule": "telegram-router-wo-spatialops-fallback",
+                    "source": tg_src,
+                    "message": (
+                        "Telegram Router 'HTTP /wo' must forward validated $json.tenant_id "
+                        "with zero 'spatialops' fallback literal."
+                    ),
+                }
+            )
+
+        tg_conns = telegram_router.get("connections") or {}
+        cmd_router_targets = [
+            str(edge.get("node") or "")
+            for branch in (tg_conns.get("Command Router", {}).get("main") or [])
+            for edge in branch
+            if isinstance(edge, dict)
+        ]
+        wo_gate_nodes = [
+            n
+            for n in (telegram_router.get("nodes") or [])
+            if isinstance(n, dict)
+            and n.get("type") == "n8n-nodes-base.if"
+            and any(
+                str(edge.get("node") or "") == "HTTP /wo"
+                for edge in ((tg_conns.get(str(n.get("name") or ""), {}).get("main") or [[]])[0])
+                if isinstance(edge, dict)
+            )
+        ]
+        if "HTTP /wo" in cmd_router_targets or not wo_gate_nodes:
+            findings.append(
+                {
+                    "rule": "telegram-router-wo-missing-tenant-gate",
+                    "source": tg_src,
+                    "message": (
+                        "Telegram Router '/wo' branch must gate 'HTTP /wo' behind an IF "
+                        "tenant-validity node instead of wiring Command Router directly to HTTP /wo."
+                    ),
+                }
+            )
+
+        reply_wo_node = _node_by_name(telegram_router, "Reply /wo")
+        reply_wo_text = str(((reply_wo_node or {}).get("parameters") or {}).get("text") or "")
+        if reply_wo_node is None or re.search(r"JSON\.stringify\s*\(\s*\$json\b", reply_wo_text):
+            findings.append(
+                {
+                    "rule": "telegram-router-wo-raw-json-reply",
+                    "source": tg_src,
+                    "message": (
+                        "Telegram Router 'Reply /wo' must not serialize raw $json with "
+                        "JSON.stringify($json...); emit only allowlisted summary fields."
+                    ),
+                }
+            )
+        if reply_wo_node is not None and (
+            "$json.error.message" in reply_wo_text
+            or any(field not in reply_wo_text for field in ("matter_id", "tenant_id", "stage", "status"))
+        ):
+            findings.append(
+                {
+                    "rule": "telegram-router-wo-unredacted-reply",
+                    "source": tg_src,
+                    "message": (
+                        "Telegram Router 'Reply /wo' must emit only allowlisted fields "
+                        "(matter_id, tenant_id, stage, status) and omit raw $json.error.message."
+                    ),
+                }
+            )
+
     # Root-level workflow export drift check
     effective_root = repo_root
     if effective_root is None and n8n_dir.resolve().name == "n8n":
