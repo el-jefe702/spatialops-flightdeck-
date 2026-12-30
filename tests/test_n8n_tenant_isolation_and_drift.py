@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import app as flightdeck_app  # noqa: E402
 import check_n8n_drift  # noqa: E402
 import integrations  # noqa: E402
+import lint_n8n_workflows  # noqa: E402
 
 
 def _load_wf(filename: str) -> dict[str, Any]:
@@ -1522,3 +1523,425 @@ def test_ollama_http_nodes_enforce_15s_wall_time_cap_and_onerror_fallback(tmp_pa
     ]
     assert any("Ollama Fallback Proxy" in msg for msg in asst_timeout_msgs)
     assert all("Isolated Ollama Proxy" not in msg for msg in asst_timeout_msgs)
+
+
+def _run_code_node_capturing_custom_data(
+    js_code: str,
+    items: list[dict[str, Any]],
+    *,
+    mode: str = "runOnceForAllItems",
+    named_nodes: dict[str, list[dict[str, Any]]] | None = None,
+    execution_id: str = "exec-test-001",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    nodes_map = named_nodes or {}
+    if mode == "runOnceForEachItem":
+        harness = (
+            "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
+            "const namedNodes = JSON.parse(process.argv[2]);\n"
+            "const captured = {};\n"
+            "const $execution = { id: process.argv[3], customData: { set: (k, v) => { captured[k] = v; } } };\n"
+            "const $ = (name) => {\n"
+            "  const arr = (namedNodes[name] || []).map(j => ({ json: j }));\n"
+            "  return { all: () => arr, first: () => arr[0], item: arr[0] };\n"
+            "};\n"
+            "const fn = new Function('$input', '$', '$execution', " + json.dumps(js_code) + ");\n"
+            "const out = inputItems.map((it) => fn({ item: it, first: () => it, all: () => [it] }, $, $execution).json);\n"
+            "process.stdout.write(JSON.stringify({ out, captured }));\n"
+        )
+    else:
+        harness = (
+            "const inputItems = JSON.parse(process.argv[1]).map(j => ({ json: j }));\n"
+            "const namedNodes = JSON.parse(process.argv[2]);\n"
+            "const $input = { all: () => inputItems, first: () => inputItems[0] };\n"
+            "const captured = {};\n"
+            "const $execution = { id: process.argv[3], customData: { set: (k, v) => { captured[k] = v; } } };\n"
+            "const $ = (name) => {\n"
+            "  const arr = (namedNodes[name] || []).map(j => ({ json: j }));\n"
+            "  return { all: () => arr, first: () => arr[0], item: arr[0] };\n"
+            "};\n"
+            "const fn = new Function('$input', '$', '$execution', " + json.dumps(js_code) + ");\n"
+            "const out = fn($input, $, $execution).map(x => x.json);\n"
+            "process.stdout.write(JSON.stringify({ out, captured }));\n"
+        )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(items), json.dumps(nodes_map), execution_id],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
+    parsed = json.loads(proc.stdout)
+    return parsed["out"], parsed["captured"]
+
+
+def _eval_n8n_expression(expr: str, item: dict[str, Any]) -> Any:
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available in PATH")
+    stripped = expr.strip()
+    assert stripped.startswith("={{") and stripped.endswith("}}")
+    js_expr = stripped[3:-2].strip()
+    harness = (
+        "const $json = JSON.parse(process.argv[1]);\n"
+        "const fn = new Function('$json', 'return (' + process.argv[2] + ');');\n"
+        "const val = fn($json);\n"
+        "process.stdout.write(JSON.stringify(val === undefined ? null : val));\n"
+    )
+    proc = subprocess.run(
+        [node_bin, "-e", harness, json.dumps(item), js_expr],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(proc.stdout)
+
+
+def test_error_alert_system_handles_realistic_errortrigger_custom_data_and_infra_allowlist() -> None:
+    wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
+    classify_js = _get_node(wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
+    gate_node = _get_node(wf, "Internal Alert Allowed?")
+
+    # 1. Realistic n8n errorTrigger payload with verified internal execution.customData strings
+    internal_custom_payload = {
+        "workflow": {"id": "k4gKKV54CGcuktuG", "name": "WF_01_Lock_Gate_Planner"},
+        "execution": {
+            "id": "exec-20261230-1001",
+            "url": "https://n8n.spatialops.llc/workflow/k4gKKV54CGcuktuG/executions/1001",
+            "lastNodeExecuted": "HTTP Request (POST /api/stage01)",
+            "customData": {
+                "tenant_id": "spatialops",
+                "isolation": "INTERNAL",
+                "is_external_tenant": "false",
+            },
+            "error": {"message": "Upstream <502> & timeout"},
+        },
+    }
+    [int_res] = _run_code_node(classify_js, [internal_custom_payload])
+    assert int_res["allow_internal_telegram"] is True
+    assert int_res["is_external_tenant"] is False
+    assert int_res["isolation"] == "INTERNAL"
+    assert int_res["tenant_id"] == "spatialops"
+    assert "Upstream &lt;502&gt; &amp; timeout" in int_res["alertText"]
+    assert "Inspect Failure in n8n" in int_res["alertText"]
+    assert _eval_if_node(gate_node, int_res) is True
+
+    # 2. String "true" for execution.customData.is_external_tenant suppresses Telegram even with internal tenant_id
+    string_external_flag_payload = {
+        "workflow": {"id": "k4gKKV54CGcuktuG", "name": "WF_01_Lock_Gate_Planner"},
+        "execution": {
+            "id": "exec-20261230-1002",
+            "lastNodeExecuted": "Guardrail & Boundary Check",
+            "customData": {
+                "tenant_id": "spatialops",
+                "isolation": "INTERNAL",
+                "is_external_tenant": "true",
+            },
+            "error": {"message": "EXTERNAL_FLAG_SECRET_LEAK"},
+        },
+    }
+    [ext_flag_res] = _run_code_node(classify_js, [string_external_flag_payload])
+    assert ext_flag_res["allow_internal_telegram"] is False
+    assert ext_flag_res["is_external_tenant"] is True
+    assert ext_flag_res["isolation"] == "CLIENT-ISOLATED"
+    assert ext_flag_res["alertText"] == ""
+    assert "EXTERNAL_FLAG_SECRET_LEAK" not in json.dumps(ext_flag_res)
+    assert _eval_if_node(gate_node, ext_flag_res) is False
+
+    # 3. External/FieldIT/CLIENT-ISOLATED execution.customData suppresses Telegram with zero PII leakage
+    fieldit_custom_payload = {
+        "workflow": {"id": "OG1VuU1FG25wg9hy", "name": "WF_03_Rev_Invoicer"},
+        "execution": {
+            "id": "exec-20261230-1003",
+            "lastNodeExecuted": "Invoke WF_Billing_Checkout_Portal",
+            "customData": {
+                "tenant_id": "tenant-fieldit-99",
+                "isolation": "CLIENT-ISOLATED",
+                "is_external_tenant": "true",
+            },
+            "error": {"message": "CLIENT_BILLING_SSN_999-00-1111"},
+        },
+    }
+    [fieldit_res] = _run_code_node(classify_js, [fieldit_custom_payload])
+    assert fieldit_res["allow_internal_telegram"] is False
+    assert fieldit_res["is_external_tenant"] is True
+    assert fieldit_res["isolation"] == "CLIENT-ISOLATED"
+    assert fieldit_res["tenant_id"] == "tenant-fieldit-99"
+    assert fieldit_res["redacted_event"]["tenant_id"] == "tenant-fieldit-99"
+    assert fieldit_res["redacted_event"]["execution_id"] == "exec-20261230-1003"
+    assert "CLIENT_BILLING_SSN_999-00-1111" not in json.dumps(fieldit_res)
+    assert _eval_if_node(gate_node, fieldit_res) is False
+
+    # 4. Non-allowlisted multi-tenant/billing/email/Telegram/subworkflow callers without customData fail closed
+    for wf_id, wf_name in (
+        ("OG1VuU1FG25wg9hy", "WF_03_Rev_Invoicer"),
+        ("hj2jefXmYFGfx42l", "WF_Billing_Stripe_Webhook"),
+        ("A4XvMEl1PBSpCaPZ", "Gmail Important Email Triage"),
+        ("DZxpSzSI3BSRl6LW", "SpatialOps: FlightDeck Telegram Router"),
+        ("cPxWZBdZHekJDIgL", "Tier3 - Redis Concurrency Lock"),
+    ):
+        [unverified_res] = _run_code_node(
+            classify_js,
+            [
+                {
+                    "workflow": {"id": wf_id, "name": wf_name},
+                    "execution": {
+                        "id": f"exec-unverified-{wf_id}",
+                        "lastNodeExecuted": "Early Entry Node",
+                        "error": {"message": "UNVERIFIED_SECRET_TOKEN_42"},
+                    },
+                }
+            ],
+        )
+        assert unverified_res["allow_internal_telegram"] is False
+        assert unverified_res["is_external_tenant"] is True
+        assert unverified_res["isolation"] == "CLIENT-ISOLATED"
+        assert "UNVERIFIED_SECRET_TOKEN_42" not in json.dumps(unverified_res)
+        assert _eval_if_node(gate_node, unverified_res) is False
+
+    # 5. Strictly internal infrastructure allowlist workflows alert on early-node failures without customData
+    for infra_id, infra_name in (
+        ("uCMJICS5EbQRQt48", "Automated Pipeline Checks (Pre-Flight Gate)"),
+        ("WMStuQYXo6NEiHtb", "FlightDeck Colab URL Sync"),
+    ):
+        [infra_res] = _run_code_node(
+            classify_js,
+            [
+                {
+                    "workflow": {"id": infra_id, "name": infra_name},
+                    "execution": {
+                        "id": f"exec-infra-{infra_id}",
+                        "lastNodeExecuted": "Check Qdrant 768-D Collection",
+                        "error": {"message": "Connection refused <ECONNREFUSED>"},
+                    },
+                }
+            ],
+        )
+        assert infra_res["allow_internal_telegram"] is True
+        assert infra_res["is_external_tenant"] is False
+        assert infra_res["isolation"] == "INTERNAL"
+        assert infra_res["tenant_id"] == "spatialops"
+        assert "Connection refused &lt;ECONNREFUSED&gt;" in infra_res["alertText"]
+        assert _eval_if_node(gate_node, infra_res) is True
+
+        # Even allowlisted infra workflows fail closed if an external/isolated flag is present
+        for bad_custom in (
+            {"is_external_tenant": "true"},
+            {"isolation": "CLIENT-ISOLATED"},
+            {"tenant_id": "tenant-fieldit-1"},
+        ):
+            [blocked_infra] = _run_code_node(
+                classify_js,
+                [
+                    {
+                        "workflow": {"id": infra_id, "name": infra_name},
+                        "execution": {
+                            "id": f"exec-infra-blocked-{infra_id}",
+                            "lastNodeExecuted": "Early Node",
+                            "customData": bad_custom,
+                            "error": {"message": "INFRA_EXTERNAL_SECRET"},
+                        },
+                    }
+                ],
+            )
+            assert blocked_infra["allow_internal_telegram"] is False
+            assert "INFRA_EXTERNAL_SECRET" not in json.dumps(blocked_infra)
+            assert _eval_if_node(gate_node, blocked_infra) is False
+
+
+def test_error_alert_system_redis_audit_sink_namespacing_ttl_and_resilience() -> None:
+    wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
+    classify_js = _get_node(wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
+    redis_node = _get_node(wf, "Persist Redacted Error Audit (Redis)")
+
+    # Record Redacted Tenant Error Event must connect to the Redis audit sink (no dead-end Set)
+    record_targets = [
+        edge["node"]
+        for branch in wf["connections"]["Record Redacted Tenant Error Event"]["main"]
+        for edge in branch
+    ]
+    assert record_targets == ["Persist Redacted Error Audit (Redis)"]
+
+    # Redis node schema, TTL, bounded retry, continueOnFail, and stripped credentials
+    assert redis_node["type"] == "n8n-nodes-base.redis"
+    assert "credentials" not in redis_node
+    assert redis_node.get("retryOnFail") is True
+    assert redis_node.get("maxTries") == 2
+    assert redis_node.get("waitBetweenTries") == 1000
+    assert redis_node.get("continueOnFail") is True
+    params = redis_node["parameters"]
+    assert params["operation"] == "set"
+    assert params["keyType"] == "string"
+    assert params["expire"] is True
+    assert params["ttl"] == 604800
+
+    # Evaluate key and value expressions on realistic suppressed payloads
+    [ext_res] = _run_code_node(
+        classify_js,
+        [
+            {
+                "workflow": {"id": "OG1VuU1FG25wg9hy", "name": "WF_03_Rev_Invoicer"},
+                "execution": {
+                    "id": "exec-9001",
+                    "lastNodeExecuted": "Compute Invoice & Draft Payload",
+                    "customData": {
+                        "tenant_id": "tenant-fieldit-77",
+                        "isolation": "CLIENT-ISOLATED",
+                        "is_external_tenant": "true",
+                    },
+                    "error": {"message": "RAW_SECRET_ERROR_BODY"},
+                },
+            }
+        ],
+    )
+    redis_key = _eval_n8n_expression(params["key"], ext_res)
+    redis_val = _eval_n8n_expression(params["value"], ext_res)
+    assert redis_key == "flightdeck:error_audit:tenant-fieldit-77:exec-9001"
+    parsed_val = json.loads(redis_val)
+    assert parsed_val["tenant_id"] == "tenant-fieldit-77"
+    assert parsed_val["execution_id"] == "exec-9001"
+    assert parsed_val["raw_payload_redacted"] is True
+    assert "RAW_SECRET_ERROR_BODY" not in redis_val
+
+    # Missing customData falls back to unknown-external-tenant and sanitizes unsafe execution_id characters
+    [unverified_res] = _run_code_node(
+        classify_js,
+        [
+            {
+                "workflow": {"id": "hj2jefXmYFGfx42l", "name": "WF_Billing_Stripe_Webhook"},
+                "execution": {
+                    "id": "exec:unsafe/id 42",
+                    "lastNodeExecuted": "Verify Stripe-Signature & Sign Sync Payload",
+                    "error": {"message": "STRIPE_SECRET_PAYLOAD"},
+                },
+            }
+        ],
+    )
+    sanitized_key = _eval_n8n_expression(params["key"], unverified_res)
+    assert sanitized_key == "flightdeck:error_audit:unknown-external-tenant:exec_unsafe_id_42"
+
+
+def test_calling_workflows_propagate_custom_data_strings_and_guard_runtime_absence() -> None:
+    # 1. WF_Common_Isolation_Guard propagates verified internal and external contexts
+    guard_wf = _load_wf("WF_Common_Isolation_Guard.json")
+    guard_js = _get_node(guard_wf, "Normalize & Enforce Fail-Closed Isolation")["parameters"]["jsCode"]
+    _, cap_int = _run_code_node_capturing_custom_data(
+        guard_js, [{"tenant_id": "spatialops", "isolation": "INTERNAL"}]
+    )
+    assert cap_int == {"tenant_id": "spatialops", "isolation": "INTERNAL", "is_external_tenant": "false"}
+    _, cap_ext = _run_code_node_capturing_custom_data(
+        guard_js, [{"tenant_id": "tenant-fieldit-1", "avenue": "FieldIT", "isolation": "INTERNAL"}]
+    )
+    assert cap_ext == {
+        "tenant_id": "tenant-fieldit-1",
+        "isolation": "CLIENT-ISOLATED",
+        "is_external_tenant": "true",
+    }
+
+    # 2. Group A caller (WF_01_Lock_Gate_Planner Guardrail & Boundary Check)
+    wf01 = _load_wf("WF_01_Lock_Gate_Planner.json")
+    wf01_js = _get_node(wf01, "Guardrail & Boundary Check")["parameters"]["jsCode"]
+    guarded_int = _run_isolation_guard([{"tenant_id": "spatialops", "isolation": "INTERNAL"}])
+    _, wf01_cap = _run_code_node_capturing_custom_data(wf01_js, guarded_int)
+    assert wf01_cap == {"tenant_id": "spatialops", "isolation": "INTERNAL", "is_external_tenant": "false"}
+    # Also executes cleanly without $execution.customData (runtime guard)
+    assert _run_code_node(wf01_js, guarded_int)[0]["isolation"] == "INTERNAL"
+
+    # 3. Group A runOnceForEachItem caller (SpatialOps_FlightDeck_Typst_Print_Batch)
+    pb_wf = _load_wf("SpatialOps_FlightDeck_Typst_Print_Batch.json")
+    pb_js = _get_node(pb_wf, "Encode Payload B")["parameters"]["jsCode"]
+    pb_item = _run_isolation_guard(
+        [{"tenant_id": "spatialops", "isolation": "INTERNAL", "matter_id": "MAT-20261230-001"}]
+    )
+    _, pb_cap = _run_code_node_capturing_custom_data(pb_js, pb_item, mode="runOnceForEachItem")
+    assert pb_cap == {"tenant_id": "spatialops", "isolation": "INTERNAL", "is_external_tenant": "false"}
+
+    # 4. Group B passthrough node (Set Execution Error Context)
+    for fn in (
+        "Dynamic_Intake_Compiler.json",
+        "FlightDeck_Deterministic_Doc_Auto_Draft.json",
+        "Gmail_Important_Email_Triage.json",
+        "SpatialOps_FlightDeck_Intake.json",
+        "SpatialOps_FlightDeck_Telegram_Router.json",
+    ):
+        wf_b = _load_wf(fn)
+        ctx_js = _get_node(wf_b, "Set Execution Error Context")["parameters"]["jsCode"]
+        out_b, cap_b = _run_code_node_capturing_custom_data(ctx_js, guarded_int)
+        assert cap_b == {"tenant_id": "spatialops", "isolation": "INTERNAL", "is_external_tenant": "false"}
+        assert out_b[0]["tenant_id"] == "spatialops"
+        # Runtime existence guard when $execution.customData is absent
+        assert _run_code_node(ctx_js, guarded_int)[0]["tenant_id"] == "spatialops"
+
+    # 5. Group C billing caller (WF_Billing_Dunning always marks CLIENT-ISOLATED + is_external_tenant='true')
+    dun_wf = _load_wf("WF_Billing_Dunning.json")
+    dun_js = _get_node(dun_wf, "Evaluate Dunning Stage & Build Reminder")["parameters"]["jsCode"]
+    _, dun_cap = _run_code_node_capturing_custom_data(
+        dun_js, [{"tenant_id": "tenant-acme", "attempt_count": 1}]
+    )
+    assert dun_cap == {
+        "tenant_id": "tenant-acme",
+        "isolation": "CLIENT-ISOLATED",
+        "is_external_tenant": "true",
+    }
+    assert _run_code_node(dun_js, [{"tenant_id": "tenant-acme", "attempt_count": 1}])[0]["tenant_id"] == "tenant-acme"
+
+
+def test_n8n_linter_rejects_dead_end_error_sinks_and_missing_caller_custom_data(tmp_path: Path) -> None:
+    # 1. Dead-end Set and NoOp nodes in an errorTrigger workflow are rejected
+    for sink_type, sink_name in (
+        ("n8n-nodes-base.set", "Dead End Set Sink"),
+        ("n8n-nodes-base.noOp", "Dead End NoOp Sink"),
+    ):
+        dead_end_wf = {
+            "id": "err-dead-end",
+            "name": "Dead End Error Workflow",
+            "nodes": [
+                {"id": "t1", "name": "Error Trigger", "type": "n8n-nodes-base.errorTrigger", "parameters": {}},
+                {"id": "s1", "name": sink_name, "type": sink_type, "parameters": {}},
+            ],
+            "connections": {
+                "Error Trigger": {"main": [[{"node": sink_name, "type": "main", "index": 0}]]}
+            },
+        }
+        findings = lint_n8n_workflows.lint_workflow_data(dead_end_wf, source="dead_end.json")
+        assert any(
+            f["rule"] == "error-workflow-dead-end-sink" and f["node"] == sink_name
+            for f in findings
+        )
+
+    # 2. Caller with settings.errorWorkflow outside infra allowlist omitting customData.set is rejected
+    missing_ctx_caller = {
+        "id": "caller-missing-ctx",
+        "name": "Caller Missing Error Context",
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+        "nodes": [
+            {
+                "id": "c1",
+                "name": "Process",
+                "type": "n8n-nodes-base.code",
+                "typeVersion": 2,
+                "parameters": {
+                    "mode": "runOnceForAllItems",
+                    "jsCode": "return $input.all().map((item, i) => ({ json: item?.json ?? {}, pairedItem: { item: i } }));",
+                },
+            }
+        ],
+        "connections": {},
+    }
+    caller_findings = lint_n8n_workflows.lint_workflow_data(missing_ctx_caller, source="caller.json")
+    assert any(f["rule"] == "error-context-missing-custom-data" for f in caller_findings)
+
+    # 3. Allowlisted strictly internal infrastructure workflows pass without customData.set
+    for infra_id in ("uCMJICS5EbQRQt48", "WMStuQYXo6NEiHtb"):
+        infra_wf = {
+            **missing_ctx_caller,
+            "id": infra_id,
+            "name": f"Infra {infra_id}",
+        }
+        assert lint_n8n_workflows.lint_workflow_data(infra_wf, source=f"{infra_id}.json") == []
+
+    # 4. All 24 tracked n8n/*.json workflows pass lint_n8n_workflows with 0 issues
+    for wf_path in sorted(N8N_DIR.glob("*.json")):
+        assert lint_n8n_workflows.lint_file(wf_path) == [], wf_path.name
