@@ -113,3 +113,154 @@ def test_stage04_replaces_noop_purge_with_live_refresh_file_tree() -> None:
     assert "Drive tree re-scanned · 0 new duplicates detected" not in actions_js
     assert "Refresh File Tree" in actions_js
     assert "/api/stage02/files?matter_id=" in actions_js
+
+
+def test_stage01b_rail_badge_inspector_and_mobile_grid_contracts() -> None:
+    import json
+    import shutil
+    import subprocess
+
+    parsed_rail = _parse(RAIL_HTML)
+    assert "mom-rail-badge" in parsed_rail.by_id, "#mom-rail-badge missing in pipeline.html"
+    tag, attrs = parsed_rail.by_id["mom-rail-badge"]
+    assert tag == "span"
+    assert attrs.get("data-status-pill") == "01b-verdict"
+    assert "bg-surface-container" in attrs.get("class", "")
+
+    stage01_html = (DASHBOARD_DIR / "stage_01_build_solution_planner_01b" / "code.html").read_text(encoding="utf-8")
+    assert 'class="grid grid-cols-1 sm:grid-cols-2 gap-sm font-mono text-mono-sm tabular-nums"' in stage01_html
+
+    node = shutil.which("node")
+    if node is None:
+        return
+
+    script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const assets = {json.dumps(str(DASHBOARD_DIR / 'assets'))};
+
+function makeEl(tag, id) {{
+  const attrs = {{}};
+  return {{
+    tagName: tag.toUpperCase(), id: id || '', className: '', textContent: '',
+    dataset: {{}}, style: {{}}, children: [],
+    classList: {{ add() {{}}, remove() {{}}, contains() {{ return false; }} }},
+    setAttribute(k, v) {{ attrs[k] = String(v); }},
+    getAttribute(k) {{ return k in attrs ? attrs[k] : null; }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    addEventListener() {{}},
+    appendChild(c) {{ this.children.push(c); return c; }}
+  }};
+}}
+
+const byId = {{}};
+const momBadge = makeEl('span', 'mom-rail-badge');
+byId['mom-rail-badge'] = momBadge;
+
+const doc = {{
+  getElementById: (id) => byId[id] || null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  createElement: (t) => makeEl(t),
+  addEventListener: () => {{}},
+  body: makeEl('body'),
+  documentElement: makeEl('html'),
+}};
+const sandbox = {{
+  console, Date, Math, JSON, Object, Array, Number, String, Boolean, Set, Map, RegExp, Error, Promise,
+  URLSearchParams, setTimeout, clearTimeout,
+  document: doc,
+  localStorage: {{ _d: {{}}, getItem(k) {{ return this._d[k] || null; }}, setItem(k, v) {{ this._d[k] = String(v); }}, removeItem(k) {{ delete this._d[k]; }} }},
+  sessionStorage: {{ _d: {{}}, getItem(k) {{ return this._d[k] || null; }}, setItem(k, v) {{ this._d[k] = String(v); }}, removeItem(k) {{ delete this._d[k]; }} }},
+  location: {{ pathname: '/pipeline.html', search: '', hash: '', href: 'http://localhost/pipeline.html', origin: 'http://localhost' }},
+  navigator: {{ onLine: true }},
+  history: {{ replaceState() {{}}, pushState() {{}} }},
+  addEventListener() {{}},
+  dispatchEvent() {{}},
+  CustomEvent: function (t, o) {{ this.type = t; this.detail = o && o.detail; }},
+}};
+sandbox.window = sandbox;
+sandbox.self = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(assets + '/flightdeck-core.js', 'utf8'), sandbox, {{ filename: 'flightdeck-core.js' }});
+vm.runInContext(fs.readFileSync(assets + '/flightdeck-shell.js', 'utf8'), sandbox, {{ filename: 'flightdeck-shell.js' }});
+
+const emptyState = {{ matter_id: '', entity: 'SpatialOps', isolated: false, gates: {{}}, viability_score: 88, viability_factors: {{ margin: 90 }} }};
+sandbox.refreshRailGateBadges(emptyState);
+const emptyOut = {{
+  badgeText: momBadge.textContent,
+  badgeClass: momBadge.className,
+  stageJson: sandbox.buildInspectorStageJson('01b', emptyState, null),
+}};
+
+const unscoredState = {{ matter_id: 'MAT-20261230-001', entity: 'SpatialOps', isolated: false, gates: {{}}, viability_score: null, viability_factors: null }};
+sandbox.refreshRailGateBadges(unscoredState);
+const unscoredOut = {{
+  badgeText: momBadge.textContent,
+  badgeClass: momBadge.className,
+  rows: sandbox.buildInspectorChecklistRows('01b', unscoredState, null),
+  stageJson: sandbox.buildInspectorStageJson('01b', unscoredState, null),
+}};
+
+const passState = {{
+  matter_id: 'MAT-20261230-001', entity: 'SpatialOps', isolated: false,
+  gates: {{ '01b': 'PILOT_PASS' }},
+  viability_score: 79.3,
+  viability_factors: {{ margin: 82, repeatability: 78, speed: 75 }},
+}};
+sandbox.refreshRailGateBadges(passState);
+const passOut = {{
+  badgeText: momBadge.textContent,
+  badgeClass: momBadge.className,
+  stageJson: sandbox.buildInspectorStageJson('01b', passState, null),
+}};
+
+const holdZeroState = {{
+  matter_id: 'MAT-20261230-001', entity: 'SpatialOps', isolated: false,
+  gates: {{ '01b': 'HOLD_REVIEW' }},
+  viability_score: 0,
+  viability_factors: {{ margin: 0, repeatability: 0, speed: 0 }},
+}};
+sandbox.refreshRailGateBadges(holdZeroState);
+const holdZeroOut = {{
+  badgeText: momBadge.textContent,
+  badgeClass: momBadge.className,
+  stageJson: sandbox.buildInspectorStageJson('01b', holdZeroState, null),
+}};
+
+process.stdout.write(JSON.stringify({{
+  defaultStatus: vm.runInContext("RAIL_STAGE_META['01b'].defaultStatus", sandbox),
+  emptyOut, unscoredOut, passOut, holdZeroOut,
+}}) + '\\n');
+"""
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True)
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert data["defaultStatus"] == "PENDING"
+    assert data["emptyOut"]["badgeText"] == "AWAITING SCORE"
+    assert "bg-surface-container" in data["emptyOut"]["badgeClass"]
+    assert data["emptyOut"]["stageJson"]["gate_verdict"] == "NO_MATTER"
+    assert data["emptyOut"]["stageJson"]["viability_score"] is None
+    assert data["emptyOut"]["stageJson"]["viability_factors"] is None
+
+    assert data["unscoredOut"]["badgeText"] == "NOT RUN · PENDING"
+    assert "bg-surface-container" in data["unscoredOut"]["badgeClass"]
+    assert data["unscoredOut"]["rows"][0]["badge"] == "PENDING"
+    assert data["unscoredOut"]["rows"][0]["tone"] == "muted"
+    assert data["unscoredOut"]["stageJson"]["gate_verdict"] == "PENDING"
+    assert data["unscoredOut"]["stageJson"]["viability_score"] is None
+    assert data["unscoredOut"]["stageJson"]["viability_factors"] is None
+
+    assert data["passOut"]["badgeText"] == "79.3 / 100 · PILOT PASS"
+    assert "bg-tertiary-container" in data["passOut"]["badgeClass"]
+    assert data["passOut"]["stageJson"]["viability_score"] == 79.3
+    assert data["passOut"]["stageJson"]["viability_factors"] == {"margin": 82, "repeatability": 78, "speed": 75}
+
+    assert data["holdZeroOut"]["badgeText"] == "0.0 / 100 · HOLD REVIEW"
+    assert "bg-secondary-container" in data["holdZeroOut"]["badgeClass"]
+    assert "text-on-secondary-container" in data["holdZeroOut"]["badgeClass"]
+    assert "border-secondary" in data["holdZeroOut"]["badgeClass"]
+    assert data["holdZeroOut"]["stageJson"]["viability_score"] == 0
+    assert data["holdZeroOut"]["stageJson"]["viability_factors"] == {"margin": 0, "repeatability": 0, "speed": 0}

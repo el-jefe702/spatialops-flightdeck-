@@ -1798,7 +1798,11 @@ function hydrateStage01Telemetry(state) {
   if (momBadgeEl) {
     if (hasScore) {
       momBadgeEl.textContent = scoreText + ' · ' + verdictText;
-      momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums';
+      momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded border tabular-nums ' + (
+        verdictText.includes('HOLD')
+          ? 'bg-secondary-container text-on-secondary-container border-secondary'
+          : 'bg-tertiary-container text-on-tertiary-container border-tertiary'
+      );
     } else {
       momBadgeEl.textContent = 'NOT RUN · PENDING';
       momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant tabular-nums';
