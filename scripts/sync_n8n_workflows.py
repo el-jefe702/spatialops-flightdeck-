@@ -18,12 +18,16 @@ import os
 import pathlib
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
 # Normalized settings keys compared during drift checks (runtime-only metadata ignored).
 _SETTINGS_IGNORED_KEYS: frozenset[str] = frozenset({"callerIds", "saveManualExecutions"})
 _NODE_IGNORED_KEYS: frozenset[str] = frozenset({"credentials", "id", "webhookId"})
+_FAILURE_STATUSES: frozenset[str] = frozenset(
+    {"error", "duplicate_name", "id_mismatch", "invalid_reference"}
+)
 
 
 def _strip_node_for_compare(node: dict[str, Any]) -> dict[str, Any]:
@@ -175,6 +179,87 @@ def _n8n_request(
     return parsed if isinstance(parsed, dict) else {"data": parsed}
 
 
+def extract_execute_workflow_targets(workflow: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return ``(node_name, target_workflow_id)`` for static database executeWorkflow nodes."""
+    targets: list[tuple[str, str]] = []
+    nodes = workflow.get("nodes")
+    if not isinstance(nodes, list):
+        return targets
+    for node in nodes:
+        if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.executeWorkflow":
+            continue
+        node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+        params = node.get("parameters")
+        if not isinstance(params, dict):
+            params = {}
+        source_mode = str(params.get("source") or "database").strip().lower()
+        if source_mode not in ("", "database"):
+            continue
+        wf_ref = params.get("workflowId")
+        if isinstance(wf_ref, dict):
+            target_id = str(wf_ref.get("value") or "").strip()
+        elif isinstance(wf_ref, str):
+            target_id = wf_ref.strip()
+        else:
+            target_id = ""
+        if target_id.startswith("="):
+            continue
+        targets.append((node_name, target_id))
+    return targets
+
+
+def _fetch_live_workflow_index(
+    call_request: Any,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]], bool]:
+    """Fetch paginated live workflows from ``GET /api/v1/workflows``.
+
+    Returns ``(live_by_id, live_by_name, index_loaded)`` skipping archived workflows.
+    """
+    live_by_id: dict[str, dict[str, Any]] = {}
+    live_by_name: dict[str, list[str]] = {}
+    index_loaded = False
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+
+    while True:
+        path = "/api/v1/workflows"
+        if cursor:
+            path = f"/api/v1/workflows?cursor={urllib.parse.quote(cursor, safe='')}"
+        resp = call_request(path, method="GET")
+        data = resp.get("data") if isinstance(resp, dict) else None
+        if not isinstance(data, list):
+            break
+        index_loaded = True
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            if item.get("isArchived") is True:
+                continue
+            wf_id = str(item.get("id") or "").strip()
+            if not wf_id:
+                continue
+            live_by_id[wf_id] = item
+            wf_name = str(item.get("name") or "").strip()
+            if wf_name:
+                ids_for_name = live_by_name.setdefault(wf_name, [])
+                if wf_id not in ids_for_name:
+                    ids_for_name.append(wf_id)
+
+        next_cursor = resp.get("nextCursor") if isinstance(resp, dict) else None
+        if not isinstance(next_cursor, str) or not next_cursor.strip():
+            break
+        next_cursor = next_cursor.strip()
+        if next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+
+    for wf_name in live_by_name:
+        live_by_name[wf_name].sort()
+
+    return live_by_id, live_by_name, index_loaded
+
+
 def build_n8n_update_payload(merged_wf: dict[str, Any]) -> dict[str, Any]:
     """Build the minimal PUT/POST payload accepted by n8n's Public REST API."""
     payload: dict[str, Any] = {
@@ -251,41 +336,135 @@ def sync_workflows(
         local_wfs = {k: v for k, v in local_wfs.items() if k in workflow_ids}
 
     results: list[dict[str, Any]] = []
+    try:
+        live_by_id, live_by_name, index_loaded = _fetch_live_workflow_index(_call_request)
+    except urllib.error.HTTPError as exc:
+        reason = _redact_secrets(
+            f"HTTP {exc.code} fetching live workflow index: {exc}",
+            secrets_to_redact,
+        )
+        for wf_id in sorted(local_wfs.keys()):
+            name = str(local_wfs[wf_id].get("name") or wf_id)
+            results.append({"id": wf_id, "name": name, "status": "error", "reasons": [reason]})
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "total": len(results),
+            "in_sync": 0,
+            "drifted": 0,
+            "missing": 0,
+            "updated": 0,
+            "created": 0,
+            "id_mismatch": 0,
+            "duplicate_name": 0,
+            "invalid_reference": 0,
+            "errors": len(results),
+            "workflows": results,
+        }
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        reason = _redact_secrets(str(exc), secrets_to_redact)
+        for wf_id in sorted(local_wfs.keys()):
+            name = str(local_wfs[wf_id].get("name") or wf_id)
+            results.append({"id": wf_id, "name": name, "status": "error", "reasons": [reason]})
+        return {
+            "mode": "apply" if apply else "dry-run",
+            "total": len(results),
+            "in_sync": 0,
+            "drifted": 0,
+            "missing": 0,
+            "updated": 0,
+            "created": 0,
+            "id_mismatch": 0,
+            "duplicate_name": 0,
+            "invalid_reference": 0,
+            "errors": len(results),
+            "workflows": results,
+        }
+
+    known_live_ids: set[str] = set(live_by_id.keys())
+
     for wf_id in sorted(local_wfs.keys()):
         local_wf = local_wfs[wf_id]
         name = str(local_wf.get("name") or wf_id)
-        try:
-            live_wf = _call_request(f"/api/v1/workflows/{wf_id}", method="GET")
+        live_wf: dict[str, Any] | None = None
+        exists = False
+
+        if index_loaded and wf_id not in live_by_id:
+            live_wf = None
+            exists = False
+        elif wf_id in live_by_id and isinstance(live_by_id[wf_id].get("nodes"), list):
+            live_wf = live_by_id[wf_id]
             exists = True
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                live_wf = None
-                exists = False
-            else:
+        else:
+            try:
+                live_wf = _call_request(f"/api/v1/workflows/{wf_id}", method="GET")
+                exists = True
+                known_live_ids.add(wf_id)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    live_wf = None
+                    exists = False
+                else:
+                    results.append(
+                        {
+                            "id": wf_id,
+                            "name": name,
+                            "status": "error",
+                            "reasons": [
+                                _redact_secrets(
+                                    f"HTTP {exc.code} fetching live workflow",
+                                    secrets_to_redact,
+                                )
+                            ],
+                        }
+                    )
+                    continue
+            except (urllib.error.URLError, OSError, ValueError) as exc:
                 results.append(
                     {
                         "id": wf_id,
                         "name": name,
                         "status": "error",
-                        "reasons": [f"HTTP {exc.code} fetching live workflow"],
+                        "reasons": [_redact_secrets(str(exc), secrets_to_redact)],
                     }
                 )
                 continue
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            results.append(
-                {
-                    "id": wf_id,
-                    "name": name,
-                    "status": "error",
-                    "reasons": [_redact_secrets(str(exc), secrets_to_redact)],
-                }
-            )
-            continue
 
         if not exists or live_wf is None:
+            matching_live_ids = live_by_name.get(name, [])
+            if len(matching_live_ids) > 1:
+                results.append(
+                    {
+                        "id": wf_id,
+                        "name": name,
+                        "status": "duplicate_name",
+                        "reasons": [
+                            f"multiple live workflows share name {name!r}: {', '.join(matching_live_ids)}; "
+                            "refusing to POST duplicate workflow"
+                        ],
+                    }
+                )
+                continue
+            if len(matching_live_ids) == 1:
+                existing_live_id = matching_live_ids[0]
+                results.append(
+                    {
+                        "id": wf_id,
+                        "name": name,
+                        "status": "id_mismatch",
+                        "reasons": [
+                            f"live workflow {name!r} already exists with id '{existing_live_id}' "
+                            f"(local id '{wf_id}'); reconcile git ID instead of calling POST"
+                        ],
+                    }
+                )
+                continue
             if apply:
                 body = build_n8n_update_payload(local_wf)
-                _call_request("/api/v1/workflows", method="POST", payload=body)
+                created_resp = _call_request("/api/v1/workflows", method="POST", payload=body)
+                created_id = str((created_resp or {}).get("id") or "").strip() if isinstance(created_resp, dict) else ""
+                if created_id:
+                    known_live_ids.add(created_id)
+                known_live_ids.add(wf_id)
                 results.append({"id": wf_id, "name": name, "status": "created", "reasons": ["missing in live n8n"]})
             else:
                 results.append({"id": wf_id, "name": name, "status": "missing", "reasons": ["missing in live n8n"]})
@@ -298,6 +477,24 @@ def sync_workflows(
 
         merged = merge_credentials_from_live(local_wf, live_wf)
         if apply:
+            unknown_refs = [
+                (node_name, target_id)
+                for node_name, target_id in extract_execute_workflow_targets(merged)
+                if not target_id or target_id not in known_live_ids
+            ]
+            if unknown_refs:
+                results.append(
+                    {
+                        "id": wf_id,
+                        "name": name,
+                        "status": "invalid_reference",
+                        "reasons": [
+                            f"executeWorkflow node '{node_name}' references unknown live workflowId '{target_id}'; refusing PUT"
+                            for node_name, target_id in unknown_refs
+                        ],
+                    }
+                )
+                continue
             body = build_n8n_update_payload(merged)
             _call_request(f"/api/v1/workflows/{wf_id}", method="PUT", payload=body)
             results.append({"id": wf_id, "name": name, "status": "updated", "reasons": drift})
@@ -312,7 +509,10 @@ def sync_workflows(
         "missing": sum(1 for r in results if r["status"] == "missing"),
         "updated": sum(1 for r in results if r["status"] == "updated"),
         "created": sum(1 for r in results if r["status"] == "created"),
-        "errors": sum(1 for r in results if r["status"] == "error"),
+        "id_mismatch": sum(1 for r in results if r["status"] == "id_mismatch"),
+        "duplicate_name": sum(1 for r in results if r["status"] == "duplicate_name"),
+        "invalid_reference": sum(1 for r in results if r["status"] == "invalid_reference"),
+        "errors": sum(1 for r in results if r["status"] in _FAILURE_STATUSES),
         "workflows": results,
     }
     return summary

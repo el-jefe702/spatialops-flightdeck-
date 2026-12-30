@@ -272,10 +272,11 @@ def test_sync_n8n_workflows_cli_env_and_flag_override_cf_access_headers(
         [str(tmp_path), "--base-url", "http://n8n.local", "--api-key", "n8n-key-1"]
     )
     assert rc == 0
-    assert len(captured) == 1
-    h_unset = _lower_headers(captured[0])
-    assert "cf-access-client-id" not in h_unset
-    assert "cf-access-client-secret" not in h_unset
+    assert len(captured) >= 1
+    for req in captured:
+        h_unset = _lower_headers(req)
+        assert "cf-access-client-id" not in h_unset
+        assert "cf-access-client-secret" not in h_unset
 
     # 2. Env vars set -> CF Access headers sent
     captured.clear()
@@ -285,10 +286,11 @@ def test_sync_n8n_workflows_cli_env_and_flag_override_cf_access_headers(
         [str(tmp_path), "--base-url", "https://n8n.spatialops.llc", "--api-key", "n8n-key-1"]
     )
     assert rc == 0
-    assert len(captured) == 1
-    h_env = _lower_headers(captured[0])
-    assert h_env["cf-access-client-id"] == "env-cf-id.access"
-    assert h_env["cf-access-client-secret"] == "env-cf-secret-super-sensitive"
+    assert len(captured) >= 1
+    for req in captured:
+        h_env = _lower_headers(req)
+        assert h_env["cf-access-client-id"] == "env-cf-id.access"
+        assert h_env["cf-access-client-secret"] == "env-cf-secret-super-sensitive"
 
     # 3. CLI flags override env vars
     captured.clear()
@@ -306,10 +308,11 @@ def test_sync_n8n_workflows_cli_env_and_flag_override_cf_access_headers(
         ]
     )
     assert rc == 0
-    assert len(captured) == 1
-    h_cli = _lower_headers(captured[0])
-    assert h_cli["cf-access-client-id"] == "cli-cf-id.access"
-    assert h_cli["cf-access-client-secret"] == "cli-cf-secret-super-sensitive"
+    assert len(captured) >= 1
+    for req in captured:
+        h_cli = _lower_headers(req)
+        assert h_cli["cf-access-client-id"] == "cli-cf-id.access"
+        assert h_cli["cf-access-client-secret"] == "cli-cf-secret-super-sensitive"
 
     # Secrets must never appear in stdout/stderr
     out = capsys.readouterr()
@@ -354,10 +357,11 @@ def test_check_n8n_drift_live_url_cf_access_headers_and_omission(
         [str(tmp_path), "--live-url", "http://n8n.local", "--live-api-key", "n8n-live-key"]
     )
     assert rc == 0
-    assert len(captured) == 1
-    h_unset = _lower_headers(captured[0])
-    assert "cf-access-client-id" not in h_unset
-    assert "cf-access-client-secret" not in h_unset
+    assert len(captured) >= 1
+    for req in captured:
+        h_unset = _lower_headers(req)
+        assert "cf-access-client-id" not in h_unset
+        assert "cf-access-client-secret" not in h_unset
 
     # 2. Env vars -> headers included
     captured.clear()
@@ -367,10 +371,11 @@ def test_check_n8n_drift_live_url_cf_access_headers_and_omission(
         [str(tmp_path), "--live-url", "https://n8n.spatialops.llc", "--live-api-key", "n8n-live-key"]
     )
     assert rc == 0
-    assert len(captured) == 1
-    h_env = _lower_headers(captured[0])
-    assert h_env["cf-access-client-id"] == "drift-env-id.access"
-    assert h_env["cf-access-client-secret"] == "drift-env-secret-999"
+    assert len(captured) >= 1
+    for req in captured:
+        h_env = _lower_headers(req)
+        assert h_env["cf-access-client-id"] == "drift-env-id.access"
+        assert h_env["cf-access-client-secret"] == "drift-env-secret-999"
 
     # 3. CLI flags override env vars
     captured.clear()
@@ -388,10 +393,11 @@ def test_check_n8n_drift_live_url_cf_access_headers_and_omission(
         ]
     )
     assert rc == 0
-    assert len(captured) == 1
-    h_cli = _lower_headers(captured[0])
-    assert h_cli["cf-access-client-id"] == "drift-cli-id.access"
-    assert h_cli["cf-access-client-secret"] == "drift-cli-secret-888"
+    assert len(captured) >= 1
+    for req in captured:
+        h_cli = _lower_headers(req)
+        assert h_cli["cf-access-client-id"] == "drift-cli-id.access"
+        assert h_cli["cf-access-client-secret"] == "drift-cli-secret-888"
 
     out = capsys.readouterr()
     combined = out.out + out.err
@@ -492,3 +498,244 @@ def test_cf_access_secrets_not_leaked_in_errors_or_dry_run_output(
     assert cf_secret not in combined
     assert api_key not in combined
     assert "[REDACTED]" in combined
+
+
+def test_sync_workflows_refuses_post_on_id_mismatch_and_duplicate_name(tmp_path: pathlib.Path) -> None:
+    _write_wf(
+        tmp_path,
+        "WF_Billing_Checkout_Portal.json",
+        {
+            "id": "placeholder_checkout_id",
+            "name": "WF_Billing_Checkout_Portal",
+            "nodes": [{"name": "Start", "type": "n8n-nodes-base.webhook", "parameters": {}}],
+            "connections": {},
+            "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+        },
+    )
+    _write_wf(
+        tmp_path,
+        "WF_Billing_Dunning.json",
+        {
+            "id": "placeholder_dunning_id",
+            "name": "WF_Billing_Dunning",
+            "nodes": [{"name": "Start", "type": "n8n-nodes-base.executeWorkflowTrigger", "parameters": {}}],
+            "connections": {},
+            "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+        },
+    )
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        calls.append((method, path))
+        if method == "GET" and path == "/api/v1/workflows":
+            return {
+                "data": [
+                    {"id": "CMBEj0ILCA4a8fL6", "name": "WF_Billing_Checkout_Portal"},
+                    {"id": "r8ELpiTC8ZCc8KyA", "name": "WF_Billing_Dunning"},
+                ],
+                "nextCursor": "page-2",
+            }
+        if method == "GET" and path == "/api/v1/workflows?cursor=page-2":
+            return {
+                "data": [
+                    {"id": "XdW5NKkJC9CkawkE", "name": "WF_Billing_Dunning"},
+                    {"id": "archived123", "name": "WF_Billing_Checkout_Portal", "isArchived": True},
+                ],
+                "nextCursor": None,
+            }
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    report = sync_n8n_workflows.sync_workflows(
+        tmp_path,
+        base_url="https://n8n.defiantfungi.com",
+        api_key="secret",
+        apply=True,
+        request_fn=fake_request,
+    )
+
+    assert report["created"] == 0
+    assert report["id_mismatch"] == 1
+    assert report["duplicate_name"] == 1
+    assert report["errors"] == 2
+    assert not any(method == "POST" for method, _ in calls)
+
+    by_name = {wf["name"]: wf for wf in report["workflows"]}
+    assert by_name["WF_Billing_Checkout_Portal"]["status"] == "id_mismatch"
+    assert "CMBEj0ILCA4a8fL6" in by_name["WF_Billing_Checkout_Portal"]["reasons"][0]
+    assert by_name["WF_Billing_Dunning"]["status"] == "duplicate_name"
+    assert "r8ELpiTC8ZCc8KyA" in by_name["WF_Billing_Dunning"]["reasons"][0]
+    assert "XdW5NKkJC9CkawkE" in by_name["WF_Billing_Dunning"]["reasons"][0]
+
+
+def test_sync_workflows_blocks_put_when_execute_workflow_target_is_unknown(tmp_path: pathlib.Path) -> None:
+    _write_wf(
+        tmp_path,
+        "WF_03_Rev_Invoicer.json",
+        {
+            "id": "OG1VuU1FG25wg9hy",
+            "name": "WF_03_Rev_Invoicer",
+            "nodes": [
+                {
+                    "name": "Invoke WF_Billing_Checkout_Portal",
+                    "type": "n8n-nodes-base.executeWorkflow",
+                    "parameters": {
+                        "source": "database",
+                        "workflowId": {"__rl": True, "mode": "id", "value": "unknownPlaceholderId"},
+                    },
+                }
+            ],
+            "connections": {},
+            "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+        },
+    )
+    _write_wf(
+        tmp_path,
+        "WF_String_Ref.json",
+        {
+            "id": "wfStringRef1",
+            "name": "WF_String_Ref",
+            "nodes": [
+                {
+                    "name": "Invoke String Target",
+                    "type": "n8n-nodes-base.executeWorkflow",
+                    "parameters": {
+                        "source": "database",
+                        "workflowId": "missingStringId",
+                    },
+                }
+            ],
+            "connections": {},
+            "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+        },
+    )
+
+    calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def fake_request(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        calls.append((method, path, payload))
+        if method == "GET" and path == "/api/v1/workflows":
+            return {
+                "data": [
+                    {
+                        "id": "OG1VuU1FG25wg9hy",
+                        "name": "WF_03_Rev_Invoicer",
+                        "nodes": [
+                            {
+                                "name": "Invoke WF_Billing_Checkout_Portal",
+                                "type": "n8n-nodes-base.executeWorkflow",
+                                "parameters": {
+                                    "source": "database",
+                                    "workflowId": {"__rl": True, "mode": "id", "value": "CMBEj0ILCA4a8fL6"},
+                                },
+                            }
+                        ],
+                        "connections": {},
+                        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+                    },
+                    {
+                        "id": "wfStringRef1",
+                        "name": "WF_String_Ref",
+                        "nodes": [],
+                        "connections": {},
+                        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+                    },
+                    {
+                        "id": "CMBEj0ILCA4a8fL6",
+                        "name": "WF_Billing_Checkout_Portal",
+                        "nodes": [],
+                        "connections": {},
+                        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+                    },
+                ]
+            }
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    blocked = sync_n8n_workflows.sync_workflows(
+        tmp_path,
+        base_url="https://n8n.defiantfungi.com",
+        api_key="secret",
+        apply=True,
+        request_fn=fake_request,
+    )
+    assert blocked["updated"] == 0
+    assert blocked["invalid_reference"] == 2
+    assert blocked["errors"] == 2
+    assert not any(method == "PUT" for method, _, _ in calls)
+    by_id = {wf["id"]: wf for wf in blocked["workflows"]}
+    assert by_id["OG1VuU1FG25wg9hy"]["status"] == "invalid_reference"
+    assert "unknownPlaceholderId" in by_id["OG1VuU1FG25wg9hy"]["reasons"][0]
+    assert by_id["wfStringRef1"]["status"] == "invalid_reference"
+    assert "missingStringId" in by_id["wfStringRef1"]["reasons"][0]
+
+    # Updating target to a live ID in the index allows PUT and preserves credentials
+    _write_wf(
+        tmp_path,
+        "WF_03_Rev_Invoicer.json",
+        {
+            "id": "OG1VuU1FG25wg9hy",
+            "name": "WF_03_Rev_Invoicer",
+            "nodes": [
+                {
+                    "name": "Invoke WF_Billing_Checkout_Portal",
+                    "type": "n8n-nodes-base.executeWorkflow",
+                    "parameters": {
+                        "source": "database",
+                        "workflowId": {"__rl": True, "mode": "id", "value": "CMBEj0ILCA4a8fL6"},
+                    },
+                },
+                {
+                    "name": "New Node",
+                    "type": "n8n-nodes-base.noOp",
+                    "parameters": {},
+                },
+            ],
+            "connections": {},
+            "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+        },
+    )
+
+    put_calls: list[tuple[str, dict[str, Any] | None]] = []
+
+    def fake_request_valid(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        if method == "PUT":
+            put_calls.append((path, payload))
+            return {"ok": True}
+        return fake_request(base_url, api_key, path, method=method, payload=payload, timeout=timeout)
+
+    ok_report = sync_n8n_workflows.sync_workflows(
+        tmp_path,
+        base_url="https://n8n.defiantfungi.com",
+        api_key="secret",
+        apply=True,
+        workflow_ids={"OG1VuU1FG25wg9hy"},
+        request_fn=fake_request_valid,
+    )
+    assert ok_report["updated"] == 1
+    assert ok_report["errors"] == 0
+    assert len(put_calls) == 1
+    assert put_calls[0][0] == "/api/v1/workflows/OG1VuU1FG25wg9hy"

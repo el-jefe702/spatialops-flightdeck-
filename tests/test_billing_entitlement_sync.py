@@ -401,9 +401,9 @@ def test_offline_entitlement_quota_grace_and_internal_exemptions(
 
 def test_n8n_billing_workflows_static_guardrails_and_isolation() -> None:
     billing_files = {
-        "WF_Billing_Checkout_Portal.json": "bChK9pQ2mN7vX4rL",
-        "WF_Billing_Stripe_Webhook.json": "bStR4wJ9hC2fV8nK",
-        "WF_Billing_Dunning.json": "bDuN6tW8kP3zY5qM",
+        "WF_Billing_Checkout_Portal.json": "CMBEj0ILCA4a8fL6",
+        "WF_Billing_Stripe_Webhook.json": "hj2jefXmYFGfx42l",
+        "WF_Billing_Dunning.json": "r8ELpiTC8ZCc8KyA",
     }
     forbidden_tokens = (
         "gXO4TxzGWO2SBo5R",
@@ -818,7 +818,7 @@ def test_n8n_billing_fail_closed_auth_stripe_form_and_subworkflow_wiring() -> No
 
     inv_dun = _get_node(wf_wh, "Invoke WF_Billing_Dunning")
     assert inv_dun["parameters"]["workflowId"]["mode"] == "id"
-    assert inv_dun["parameters"]["workflowId"]["value"] == "bDuN6tW8kP3zY5qM"
+    assert inv_dun["parameters"]["workflowId"]["value"] == "r8ELpiTC8ZCc8KyA"
     assert inv_dun.get("onError") == "continueRegularOutput"
 
     # Passing preserved dunning fields into WF_Billing_Dunning yields send_notification == True
@@ -850,7 +850,7 @@ def test_n8n_billing_fail_closed_auth_stripe_form_and_subworkflow_wiring() -> No
     wf03 = _load_wf("WF_03_Rev_Invoicer.json")
     inv_cp = _get_node(wf03, "Invoke WF_Billing_Checkout_Portal")
     assert inv_cp["parameters"]["workflowId"]["mode"] == "id"
-    assert inv_cp["parameters"]["workflowId"]["value"] == "bChK9pQ2mN7vX4rL"
+    assert inv_cp["parameters"]["workflowId"]["value"] == "CMBEj0ILCA4a8fL6"
     assert inv_cp.get("onError") == "continueErrorOutput"
     err_targets = [c["node"] for c in wf03["connections"]["Invoke WF_Billing_Checkout_Portal"]["main"][1]]
     assert err_targets == ["Respond Billing Error (502)"]

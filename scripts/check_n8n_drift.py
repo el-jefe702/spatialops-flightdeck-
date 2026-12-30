@@ -20,9 +20,9 @@ Verifies:
    - FlightDeck Real-Time Error Alert System (51wm6aCPgbnUSRSC)
    - Tier3 - Redis Concurrency Lock (cPxWZBdZHekJDIgL)
    - Dynamic Intake Compiler (Tier 1 -> Tier 3) (r8bbxVY8HSCuIl66)
-   - WF_Billing_Checkout_Portal (bChK9pQ2mN7vX4rL)
-   - WF_Billing_Dunning (bDuN6tW8kP3zY5qM)
-   - WF_Billing_Stripe_Webhook (bStR4wJ9hC2fV8nK)
+   - WF_Billing_Checkout_Portal (CMBEj0ILCA4a8fL6)
+   - WF_Billing_Dunning (r8ELpiTC8ZCc8KyA)
+   - WF_Billing_Stripe_Webhook (hj2jefXmYFGfx42l)
 8. All tracked workflows pass scripts/lint_n8n_workflows.py Code v2 static checks.
 """
 from __future__ import annotations
@@ -62,9 +62,9 @@ EXPECTED_WORKFLOW_IDS: dict[str, str] = {
     "OG1VuU1FG25wg9hy": "WF_03_Rev_Invoicer",
     "f0w1yNOJCJuRaUic": "WF_04_Drive_Catalog",
     "ndJSFOaHQ1kRG6JR": "WF_05_RSI_Audit",
-    "bChK9pQ2mN7vX4rL": "WF_Billing_Checkout_Portal",
-    "bDuN6tW8kP3zY5qM": "WF_Billing_Dunning",
-    "bStR4wJ9hC2fV8nK": "WF_Billing_Stripe_Webhook",
+    "CMBEj0ILCA4a8fL6": "WF_Billing_Checkout_Portal",
+    "r8ELpiTC8ZCc8KyA": "WF_Billing_Dunning",
+    "hj2jefXmYFGfx42l": "WF_Billing_Stripe_Webhook",
     "HHsaJGvWPIAg0JIU": "WF_Common_Isolation_Guard",
 }
 
@@ -81,9 +81,9 @@ TELEGRAM_ROUTER_MATTER_ID_NODES: tuple[str, ...] = (
 TELEGRAM_ROUTER_MATTER_ID_FORWARD_RE = re.compile(
     r"\bmatter_id\s*:\s*[^,}]*\$json\.(?:matter_id|matterId)\b"
 )
-BILLING_CHECKOUT_PORTAL_ID = "bChK9pQ2mN7vX4rL"
-BILLING_DUNNING_ID = "bDuN6tW8kP3zY5qM"
-BILLING_STRIPE_WEBHOOK_ID = "bStR4wJ9hC2fV8nK"
+BILLING_CHECKOUT_PORTAL_ID = "CMBEj0ILCA4a8fL6"
+BILLING_DUNNING_ID = "r8ELpiTC8ZCc8KyA"
+BILLING_STRIPE_WEBHOOK_ID = "hj2jefXmYFGfx42l"
 CANONICAL_TENANT_ID_REGEX_LITERAL = "/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/"
 
 # The error alert workflow itself cannot recurse.
@@ -636,6 +636,18 @@ def check_n8n_directory(
                     "message": lint_issue["message"],
                 }
             )
+
+    # Cross-file executeWorkflow target resolution check
+    for ref_issue in lint_n8n_workflows.lint_cross_workflow_references(
+        [(seen_ids[wf_id].name, wf) for wf_id, wf in sorted(by_id.items())]
+    ):
+        findings.append(
+            {
+                "rule": ref_issue["rule"],
+                "source": ref_issue["source"],
+                "message": ref_issue["message"],
+            }
+        )
 
     # Inventory drift check: all 24 tracked workflow IDs must be present
     for expected_id, expected_name in sorted(EXPECTED_WORKFLOW_IDS.items()):
