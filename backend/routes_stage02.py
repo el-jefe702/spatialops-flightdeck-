@@ -664,11 +664,21 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
   <circle cx="492" cy="232" r="5" fill="none" stroke="{pal['muted']}" stroke-width="1.5"/>
   <text x="210" y="165" fill="{pal['text']}" font-family="monospace" font-size="13">ARCHETYPE: {esc_arch} ({esc_rev})</text>
 </svg>"""
-                doc_helpers.put_matter_text(
-                    mid, scad_name, scad_src, tenant_id=tenant_id, content_type="text/plain; charset=utf-8"
-                )
-                doc_helpers.put_matter_text(
-                    mid, svg_name, svg_src, tenant_id=tenant_id, content_type="image/svg+xml"
+                doc_helpers.put_matter_batch(
+                    mid,
+                    [
+                        {
+                            "filename": scad_name,
+                            "text": scad_src,
+                            "content_type": "text/plain; charset=utf-8",
+                        },
+                        {
+                            "filename": svg_name,
+                            "text": svg_src,
+                            "content_type": "image/svg+xml",
+                        },
+                    ],
+                    tenant_id=tenant_id,
                 )
                 gen = ctx.data.setdefault("generated", [])
                 for nm in (scad_name, svg_name):
