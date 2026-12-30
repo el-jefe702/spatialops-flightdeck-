@@ -96,14 +96,37 @@ def _init_temp_db(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     return data_dir
 
 
-def _wait_for_job_terminal(job_id: str, timeout: float = 5.0) -> dict[str, Any]:
+def _is_job_worker_active(job_id: str) -> bool:
+    with jr.RUNNER._lock:
+        rec = jr.RUNNER._jobs.get(job_id)
+        return bool(rec and rec.worker_active)
+
+
+def _wait_for_job_terminal(
+    job_id: str,
+    timeout: float = 5.0,
+    *,
+    expected_status: str | None = None,
+) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
+    last_status: str | None = None
+    last_worker_active: bool | None = None
     while time.monotonic() < deadline:
         snap = jr.get_job(job_id)
-        if snap and snap["status"] in ("succeeded", "failed", "canceled"):
+        worker_active = _is_job_worker_active(job_id)
+        last_status = snap["status"] if snap else None
+        last_worker_active = worker_active
+        if snap and snap["status"] in ("succeeded", "failed", "canceled") and not worker_active:
+            if expected_status is not None and snap["status"] != expected_status:
+                raise AssertionError(
+                    f"Job {job_id} reached terminal status {snap['status']!r}, expected {expected_status!r}"
+                )
             return snap
         time.sleep(0.02)
-    raise AssertionError(f"Job {job_id} did not reach terminal state within {timeout}s")
+    raise AssertionError(
+        f"Job {job_id} did not reach quiescent terminal state within {timeout}s "
+        f"(last status={last_status!r}, worker_active={last_worker_active!r})"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -998,7 +1021,7 @@ def test_jobs_tenant_scoping_viewer_blocking_and_admin_override(
 
     def step_hold_b(_ctx: jr.JobContext) -> dict[str, Any]:
         started_b.set()
-        hold_b.wait(timeout=2.0)
+        hold_b.wait(timeout=5.0)
         if fail_flag["b"]:
             raise RuntimeError("boom-b")
         return {"ok": "b"}
@@ -1016,8 +1039,8 @@ def test_jobs_tenant_scoping_viewer_blocking_and_admin_override(
         tenant_id="tenant-beta",
     )
     with db.tenant_scope("tenant-alpha"):
-        assert _wait_for_job_terminal(job_a["job_id"])["status"] == "failed"
-    assert started_b.wait(timeout=2.0)
+        assert _wait_for_job_terminal(job_a["job_id"], expected_status="failed")["status"] == "failed"
+    assert started_b.wait(timeout=5.0)
 
     op_alpha = db.AuthPrincipal(
         user_id="op-a",
@@ -1093,6 +1116,8 @@ def test_jobs_tenant_scoping_viewer_blocking_and_admin_override(
         assert h_vw.payload["error"] == "FORBIDDEN_READ_ONLY"
 
     # 5. tenant-alpha operator can retry its own failed job -> 202
+    with db.tenant_scope("tenant-alpha"):
+        _wait_for_job_terminal(job_a["job_id"], expected_status="failed")
     fail_flag["a"] = False
     monkeypatch.setattr(
         backend_app,
@@ -1101,9 +1126,11 @@ def test_jobs_tenant_scoping_viewer_blocking_and_admin_override(
     )
     h_retry_own = _make_post_handler(f"/api/jobs/{job_a['job_id']}/retry", {}, op_alpha)
     h_retry_own.do_POST()
-    assert h_retry_own.status_code == 202
+    assert h_retry_own.status_code == 202, (
+        f"Expected 202 on retry, got {h_retry_own.status_code}: {h_retry_own.payload}"
+    )
     with db.tenant_scope("tenant-alpha"):
-        assert _wait_for_job_terminal(job_a["job_id"])["status"] == "succeeded"
+        assert _wait_for_job_terminal(job_a["job_id"], expected_status="succeeded")["status"] == "succeeded"
 
     # 6. internal_admin lists across tenants with ?all_tenants=1, filters by explicit ?tenant_id=, and cancels job_b
     h_admin_all = _FakeHandler("/api/jobs?all_tenants=1")
@@ -1129,7 +1156,7 @@ def test_jobs_tenant_scoping_viewer_blocking_and_admin_override(
     assert h_admin_cancel.payload["status"] == "canceled"
     hold_b.set()
     with db.tenant_scope("tenant-beta"):
-        _wait_for_job_terminal(job_b["job_id"])
+        _wait_for_job_terminal(job_b["job_id"], expected_status="canceled")
 
 
 def test_replay_pending_nested_staging_and_pre_embedding_isolation(
