@@ -5,6 +5,7 @@ Commercial Print Pack template registry, sanitization, and deterministic Typst
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime as dt
 import json
@@ -14,6 +15,7 @@ from typing import Any
 
 import branding
 import db
+import doc_helpers
 try:
     from request_helpers import (
         is_white_label_locked,
@@ -187,7 +189,6 @@ def compile_print_pack(
     )
 
     out_pdf_abs = os.path.abspath(output_pdf)
-    os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
     out_meta_abs = (
         os.path.abspath(meta_path)
         if meta_path
@@ -201,17 +202,30 @@ def compile_print_pack(
     out_build_log_abs = os.path.abspath(build_log_path or default_build_log)
     helper_template = os.path.join(root_dir, "templates", "print_pack_helpers.typ")
 
-    with tempfile.TemporaryDirectory(prefix="flightdeck_printpack_") as payload_tmp_dir:
+    s3_matter_mode = bool(matter_id) and doc_helpers.is_s3_enabled()
+    with contextlib.ExitStack() as stack:
+        if s3_matter_mode:
+            s3_tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_s3_"))
+            compile_pdf_abs = os.path.join(s3_tmp_dir, os.path.basename(out_pdf_abs))
+            compile_meta_abs = os.path.join(s3_tmp_dir, os.path.basename(out_meta_abs))
+            compile_build_log_abs = os.path.join(s3_tmp_dir, os.path.basename(out_build_log_abs))
+        else:
+            os.makedirs(os.path.dirname(out_pdf_abs), exist_ok=True)
+            compile_pdf_abs = out_pdf_abs
+            compile_meta_abs = out_meta_abs
+            compile_build_log_abs = out_build_log_abs
+
+        payload_tmp_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_"))
         payload_path = os.path.join(payload_tmp_dir, "payload.json")
         with open(payload_path, "w", encoding="utf-8") as pf:
             json.dump(sanitized, pf, ensure_ascii=False, indent=2, sort_keys=True)
 
         compile_res = typst_runner.compile_typst(
             template_src,
-            out_pdf_abs,
+            compile_pdf_abs,
             brand["entity"],
             white_label=effective_wl,
-            build_log_path=out_build_log_abs,
+            build_log_path=compile_build_log_abs,
             strict_warnings=strict_warnings,
             creation_timestamp=build_ts_epoch,
             binary=typst_bin,
@@ -222,33 +236,43 @@ def compile_print_pack(
             extra_templates=[helper_template],
         )
 
-    warnings = list(compile_res.warnings)
-    pdf_bytes = compile_res.pdf_bytes
-    pdf_sha256 = compile_res.pdf_sha256
-    compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    pdf_name = os.path.basename(out_pdf_abs)
+        warnings = list(compile_res.warnings)
+        pdf_bytes = compile_res.pdf_bytes
+        pdf_sha256 = compile_res.pdf_sha256
+        compiled_at = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        pdf_name = os.path.basename(compile_pdf_abs)
 
-    meta_payload = typst_runner.build_sidecar_metadata(
-        out_pdf_abs,
-        pdf_bytes=pdf_bytes,
-        pdf_sha256=pdf_sha256,
-        typst_version=compile_res.typst_version,
-        brand=brand["entity"],
-        white_label=effective_wl,
-        tenant_id=tenant_id,
-        matter_id=matter_id,
-        compiled_at=compiled_at,
-        build_timestamp=build_ts_iso,
-        creation_timestamp=build_ts_epoch,
-        extra={
-            "template": entry["template_file"],
-            "template_key": entry["key"],
-            "output_mode": eff_mode,
-            "page_size": eff_size,
-            "warnings": warnings,
-        },
-    )
-    typst_runner.write_sidecar_metadata(out_meta_abs, meta_payload)
+        meta_payload = typst_runner.build_sidecar_metadata(
+            compile_pdf_abs,
+            pdf_bytes=pdf_bytes,
+            pdf_sha256=pdf_sha256,
+            typst_version=compile_res.typst_version,
+            brand=brand["entity"],
+            white_label=effective_wl,
+            tenant_id=tenant_id,
+            matter_id=matter_id,
+            compiled_at=compiled_at,
+            build_timestamp=build_ts_iso,
+            creation_timestamp=build_ts_epoch,
+            extra={
+                "template": entry["template_file"],
+                "template_key": entry["key"],
+                "output_mode": eff_mode,
+                "page_size": eff_size,
+                "warnings": warnings,
+            },
+        )
+        typst_runner.write_sidecar_metadata(compile_meta_abs, meta_payload)
+
+        if s3_matter_mode and matter_id:
+            doc_helpers.persist_typst_artifacts(
+                matter_id,
+                compile_pdf_abs,
+                compile_meta_abs,
+                compile_build_log_abs,
+                tenant_id=tenant_id,
+                cleanup_in_s3=True,
+            )
 
     return {
         "status": "PASS",
@@ -544,23 +568,29 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 return True
             eff_mode = str(output_mode or merged_payload.get("output_mode") or "digital").strip().lower()
             prefix = safe_slug(str(body.get("filename_prefix") or f"print_pack_{entry['key']}_{eff_mode}"))
-            out_pdf = safe_join(out_dir, f"{prefix}.pdf")
-            result = compile_print_pack(
-                entry["key"],
-                merged_payload,
-                out_pdf,
-                entity=entity,
-                brand_override=brand_override,
-                white_label=white_label,
-                tenant_id=tenant_id,
-                tenant_slug=tenant_slug,
-                matter_id=resolved_matter_id,
-                output_mode=output_mode,
-                page_size=page_size,
-                creation_timestamp=creation_ts,
-                created_at=created_at,
-                strict_warnings=strict_warnings_opt,
-            )
+            with contextlib.ExitStack() as stack:
+                compile_dir = (
+                    stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_http_"))
+                    if (resolved_matter_id and doc_helpers.is_s3_enabled())
+                    else out_dir
+                )
+                out_pdf = safe_join(compile_dir, f"{prefix}.pdf")
+                result = compile_print_pack(
+                    entry["key"],
+                    merged_payload,
+                    out_pdf,
+                    entity=entity,
+                    brand_override=brand_override,
+                    white_label=white_label,
+                    tenant_id=tenant_id,
+                    tenant_slug=tenant_slug,
+                    matter_id=resolved_matter_id,
+                    output_mode=output_mode,
+                    page_size=page_size,
+                    creation_timestamp=creation_ts,
+                    created_at=created_at,
+                    strict_warnings=strict_warnings_opt,
+                )
         except LookupError as exc:
             handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
             return True
@@ -609,7 +639,27 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                     ok_matter_access, scoped_mid = db.check_matter_access(handler, item_mid)
                     if not ok_matter_access:
                         return True
-                    item_copy["matter_id"] = scoped_mid or item_mid
+                    item_resolved_mid = scoped_mid or item_mid
+                    try:
+                        with db.STATE_LOCK:
+                            item_state = db.get_state(tenant_id, item_resolved_mid)
+                            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                                "POST /api/print-pack/batch", item_state, matter_id=item_resolved_mid
+                            )
+                            if not ok_guard:
+                                handler._send_json(guard_code, guard_err)
+                                return True
+                    except LookupError:
+                        handler._send_json(
+                            404,
+                            {
+                                "status": "ERROR",
+                                "error": "matter_not_found",
+                                "matter_id": item_resolved_mid,
+                            },
+                        )
+                        return True
+                    item_copy["matter_id"] = item_resolved_mid
                 elif "matter_id" in item_copy:
                     item_copy["matter_id"] = None
                 if item_slug is not None:
@@ -625,19 +675,25 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             else:
                 sanitized_items.append(item)
     try:
-        result = compile_print_pack_batch(
-            sanitized_items,
-            out_dir,
-            entity=entity,
-            brand_override=brand_override,
-            white_label=white_label,
-            tenant_id=tenant_id,
-            tenant_slug=tenant_slug,
-            matter_id=resolved_matter_id,
-            creation_timestamp=creation_ts,
-            created_at=created_at,
-            strict_warnings=strict_warnings_opt,
-        )
+        with contextlib.ExitStack() as stack:
+            batch_out_dir = (
+                stack.enter_context(tempfile.TemporaryDirectory(prefix="flightdeck_printpack_batch_"))
+                if (resolved_matter_id and doc_helpers.is_s3_enabled())
+                else out_dir
+            )
+            result = compile_print_pack_batch(
+                sanitized_items,
+                batch_out_dir,
+                entity=entity,
+                brand_override=brand_override,
+                white_label=white_label,
+                tenant_id=tenant_id,
+                tenant_slug=tenant_slug,
+                matter_id=resolved_matter_id,
+                creation_timestamp=creation_ts,
+                created_at=created_at,
+                strict_warnings=strict_warnings_opt,
+            )
     except LookupError as exc:
         handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
         return True

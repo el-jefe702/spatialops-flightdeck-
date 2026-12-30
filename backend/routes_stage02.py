@@ -1328,17 +1328,28 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         if not deleted:
             self._send_json(404, {"error": "file_not_found", "name": safe_name, "matter_id": mid})
             return True
+        ok_guard = True
+        guard_code = 200
+        guard_err = {}
         try:
             with STATE_LOCK:
-                db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "event": f"Stage 02 deleted {safe_name}",
-                    },
+                cur = db.get_state(tenant_id, mid)
+                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                    "POST /api/stage02/save", cur, matter_id=mid
                 )
+                if ok_guard:
+                    db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "event": f"Stage 02 deleted {safe_name}",
+                        },
+                    )
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": mid})
+            return True
+        if not ok_guard:
+            self._send_json(guard_code, guard_err)
             return True
         self._send_json(
             200,
