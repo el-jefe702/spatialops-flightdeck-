@@ -678,4 +678,3 @@ def test_stage02c_stage03m2_and_stage02_local_mode_parity(
     assert (tdir / f"{inv_stem}_gmail_draft.json").is_file()
     assert len(gmail_calls) == 1
     assert gmail_calls[0][1] == str(tdir / inv_pdf)
-

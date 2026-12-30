@@ -688,4 +688,3 @@ def test_put_matter_batch_local_mode_writes_sequentially_without_thread_pool(
     assert (mdir / f"{mid}_Out.pdf").read_bytes() == b"%PDF-1.7\nlocal\n"
     assert (mdir / f"{mid}_Out_build_log.json").read_text(encoding="utf-8") == '{"warnings": []}'
     assert not (tdir / f"{mid}_Out_build_log.json").exists()
-
