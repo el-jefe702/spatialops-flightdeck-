@@ -584,3 +584,127 @@ def test_playwright_desktop_header_no_clipping_1280px_and_breakpoints(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_playwright_320px_flex_rows_no_button_clipping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify 320x568 viewports have zero horizontal overflow and zero button/link clipping across the three wrapped flex rows."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+    import db
+
+    server, base_url = _start_stepper_test_server(monkeypatch, tmp_path)
+
+    db.create_matter(
+        matter_id="MAT-20261216-001",
+        entity="SpatialOps",
+        nickname="726 Telemetry Rig",
+        isolated=True,
+        tenant_id=db.DEFAULT_TENANT_ID,
+    )
+
+    routes = [
+        (
+            "/pipeline.html?matter=MAT-20261216-001",
+            "#fd-inspector-archive-btn",
+        ),
+        (
+            "/stage_01_build_solution_planner_01b/code.html?matter=MAT-20261216-001",
+            "#voice-interview-btn",
+        ),
+        (
+            "/stage_02c_pre_compile_qa_colab_status/code.html?matter=MAT-20261216-001",
+            'main a[href^="/pipeline.html"]',
+        ),
+    ]
+
+    audit_js = """(targetSelector) => {
+        const isVisible = (el) => {
+            if (!el || el.hidden || el.classList.contains('sr-only')) return false;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            const rect = el.getBoundingClientRect();
+            return rect.width > 1 && rect.height > 1;
+        };
+
+        const clipped = [];
+        for (const el of document.querySelectorAll('button, a[href]')) {
+            if (!isVisible(el)) continue;
+            // Skip intentionally truncated elements (e.g. ellipsis nickname pill)
+            const style = window.getComputedStyle(el);
+            if (style.textOverflow === 'ellipsis') continue;
+            if (el.scrollWidth > el.clientWidth) {
+                clipped.push({
+                    tag: el.tagName.toLowerCase(),
+                    id: el.id || '',
+                    href: el.getAttribute('href') || '',
+                    text: (el.innerText || el.textContent || '').trim().slice(0, 60),
+                    scrollWidth: el.scrollWidth,
+                    clientWidth: el.clientWidth,
+                });
+            }
+        }
+
+        const target = document.querySelector(targetSelector);
+        return {
+            innerWidth: window.innerWidth,
+            docScrollWidth: document.documentElement.scrollWidth,
+            targetFound: Boolean(target),
+            targetVisible: isVisible(target),
+            targetText: target ? (target.innerText || target.textContent || '').trim() : '',
+            targetScrollWidth: target ? target.scrollWidth : -1,
+            targetClientWidth: target ? target.clientWidth : -1,
+            clipped,
+        };
+    }"""
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                context = browser.new_context(viewport={"width": 320, "height": 568})
+                page = context.new_page()
+                try:
+                    for route, target_selector in routes:
+                        page.goto(f"{base_url}{route}", wait_until="load")
+                        page.wait_for_selector(target_selector, timeout=5000)
+                        page.wait_for_timeout(150)
+
+                        result = page.evaluate(audit_js, target_selector)
+                        assert result["docScrollWidth"] <= result["innerWidth"], (
+                            f"{route} horizontal page overflow at 320x568: {result}"
+                        )
+                        assert result["targetFound"] and result["targetVisible"], (
+                            f"{route} target {target_selector} not visible at 320x568: {result}"
+                        )
+                        assert result["targetScrollWidth"] <= result["targetClientWidth"], (
+                            f"{route} target {target_selector} clipped at 320x568: {result}"
+                        )
+                        assert result["clipped"] == [], (
+                            f"{route} clipped interactive controls at 320x568: {result['clipped']}"
+                        )
+
+                        # Verify dynamic label expansion on Archive -> Unarchive keeps zero clipping
+                        if target_selector == "#fd-inspector-archive-btn":
+                            page.evaluate("() => window.__fdSyncInspectorMeta && window.__fdSyncInspectorMeta({ archived: true })")
+                            page.wait_for_timeout(50)
+                            unarchive_result = page.evaluate(audit_js, target_selector)
+                            assert unarchive_result["targetText"] == "Unarchive"
+                            assert unarchive_result["docScrollWidth"] <= unarchive_result["innerWidth"], (
+                                f"{route} (Unarchive) horizontal page overflow at 320x568: {unarchive_result}"
+                            )
+                            assert unarchive_result["targetScrollWidth"] <= unarchive_result["targetClientWidth"], (
+                                f"{route} (Unarchive) target clipped at 320x568: {unarchive_result}"
+                            )
+                            assert unarchive_result["clipped"] == [], (
+                                f"{route} (Unarchive) clipped controls at 320x568: {unarchive_result['clipped']}"
+                            )
+                finally:
+                    page.close()
+                    context.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+

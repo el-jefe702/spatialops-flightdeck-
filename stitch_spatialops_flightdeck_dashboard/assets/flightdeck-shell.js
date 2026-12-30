@@ -2109,14 +2109,14 @@ function mountInspectorEntityMetadata() {
  box.setAttribute('aria-label', 'Active Matter Metadata and Entity Reassignment');
  box.className = 'fd-inspector-meta';
  const topRow = document.createElement('div');
- topRow.className = 'flex items-center justify-between gap-xs';
+ topRow.className = 'flex flex-wrap items-center justify-between gap-xs';
  const heading = document.createElement('span');
  heading.className = 'font-mono text-mono-sm text-tertiary';
  heading.textContent = 'MATTER METADATA // ENTITY REASSIGNMENT';
  const archiveBtn = document.createElement('button');
  archiveBtn.type = 'button';
  archiveBtn.id = 'fd-inspector-archive-btn';
- archiveBtn.className = 'px-xs py-0.5 rounded border border-outline-variant bg-surface-container font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary cursor-pointer';
+ archiveBtn.className = 'px-xs py-0.5 rounded border border-outline-variant bg-surface-container font-mono text-mono-sm text-on-surface-variant hover:border-primary hover:text-primary cursor-pointer shrink-0';
  topRow.appendChild(heading);
  topRow.appendChild(archiveBtn);
  const controlsRow = document.createElement('div');
