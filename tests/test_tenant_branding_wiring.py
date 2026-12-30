@@ -578,3 +578,147 @@ def test_nginx_tenant_svg_locations_enforce_sandbox_csp_and_nosniff() -> None:
         block = match.group(1)
         assert 'add_header Content-Security-Policy "sandbox; default-src \'none\'" always;' in block, label
         assert 'add_header X-Content-Type-Options "nosniff" always;' in block, label
+
+
+def test_settings_logo_upload_rejects_parent_brand_and_non_renderable_svgs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """POST /api/tenant/brand/logo preserves 422 parent_brand_forbidden_in_logo and 400 unsafe_svg_content contracts."""
+    _, assets_dir, _ = _setup_env(monkeypatch, tmp_path)
+
+    for parent_svg in (
+        '<svg xmlns="http://www.w3.org/2000/svg"><text>SpatialOps, LLC</text></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><text>&#83;patialOps</text></svg>',
+    ):
+        h_parent = _send(
+            "POST",
+            "/api/tenant/brand/logo?tenant_id=svg-guard-tenant",
+            payload={
+                "filename": "logo.svg",
+                "content_type": "image/svg+xml",
+                "content": parent_svg,
+            },
+        )
+        assert h_parent.status_code == 422
+        assert h_parent.json_body["error"] == "parent_brand_forbidden_in_logo"
+
+    for empty_svg in (
+        '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><!-- comment only --></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+    ):
+        h_empty = _send(
+            "POST",
+            "/api/tenant/brand/logo?tenant_id=svg-guard-tenant",
+            payload={
+                "filename": "logo.svg",
+                "content_type": "image/svg+xml",
+                "content": empty_svg,
+            },
+        )
+        assert h_empty.status_code == 400
+        assert h_empty.json_body["error"] == "unsafe_svg_content"
+
+    assert not (assets_dir / "svg-guard-tenant" / "logo.svg").exists()
+
+    h_valid = _send(
+        "POST",
+        "/api/tenant/brand/logo?tenant_id=svg-guard-tenant",
+        payload={
+            "filename": "logo.svg",
+            "content_type": "image/svg+xml",
+            "content": _CLEAN_SVG,
+        },
+    )
+    assert h_valid.status_code == 200
+    assert (assets_dir / "svg-guard-tenant" / "logo.svg").is_file()
+
+
+def test_prepare_typst_compile_drops_parent_brand_svg_logos_in_white_label_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """prepare_typst_compile inspects .svg logos when effective_wl is true, drops parent-brand SVGs, and handles non-UTF-8 safely."""
+    _setup_env(monkeypatch, tmp_path)
+    typ_file = tmp_path / "sample.typ"
+    typ_file.write_text('#import "/templates/brand_theme.typ": *\n= White Label\n', encoding="utf-8")
+    pdf_out = tmp_path / "wl.pdf"
+
+    # 1. Parent-brand text inside a neutrally named .svg is dropped with a warning in white-label mode
+    leaked_svg = tmp_path / "logo.svg"
+    leaked_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><text>SpatialOps, LLC</text></svg>',
+        encoding="utf-8",
+    )
+    cfg_leaked = branding.load_static_brand_defaults("it_whitelabel")
+    cfg_leaked["logo_path"] = str(leaked_svg)
+    with caplog.at_level(logging.WARNING):
+        with branding.prepare_typst_compile(
+            str(typ_file),
+            str(pdf_out),
+            "it_whitelabel",
+            white_label=True,
+            creation_timestamp=1797379200,
+            brand_config=cfg_leaked,
+        ) as cmd:
+            inputs = _parse_typst_inputs(cmd)
+            assert inputs["brand_logo"] == ""
+            staged_root = Path(cmd[cmd.index("--root") + 1])
+            assert not (staged_root / "templates" / "assets" / "brand" / "logo.svg").exists()
+    assert any("parent-brand text detected" in rec.message for rec in caplog.records)
+
+    # 2. Non-UTF-8 bytes in a .svg with parent-brand text are decoded safely and dropped without crashing
+    caplog.clear()
+    bad_utf8_parent_svg = tmp_path / "corrupt-parent.svg"
+    bad_utf8_parent_svg.write_bytes(
+        b"\xff\xfe<svg xmlns=\"http://www.w3.org/2000/svg\"><text>SpatialOps</text></svg>"
+    )
+    cfg_bad_utf8 = branding.load_static_brand_defaults("it_whitelabel")
+    cfg_bad_utf8["logo_path"] = str(bad_utf8_parent_svg)
+    with caplog.at_level(logging.WARNING):
+        with branding.prepare_typst_compile(
+            str(typ_file),
+            str(pdf_out),
+            "it_whitelabel",
+            white_label=True,
+            creation_timestamp=1797379200,
+            brand_config=cfg_bad_utf8,
+        ) as cmd:
+            inputs = _parse_typst_inputs(cmd)
+            assert inputs["brand_logo"] == ""
+    assert any("parent-brand text detected" in rec.message for rec in caplog.records)
+
+    # 3. Non-UTF-8 bytes without parent-brand text do not crash prepare_typst_compile
+    bad_utf8_clean_svg = tmp_path / "corrupt-clean.svg"
+    bad_utf8_clean_svg.write_bytes(
+        b"\xff\xfe<svg xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"10\" height=\"10\"/></svg>"
+    )
+    cfg_bad_utf8_clean = branding.load_static_brand_defaults("it_whitelabel")
+    cfg_bad_utf8_clean["logo_path"] = str(bad_utf8_clean_svg)
+    with branding.prepare_typst_compile(
+        str(typ_file),
+        str(pdf_out),
+        "it_whitelabel",
+        white_label=True,
+        creation_timestamp=1797379200,
+        brand_config=cfg_bad_utf8_clean,
+    ) as cmd:
+        inputs = _parse_typst_inputs(cmd)
+        assert inputs["brand_logo"] == "/templates/assets/brand/corrupt-clean.svg"
+
+    # 4. Valid clean tenant .svg logo is staged normally in white-label mode
+    clean_svg = tmp_path / "tenant-clean.svg"
+    clean_svg.write_text(_CLEAN_SVG, encoding="utf-8")
+    cfg_clean = branding.load_static_brand_defaults("it_whitelabel")
+    cfg_clean["logo_path"] = str(clean_svg)
+    with branding.prepare_typst_compile(
+        str(typ_file),
+        str(pdf_out),
+        "it_whitelabel",
+        white_label=True,
+        creation_timestamp=1797379200,
+        brand_config=cfg_clean,
+    ) as cmd:
+        inputs = _parse_typst_inputs(cmd)
+        assert inputs["brand_logo"] == "/templates/assets/brand/tenant-clean.svg"
+        staged_root = Path(cmd[cmd.index("--root") + 1])
+        assert (staged_root / "templates" / "assets" / "brand" / "tenant-clean.svg").is_file()
