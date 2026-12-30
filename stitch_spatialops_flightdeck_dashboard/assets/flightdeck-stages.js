@@ -1785,21 +1785,19 @@ function hydrateStage01Telemetry(state) {
   const momWeightedEl = document.getElementById('s01-mom-weighted');
   const scoreVal = s && s.viability_score != null && s.viability_score !== '' ? Number(s.viability_score) : null;
   const hasScore = scoreVal != null && !isNaN(scoreVal);
-  const hasMom = Boolean(gate01b && gate01b !== 'PENDING') || hasScore;
   const scoreText = hasScore ? (scoreVal.toFixed(1) + ' / 100') : '— / 100';
   if (momScoreEl) momScoreEl.textContent = scoreText;
   if (momWeightedEl) momWeightedEl.textContent = scoreText;
+  const verdictText = hasScore ? (gate01b && gate01b !== 'PENDING' ? gate01b : 'SCORED').replace(/_/g, ' ') : 'NOT RUN';
   if (momVerdictEl) {
-    const verdictLabel = hasMom ? (gate01b || 'SCORED').replace(/_/g, ' ') : 'NOT RUN';
-    momVerdictEl.textContent = verdictLabel;
+    momVerdictEl.textContent = verdictText;
     momVerdictEl.className = 'font-mono text-mono-sm ' + (
-      verdictLabel.includes('PASS') ? 'text-success' : (verdictLabel.includes('HOLD') ? 'text-warning' : 'text-on-surface-variant')
+      verdictText.includes('PASS') ? 'text-success' : (verdictText.includes('HOLD') ? 'text-warning' : 'text-on-surface-variant')
     );
   }
   if (momBadgeEl) {
-    if (hasMom) {
-      const verdictText = (gate01b || 'SCORED').replace(/_/g, ' ');
-      momBadgeEl.textContent = hasScore ? (scoreText + ' · ' + verdictText) : verdictText;
+    if (hasScore) {
+      momBadgeEl.textContent = scoreText + ' · ' + verdictText;
       momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums';
     } else {
       momBadgeEl.textContent = 'NOT RUN · PENDING';

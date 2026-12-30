@@ -971,7 +971,7 @@ function wireStageFooters() {
               return;
             }
             const d = res.data || {};
-            const next = d.state ? saveLocalOnly(d.state) : saveLocalOnly({
+            const next = d.state ? applyServerStateLocal(d.state) : saveLocalOnly({
               viability_score: d.score,
               viability_factors: d.factors || { margin: margin, repeatability: repeatability, speed: speed },
               gates: { '01b': d.verdict }
