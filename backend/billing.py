@@ -77,11 +77,40 @@ def _tenant_env_suffix(tenant_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9]+", "_", str(tenant_id or "")).strip("_").upper()
 
 
+def _candidate_webhook_tenant_ids(tenant_identifier: str) -> list[str]:
+    """Return ordered, deduplicated tenant IDs (exact, canonical FieldIT, and bare slug) for webhook matching."""
+    ident = str(tenant_identifier or "").strip()
+    if not ident:
+        return []
+    raw_candidates: list[str] = [ident]
+    canonical_slug = db._extract_canonical_fieldit_slug(ident)
+    if canonical_slug is not None:
+        raw_candidates.append(canonical_slug)
+    else:
+        try:
+            bare_slug = db.validate_tenant_slug(ident)
+        except ValueError:
+            bare_slug = None
+        if bare_slug is not None and not ident.startswith("tenant-"):
+            raw_candidates.append(f"{db.FIELDIT_TENANT_ID_PREFIX}{bare_slug}")
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for cand in raw_candidates:
+        if cand not in seen:
+            seen.add(cand)
+            candidates.append(cand)
+    return candidates
+
+
 def _stripe_tenant_webhook_secret(tenant_slug: str) -> str:
-    env_suffix = _tenant_env_suffix(tenant_slug)
-    if not env_suffix:
-        return ""
-    return os.environ.get(f"STRIPE_WEBHOOK_SECRET_TENANT_{env_suffix}", "").strip()
+    for candidate in _candidate_webhook_tenant_ids(tenant_slug):
+        env_suffix = _tenant_env_suffix(candidate)
+        if not env_suffix:
+            continue
+        secret = os.environ.get(f"STRIPE_WEBHOOK_SECRET_TENANT_{env_suffix}", "").strip()
+        if secret:
+            return secret
+    return ""
 
 
 def get_webhook_tolerance_seconds() -> int:
@@ -700,7 +729,7 @@ def handle_webhook(
                 "event_id": event_id,
             },
         )
-    if expected_tenant_id is not None and tenant_id != expected_tenant_id:
+    if expected_tenant_id is not None and tenant_id not in set(_candidate_webhook_tenant_ids(expected_tenant_id)):
         return (
             403,
             {

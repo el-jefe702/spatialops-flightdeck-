@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any, Iterator
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 BACKEND_DIR = REPO_ROOT / "backend"
 DOCKER_COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 DOTENV_EXAMPLE_PATH = REPO_ROOT / ".env.example"
+CLOUDFLARE_BYPASS_PATH = REPO_ROOT / "deploy" / "cloudflare" / "access-stripe-webhook-bypass.json"
+CLOUDFLARE_README_PATH = REPO_ROOT / "deploy" / "cloudflare" / "README.md"
 
 # All 27 MVP runtime variables added to close the Docker Compose allowlist gap.
 EXPECTED_ADDED_MVP_VARS: tuple[str, ...] = (
@@ -437,3 +444,441 @@ def test_docker_compose_config_succeeds_with_only_required_secrets(tmp_path: Pat
         assert forbidden not in rendered_env, (
             f"Rendered docker compose config leaked forbidden secret {forbidden} into spatialops-flightdeck"
         )
+
+
+def test_stripe_compose_and_dotenv_defaults_valid_public_urls_and_prices(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify Compose & .env.example wire non-.local redirect URLs and STRIPE_PRICE_FIELDIT_* vars."""
+    from backend import billing, db
+
+    compose_text = DOCKER_COMPOSE_PATH.read_text(encoding="utf-8")
+    dotenv_text = DOTENV_EXAMPLE_PATH.read_text(encoding="utf-8")
+    env_map = parse_compose_service_environment(compose_text, "spatialops-flightdeck")
+    dotenv_map = parse_dotenv_example_keys(dotenv_text)
+
+    for url_key in ("STRIPE_INVOICE_SUCCESS_URL", "STRIPE_INVOICE_CANCEL_URL"):
+        compose_expr = env_map[url_key]
+        assert ".local" not in compose_expr.lower(), f"{url_key} in docker-compose.yml must not use .local: {compose_expr!r}"
+        assert "FLIGHTDECK_SUBDOMAIN_BASE" in compose_expr, (
+            f"{url_key} in docker-compose.yml must derive its default from FLIGHTDECK_SUBDOMAIN_BASE: {compose_expr!r}"
+        )
+        dotenv_val = dotenv_map[url_key]
+        assert ".local" not in dotenv_val.lower(), f"{url_key} in .env.example must not use .local: {dotenv_val!r}"
+        validated = billing._validate_redirect_url(dotenv_val, url_key.lower())
+        assert validated == dotenv_val
+
+    for price_key in (
+        "STRIPE_PRICE_FIELDIT_STARTER",
+        "STRIPE_PRICE_FIELDIT_PRO",
+        "STRIPE_PRICE_FIELDIT_ENTERPRISE",
+    ):
+        assert price_key in env_map, f"{price_key} missing from docker-compose.yml spatialops-flightdeck"
+        assert env_map[price_key] == f"${{{price_key}:-}}", f"Unexpected Compose expression for {price_key}: {env_map[price_key]!r}"
+        assert price_key in dotenv_map, f"{price_key} missing from .env.example"
+        assert not billing._is_placeholder_stripe_price(dotenv_map[price_key]), (
+            f"{price_key} in .env.example must not be a placeholder price ID"
+        )
+
+    # Confirm create_matter_payment_link accepts .env.example redirect defaults without HTTP 400
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "flightdeck.db"
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FLIGHTDECK_DB_PATH", str(db_file))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    for db_mod in {db, billing.db}:
+        monkeypatch.setattr(db_mod, "DATA_DIR", str(data_dir))
+        monkeypatch.setattr(db_mod, "DB_PATH", str(db_file))
+        monkeypatch.setattr(db_mod, "is_postgres_enabled", lambda: False)
+        db_mod.init_db()
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_compose_parity")
+    monkeypatch.setenv("STRIPE_INVOICE_SUCCESS_URL", dotenv_map["STRIPE_INVOICE_SUCCESS_URL"])
+    monkeypatch.setenv("STRIPE_INVOICE_CANCEL_URL", dotenv_map["STRIPE_INVOICE_CANCEL_URL"])
+    captured: list[dict[str, Any]] = []
+
+    def _fake_stripe_post(path: str, params: dict[str, Any], *, api_key_override: str | None = None) -> tuple[bool, int, dict[str, Any]]:
+        captured.append({"path": path, "params": dict(params), "api_key": api_key_override})
+        return True, 200, {"id": "cs_test_parity_1", "url": "https://checkout.stripe.com/c/pay/cs_test_parity_1"}
+
+    monkeypatch.setattr(billing, "stripe_api_post", _fake_stripe_post)
+    code, res = billing.create_matter_payment_link(
+        tenant_id="internal",
+        matter_id="MAT-20261229-101",
+        amount_usd=199.0,
+        description="Invoice MAT-20261229-101",
+    )
+    assert code == 200
+    assert res["ok"] is True
+    assert captured[0]["params"]["success_url"] == dotenv_map["STRIPE_INVOICE_SUCCESS_URL"]
+    assert captured[0]["params"]["cancel_url"] == dotenv_map["STRIPE_INVOICE_CANCEL_URL"]
+
+
+def test_cloudflare_webhook_bypass_covers_global_and_per_tenant_paths() -> None:
+    """Verify Cloudflare Access bypass and non-POST WAF block cover /api/billing/webhook and /api/billing/webhook/*."""
+    manifest = json.loads(CLOUDFLARE_BYPASS_PATH.read_text(encoding="utf-8"))
+    readme_text = CLOUDFLARE_README_PATH.read_text(encoding="utf-8")
+
+    assert manifest["target_path"] == "/api/billing/webhook"
+    assert manifest["target_paths"] == ["/api/billing/webhook", "/api/billing/webhook/*"]
+    assert manifest["allowed_methods"] == ["POST"]
+
+    app_cfg = manifest["cloudflare_access_application"]
+    assert app_cfg["domain"].endswith("/api/billing/webhook")
+    assert app_cfg["self_hosted_domains"] == [
+        "<FLIGHTDECK_HOSTNAME>/api/billing/webhook",
+        "<FLIGHTDECK_HOSTNAME>/api/billing/webhook/*",
+    ]
+    assert manifest["cloudflare_access_policy"]["decision"] == "bypass"
+
+    waf_expr = manifest["recommended_waf_custom_rule"]["expression"]
+    assert 'http.request.uri.path eq "/api/billing/webhook"' in waf_expr
+    assert 'starts_with(http.request.uri.path, "/api/billing/webhook/")' in waf_expr
+    assert 'http.request.method ne "POST"' in waf_expr
+
+    protected = set(manifest["security_controls"]["protected_routes_unchanged"])
+    for route in ("/", "/api/billing/status", "/api/billing/checkout", "/api/billing/portal", "/api/*"):
+        assert route in protected
+
+    assert "/api/billing/webhook/*" in readme_text
+    assert 'starts_with(http.request.uri.path, "/api/billing/webhook/")' in readme_text
+
+
+class _SimulatedPgRlsCursor:
+    def __init__(self, rows: list[dict[str, Any]], *, rowcount: int | None = None) -> None:
+        self._rows = [dict(r) for r in rows]
+        self.rowcount = len(self._rows) if rowcount is None else rowcount
+
+    def fetchone(self) -> dict[str, Any] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[dict[str, Any]]:
+        return list(self._rows)
+
+
+class _SimulatedTenantBrandsRlsPg:
+    """In-memory PostgreSQL FORCE ROW LEVEL SECURITY simulator for tenant_brands CRUD."""
+
+    def __init__(self) -> None:
+        self.brands: dict[str, dict[str, Any]] = {}
+        self.tx_scopes: list[str] = []
+
+    @contextlib.contextmanager
+    def pg_transaction(self, tenant_id: str | None = None, *, dsn: str | None = None) -> Iterator[Any]:
+        active_tid = str(tenant_id or "").strip()
+        self.tx_scopes.append(active_tid)
+        sim = self
+
+        class _Conn:
+            def execute(self, sql: str, params: Any = None) -> _SimulatedPgRlsCursor:
+                norm = " ".join(sql.split())
+                p = tuple(params or ())
+
+                if "FROM list_tenant_brands_admin()" in norm:
+                    rows = sorted(sim.brands.values(), key=lambda r: r["subdomain_slug"])
+                    return _SimulatedPgRlsCursor(rows)
+
+                if norm.startswith("INSERT INTO tenant_brands"):
+                    slug, row_tid = p[0], p[1]
+                    if row_tid != active_tid:
+                        raise PermissionError(f"RLS WITH CHECK violation: {row_tid!r} != {active_tid!r}")
+                    existing = sim.brands.get(slug)
+                    if existing is not None and existing["tenant_id"] != active_tid:
+                        raise PermissionError(
+                            f"RLS USING violation on ON CONFLICT UPDATE: {existing['tenant_id']!r} != {active_tid!r}"
+                        )
+                    sim.brands[slug] = {
+                        "subdomain_slug": p[0],
+                        "tenant_id": p[1],
+                        "entity": p[2],
+                        "display_name": p[3],
+                        "tagline": p[4],
+                        "issuer_line": p[5],
+                        "logo_path": p[6],
+                        "logo_mime": p[7],
+                        "primary_color": p[8],
+                        "background_color": p[9],
+                        "accent_color": p[10],
+                        "panel_color": p[11],
+                        "masthead_text_color": p[12],
+                        "rule_color": p[13],
+                        "muted_color": p[14],
+                        "text_color": p[15],
+                        "font_heading": p[16],
+                        "font_body": p[17],
+                        "font_mono": p[18],
+                        "font_caption": p[19],
+                        "website_enabled": p[20],
+                        "site_title": p[21],
+                        "site_description": p[22],
+                        "base_url": p[23],
+                        "index_body": p[24],
+                        "studio_kit_json": p[25],
+                        "site_enabled": p[26],
+                        "site_config_json": p[27],
+                        "created_at": existing["created_at"] if existing else p[28],
+                        "updated_at": p[29],
+                    }
+                    return _SimulatedPgRlsCursor([], rowcount=1)
+
+                visible = [r for r in sim.brands.values() if r["tenant_id"] == active_tid]
+
+                if norm.startswith("UPDATE tenant_brands SET site_enabled"):
+                    eff_enabled, eff_cfg, eff_kit, now, target_slug = p
+                    row = next((r for r in visible if r["subdomain_slug"] == target_slug), None)
+                    if row is None:
+                        return _SimulatedPgRlsCursor([], rowcount=0)
+                    row["site_enabled"] = eff_enabled
+                    row["site_config_json"] = eff_cfg
+                    row["studio_kit_json"] = eff_kit
+                    row["updated_at"] = now
+                    return _SimulatedPgRlsCursor([], rowcount=1)
+
+                if norm.startswith("UPDATE tenant_brands SET logo_path"):
+                    if "studio_kit_json = %s" in norm:
+                        logo_path, logo_mime, kit_json, now, target_slug = p
+                    else:
+                        logo_path, logo_mime, now, target_slug = p
+                        kit_json = None
+                    row = next((r for r in visible if r["subdomain_slug"] == target_slug), None)
+                    if row is None:
+                        return _SimulatedPgRlsCursor([], rowcount=0)
+                    row["logo_path"] = logo_path
+                    row["logo_mime"] = logo_mime
+                    if kit_json is not None:
+                        row["studio_kit_json"] = kit_json
+                    row["updated_at"] = now
+                    return _SimulatedPgRlsCursor([], rowcount=1)
+
+                if norm.startswith("DELETE FROM tenant_brands"):
+                    if "WHERE tenant_id = %s OR subdomain_slug = %s OR subdomain_slug = %s" in norm:
+                        tid_q, slug_q, can_q = p
+                        to_del = [
+                            r["subdomain_slug"]
+                            for r in visible
+                            if r["tenant_id"] == tid_q or r["subdomain_slug"] in {slug_q, can_q}
+                        ]
+                    else:
+                        slug_q, tid_q = p[0], p[1] if len(p) > 1 else p[0]
+                        to_del = [
+                            r["subdomain_slug"]
+                            for r in visible
+                            if r["subdomain_slug"] == slug_q or r["tenant_id"] == tid_q
+                        ]
+                    for k in to_del:
+                        sim.brands.pop(k, None)
+                    return _SimulatedPgRlsCursor([], rowcount=len(to_del))
+
+                if "FROM tenant_brands" in norm:
+                    if "WHERE tenant_id = %s OR subdomain_slug = %s OR subdomain_slug = %s" in norm:
+                        ident, _, can_slug = p[0], p[1], p[2]
+                        matched = [
+                            r
+                            for r in visible
+                            if r["tenant_id"] == ident or r["subdomain_slug"] in {ident, can_slug}
+                        ]
+                        matched.sort(key=lambda r: r["subdomain_slug"])
+                        return _SimulatedPgRlsCursor(matched)
+                    if "WHERE subdomain_slug = %s OR tenant_id = %s" in norm or "WHERE tenant_id = %s OR subdomain_slug = %s" in norm:
+                        ident = p[0]
+                        matched = [
+                            r
+                            for r in visible
+                            if r["subdomain_slug"] == ident or r["tenant_id"] == ident
+                        ]
+                        matched.sort(key=lambda r: r["subdomain_slug"])
+                        return _SimulatedPgRlsCursor(matched)
+                    if "WHERE subdomain_slug = %s" in norm:
+                        slug_q = p[0]
+                        matched = [r for r in visible if r["subdomain_slug"] == slug_q]
+                        return _SimulatedPgRlsCursor(matched)
+
+                raise AssertionError(f"Unhandled SQL in RLS simulator: {norm}")
+
+        yield _Conn()
+
+
+def _sample_brand_cfg(display_name: str, *, primary: str = "#0EA5E9") -> dict[str, Any]:
+    return {
+        "entity": "it_whitelabel",
+        "display_name": display_name,
+        "tagline": "Managed Field Services",
+        "issuer_line": f"ISSUED BY {display_name.upper()}",
+        "logo_path": "",
+        "primary": primary,
+        "background": "#0B1120",
+        "accent": "#F59E0B",
+        "panel": "#111827",
+        "masthead_text": "#F8FAFC",
+        "rule": "#334155",
+        "muted": "#94A3B8",
+        "text": "#E2E8F0",
+        "font_heading": "Inter",
+        "font_body": "Inter",
+        "font_mono": "JetBrains Mono",
+        "font_caption": "Inter",
+    }
+
+
+def test_postgres_rls_tenant_brands_crud_canonical_and_legacy_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify tenant_brands CRUD resolves canonical tenant-fieldit-<slug> and legacy bare-slug RLS scopes."""
+    from backend import db
+
+    sim = _SimulatedTenantBrandsRlsPg()
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", sim.pg_transaction)
+
+    # Seed an unrelated tenant B to assert strict cross-tenant isolation throughout.
+    db.upsert_tenant_brand("other-co", _sample_brand_cfg("Other Co"), tenant_id="tenant-fieldit-other-co")
+
+    # 1. Canonical FieldIT tenant: insert with canonical tenant_id, then mutate/list/delete via bare slug.
+    created = db.upsert_tenant_brand(
+        "acme-field",
+        _sample_brand_cfg("Acme Field"),
+        tenant_id="tenant-fieldit-acme-field",
+    )
+    assert created["tenant_id"] == "tenant-fieldit-acme-field"
+    assert created["subdomain_slug"] == "acme-field"
+
+    # Upsert without explicit tenant_id must probe canonical scope and avoid RLS InsufficientPrivilege.
+    updated = db.upsert_tenant_brand("acme-field", _sample_brand_cfg("Acme Field Updated", primary="#10B981"))
+    assert updated["tenant_id"] == "tenant-fieldit-acme-field"
+    assert updated["display_name"] == "Acme Field Updated"
+    assert updated["primary"] == "#10B981"
+
+    # Site settings update via bare slug succeeds without LookupError.
+    site_updated = db.update_tenant_site_settings(
+        "acme-field",
+        site_enabled=True,
+        site_config={"enabled": True, "title": "Acme Field Portal"},
+    )
+    assert site_updated["tenant_id"] == "tenant-fieldit-acme-field"
+    assert site_updated["site_enabled"] is True
+    assert site_updated["site_config"]["title"] == "Acme Field Portal"
+
+    # Logo upload via bare slug updates existing canonical row without ON CONFLICT RLS failure.
+    logo_updated = db.update_tenant_brand_logo(
+        "acme-field",
+        "acme-field/logo.png",
+        "image/png",
+        fallback_config=_sample_brand_cfg("Fallback Should Not Overwrite"),
+    )
+    assert logo_updated["tenant_id"] == "tenant-fieldit-acme-field"
+    assert logo_updated["display_name"] == "Acme Field Updated"
+    assert logo_updated["logo_path"] == "acme-field/logo.png"
+
+    # Scoped listing works for both bare slug and canonical tenant_id, never leaking other-co.
+    by_bare = db.list_tenant_brands("acme-field")
+    by_canonical = db.list_tenant_brands("tenant-fieldit-acme-field")
+    assert [r["subdomain_slug"] for r in by_bare] == ["acme-field"]
+    assert [r["subdomain_slug"] for r in by_canonical] == ["acme-field"]
+
+    # Delete via bare slug removes canonical row and leaves other-co intact.
+    assert db.delete_tenant_brand("acme-field") is True
+    assert db.get_tenant_brand("acme-field") is None
+    assert db.get_tenant_brand("other-co") is not None
+
+    # 2. Legacy bare-slug tenant (tenant_id == subdomain_slug) continues to work across full CRUD.
+    legacy = db.upsert_tenant_brand("legacy-co", _sample_brand_cfg("Legacy Co"))
+    assert legacy["tenant_id"] == "legacy-co"
+    legacy_site = db.update_tenant_site_settings("legacy-co", site_enabled=True)
+    assert legacy_site["site_enabled"] is True
+    legacy_logo = db.update_tenant_brand_logo("legacy-co", "legacy-co/logo.png", "image/png")
+    assert legacy_logo["logo_path"] == "legacy-co/logo.png"
+    assert [r["subdomain_slug"] for r in db.list_tenant_brands("legacy-co")] == ["legacy-co"]
+    assert [r["subdomain_slug"] for r in db.list_tenant_brands("tenant-fieldit-legacy-co")] == ["legacy-co"]
+    assert db.delete_tenant_brand("tenant-fieldit-legacy-co") is True
+    assert db.get_tenant_brand("legacy-co") is None
+    assert db.get_tenant_brand("other-co") is not None
+
+
+def test_per_tenant_stripe_webhook_canonical_matching_and_cross_tenant_rejection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify POST /api/billing/webhook/<slug> resolves canonical secrets, accepts canonical metadata, and blocks cross-tenant with 403."""
+    from backend import billing, db
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_file = data_dir / "flightdeck.db"
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FLIGHTDECK_DB_PATH", str(db_file))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    for db_mod in {db, billing.db}:
+        monkeypatch.setattr(db_mod, "DATA_DIR", str(data_dir))
+        monkeypatch.setattr(db_mod, "DB_PATH", str(db_file))
+        monkeypatch.setattr(db_mod, "is_postgres_enabled", lambda: False)
+        db_mod.init_db()
+
+    canonical_acme = "tenant-fieldit-acme-it"
+    canonical_beta = "tenant-fieldit-beta-co"
+    billing.db.create_matter(canonical_acme, matter_id="MAT-20261229-701", entity="FieldIT", isolated=False, nickname="Acme Job")
+    billing.db.create_matter(canonical_beta, matter_id="MAT-20261229-702", entity="FieldIT", isolated=False, nickname="Beta Job")
+
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_global_must_not_fallback")
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET_TENANT_ACME_IT", raising=False)
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET_TENANT_TENANT_FIELDIT_ACME_IT", raising=False)
+
+    def _make_event(event_id: str, tenant_id: str, matter_id: str, payment_kind: str = "deposit") -> bytes:
+        return json.dumps(
+            {
+                "id": event_id,
+                "type": "checkout.session.completed",
+                "data": {
+                    "object": {
+                        "id": f"cs_{event_id}",
+                        "mode": "payment",
+                        "payment_status": "paid",
+                        "client_reference_id": matter_id,
+                        "metadata": {
+                            "tenant_id": tenant_id,
+                            "matter_id": matter_id,
+                            "payment_kind": payment_kind,
+                        },
+                    }
+                },
+            }
+        ).encode("utf-8")
+
+    # 1. Fail-closed 401 when neither bare nor canonical tenant secret is configured.
+    raw_missing = _make_event("evt_canon_missing_1", canonical_acme, "MAT-20261229-701")
+    sig_global = billing.build_stripe_signature_header(raw_missing, "whsec_global_must_not_fallback")
+    code_miss, res_miss = billing.handle_webhook(raw_missing, sig_global, tenant_slug="acme-it")
+    assert code_miss == 401
+    assert res_miss["reason"] == "stripe_webhook_secret_not_configured"
+
+    # 2. Canonical secret env var + canonical metadata[tenant_id] on /api/billing/webhook/acme-it -> 200.
+    canonical_secret = "whsec_tenant_fieldit_acme_it"
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET_TENANT_TENANT_FIELDIT_ACME_IT", canonical_secret)
+    raw_ok = _make_event("evt_canon_ok_1", canonical_acme, "MAT-20261229-701", payment_kind="deposit")
+    sig_ok = billing.build_stripe_signature_header(raw_ok, canonical_secret)
+    code_ok, res_ok = billing.handle_webhook(raw_ok, sig_ok, tenant_slug="acme-it")
+    assert code_ok == 200
+    assert res_ok["ok"] is True
+    assert res_ok["tenant_id"] == canonical_acme
+    assert billing.db.get_state(canonical_acme, "MAT-20261229-701")["payment_status"] == "DEPOSIT_PAID"
+
+    # 3. Bare-slug secret env var + canonical metadata[tenant_id] on /api/billing/webhook/acme-it -> 200.
+    bare_secret = "whsec_bare_acme_it"
+    monkeypatch.delenv("STRIPE_WEBHOOK_SECRET_TENANT_TENANT_FIELDIT_ACME_IT", raising=False)
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET_TENANT_ACME_IT", bare_secret)
+    raw_ok2 = _make_event("evt_canon_ok_2", canonical_acme, "MAT-20261229-701", payment_kind="full")
+    sig_ok2 = billing.build_stripe_signature_header(raw_ok2, bare_secret)
+    code_ok2, res_ok2 = billing.handle_webhook(raw_ok2, sig_ok2, tenant_slug="acme-it")
+    assert code_ok2 == 200
+    assert res_ok2["ok"] is True
+    assert billing.db.get_state(canonical_acme, "MAT-20261229-701")["payment_status"] == "PAID"
+
+    # 4. Cross-tenant payloads (both canonical beta and bare beta) MUST return 403 and not mutate beta state.
+    for cross_tid, evt_id in ((canonical_beta, "evt_cross_canon_1"), ("beta-co", "evt_cross_bare_1")):
+        raw_cross = _make_event(evt_id, cross_tid, "MAT-20261229-702", payment_kind="full")
+        sig_cross = billing.build_stripe_signature_header(raw_cross, bare_secret)
+        code_cross, res_cross = billing.handle_webhook(raw_cross, sig_cross, tenant_slug="acme-it")
+        assert code_cross == 403
+        assert res_cross["ok"] is False
+        assert res_cross["error"] == "webhook_tenant_mismatch"
+    assert billing.db.get_state(canonical_beta, "MAT-20261229-702")["payment_status"] == "UNPAID"

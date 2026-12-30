@@ -6390,6 +6390,40 @@ def _extract_canonical_fieldit_slug(tenant_id: str | None) -> str | None:
         return None
 
 
+def _candidate_tenant_brand_pg_scopes(
+    identifier: str,
+    *,
+    explicit_tenant_id: str | None = None,
+) -> list[str]:
+    """Return ordered, deduplicated PostgreSQL RLS tenant_id scopes for tenant_brands operations.
+
+    When ``explicit_tenant_id`` is provided, it is probed first. For canonical
+    ``tenant-fieldit-<slug>`` IDs or bare subdomain slugs (not starting with ``tenant-``),
+    probes ``tenant-fieldit-<slug>`` before falling back to ``<slug>``.
+    """
+    raw_scopes: list[str] = []
+    if explicit_tenant_id is not None:
+        raw_scopes.append(explicit_tenant_id)
+    canonical_slug = _extract_canonical_fieldit_slug(identifier)
+    if canonical_slug is not None:
+        raw_scopes.extend([identifier, canonical_slug])
+    else:
+        try:
+            bare_slug = validate_tenant_slug(identifier)
+        except ValueError:
+            bare_slug = None
+        if bare_slug is not None and not identifier.startswith("tenant-"):
+            raw_scopes.append(f"{FIELDIT_TENANT_ID_PREFIX}{bare_slug}")
+        raw_scopes.append(identifier)
+    scopes: list[str] = []
+    seen: set[str] = set()
+    for scope_tid in raw_scopes:
+        if scope_tid not in seen:
+            seen.add(scope_tid)
+            scopes.append(scope_tid)
+    return scopes
+
+
 def upsert_tenant_brand(
     subdomain_slug: str | None,
     brand_config: dict[str, Any],
@@ -6566,7 +6600,19 @@ def upsert_tenant_brand(
         return _row_to_tenant_brand(row)
 
     if is_postgres_enabled():
-        pg_tid = explicit_tid if explicit_tid is not None else slug
+        pg_tid: str | None = explicit_tid
+        if pg_tid is None:
+            for scope_tid in _candidate_tenant_brand_pg_scopes(slug):
+                with pg_transaction(scope_tid) as conn:
+                    existing_row = conn.execute(
+                        "SELECT tenant_id FROM tenant_brands WHERE subdomain_slug = %s",
+                        (slug,),
+                    ).fetchone()
+                    if existing_row is not None:
+                        pg_tid = str(existing_row["tenant_id"] or "").strip() or scope_tid
+                        break
+        if pg_tid is None:
+            pg_tid = slug
         with pg_transaction(pg_tid) as conn:
             return _run(conn, "%s")
     with get_conn() as conn:
@@ -6579,9 +6625,12 @@ def update_tenant_site_settings(
     site_enabled: bool | None = None,
     site_config: dict[str, Any] | None = None,
     studio_kit_json: str | dict[str, Any] | None = None,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Update site_enabled, site_config_json, and optionally studio_kit_json for an existing tenant_brands row."""
     slug = validate_tenant_id(subdomain_slug)
+    explicit_tid = validate_tenant_id(tenant_id) if tenant_id is not None else None
+    canonical_slug = _extract_canonical_fieldit_slug(slug)
     _ensure_initialized()
     now = utc_now()
     serialized_kit: str | None = None
@@ -6592,15 +6641,32 @@ def update_tenant_site_settings(
             else str(studio_kit_json)
         )
 
-    def _run(conn: Any, ph: str) -> dict[str, Any]:
+    def _run(conn: Any, ph: str) -> dict[str, Any] | None:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute(
-            f"SELECT site_enabled, site_config_json, studio_kit_json FROM tenant_brands WHERE subdomain_slug = {ph}",
-            (slug,),
-        ).fetchone()
+        if canonical_slug is not None:
+            existing = conn.execute(
+                f"""
+                SELECT subdomain_slug, site_enabled, site_config_json, studio_kit_json
+                FROM tenant_brands
+                WHERE tenant_id = {ph} OR subdomain_slug = {ph} OR subdomain_slug = {ph}
+                ORDER BY CASE
+                    WHEN tenant_id = {ph} THEN 0
+                    WHEN subdomain_slug = {ph} THEN 1
+                    ELSE 2
+                END
+                LIMIT 1
+                """,
+                (slug, slug, canonical_slug, slug, slug),
+            ).fetchone()
+        else:
+            existing = conn.execute(
+                f"SELECT subdomain_slug, site_enabled, site_config_json, studio_kit_json FROM tenant_brands WHERE subdomain_slug = {ph}",
+                (slug,),
+            ).fetchone()
         if existing is None:
-            raise LookupError(f"Tenant brand not found: {slug!r}")
+            return None
+        target_slug = str(existing["subdomain_slug"])
         eff_enabled = (1 if site_enabled else 0) if site_enabled is not None else int(existing["site_enabled"] or 0)
         eff_cfg = (
             json.dumps(site_config, sort_keys=True)
@@ -6610,19 +6676,26 @@ def update_tenant_site_settings(
         eff_kit = serialized_kit if serialized_kit is not None else str(existing["studio_kit_json"] or "")
         conn.execute(
             f"UPDATE tenant_brands SET site_enabled = {ph}, site_config_json = {ph}, studio_kit_json = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
-            (eff_enabled, eff_cfg, eff_kit, now, slug),
+            (eff_enabled, eff_cfg, eff_kit, now, target_slug),
         )
         row = conn.execute(
             f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}",
-            (slug,),
+            (target_slug,),
         ).fetchone()
         return _row_to_tenant_brand(row)
 
     if is_postgres_enabled():
-        with pg_transaction(slug) as conn:
-            return _run(conn, "%s")
+        for scope_tid in _candidate_tenant_brand_pg_scopes(slug, explicit_tenant_id=explicit_tid):
+            with pg_transaction(scope_tid) as conn:
+                updated = _run(conn, "%s")
+                if updated is not None:
+                    return updated
+        raise LookupError(f"Tenant brand not found: {slug!r}")
     with get_conn() as conn:
-        return _run(conn, "?")
+        updated = _run(conn, "?")
+        if updated is not None:
+            return updated
+    raise LookupError(f"Tenant brand not found: {slug!r}")
 
 
 def update_tenant_brand_logo(
@@ -6631,9 +6704,13 @@ def update_tenant_brand_logo(
     logo_mime: str,
     fallback_config: dict[str, str] | None = None,
     studio_kit_json: str | dict[str, Any] | None = None,
+    *,
+    owner_tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Attach an uploaded logo reference to a tenant_brands row, seeding defaults if needed."""
     tid = validate_tenant_id(tenant_id)
+    explicit_tid = validate_tenant_id(owner_tenant_id) if owner_tenant_id is not None else None
+    canonical_slug = _extract_canonical_fieldit_slug(tid)
     _ensure_initialized()
     now = utc_now()
     serialized_kit: str | None = None
@@ -6647,29 +6724,49 @@ def update_tenant_brand_logo(
     def _update(conn: Any, ph: str) -> dict[str, Any] | None:
         if ph == "?":
             conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute(
-            f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
-        ).fetchone()
+        if canonical_slug is not None:
+            existing = conn.execute(
+                f"""
+                SELECT * FROM tenant_brands
+                WHERE tenant_id = {ph} OR subdomain_slug = {ph} OR subdomain_slug = {ph}
+                ORDER BY CASE
+                    WHEN tenant_id = {ph} THEN 0
+                    WHEN subdomain_slug = {ph} THEN 1
+                    ELSE 2
+                END
+                LIMIT 1
+                """,
+                (tid, tid, canonical_slug, tid, tid),
+            ).fetchone()
+        else:
+            existing = conn.execute(
+                f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
+            ).fetchone()
         if existing:
+            target_slug = str(existing["subdomain_slug"])
             if serialized_kit is not None:
                 conn.execute(
                     f"UPDATE tenant_brands SET logo_path = {ph}, logo_mime = {ph}, studio_kit_json = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
-                    (logo_path, logo_mime, serialized_kit, now, tid),
+                    (logo_path, logo_mime, serialized_kit, now, target_slug),
                 )
             else:
                 conn.execute(
                     f"UPDATE tenant_brands SET logo_path = {ph}, logo_mime = {ph}, updated_at = {ph} WHERE subdomain_slug = {ph}",
-                    (logo_path, logo_mime, now, tid),
+                    (logo_path, logo_mime, now, target_slug),
                 )
             row = conn.execute(
-                f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (tid,)
+                f"SELECT * FROM tenant_brands WHERE subdomain_slug = {ph}", (target_slug,)
             ).fetchone()
             return _row_to_tenant_brand(row)
         return None
 
     if is_postgres_enabled():
-        with pg_transaction(tid) as conn:
-            updated = _update(conn, "%s")
+        updated = None
+        for scope_tid in _candidate_tenant_brand_pg_scopes(tid, explicit_tenant_id=explicit_tid):
+            with pg_transaction(scope_tid) as conn:
+                updated = _update(conn, "%s")
+                if updated is not None:
+                    break
     else:
         with get_conn() as conn:
             updated = _update(conn, "?")
@@ -6679,7 +6776,15 @@ def update_tenant_brand_logo(
         raise LookupError(f"tenant_brand_not_found: {tid}")
     seeded = dict(fallback_config)
     seeded["logo_path"] = logo_path
-    return upsert_tenant_brand(tid, seeded, logo_mime=logo_mime, studio_kit_json=serialized_kit)
+    seed_slug = canonical_slug if canonical_slug is not None else tid
+    seed_tid = explicit_tid if explicit_tid is not None else (tid if canonical_slug is not None else None)
+    return upsert_tenant_brand(
+        seed_slug,
+        seeded,
+        logo_mime=logo_mime,
+        studio_kit_json=serialized_kit,
+        tenant_id=seed_tid,
+    )
 
 
 def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None:
@@ -6691,22 +6796,7 @@ def get_tenant_brand(subdomain_slug: str | None = None) -> dict[str, Any] | None
     canonical_slug = _extract_canonical_fieldit_slug(identifier)
     if is_postgres_enabled():
         _ensure_initialized()
-        pg_scopes: list[str] = []
-        if canonical_slug is not None:
-            pg_scopes.extend([identifier, canonical_slug])
-        else:
-            try:
-                bare_slug = validate_tenant_slug(identifier)
-            except ValueError:
-                bare_slug = None
-            if bare_slug is not None and not identifier.startswith("tenant-"):
-                pg_scopes.append(f"{FIELDIT_TENANT_ID_PREFIX}{bare_slug}")
-            pg_scopes.append(identifier)
-        seen_scopes: set[str] = set()
-        for scope_tid in pg_scopes:
-            if scope_tid in seen_scopes:
-                continue
-            seen_scopes.add(scope_tid)
+        for scope_tid in _candidate_tenant_brand_pg_scopes(identifier):
             with pg_transaction(scope_tid) as conn:
                 if canonical_slug is not None:
                     row = conn.execute(
@@ -6776,12 +6866,24 @@ def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
     scoped_tid = validate_tenant_id(tenant_id) if tenant_id is not None else None
     if is_postgres_enabled():
         if scoped_tid is not None:
-            with pg_transaction(scoped_tid) as conn:
-                rows = conn.execute(
-                    "SELECT * FROM tenant_brands WHERE tenant_id = %s ORDER BY subdomain_slug ASC",
-                    (scoped_tid,),
-                ).fetchall()
-                return [_row_to_tenant_brand(r) for r in rows]
+            canonical_slug = _extract_canonical_fieldit_slug(scoped_tid)
+            by_slug: dict[str, dict[str, Any]] = {}
+            for scope_tid in _candidate_tenant_brand_pg_scopes(scoped_tid):
+                with pg_transaction(scope_tid) as conn:
+                    if canonical_slug is not None:
+                        rows = conn.execute(
+                            "SELECT * FROM tenant_brands WHERE tenant_id = %s OR subdomain_slug = %s OR subdomain_slug = %s ORDER BY subdomain_slug ASC",
+                            (scoped_tid, scoped_tid, canonical_slug),
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT * FROM tenant_brands WHERE tenant_id = %s OR subdomain_slug = %s ORDER BY subdomain_slug ASC",
+                            (scoped_tid, scoped_tid),
+                        ).fetchall()
+                    for r in rows:
+                        brand = _row_to_tenant_brand(r)
+                        by_slug.setdefault(brand["subdomain_slug"], brand)
+            return [by_slug[k] for k in sorted(by_slug)]
         with pg_transaction(DEFAULT_TENANT_ID) as conn:
             rows = conn.execute(
                 "SELECT * FROM list_tenant_brands_admin()"
@@ -6810,20 +6912,36 @@ def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:
 def delete_tenant_brand(subdomain_slug: str | None = None) -> bool:
     """Delete a tenant_brands row by subdomain_slug/tenant_id; return True if a row was removed."""
     slug = validate_tenant_id(subdomain_slug)
+    canonical_slug = _extract_canonical_fieldit_slug(slug)
     _ensure_initialized()
     if is_postgres_enabled():
-        with pg_transaction(slug) as conn:
-            cur = conn.execute(
-                "DELETE FROM tenant_brands WHERE subdomain_slug = %s",
-                (slug,),
-            )
-            return cur.rowcount > 0
+        for scope_tid in _candidate_tenant_brand_pg_scopes(slug):
+            with pg_transaction(scope_tid) as conn:
+                if canonical_slug is not None:
+                    cur = conn.execute(
+                        "DELETE FROM tenant_brands WHERE tenant_id = %s OR subdomain_slug = %s OR subdomain_slug = %s",
+                        (slug, slug, canonical_slug),
+                    )
+                else:
+                    cur = conn.execute(
+                        "DELETE FROM tenant_brands WHERE subdomain_slug = %s OR tenant_id = %s",
+                        (slug, slug),
+                    )
+                if cur.rowcount > 0:
+                    return True
+        return False
     with get_conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        cur = conn.execute(
-            "DELETE FROM tenant_brands WHERE subdomain_slug = ?",
-            (slug,),
-        )
+        if canonical_slug is not None:
+            cur = conn.execute(
+                "DELETE FROM tenant_brands WHERE tenant_id = ? OR subdomain_slug = ? OR subdomain_slug = ?",
+                (slug, slug, canonical_slug),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM tenant_brands WHERE subdomain_slug = ? OR tenant_id = ?",
+                (slug, slug),
+            )
         return cur.rowcount > 0
 
 

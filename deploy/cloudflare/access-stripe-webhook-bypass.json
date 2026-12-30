@@ -3,12 +3,20 @@
   "description": "Path-scoped Cloudflare Access bypass application and policy for Stripe billing webhooks behind flightdeck-tunnel. Keeps Cloudflare Access active on all other /api/* and UI routes.",
   "tunnel_service": "flightdeck-tunnel",
   "target_path": "/api/billing/webhook",
+  "target_paths": [
+    "/api/billing/webhook",
+    "/api/billing/webhook/*"
+  ],
   "allowed_methods": [
     "POST"
   ],
   "cloudflare_access_application": {
     "name": "FlightDeck Stripe Billing Webhook (Bypass)",
     "domain": "<FLIGHTDECK_HOSTNAME>/api/billing/webhook",
+    "self_hosted_domains": [
+      "<FLIGHTDECK_HOSTNAME>/api/billing/webhook",
+      "<FLIGHTDECK_HOSTNAME>/api/billing/webhook/*"
+    ],
     "type": "self_hosted",
     "session_duration": "24h",
     "app_launcher_visible": false,
@@ -29,8 +37,8 @@
     "require": []
   },
   "recommended_waf_custom_rule": {
-    "description": "Block non-POST requests to the Cloudflare Access-bypassed Stripe webhook path at the edge",
-    "expression": "(http.host eq \"<FLIGHTDECK_HOSTNAME>\" and http.request.uri.path eq \"/api/billing/webhook\" and http.request.method ne \"POST\")",
+    "description": "Block non-POST requests to the Cloudflare Access-bypassed Stripe webhook paths (/api/billing/webhook and /api/billing/webhook/*) at the edge",
+    "expression": "(http.host eq \"<FLIGHTDECK_HOSTNAME>\" and (http.request.uri.path eq \"/api/billing/webhook\" or starts_with(http.request.uri.path, \"/api/billing/webhook/\")) and http.request.method ne \"POST\")",
     "action": "block",
     "enabled": true
   },
