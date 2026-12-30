@@ -228,6 +228,50 @@ class TestStaticGuardrails:
         assert res["checks"] == []
         assert res["pass_rate_pct"] is None
 
+    def test_real_ast_quality_audit_guardrail_pass_and_fail(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        _write_minimal_fixture(tmp_path)
+        real_audit_source = (REPO_ROOT / "scripts" / "ast_quality_audit.py").read_text(
+            encoding="utf-8"
+        )
+        (tmp_path / "scripts" / "ast_quality_audit.py").write_text(
+            real_audit_source,
+            encoding="utf-8",
+        )
+        backend_dir = tmp_path / "backend"
+        backend_dir.mkdir(parents=True, exist_ok=True)
+        target_py = backend_dir / "service.py"
+        target_py.write_text(
+            "import sys\ndef ok():\n    try:\n        return 1\n    except Exception as exc:\n        print(exc, file=sys.stderr)\n        return 0\n",
+            encoding="utf-8",
+        )
+
+        # Clean fixture passes with the real AST quality audit script
+        res_clean = readiness.run_static_guardrails(tmp_path)
+        assert res_clean["passed"] is True
+        ast_clean = next(
+            c for c in res_clean["checks"] if c["script"] == "scripts/ast_quality_audit.py"
+        )
+        assert ast_clean["passed"] is True
+        assert ast_clean["returncode"] == 0
+        assert ast_clean["diagnostic"] == ""
+
+        # Defective fixture with a silent swallow fails with a concise diagnostic
+        target_py.write_text(
+            "def bad():\n    try:\n        return 1\n    except Exception:\n        pass\n",
+            encoding="utf-8",
+        )
+        res_fail = readiness.run_static_guardrails(tmp_path)
+        assert res_fail["passed"] is False
+        ast_fail = next(
+            c for c in res_fail["checks"] if c["script"] == "scripts/ast_quality_audit.py"
+        )
+        assert ast_fail["passed"] is False
+        assert ast_fail["returncode"] == 1
+        assert "backend/service.py" in ast_fail["diagnostic"]
+        assert "silent" in ast_fail["diagnostic"].lower()
+
 
 class TestServiceWorkerPrecacheAudit:
     def test_within_budget_and_ignores_commented_urls(self, tmp_path: pathlib.Path) -> None:

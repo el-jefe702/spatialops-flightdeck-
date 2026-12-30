@@ -638,3 +638,140 @@ def test_critical_flares_sort_before_entropy_bloat_in_audit_and_fitness(
         "INNER_QUALITY_CAD_TEMPLATE_MISMATCH",
         "INNER_QUALITY_QUIET_FAILURE",
     ]
+
+
+def test_ast_quality_audit_cli_clean_fixture_and_optional_assets_dir(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "backend" / "__pycache__").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / "backend" / "clean_mod.py").write_text(
+        "import sys\ndef f():\n    try:\n        return 1\n    except Exception as exc:\n        print(exc, file=sys.stderr)\n        return 0\n",
+        encoding="utf-8",
+    )
+    # __pycache__ must be ignored even if it contains a broken or silent file
+    (tmp_path / "backend" / "__pycache__" / "ignored.py").write_text(
+        "def bad(:\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "scripts" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+
+    # Passes when optional stitch_spatialops_flightdeck_dashboard/assets/ directory is absent
+    rc_no_assets = ast_quality_audit.main(["--repo-root", str(tmp_path)])
+    captured_no_assets = capsys.readouterr()
+    assert rc_no_assets == 0
+    assert "2" in captured_no_assets.out
+    assert captured_no_assets.err == ""
+
+    # Passes when clean JS target exists under stitch_spatialops_flightdeck_dashboard/assets/
+    assets_dir = tmp_path / "stitch_spatialops_flightdeck_dashboard" / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "flightdeck-app.js").write_text(
+        "try { init(); } catch (err) { console.error(err); }\n",
+        encoding="utf-8",
+    )
+    rc_with_assets = ast_quality_audit.main(["--repo-root", str(tmp_path)])
+    captured_with_assets = capsys.readouterr()
+    assert rc_with_assets == 0
+    assert "3" in captured_with_assets.out
+    assert captured_with_assets.err == ""
+
+
+def test_ast_quality_audit_cli_flags_python_swallow_js_catch_and_syntax_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # 1. Python silent swallow
+    py_root = tmp_path / "py_swallow"
+    (py_root / "backend").mkdir(parents=True)
+    (py_root / "backend" / "bad.py").write_text(
+        "def f():\n    try:\n        return 1\n    except Exception:\n        pass\n",
+        encoding="utf-8",
+    )
+    rc_py = ast_quality_audit.main(["--repo-root", str(py_root)])
+    err_py = capsys.readouterr().err
+    assert rc_py == 1
+    assert "backend/bad.py" in err_py
+    assert "silent" in err_py.lower()
+
+    # 2. JS silent catch
+    js_root = tmp_path / "js_swallow"
+    assets_dir = js_root / "stitch_spatialops_flightdeck_dashboard" / "assets"
+    assets_dir.mkdir(parents=True)
+    (assets_dir / "flightdeck-broken.js").write_text(
+        "fetch('/api').catch((err) => { /* ignore */ });\n",
+        encoding="utf-8",
+    )
+    rc_js = ast_quality_audit.main(["--repo-root", str(js_root)])
+    err_js = capsys.readouterr().err
+    assert rc_js == 1
+    assert "stitch_spatialops_flightdeck_dashboard/assets/flightdeck-broken.js" in err_js
+    assert "silent" in err_js.lower()
+
+    # 3. Python SyntaxError (exits 1 cleanly rather than crashing)
+    syntax_root = tmp_path / "py_syntax"
+    (syntax_root / "scripts").mkdir(parents=True)
+    (syntax_root / "scripts" / "broken_syntax.py").write_text(
+        "def broken(:\n    pass\n",
+        encoding="utf-8",
+    )
+    rc_syntax = ast_quality_audit.main(["--repo-root", str(syntax_root)])
+    err_syntax = capsys.readouterr().err
+    assert rc_syntax == 1
+    assert "scripts/broken_syntax.py" in err_syntax
+    assert "SyntaxError" in err_syntax
+
+
+def test_ast_quality_audit_cli_handles_oserror_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "backend").mkdir(parents=True)
+    unreadable = tmp_path / "backend" / "unreadable.py"
+    unreadable.write_text("x = 1\n", encoding="utf-8")
+
+    orig_read_text = Path.read_text
+
+    def _boom(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self == unreadable:
+            raise OSError("permission denied")
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _boom)
+    rc = ast_quality_audit.main(["--repo-root", str(tmp_path)])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "backend/unreadable.py" in err
+    assert "OSError" in err
+
+
+def test_ast_quality_audit_cli_subprocess_execution(tmp_path: Path) -> None:
+    script = str(REPO_ROOT / "scripts" / "ast_quality_audit.py")
+    (tmp_path / "backend").mkdir(parents=True)
+    target = tmp_path / "backend" / "sample.py"
+    target.write_text("x = 42\n", encoding="utf-8")
+
+    proc_ok = subprocess.run(
+        [sys.executable, script, "--repo-root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_ok.returncode == 0
+    assert "1" in proc_ok.stdout
+    assert proc_ok.stderr == ""
+
+    target.write_text(
+        "def f():\n    try:\n        return 1\n    except Exception:\n        return None\n",
+        encoding="utf-8",
+    )
+    proc_fail = subprocess.run(
+        [sys.executable, script, "--repo-root", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc_fail.returncode == 1
+    assert "backend/sample.py" in proc_fail.stderr

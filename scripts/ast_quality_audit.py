@@ -1,9 +1,13 @@
 """AST-based silent exception swallow detector for Stage 05 RSI inner-quality audits."""
 from __future__ import annotations
 
+import argparse
 import ast
+import os
+import pathlib
 import re
 import sys
+from collections.abc import Sequence
 
 _LOG_OR_REPORT_FUNC_NAMES: set[str] = {
     "print",
@@ -132,3 +136,107 @@ def count_python_silent_swallows(text: str, filename: str = "<unknown>") -> int:
 def count_js_silent_catches(text: str) -> int:
     """Return the count of empty/comment-only JS catch blocks and Promise .catch() callbacks."""
     return len(_JS_SILENT_CATCH_RE.findall(text))
+
+
+def _default_repo_root() -> pathlib.Path:
+    return pathlib.Path(__file__).resolve().parents[1]
+
+
+def _discover_python_targets(root_dir: pathlib.Path) -> list[pathlib.Path]:
+    """Recursively discover Python files under root_dir, excluding __pycache__ directories."""
+    found: list[pathlib.Path] = []
+    if not root_dir.is_dir():
+        return found
+    for dirpath, dirnames, filenames in os.walk(root_dir):
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for fname in sorted(filenames):
+            if fname.endswith(".py"):
+                found.append(pathlib.Path(dirpath) / fname)
+    return sorted(found)
+
+
+def discover_audit_targets(repo_root: pathlib.Path) -> list[pathlib.Path]:
+    """Discover canonical Python and JS audit targets under repo_root."""
+    assets_dir = repo_root / "stitch_spatialops_flightdeck_dashboard" / "assets"
+    js_targets = sorted(assets_dir.glob("flightdeck-*.js")) if assets_dir.is_dir() else []
+    candidates = [
+        *_discover_python_targets(repo_root / "backend"),
+        *_discover_python_targets(repo_root / "scripts"),
+        *js_targets,
+    ]
+    targets: list[pathlib.Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        norm = os.path.normpath(str(path))
+        if norm not in seen:
+            seen.add(norm)
+            targets.append(path)
+    return targets
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Audit canonical Python and JS targets for silent exception swallows.",
+    )
+    parser.add_argument(
+        "--repo-root",
+        type=pathlib.Path,
+        default=None,
+        help="Optional path to the repository root (defaults to parent of scripts/).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    repo_root = args.repo_root.resolve() if args.repo_root is not None else _default_repo_root()
+
+    targets = discover_audit_targets(repo_root)
+    findings: list[str] = []
+    errors: list[str] = []
+    total_swallows = 0
+
+    for target in targets:
+        try:
+            rel_path = target.relative_to(repo_root).as_posix()
+        except ValueError:
+            rel_path = target.as_posix()
+
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            errors.append(f"AST quality audit error: {rel_path}: {type(exc).__name__}: {exc}")
+            continue
+
+        if target.suffix == ".py":
+            try:
+                count = count_python_silent_swallows(text, rel_path)
+            except SyntaxError as exc:
+                errors.append(f"AST quality audit error: {rel_path}: {type(exc).__name__}: {exc}")
+                continue
+        else:
+            count = count_js_silent_catches(text)
+
+        if count > 0:
+            total_swallows += count
+            findings.append(
+                f"AST quality audit failed: {rel_path} has {count} silent exception swallow(s)"
+            )
+
+    if findings or errors:
+        for line in [*findings, *errors]:
+            print(line, file=sys.stderr)
+        print(
+            f"AST quality audit summary: {total_swallows} silent swallow(s), "
+            f"{len(errors)} error(s) across {len(targets)} file(s)",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"OK: AST quality audit passed ({len(targets)} files audited, 0 silent swallows)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
