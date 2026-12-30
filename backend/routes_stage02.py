@@ -391,6 +391,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
         if not db.require_write(self):
             return True
+        principal = db.get_handler_principal(self)
         body = stage_guards.strip_untrusted_bypass_keys(body)
         tenant_id = resolve_tenant_or_400(self, body=body)
         if tenant_id is None:
@@ -419,6 +420,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 )
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
+                    return True
+                ok_cad_rbac, cad_rbac_code, cad_rbac_err = stage_guards.check_cad_archetype_rbac(
+                    principal, state, body, matter_id=mid
+                )
+                if not ok_cad_rbac:
+                    self._send_json(cad_rbac_code, cad_rbac_err)
                     return True
         except LookupError:
             self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
@@ -689,6 +696,12 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if not ok_guard:
                     ctx.data["error_result"] = guard_err
                     raise stage_guards.PreconditionConflictError(guard_code, guard_err)
+                ok_cad_rbac, cad_rbac_code, cad_rbac_err = stage_guards.check_cad_archetype_rbac(
+                    principal, cur, body, matter_id=mid
+                )
+                if not ok_cad_rbac:
+                    ctx.data["error_result"] = cad_rbac_err
+                    raise stage_guards.PreconditionConflictError(cad_rbac_code, cad_rbac_err)
                 updated_state = db.update_state(tenant_id, state_update, allow_protected_gates=True)
             ctx.data["state"] = updated_state
             return f"Gate 02 -> FILES_PRODUCED ({len(gen)} file(s))"

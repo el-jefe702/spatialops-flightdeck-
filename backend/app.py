@@ -3144,10 +3144,14 @@ def handle_reinject(
             merged_discovery["last_reinject"] = dict(sanitized_payload)
 
             existing_gates = current_state.get("gates") if isinstance(current_state.get("gates"), dict) else {}
-            existing_m1 = str(existing_gates.get("03-m1") or "").strip().upper()
+            existing_next_verdict = existing_gates.get(next_code)
             reinject_gates: dict[str, str] = {"01": "LOCKED"}
-            if not (next_code == "03-m1" and existing_m1 in stage_guards.APPROVED_QUOTE_VERDICTS):
+            if not stage_guards.is_completed_gate_verdict(existing_next_verdict, next_code):
                 reinject_gates[next_code] = "ACTIVE"
+            needs_protected_gates = any(
+                str(k).strip().lower() in stage_guards.PROTECTED_DOWNSTREAM_GATES
+                for k in reinject_gates
+            )
 
             update: dict[str, Any] = {
                 "matter_id": mid,
@@ -3169,7 +3173,7 @@ def handle_reinject(
             if payload.get("tenant_id"):
                 update["tenant_id"] = str(payload["tenant_id"]).strip()
 
-            state = db.update_state(tid, update, allow_protected_gates=True)
+            state = db.update_state(tid, update, allow_protected_gates=needs_protected_gates)
     except LookupError:
         return 404, {"error": "matter_not_found", "tenant_id": tid, "matter_id": mid}
     return 200, {"ok": True, "tenant_id": tid, "matter_id": mid, "selectedStage": next_code, "state": state}
