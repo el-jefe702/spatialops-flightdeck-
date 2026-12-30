@@ -939,6 +939,49 @@ function wireStageFooters() {
         );
       });
     }
+    const momBtn = document.getElementById('s01-mom-run-btn');
+    if (momBtn && !momBtn.dataset.fdWired) {
+      momBtn.dataset.fdWired = '1';
+      momBtn.addEventListener('click', function () {
+        const mid = activeMatterId();
+        if (!mid) { showToast('Create or select a matter first', 'hold'); return; }
+        const st = loadState();
+        if (st && st.frozenRelease) { showToast('Matter is frozen', 'hold'); return; }
+        const readNum = function (id) {
+          const el = document.getElementById(id);
+          const raw = el ? String(el.value).trim() : '';
+          const n = raw === '' ? NaN : Number(raw);
+          return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+        };
+        const margin = readNum('s01-mom-margin');
+        const repeatability = readNum('s01-mom-repeatability');
+        const speed = readNum('s01-mom-speed');
+        if (margin === null || repeatability === null || speed === null) {
+          showToast('Enter 0–100 for all three viability factors', 'hold');
+          return;
+        }
+        withPendingButton(momBtn, { pendingLabel: 'Scoring…' }, function () {
+          return apiFetch('/api/stage01b/score', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ matter_id: mid, margin: margin, repeatability: repeatability, speed: speed })
+          }).then(function (res) {
+            if (!res || !res.ok) {
+              showToast((res && res.errorMessage) || 'Failed to score viability', 'error');
+              return;
+            }
+            const d = res.data || {};
+            const next = d.state ? saveLocalOnly(d.state) : saveLocalOnly({
+              viability_score: d.score,
+              viability_factors: d.factors || { margin: margin, repeatability: repeatability, speed: speed },
+              gates: { '01b': d.verdict }
+            });
+            if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(next);
+            showToast('Million-O-Meter: ' + d.score + '/100 (' + d.verdict + ')', d.verdict === 'PILOT_PASS' ? 'ok' : 'hold');
+          });
+        });
+      });
+    }
     bindButtonByText('Lock Pre-Work & Advance to 03-M1', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
       const lockSwitch = document.getElementById('planner-lock-switch');

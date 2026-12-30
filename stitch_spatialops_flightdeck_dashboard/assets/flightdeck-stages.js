@@ -750,7 +750,6 @@ function mountStage03QuoteCalculator() {
     });
   }
 
-  // Expose sync hook for hydration after /api/state or entity change
   window.__fdSyncStage03Builder = function (state) {
     if (!state) return;
     if (!isOptimisticRefresh) {
@@ -769,7 +768,6 @@ function mountStage03QuoteCalculator() {
     commitQuoteToServer(true);
   };
 
-  // Wire Add Line Item button
   const addBtn = document.getElementById('fd-add-line-item-btn');
   if (addBtn) {
     addBtn.addEventListener('click', function () {
@@ -791,7 +789,6 @@ function mountStage03QuoteCalculator() {
     });
   }
 
-  // Wire Reset to Entity Defaults button
   const resetBtn = document.getElementById('fd-reset-defaults-btn');
   if (resetBtn) {
     resetBtn.addEventListener('click', function () {
@@ -876,7 +873,6 @@ function mountStage03QuoteCalculator() {
     });
   }
 
-  // Wire Estimate from Scope (Ollama) button
   const estBtn = document.getElementById('fd-ollama-estimate-btn');
   if (estBtn) {
     estBtn.addEventListener('click', function () {
@@ -922,7 +918,6 @@ function mountStage03QuoteCalculator() {
     });
   }
 
-  // Wire Tier buttons
   const tierCodeMap = { 'FULL': 'FULL', 'PARTNER': 'PARTNER_25', 'FF': 'FF_50', 'OVERHEAD': 'OVERHEAD_FLOOR' };
   document.querySelectorAll('.tier-btn').forEach(function (btn) {
     btn.addEventListener('click', function () {
@@ -932,7 +927,6 @@ function mountStage03QuoteCalculator() {
     });
   });
 
-  // Wire PILOT-ZERO switch
   const pilotSwitch = document.getElementById('m1-pilot-zero');
   if (pilotSwitch) {
     pilotSwitch.addEventListener('click', function () {
@@ -943,7 +937,6 @@ function mountStage03QuoteCalculator() {
     });
   }
 
-  // Wire Bill-To and Terms & Tax controls
   ['fd-bill-name', 'fd-bill-company', 'fd-bill-email', 'fd-bill-address', 'fd-tax-rate', 'fd-deposit-value'].forEach(function (id) {
     const el = document.getElementById(id);
     if (!el) return;
@@ -967,7 +960,6 @@ function mountStage03QuoteCalculator() {
     });
   });
 
-  // Initial render from current state
   const initState = loadState();
   lastConfirmedState = cloneQuoteState(initState);
   syncCommercialInputsFromState(initState);
@@ -1790,11 +1782,13 @@ function hydrateStage01Telemetry(state) {
   const momScoreEl = document.getElementById('s01-metric-mom-score');
   const momVerdictEl = document.getElementById('s01-metric-mom-verdict');
   const momBadgeEl = document.getElementById('s01-mom-badge');
-  const scoreVal = s && s.viability_score != null ? Number(s.viability_score) : null;
-  const hasMom = Boolean(gate01b && gate01b !== 'PENDING') || (scoreVal != null && !isNaN(scoreVal));
-  if (momScoreEl) {
-    momScoreEl.textContent = (scoreVal != null && !isNaN(scoreVal)) ? (scoreVal.toFixed(1) + ' / 100') : '— / 100';
-  }
+  const momWeightedEl = document.getElementById('s01-mom-weighted');
+  const scoreVal = s && s.viability_score != null && s.viability_score !== '' ? Number(s.viability_score) : null;
+  const hasScore = scoreVal != null && !isNaN(scoreVal);
+  const hasMom = Boolean(gate01b && gate01b !== 'PENDING') || hasScore;
+  const scoreText = hasScore ? (scoreVal.toFixed(1) + ' / 100') : '— / 100';
+  if (momScoreEl) momScoreEl.textContent = scoreText;
+  if (momWeightedEl) momWeightedEl.textContent = scoreText;
   if (momVerdictEl) {
     const verdictLabel = hasMom ? (gate01b || 'SCORED').replace(/_/g, ' ') : 'NOT RUN';
     momVerdictEl.textContent = verdictLabel;
@@ -1805,15 +1799,20 @@ function hydrateStage01Telemetry(state) {
   if (momBadgeEl) {
     if (hasMom) {
       const verdictText = (gate01b || 'SCORED').replace(/_/g, ' ');
-      momBadgeEl.textContent = (scoreVal != null && !isNaN(scoreVal))
-        ? (scoreVal.toFixed(1) + ' / 100 · ' + verdictText)
-        : verdictText;
+      momBadgeEl.textContent = hasScore ? (scoreText + ' · ' + verdictText) : verdictText;
       momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-tertiary-container text-on-tertiary-container border border-tertiary tabular-nums';
     } else {
       momBadgeEl.textContent = 'NOT RUN · PENDING';
       momBadgeEl.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant tabular-nums';
     }
   }
+  const vf = s && s.viability_factors && typeof s.viability_factors === 'object' ? s.viability_factors : null;
+  [['s01-mom-margin', 'margin'], ['s01-mom-repeatability', 'repeatability'], ['s01-mom-speed', 'speed']].forEach(function (pair) {
+    const el = document.getElementById(pair[0]);
+    if (el && document.activeElement !== el) el.value = (vf && vf[pair[1]] != null) ? String(vf[pair[1]]) : '';
+  });
+  const momBtn = document.getElementById('s01-mom-run-btn');
+  if (momBtn && momBtn.getAttribute('aria-busy') !== 'true') momBtn.disabled = Boolean(s && s.frozenRelease);
 
   const lockSwitch = document.getElementById('planner-lock-switch');
   if (lockSwitch) {

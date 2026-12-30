@@ -560,6 +560,8 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         nickname TEXT NOT NULL DEFAULT '',
         intake_summary TEXT NOT NULL DEFAULT '',
         discovery_json TEXT NOT NULL DEFAULT '',
+        viability_score DOUBLE PRECISION,
+        viability_factors TEXT NOT NULL DEFAULT '',
         tax_rate_pct DOUBLE PRECISION NOT NULL DEFAULT 0.0,
         tax_exempt INTEGER NOT NULL DEFAULT 0,
         deposit_type TEXT NOT NULL DEFAULT 'percent',
@@ -851,6 +853,8 @@ _POSTGRES_MATTERS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("payment_link_url", "TEXT NOT NULL DEFAULT ''"),
     ("deposit_paid_at", "TEXT NOT NULL DEFAULT ''"),
     ("paid_at", "TEXT NOT NULL DEFAULT ''"),
+    ("viability_score", "DOUBLE PRECISION"),
+    ("viability_factors", "TEXT NOT NULL DEFAULT ''"),
     ("is_demo", "INTEGER NOT NULL DEFAULT 0"),
 )
 
@@ -1681,6 +1685,8 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
                     nickname TEXT NOT NULL DEFAULT '',
                     intake_summary TEXT NOT NULL DEFAULT '',
                     discovery_json TEXT NOT NULL DEFAULT '',
+                    viability_score REAL,
+                    viability_factors TEXT NOT NULL DEFAULT '',
                     tax_rate_pct REAL NOT NULL DEFAULT 0.0,
                     tax_exempt INTEGER NOT NULL DEFAULT 0,
                     deposit_type TEXT NOT NULL DEFAULT 'percent',
@@ -1712,7 +1718,7 @@ def _migrate_legacy_tables_to_tenant_schema(conn: sqlite3.Connection) -> None:
                     "matter_id", "revision", "entity", "isolated", "selected_stage",
                     "frozen_release", "pricing_tier", "full_value_usd", "overhead_floor_usd",
                     "quote_usd", "quote_breakdown", "webhook_queue_count", "idempotency_locked",
-                    "nickname", "intake_summary", "discovery_json", "tax_rate_pct", "tax_exempt",
+                    "nickname", "intake_summary", "discovery_json", "viability_score", "viability_factors", "tax_rate_pct", "tax_exempt",
                     "deposit_type", "deposit_value", "payment_terms", "issue_date", "due_date",
                     "client_name", "client_company", "client_email", "client_address",
                     "cad_archetype", "payment_status", "payment_link_url", "deposit_paid_at", "paid_at",
@@ -1931,6 +1937,8 @@ def _init_sqlite_db() -> None:
                 nickname TEXT NOT NULL DEFAULT '',
                 intake_summary TEXT NOT NULL DEFAULT '',
                 discovery_json TEXT NOT NULL DEFAULT '',
+                viability_score REAL,
+                viability_factors TEXT NOT NULL DEFAULT '',
                 tax_rate_pct REAL NOT NULL DEFAULT 0.0,
                 tax_exempt INTEGER NOT NULL DEFAULT 0,
                 deposit_type TEXT NOT NULL DEFAULT 'percent',
@@ -2298,6 +2306,8 @@ def _init_sqlite_db() -> None:
             ("deposit_paid_at", "TEXT NOT NULL DEFAULT ''"),
             ("paid_at", "TEXT NOT NULL DEFAULT ''"),
             ("archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("viability_score", "REAL"),
+            ("viability_factors", "TEXT NOT NULL DEFAULT ''"),
             ("is_demo", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if col_name not in cols:
@@ -3331,6 +3341,8 @@ def empty_state(tenant_id: str | None = None) -> dict[str, Any]:
         "nickname": "",
         "intake_summary": "",
         "discovery_json": "",
+        "viability_score": None,
+        "viability_factors": None,
         "cad_archetype": "",
         "revision": "v1.1",
         "entity": "SpatialOps",
@@ -3855,6 +3867,20 @@ def _read_state(
         custom_due_date=due_date,
     )
 
+    raw_vscore = m["viability_score"] if "viability_score" in m.keys() else None
+    viability_score: float | None = float(raw_vscore) if raw_vscore is not None else None
+    raw_vfactors = m["viability_factors"] if "viability_factors" in m.keys() else ""
+    viability_factors: dict[str, Any] | None = None
+    if isinstance(raw_vfactors, str) and raw_vfactors.strip():
+        try:
+            parsed_vf = json.loads(raw_vfactors)
+            if isinstance(parsed_vf, dict):
+                viability_factors = parsed_vf
+        except (json.JSONDecodeError, TypeError, ValueError):
+            viability_factors = None
+    elif isinstance(raw_vfactors, dict):
+        viability_factors = raw_vfactors
+
     return {
         "empty": False,
         "has_matters": True,
@@ -3862,6 +3888,8 @@ def _read_state(
         "nickname": m["nickname"] or "",
         "intake_summary": m["intake_summary"] or "",
         "discovery_json": m["discovery_json"] or "",
+        "viability_score": viability_score,
+        "viability_factors": viability_factors,
         "cad_archetype": m["cad_archetype"] or "",
         "revision": m["revision"],
         "entity": m["entity"],
@@ -4146,6 +4174,11 @@ def update_state(
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
+            "viability_score": ("viability_score", lambda v: None if v is None or v == "" else round(float(v), 1)),
+            "viability_factors": (
+                "viability_factors",
+                lambda v: json.dumps(v) if isinstance(v, dict) and v else (str(v) if isinstance(v, str) and v.strip() else ""),
+            ),
             "cad_archetype": ("cad_archetype", str),
             "entity": ("entity", str),
             "revision": ("revision", lambda v: re.sub(r"[\x00-\x1f\x7f]", "", str(v or "")).strip() or "v1.1"),

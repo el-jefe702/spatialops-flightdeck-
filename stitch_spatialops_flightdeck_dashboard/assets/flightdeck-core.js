@@ -4142,6 +4142,8 @@ function _normalizeServerSnapshotForHydration(remote) {
   quote_usd: remote.quote_usd != null ? remote.quote_usd : undefined,
   quote_breakdown: remote.quote_breakdown || '',
   discovery_json: remote.discovery_json || '',
+  viability_score: remote.viability_score ?? null,
+  viability_factors: remote.viability_factors || null,
   webhookQueueCount: remote.webhookQueueCount != null ? remote.webhookQueueCount : undefined,
   updated_at: remote.updated_at || undefined,
   gates: remote.gates || {}
