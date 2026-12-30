@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import subprocess
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -19,10 +20,10 @@ NODE_BIN = shutil.which("node")
 
 EXPECTED_TMA_PRECACHE_URLS: tuple[str, ...] = (
     "/tma.html",
-    "/assets/flightdeck-tma.js",
+    "/assets/flightdeck-tma.js?v=3",
     "/assets/flightdeck-tma.css",
-    "/assets/flightdeck-tma-app.js",
-    "/assets/flightdeck-branding.js",
+    "/assets/flightdeck-tma-app.js?v=3",
+    "/assets/flightdeck-branding.js?v=3",
     "/assets/vendor/telegram-web-app.js",
 )
 
@@ -58,7 +59,7 @@ def test_tma_html_loads_vendored_telegram_sdk_synchronously_without_cdn() -> Non
 
 def test_sw_declares_tma_precache_urls_and_all_exist_on_disk() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v5';" in sw_src
+    assert "const CACHE_VERSION = 'v6';" in sw_src
 
     match = re.search(r"const\s+TMA_PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None, "TMA_PRECACHE_URLS array not found in sw.js"
@@ -66,7 +67,8 @@ def test_sw_declares_tma_precache_urls_and_all_exist_on_disk() -> None:
     assert set(tma_urls) == set(EXPECTED_TMA_PRECACHE_URLS)
 
     for url in EXPECTED_TMA_PRECACHE_URLS:
-        target = (DASHBOARD_DIR / url.lstrip("/")).resolve()
+        path_only = urllib.parse.urlsplit(url).path
+        target = (DASHBOARD_DIR / path_only.lstrip("/")).resolve()
         assert target.is_file(), f"TMA precache asset missing on disk: {url}"
 
 
@@ -80,6 +82,7 @@ const swCode = fs.readFileSync({json.dumps(str(SW_PATH))}, 'utf8');
 const cacheStorage = new Map();
 cacheStorage.set('flightdeck-static-v3', new Map([['/stale', {{ status: 200, body: 'v3' }}]]));
 cacheStorage.set('flightdeck-static-v4', new Map([['/stale-v4', {{ status: 200, body: 'v4' }}]]));
+cacheStorage.set('flightdeck-static-v5', new Map([['/stale-v5', {{ status: 200, body: 'v5' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -207,7 +210,8 @@ vm.runInContext(swCode, swSandbox, {{ filename: 'sw.js' }});
   process.stdout.write(JSON.stringify({{
     v3Purged: !cacheStorage.has('flightdeck-static-v3'),
     v4Purged: !cacheStorage.has('flightdeck-static-v4'),
-    v5Exists: cacheStorage.has('flightdeck-static-v5'),
+    v5Purged: !cacheStorage.has('flightdeck-static-v5'),
+    v6Exists: cacheStorage.has('flightdeck-static-v6'),
     tmaBody: tmaResp && tmaResp.body,
     tmaSlashBody: tmaSlashResp && tmaSlashResp.body,
     tmaQueryBody: tmaQueryResp && tmaQueryResp.body,
@@ -221,7 +225,8 @@ vm.runInContext(swCode, swSandbox, {{ filename: 'sw.js' }});
     out = _run_node(script)
     assert out["v3Purged"] is True
     assert out["v4Purged"] is True
-    assert out["v5Exists"] is True
+    assert out["v5Purged"] is True
+    assert out["v6Exists"] is True
     for key in ("tmaBody", "tmaSlashBody", "tmaQueryBody", "tmaHtmlBody"):
         assert 'data-tma-app="true"' in out[key], f"{key} did not serve cached /tma.html"
         assert "Telegram Mini App" in out[key]

@@ -346,6 +346,23 @@ class TestServiceWorkerPrecacheAudit:
         assert res["missing_urls"] == ["/assets/does-not-exist.js"]
         assert "Missing precached URL" in res["diagnostic"]
 
+    def test_versioned_query_strings_resolve_to_disk_files(self, tmp_path: pathlib.Path) -> None:
+        _write_minimal_fixture(
+            tmp_path,
+            sw_urls=("/", "/assets/app.js?v=3"),
+            asset_contents={
+                "index.html": b"<!doctype html><html></html>\n",
+                "assets/app.js": b"console.log('versioned');\n",
+            },
+        )
+        res = readiness.audit_sw_precache(tmp_path)
+        assert res["passed"] is True
+        assert res["url_count"] == 2
+        assert res["missing_urls"] == []
+        assert res["assets"][1]["url"] == "/assets/app.js?v=3"
+        assert res["assets"][1]["exists"] is True
+        assert res["assets"][1]["raw_bytes"] == len(b"console.log('versioned');\n")
+
 
 class TestCLIAndEndToEnd:
     def test_cli_exit_codes_and_report_only(

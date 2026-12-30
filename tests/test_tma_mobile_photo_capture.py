@@ -6,7 +6,9 @@ import hashlib
 import hmac
 import json
 import mimetypes
+import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -448,3 +450,263 @@ def test_playwright_mobile_tma_photo_capture_resizes_oversized_image_and_updates
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_tma_batch_upload_updates_progress_label_without_rebuilding_photo_list_vm() -> None:
+    """Batch uploading B=5 photos updates #tma-btn-capture-photo-label on every file without rebuilding #tma-site-photos-list until files change."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node runtime not available")
+    tma_js_path = ASSETS_DIR / "flightdeck-tma-app.js"
+    node_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+
+const tmaSrc = fs.readFileSync(process.env.TMA_JS_PATH, 'utf8');
+
+function makeNode(tag, id) {
+  let _text = '';
+  const node = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: id || '',
+    className: '',
+    hidden: false,
+    disabled: false,
+    src: '',
+    alt: '',
+    title: '',
+    value: '',
+    dataset: {},
+    style: { setProperty: () => {} },
+    children: [],
+    isConnected: true,
+    clearCount: 0,
+    labelHistory: [],
+    classList: {
+      add: () => {},
+      remove: () => {},
+      toggle: () => {},
+      contains: () => false
+    },
+    setAttribute: function (k, v) { this['attr_' + k] = String(v); },
+    getAttribute: function (k) { return this['attr_' + k] || null; },
+    addEventListener: () => {},
+    focus: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild: function (child) {
+      this.children.push(child);
+      return child;
+    },
+    get textContent() { return _text; },
+    set textContent(v) {
+      _text = String(v == null ? '' : v);
+      this.labelHistory.push(_text);
+      if (_text === '') {
+        this.clearCount += 1;
+        this.children = [];
+      }
+    }
+  };
+  return node;
+}
+
+const elements = {};
+[
+  'tma-site-photos-list',
+  'tma-photo-count-badge',
+  'tma-photo-count-text',
+  'tma-stage02c-photo-warning',
+  'tma-btn-capture-photo',
+  'tma-btn-capture-photo-label',
+  'tma-toast'
+].forEach((id) => { elements[id] = makeNode('div', id); });
+
+const mid = 'MAT-20261230-301';
+const existingFiles = [
+  { name: 'existing_01.jpg', bytes: 2048 },
+  { name: 'existing_02.jpg', bytes: 2048 }
+];
+
+const labelsSeenAtSave = [];
+const clearCountsSeenAtSave = [];
+let saveCount = 0;
+
+function fakeFetch(url, init) {
+  const u = String(url || '');
+  if (u.indexOf('/api/stage02/save') !== -1) {
+    saveCount += 1;
+    labelsSeenAtSave.push(elements['tma-btn-capture-photo-label'].textContent);
+    clearCountsSeenAtSave.push(elements['tma-site-photos-list'].clearCount);
+    const body = JSON.parse((init && init.body) || '{}');
+    // Return ok without data.files during batch ticks so we verify busy/tick updates never rebuild listEl
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ saved: body.name, bytes: 1024 })
+    });
+  }
+  if (u.indexOf('/api/state?matter_id=') !== -1) {
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        matter_id: mid,
+        nickname: 'Batch Site',
+        entity: 'FieldIT-WhiteLabel',
+        isolated: true,
+        selectedStage: '02c',
+        gates: { '00': 'LOCKED', '01': 'LOCKED', '03-m1': 'APPROVED' }
+      })
+    });
+  }
+  if (u.indexOf('/api/stage02/files?matter_id=') !== -1) {
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ matter_id: mid, files: existingFiles })
+    });
+  }
+  if (u.indexOf('/api/stage02/file?') !== -1) {
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      blob: () => Promise.resolve({ type: 'image/jpeg', size: 1024 })
+    });
+  }
+  return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ matters: [] }) });
+}
+
+class FakeImage {
+  constructor() {
+    this.naturalWidth = 640;
+    this.naturalHeight = 480;
+    this.onload = null;
+    this.onerror = null;
+  }
+  set src(_v) {
+    setTimeout(() => {
+      if (typeof this.onload === 'function') this.onload();
+    }, 0);
+  }
+}
+
+const doc = {
+  readyState: 'complete',
+  documentElement: { dataset: {}, style: { setProperty: () => {} }, classList: { add: () => {}, remove: () => {} } },
+  activeElement: null,
+  getElementById: (id) => elements[id] || null,
+  createElement: (tag) => {
+    if (String(tag).toLowerCase() === 'canvas') {
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage: () => {}, fillRect: () => {}, clearRect: () => {}, fillStyle: '' }),
+        toDataURL: () => 'data:image/jpeg;base64,/9j/4AAQSkZJRg=='
+      };
+    }
+    return makeNode(tag, '');
+  },
+  createElementNS: (_ns, tag) => makeNode(tag, ''),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {}
+};
+
+const sandbox = {
+  console: { log: () => {}, warn: () => {}, error: () => {} },
+  document: doc,
+  Image: FakeImage,
+  URL: {
+    createObjectURL: () => 'blob:tma-batch/1',
+    revokeObjectURL: () => {}
+  },
+  URLSearchParams: URLSearchParams,
+  fetch: fakeFetch,
+  withTenantUrl: (u) => u,
+  readOfflineMutations: () => Promise.resolve([]),
+  setTimeout: setTimeout,
+  clearTimeout: clearTimeout,
+  Promise: Promise,
+  Math: Math,
+  Date: Date,
+  JSON: JSON,
+  Object: Object,
+  Array: Array,
+  String: String,
+  Number: Number,
+  Boolean: Boolean,
+  RegExp: RegExp,
+  Error: Error,
+  encodeURIComponent: encodeURIComponent,
+  decodeURIComponent: decodeURIComponent
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.location = { search: '', href: 'http://localhost/tma.html', origin: 'http://localhost' };
+sandbox.addEventListener = () => {};
+
+vm.createContext(sandbox);
+vm.runInContext(tmaSrc, sandbox);
+
+async function run() {
+  const app = sandbox.FlightDeckTmaApp;
+  await app.loadMatterDetail(mid);
+
+  // Reset clearCount after initial matter load
+  elements['tma-site-photos-list'].clearCount = 0;
+
+  const batchFiles = [];
+  for (let i = 1; i <= 5; i++) {
+    batchFiles.push({ name: 'batch_0' + i + '.jpg', size: 2048, type: 'image/jpeg' });
+  }
+
+  await app.uploadSitePhotos(batchFiles);
+
+  assert.strictEqual(saveCount, 5, 'Expected 5 uploads in batch');
+  assert.deepStrictEqual(
+    labelsSeenAtSave,
+    [
+      'Uploading 1 of 5\u2026',
+      'Uploading 2 of 5\u2026',
+      'Uploading 3 of 5\u2026',
+      'Uploading 4 of 5\u2026',
+      'Uploading 5 of 5\u2026'
+    ],
+    'Expected progress label to update on every file in batch'
+  );
+  // Zero rebuilds of #tma-site-photos-list during batch start and all 5 per-file progress ticks
+  assert.deepStrictEqual(
+    clearCountsSeenAtSave,
+    [0, 0, 0, 0, 0],
+    'Expected 0 #tma-site-photos-list rebuilds during batch start and per-file progress ticks, got ' + JSON.stringify(clearCountsSeenAtSave)
+  );
+  // Only the single final loadMatterDetail refresh after all 5 uploads succeeded should rebuild the list
+  assert.strictEqual(
+    elements['tma-site-photos-list'].clearCount,
+    1,
+    'Expected only 1 final gallery refresh after batch completion, not per-tick or finally rebuilds'
+  );
+  assert.strictEqual(elements['tma-btn-capture-photo-label'].textContent, 'Capture or Upload Photo');
+  assert.strictEqual(elements['tma-btn-capture-photo'].disabled, false);
+  console.log('OK');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    env = {**os.environ, "TMA_JS_PATH": str(tma_js_path)}
+    proc = subprocess.run(
+        [node_bin],
+        input=node_script,
+        text=True,
+        capture_output=True,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node VM batch upload test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert proc.stdout.strip() == "OK"

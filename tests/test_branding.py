@@ -519,9 +519,85 @@ def test_prepare_typst_compile_stages_external_data_dir_without_root_slash(tmp_p
 
 def test_dockerfile_and_brand_configs_colocate_logos_under_project_root() -> None:
     dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert "COPY stitch_spatialops_flightdeck_dashboard/assets/brand/ /app/templates/assets/brand/" in dockerfile
+    assert "COPY stitch_spatialops_flightdeck_dashboard/assets/brand/ /app/templates/assets/brand/" not in dockerfile
 
+    copied_brand_sources: set[str] = set()
+    for raw_line in dockerfile.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("COPY "):
+            continue
+        parts = line.split()
+        if len(parts) >= 3 and parts[-1].rstrip("/") == "/app/templates/assets/brand":
+            copied_brand_sources.update(parts[1:-1])
+
+    expected_sources = {
+        "stitch_spatialops_flightdeck_dashboard/assets/brand/spatialops-compass-emblem.png",
+        "stitch_spatialops_flightdeck_dashboard/assets/brand/slcreations-emblem.png",
+        "stitch_spatialops_flightdeck_dashboard/assets/brand/defiant-fungi-logo.png",
+    }
+    assert copied_brand_sources == expected_sources
+
+    excluded_marketing_assets = (
+        "local_hardware_stack.jpg",
+        "qdrant_firewall_diagram.jpg",
+        "hook_chaos_leak.jpg",
+        "pipeline_six_stage.jpg",
+    )
+    for excluded in excluded_marketing_assets:
+        assert all(excluded not in src for src in copied_brand_sources)
+
+    copied_basenames = {Path(src).name for src in copied_brand_sources}
     for stem in ("spatialops", "slcreations", "defiant_fungi"):
         raw = json.loads((REPO_ROOT / "backend" / "brands" / f"{stem}.json").read_text(encoding="utf-8"))
         assert raw["logo_path"].startswith("templates/assets/brand/")
         assert "/usr/share/nginx/html" not in raw["logo_path"]
+        assert Path(raw["logo_path"]).name in copied_basenames
+
+
+def test_first_party_brand_logos_meet_png_size_budget() -> None:
+    from backend.whitelabel.engine import MAX_RASTER_UPLOAD_BYTES
+
+    max_first_party_logo_bytes = 512 * 1024  # 512 KiB budget for optimized first-party brand PNGs
+    # spatialops-compass-emblem.png (800x1011 RGBA) is 543,413 bytes (~530.7 KiB) as shipped;
+    # cap it tightly at 550 KiB to prevent regressions while enforcing 512 KiB on all other logos.
+    legacy_logo_budget_overrides = {
+        "spatialops-compass-emblem.png": 550 * 1024,
+    }
+    png_signature = b"\x89PNG\r\n\x1a\n"
+
+    checked_entities: set[str] = set()
+    brands_dir = REPO_ROOT / "backend" / "brands"
+    for cfg_path in sorted(brands_dir.glob("*.json")):
+        if cfg_path.name == "brand.schema.json":
+            continue
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        logo_path = str(raw.get("logo_path", "")).strip()
+        if not logo_path:
+            continue
+
+        resolved = branding._resolve_logo_path(logo_path)
+        assert resolved, f"Unable to resolve logo_path {logo_path!r} from {cfg_path.name}"
+        resolved_path = Path(resolved)
+        assert resolved_path.is_file(), f"Resolved logo file missing: {resolved_path}"
+
+        data = resolved_path.read_bytes()
+        assert data.startswith(png_signature), f"{resolved_path.name} is not a valid PNG file"
+        size = len(data)
+        budget = legacy_logo_budget_overrides.get(resolved_path.name, max_first_party_logo_bytes)
+        assert 0 < size <= budget, (
+            f"{resolved_path.name} is {size} bytes, exceeding {budget} byte budget"
+        )
+        assert size < MAX_RASTER_UPLOAD_BYTES, (
+            f"{resolved_path.name} ({size} bytes) must stay strictly below "
+            f"MAX_RASTER_UPLOAD_BYTES ({MAX_RASTER_UPLOAD_BYTES})"
+        )
+        checked_entities.add(str(raw["entity"]))
+
+    assert {"spatialops", "slcreations", "defiant_fungi"}.issubset(checked_entities)
+
+    plaque_path = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "brand" / "slcreations-plaque.png"
+    assert plaque_path.is_file()
+    plaque_data = plaque_path.read_bytes()
+    assert plaque_data.startswith(png_signature)
+    assert 0 < len(plaque_data) <= max_first_party_logo_bytes
+    assert len(plaque_data) < MAX_RASTER_UPLOAD_BYTES

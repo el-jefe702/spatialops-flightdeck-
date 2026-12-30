@@ -40,11 +40,11 @@ ALL_8_HTML_ROUTES: tuple[str, ...] = (
 
 EXPECTED_CORE_SHELL_PRECACHE: tuple[str, ...] = (
     "/",
-    "/assets/flightdeck-core.js",
-    "/assets/flightdeck-shell.js",
+    "/assets/flightdeck-core.js?v=3",
+    "/assets/flightdeck-shell.js?v=3",
     "/brand.css",
     "/assets/vendor/tailwind.min.css",
-    "/assets/fonts/fonts.css",
+    "/assets/fonts/fonts.css?v=2",
     "/assets/flightdeck-polish.css",
     "/site.webmanifest",
     "/favicon.ico",
@@ -78,9 +78,9 @@ MAX_PRECACHE_RAW_BYTES = 780_000
 MAX_PRECACHE_GZ1_BYTES = 230_000
 
 
-def _extract_precache_urls(sw_source: str) -> list[str]:
-    match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_source, re.DOTALL)
-    assert match is not None, "PRECACHE_URLS array not found in sw.js"
+def _extract_precache_urls(sw_source: str, array_name: str = "PRECACHE_URLS") -> list[str]:
+    match = re.search(rf"const\s+{re.escape(array_name)}\s*=\s*\[(.*?)\];", sw_source, re.DOTALL)
+    assert match is not None, f"{array_name} array not found in sw.js"
     return re.findall(r"['\"]([^'\"]+)['\"]", match.group(1))
 
 
@@ -124,8 +124,11 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     )
 
     # Excluded duplicate /index.html, unreferenced wordmark, TMA bundle, and secondary routes/modules
+    precache_paths = {urllib.parse.urlsplit(u).path for u in precache_urls}
     for forbidden in FORBIDDEN_PRECACHE_URLS:
-        assert forbidden not in precache_set, f"Excluded asset must not be in PRECACHE_URLS: {forbidden}"
+        assert forbidden not in precache_set and forbidden not in precache_paths, (
+            f"Excluded asset must not be in PRECACHE_URLS: {forbidden}"
+        )
 
     # All 17 local WOFF2 font files remain on disk, but only the preloaded icon font is precached
     disk_woff2 = sorted(
@@ -140,7 +143,8 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     raw_total = 0
     gz1_total = 0
     for url in precache_urls:
-        rel = "index.html" if url == "/" else url.lstrip("/")
+        path_only = urllib.parse.urlsplit(url).path
+        rel = "index.html" if path_only == "/" else path_only.lstrip("/")
         target = (DASHBOARD_DIR / rel).resolve()
         assert str(target).startswith(str(DASHBOARD_DIR.resolve()))
         assert target.is_file(), f"Precache entry {url!r} does not exist at {target}"
@@ -161,6 +165,49 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     # Verify /api/ and /healthz bypass
     assert "url.pathname.startsWith('/api/')" in sw_src
     assert "url.pathname === '/healthz'" in sw_src
+
+
+def test_html_versioned_asset_references_match_sw_precache_urls() -> None:
+    """Every HTML reference to a precached asset must match its exact ?v=* entry in sw.js."""
+    sw_src = SW_PATH.read_text(encoding="utf-8")
+    all_precache = _extract_precache_urls(sw_src, "PRECACHE_URLS") + _extract_precache_urls(
+        sw_src, "TMA_PRECACHE_URLS"
+    )
+    precache_by_path: dict[str, str] = {}
+    for entry in all_precache:
+        path_only = urllib.parse.urlsplit(entry).path
+        assert path_only not in precache_by_path, (
+            f"Duplicate precache pathname {path_only!r} in sw.js"
+        )
+        precache_by_path[path_only] = entry
+
+    html_pages = [
+        *sorted(DASHBOARD_DIR.glob("*.html")),
+        *sorted(DASHBOARD_DIR.glob("stage_*/code.html")),
+    ]
+    assert len(html_pages) == 11, f"Expected 11 dashboard HTML pages, found {len(html_pages)}"
+
+    mismatches: list[str] = []
+    matched_versioned_refs = 0
+    for page in html_pages:
+        rel_page = page.relative_to(DASHBOARD_DIR).as_posix()
+        refs = re.findall(r'(?:href|src)=["\'](/[^"\'#]+)["\']', page.read_text(encoding="utf-8"))
+        for ref in refs:
+            path_only = urllib.parse.urlsplit(ref).path
+            expected = precache_by_path.get(path_only)
+            if expected is None:
+                continue
+            if ref != expected:
+                mismatches.append(f"{rel_page}: html={ref!r} != sw={expected!r}")
+            elif "?" in ref:
+                matched_versioned_refs += 1
+
+    assert mismatches == [], (
+        "HTML asset query strings drifted from sw.js precache entries:\n" + "\n".join(mismatches)
+    )
+    assert matched_versioned_refs >= 54, (
+        f"Expected at least 54 matched versioned precache references across 11 HTML pages, got {matched_versioned_refs}"
+    )
 
 
 def test_sw_registered_in_index_html_and_flightdeck_core_js() -> None:
@@ -388,7 +435,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             assert sw_info["scope"] == f"{base_url}/"
             assert sw_info["activeState"] == "activated"
             assert sw_info["scriptURL"] == f"{base_url}/sw.js"
-            assert "flightdeck-static-v5" in sw_info["cacheKeys"]
+            assert "flightdeck-static-v6" in sw_info["cacheKeys"]
             assert 12 <= sw_info["cachedCount"] < 35
 
             # Visit a secondary stage route online to verify on-demand runtime caching

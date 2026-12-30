@@ -1,6 +1,7 @@
 """File-path, S3/MinIO tenant-scoped object storage, Typst escaping, Markdown/CSV rendering & discovery helpers."""
 from __future__ import annotations
 import copy, csv, datetime as dt, hashlib, io, json, logging, mimetypes, os, re, shutil, stat, tempfile, threading
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -386,6 +387,147 @@ def put_matter_text(
     )
 
 
+_VALID_MATTER_SCOPES = ("workspace", "root")
+
+
+def put_matter_batch(
+    matter_id: str,
+    uploads: Sequence[Mapping[str, Any]],
+    *,
+    tenant_id: str | None = None,
+    max_workers: int = _S3_DEFAULT_MAX_WORKERS,
+) -> list[dict[str, Any]]:
+    """Persist multiple tenant-scoped matter artifacts, running S3 PUTs concurrently.
+
+    Validates tenant, matter ID, and all upload items up front before any I/O.
+    In S3 mode, calls ``ensure_s3_bucket()`` once and executes independent uploads
+    via a bounded ``ThreadPoolExecutor`` routed through ``put_matter_bytes`` /
+    ``put_matter_text``. In local mode, writes sequentially without thread pooling
+    and honors ``local_scopes`` (e.g. ``("root", "workspace")``) while returning
+    the first scope's result dict for each item in input order.
+    """
+    tid = _resolve_tenant(tenant_id)
+    mid = validate_matter_id(matter_id)
+    worker_count = min(max(1, int(max_workers)), _S3_MAX_POOL_CONNECTIONS)
+
+    if not uploads:
+        return []
+
+    validated: list[tuple[str, bytes | str, bool, str | None, str, tuple[str, ...]]] = []
+    for item in uploads:
+        if not isinstance(item, Mapping):
+            raise TypeError("each upload item must be a mapping")
+        filename = item.get("filename")
+        if not isinstance(filename, str):
+            raise ValueError(f"invalid_filename: {filename!r}")
+        base = _validate_object_filename(filename)
+        if is_blocked_db_file(base):
+            raise ValueError(f"forbidden_file_type: {base}")
+
+        has_data = "data" in item and item["data"] is not None
+        has_text = "text" in item and item["text"] is not None
+        if has_data and has_text:
+            raise ValueError(f"upload item for {base!r} cannot specify both 'data' and 'text'")
+        if not has_data and not has_text:
+            raise ValueError(f"upload item for {base!r} must specify 'data' or 'text'")
+
+        payload: bytes | str
+        if has_text:
+            raw_text = item["text"]
+            if not isinstance(raw_text, str):
+                raise TypeError(f"upload item 'text' for {base!r} must be str")
+            payload = raw_text
+            is_text = True
+        else:
+            raw_data = item["data"]
+            if isinstance(raw_data, str):
+                payload = raw_data
+                is_text = True
+            elif isinstance(raw_data, (bytes, bytearray, memoryview)):
+                payload = bytes(raw_data)
+                is_text = False
+            else:
+                raise TypeError(f"upload item 'data' for {base!r} must be bytes or str")
+
+        content_type = item.get("content_type")
+        if content_type is not None and not isinstance(content_type, str):
+            raise TypeError(f"upload item 'content_type' for {base!r} must be str or None")
+
+        scope = item.get("scope", "workspace")
+        if not isinstance(scope, str) or scope not in _VALID_MATTER_SCOPES:
+            raise ValueError(f"invalid_scope: {scope!r}")
+
+        raw_local_scopes = item.get("local_scopes")
+        if raw_local_scopes is None:
+            local_scopes: tuple[str, ...] = (scope,)
+        else:
+            if isinstance(raw_local_scopes, (str, bytes)) or not isinstance(raw_local_scopes, Sequence):
+                raise TypeError(f"upload item 'local_scopes' for {base!r} must be a sequence of scopes")
+            if not raw_local_scopes:
+                raise ValueError(f"upload item 'local_scopes' for {base!r} must not be empty")
+            dedup_scopes: list[str] = []
+            for sc in raw_local_scopes:
+                if not isinstance(sc, str) or sc not in _VALID_MATTER_SCOPES:
+                    raise ValueError(f"invalid_scope: {sc!r}")
+                if sc not in dedup_scopes:
+                    dedup_scopes.append(sc)
+            local_scopes = tuple(dedup_scopes)
+
+        validated.append((base, payload, is_text, content_type, scope, local_scopes))
+
+    def _put_one(
+        base: str,
+        payload: bytes | str,
+        is_text: bool,
+        content_type: str | None,
+        scope: str,
+    ) -> dict[str, Any]:
+        if is_text:
+            assert isinstance(payload, str)
+            return put_matter_text(
+                mid,
+                base,
+                payload,
+                tenant_id=tid,
+                content_type=content_type,
+                scope=scope,
+            )
+        assert isinstance(payload, bytes)
+        return put_matter_bytes(
+            mid,
+            base,
+            payload,
+            tenant_id=tid,
+            content_type=content_type,
+            scope=scope,
+        )
+
+    if is_s3_enabled():
+        ensure_s3_bucket()
+        if len(validated) > 1 and worker_count > 1:
+            with ThreadPoolExecutor(max_workers=min(worker_count, len(validated))) as pool:
+                futures = [
+                    pool.submit(_put_one, base, payload, is_text, content_type, scope)
+                    for base, payload, is_text, content_type, scope, _local_scopes in validated
+                ]
+                return [fut.result() for fut in futures]
+        return [
+            _put_one(base, payload, is_text, content_type, scope)
+            for base, payload, is_text, content_type, scope, _local_scopes in validated
+        ]
+
+    results: list[dict[str, Any]] = []
+    for base, payload, is_text, content_type, _scope, local_scopes in validated:
+        primary_res: dict[str, Any] | None = None
+        for idx, sc in enumerate(local_scopes):
+            res = _put_one(base, payload, is_text, content_type, sc)
+            if idx == 0:
+                primary_res = res
+        assert primary_res is not None
+        results.append(primary_res)
+    return results
+
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -400,9 +542,10 @@ def persist_typst_artifacts(
 ) -> dict[str, Any]:
     """Persist a compiled Typst PDF, its `.meta.json` sidecar, and optional build log.
 
-    In S3 mode, writes each artifact via ``put_matter_bytes`` / ``put_matter_text`` and
-    removes temporary local compilation files when ``cleanup_in_s3`` is True.
-    In local mode, writes both ``root`` and ``workspace`` copies to match Stage 02c.
+    In S3 mode, writes all artifacts concurrently via ``put_matter_batch`` and
+    removes temporary local compilation files only after every upload succeeds
+    when ``cleanup_in_s3`` is True.
+    In local mode, writes both ``root`` and ``workspace`` copies sequentially to match Stage 02c.
     """
     tid = _resolve_tenant(tenant_id)
     mid = validate_matter_id(matter_id)
@@ -425,63 +568,44 @@ def persist_typst_artifacts(
             build_log_text = blf.read()
 
     s3_mode = is_s3_enabled()
-    pdf_res = put_matter_bytes(
-        mid,
-        pdf_name,
-        pdf_raw,
-        tenant_id=tid,
-        content_type="application/pdf",
-        scope="workspace" if s3_mode else "root",
-    )
-    if not s3_mode:
-        put_matter_bytes(
-            mid,
-            pdf_name,
-            pdf_raw,
-            tenant_id=tid,
-            content_type="application/pdf",
-            scope="workspace",
-        )
-
-    meta_res: dict[str, Any] | None = None
+    uploads: list[dict[str, Any]] = [
+        {
+            "filename": pdf_name,
+            "data": pdf_raw,
+            "content_type": "application/pdf",
+            "scope": "workspace" if s3_mode else "root",
+            "local_scopes": ("root", "workspace"),
+        }
+    ]
+    meta_idx: int | None = None
     if meta_name is not None and meta_text is not None:
-        meta_res = put_matter_text(
-            mid,
-            meta_name,
-            meta_text,
-            tenant_id=tid,
-            content_type="application/json; charset=utf-8",
-            scope="workspace" if s3_mode else "root",
+        meta_idx = len(uploads)
+        uploads.append(
+            {
+                "filename": meta_name,
+                "text": meta_text,
+                "content_type": "application/json; charset=utf-8",
+                "scope": "workspace" if s3_mode else "root",
+                "local_scopes": ("root", "workspace"),
+            }
         )
-        if not s3_mode:
-            put_matter_text(
-                mid,
-                meta_name,
-                meta_text,
-                tenant_id=tid,
-                content_type="application/json; charset=utf-8",
-                scope="workspace",
-            )
-
-    build_log_res: dict[str, Any] | None = None
+    build_log_idx: int | None = None
     if build_log_name is not None and build_log_text is not None:
-        build_log_res = put_matter_text(
-            mid,
-            build_log_name,
-            build_log_text,
-            tenant_id=tid,
-            content_type="application/json; charset=utf-8",
-            scope="workspace" if s3_mode else "root",
+        build_log_idx = len(uploads)
+        uploads.append(
+            {
+                "filename": build_log_name,
+                "text": build_log_text,
+                "content_type": "application/json; charset=utf-8",
+                "scope": "workspace" if s3_mode else "root",
+                "local_scopes": ("root", "workspace"),
+            }
         )
-        if not s3_mode:
-            put_matter_text(
-                mid,
-                build_log_name,
-                build_log_text,
-                tenant_id=tid,
-                content_type="application/json; charset=utf-8",
-                scope="workspace",
-            )
+
+    batch_results = put_matter_batch(mid, uploads, tenant_id=tid)
+    pdf_res = batch_results[0]
+    meta_res: dict[str, Any] | None = batch_results[meta_idx] if meta_idx is not None else None
+    build_log_res: dict[str, Any] | None = batch_results[build_log_idx] if build_log_idx is not None else None
 
     if s3_mode and cleanup_in_s3:
         for tmp_path in (pdf_path, meta_path, build_log_path):

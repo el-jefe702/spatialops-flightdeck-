@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -137,17 +138,18 @@ function createMockIndexedDB() {
 
 def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v5';" in sw_src
+    assert "const CACHE_VERSION = 'v6';" in sw_src
 
     match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None
     precache_set = set(re.findall(r"['\"]([^'\"]+)['\"]", match.group(1)))
+    precache_paths = {urllib.parse.urlsplit(u).path for u in precache_set}
 
     # Core shell & tenant brand assets are eagerly precached
     for core_asset in (
         "/",
-        "/assets/flightdeck-core.js",
-        "/assets/flightdeck-shell.js",
+        "/assets/flightdeck-core.js?v=3",
+        "/assets/flightdeck-shell.js?v=3",
         "/brand.css",
         "/site.webmanifest",
         "/favicon.svg",
@@ -161,7 +163,7 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
         "/assets/flightdeck-branding-ui.js",
         "/assets/flightdeck-branding.css",
     ):
-        assert runtime_asset not in precache_set, f"{runtime_asset} should be runtime-cached, not eagerly precached"
+        assert runtime_asset not in precache_paths, f"{runtime_asset} should be runtime-cached, not eagerly precached"
         assert (DASHBOARD_DIR / runtime_asset.lstrip("/")).is_file(), f"{runtime_asset} missing from disk"
 
     # Every local href/src referenced across all HTML pages must exist on disk and be covered by precache or runtime cache
@@ -181,7 +183,7 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
                 continue
             target = (DASHBOARD_DIR / ref.lstrip("/")).resolve()
             is_runtime_covered = (
-                ref in precache_set
+                ref in precache_paths
                 or ref.startswith("/assets/")
                 or ref.endswith((".html", ".woff2", ".css", ".js", ".svg", ".png", ".ico", ".webmanifest"))
             )
@@ -202,6 +204,7 @@ cacheStorage.set('flightdeck-static-v1', new Map([['/old', {{ status: 200, body:
 cacheStorage.set('flightdeck-static-v2', new Map([['/old-v2', {{ status: 200, body: 'v2' }}]]));
 cacheStorage.set('flightdeck-static-v3', new Map([['/old-v3', {{ status: 200, body: 'v3' }}]]));
 cacheStorage.set('flightdeck-static-v4', new Map([['/old-v4', {{ status: 200, body: 'v4' }}]]));
+cacheStorage.set('flightdeck-static-v5', new Map([['/old-v5', {{ status: 200, body: 'v5' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -333,20 +336,21 @@ vm.runInContext(swCode, swSandbox);
     waitUntil(x) {{ mp = x; }}
   }});
   await mp;
-  const v5KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v5').keys()).sort();
+  const v6KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v6').keys()).sort();
 
   process.stdout.write(JSON.stringify({{
     oldV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
     oldV2Deleted: !cacheStorage.has('flightdeck-static-v2'),
     oldV3Deleted: !cacheStorage.has('flightdeck-static-v3'),
     oldV4Deleted: !cacheStorage.has('flightdeck-static-v4'),
-    hasV5Cache: cacheStorage.has('flightdeck-static-v5'),
+    oldV5Deleted: !cacheStorage.has('flightdeck-static-v5'),
+    hasV6Cache: cacheStorage.has('flightdeck-static-v6'),
     onlineResults,
     refreshedBrandLogo,
     offlineResults,
     brandIsStatic,
     assetIsStatic,
-    v5KeysAfterPurge
+    v6KeysAfterPurge
   }}) + '\\n');
 }})();
 """
@@ -355,7 +359,8 @@ vm.runInContext(swCode, swSandbox);
     assert out["oldV2Deleted"] is True
     assert out["oldV3Deleted"] is True
     assert out["oldV4Deleted"] is True
-    assert out["hasV5Cache"] is True
+    assert out["oldV5Deleted"] is True
+    assert out["hasV6Cache"] is True
     assert out["brandIsStatic"] is False
     assert out["assetIsStatic"] is True
     assert out["refreshedBrandLogo"] == "v3-brand:/brand/logo.svg"
@@ -365,9 +370,9 @@ vm.runInContext(swCode, swSandbox);
     for path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
         assert out["offlineResults"][path] == f"v2-brand:{path}"
     for evicted in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
-        assert evicted not in out["v5KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
-    assert "/" in out["v5KeysAfterPurge"]
-    assert "/assets/flightdeck-core.js" in out["v5KeysAfterPurge"]
+        assert evicted not in out["v6KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
+    assert "/" in out["v6KeysAfterPurge"]
+    assert "/assets/flightdeck-core.js?v=3" in out["v6KeysAfterPurge"]
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
@@ -441,7 +446,7 @@ async function runInstall(brandJsonStatus) {{
     request: {{ method: 'GET', url: 'https://acme.fieldit.app/assets/brand/spatialops-compass-icon.png', mode: 'no-cors' }},
     respondWith() {{ parentPngIntercepted = true; }}
   }});
-  const cachedKeys = Array.from(cacheStorage.get('flightdeck-static-v5').keys());
+  const cachedKeys = Array.from(cacheStorage.get('flightdeck-static-v6').keys());
   return {{
     hasBrandJson: cachedKeys.includes('/brand.json'),
     hasRoot: cachedKeys.includes('/'),

@@ -6,6 +6,7 @@
   var TMA_PHOTO_EXTS = ['.png', '.jpg', '.jpeg', '.webp'];
   var TMA_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
   var TMA_SAFE_TARGET_BYTES = Math.floor(9.5 * 1024 * 1024);
+  var TMA_MAX_CONCURRENT_PHOTO_FETCHES = 4;
   var CANONICAL_STAGE_ORDER_FALLBACK = ['00', '01', '03-m1', '02', '02c', '03-m2', '04', '05'];
   var TMA_STAGE_META = {
     '00': {
@@ -138,6 +139,9 @@
     pendingPhotos: [],
     photoPreviewCache: {},
     photoBlobUrls: {},
+    photoInFlight: {},
+    photoFetchQueue: [],
+    photoFetchActiveCount: 0,
     photoPreview: { open: false, items: [], index: 0, triggerEl: null },
     health: null,
     whoami: null,
@@ -808,6 +812,10 @@
   function loadMatterDetail(matterId) {
     var mid = normalizeMatterId(matterId);
     if (!mid) return Promise.resolve(null);
+    var prevMatterId = normalizeMatterId(state.activeMatterId);
+    if (prevMatterId && prevMatterId !== mid) {
+      cancelPendingPhotoFetches(mid);
+    }
     return Promise.all([
       tmaApiFetch('/api/state?matter_id=' + encodeURIComponent(mid))
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -818,8 +826,9 @@
     ]).then(function (results) {
       var remote = results[0];
       var fileData = results[1];
+      var matterChanged = false;
       if (remote && remote.matter_id) {
-        var matterChanged = Boolean(state.activeMatterId && state.activeMatterId !== remote.matter_id);
+        matterChanged = Boolean(state.activeMatterId && state.activeMatterId !== remote.matter_id);
         state.activeMatter = remote;
         state.activeMatterId = remote.matter_id;
         if (matterChanged) {
@@ -828,6 +837,10 @@
         if (!state.explicitUrlStage && remote.selectedStage) {
           state.selectedStage = normalizeStageKey(remote.selectedStage);
         }
+      }
+      if (matterChanged) {
+        cancelPendingPhotoFetches(state.activeMatterId);
+        revokePhotoBlobUrls({ keepMatterId: state.activeMatterId });
       }
       state.files = Array.isArray(fileData && fileData.files) ? fileData.files : [];
       reconcilePendingPhotos(mid);
@@ -1349,6 +1362,19 @@
     };
   }
 
+  function _pendingPhotoSignature(items) {
+    if (!Array.isArray(items) || !items.length) return '';
+    return items.map(function (p) {
+      return [
+        String(p && p.matter_id || ''),
+        String(p && p.name || ''),
+        String(p && p.id != null ? p.id : ''),
+        String(p && p.idempotencyKey || ''),
+        String(p && p.bytes || 0)
+      ].join('|');
+    }).join('\n');
+  }
+
   function reconcilePendingPhotos(matterId) {
     var mid = normalizeMatterId(matterId || state.activeMatterId);
     var syncedNames = {};
@@ -1370,6 +1396,8 @@
     return Promise.resolve()
       .then(function () { return readFn(); })
       .then(function (items) {
+        var activeMid = normalizeMatterId(state.activeMatterId);
+        var prevPendingSig = _pendingPhotoSignature(getPendingPhotosForMatter(activeMid));
         var list = Array.isArray(items) ? items : [];
         var idbPhotos = [];
         list.forEach(function (mut) {
@@ -1389,9 +1417,12 @@
             return p && (!mid || p.matter_id !== mid || !syncedNames[p.name]);
           });
         }
-        renderSitePhotosSection();
-        if (state.photoPreview.open) {
-          syncPhotoPreviewModalAfterChange();
+        var nextPendingSig = _pendingPhotoSignature(getPendingPhotosForMatter(activeMid));
+        if (prevPendingSig !== nextPendingSig) {
+          renderSitePhotosSection();
+          if (state.photoPreview.open) {
+            syncPhotoPreviewModalAfterChange();
+          }
         }
         return getPendingPhotosForMatter(mid);
       })
@@ -1399,6 +1430,196 @@
         console.warn('[tma] reconcilePendingPhotos failed:', err);
         return getPendingPhotosForMatter(mid);
       });
+  }
+
+  function isPhotoStillActive(matterId, filename) {
+    var mid = normalizeMatterId(matterId);
+    var fname = String(filename || '').trim();
+    if (!mid || !fname) return false;
+    if (normalizeMatterId(state.activeMatterId) !== mid) return false;
+    var refPhotos = getReferencePhotos(state.files);
+    for (var i = 0; i < refPhotos.length; i++) {
+      var f = refPhotos[i];
+      var n = typeof f === 'string' ? f : String(f && (f.name || f.filename) || '');
+      if (n === fname) return true;
+    }
+    return false;
+  }
+
+  function revokePhotoBlobUrls(options) {
+    var opts = options && typeof options === 'object' ? options : {};
+    var keepMatterId = opts.keepMatterId ? normalizeMatterId(opts.keepMatterId) : '';
+    var keepPrefix = keepMatterId ? (keepMatterId + ':') : '';
+    var urls = state.photoBlobUrls || {};
+    var revokedCount = 0;
+    Object.keys(urls).forEach(function (cacheKey) {
+      if (keepPrefix && cacheKey.indexOf(keepPrefix) === 0) return;
+      var url = urls[cacheKey];
+      if (url) {
+        try {
+          if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(url);
+            revokedCount += 1;
+          }
+        } catch (revErr) {
+          console.warn('[tma] revokeObjectURL failed:', revErr);
+        }
+      }
+      delete urls[cacheKey];
+    });
+    return revokedCount;
+  }
+
+  function cancelPhotoFetchKey(cacheKey) {
+    if (!cacheKey) return;
+    var entry = state.photoInFlight && state.photoInFlight[cacheKey];
+    if (!entry) return;
+    entry.cancelled = true;
+    if (!entry.started) {
+      var qIdx = state.photoFetchQueue.indexOf(entry);
+      if (qIdx !== -1) {
+        state.photoFetchQueue.splice(qIdx, 1);
+      }
+      delete state.photoInFlight[cacheKey];
+      if (typeof entry.resolve === 'function') {
+        entry.resolve('');
+      }
+    }
+  }
+
+  function cancelPendingPhotoFetches(exceptMatterId) {
+    var keepMid = exceptMatterId ? normalizeMatterId(exceptMatterId) : '';
+    var remainingQueue = [];
+    for (var i = 0; i < state.photoFetchQueue.length; i++) {
+      var queued = state.photoFetchQueue[i];
+      if (!queued) continue;
+      if (keepMid && queued.matterId === keepMid) {
+        remainingQueue.push(queued);
+      } else {
+        queued.cancelled = true;
+        if (state.photoInFlight[queued.key] === queued) {
+          delete state.photoInFlight[queued.key];
+        }
+        if (typeof queued.resolve === 'function') {
+          queued.resolve('');
+        }
+      }
+    }
+    state.photoFetchQueue = remainingQueue;
+
+    Object.keys(state.photoInFlight || {}).forEach(function (key) {
+      var entry = state.photoInFlight[key];
+      if (!entry) return;
+      if (!keepMid || entry.matterId !== keepMid) {
+        entry.cancelled = true;
+      }
+    });
+  }
+
+  function drainPhotoFetchQueue() {
+    while (state.photoFetchActiveCount < TMA_MAX_CONCURRENT_PHOTO_FETCHES && state.photoFetchQueue.length > 0) {
+      var entry = state.photoFetchQueue.shift();
+      if (!entry || entry.cancelled) continue;
+
+      var existingCached = state.photoPreviewCache[entry.key] || state.photoBlobUrls[entry.key];
+      if (existingCached) {
+        if (state.photoInFlight[entry.key] === entry) {
+          delete state.photoInFlight[entry.key];
+        }
+        entry.resolve(existingCached);
+        continue;
+      }
+
+      if (!isPhotoStillActive(entry.matterId, entry.filename)) {
+        entry.cancelled = true;
+        if (state.photoInFlight[entry.key] === entry) {
+          delete state.photoInFlight[entry.key];
+        }
+        entry.resolve('');
+        continue;
+      }
+
+      entry.started = true;
+      state.photoFetchActiveCount += 1;
+
+      (function (task) {
+        var rawFileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(task.matterId) + '&name=' + encodeURIComponent(task.filename);
+        var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawFileUrl) : rawFileUrl;
+        tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
+          .then(function (r) {
+            if (!r || !r.ok) return null;
+            return r.blob();
+          })
+          .then(function (blob) {
+            if (!blob || task.cancelled || !isPhotoStillActive(task.matterId, task.filename)) {
+              return '';
+            }
+            if (state.photoBlobUrls[task.key]) {
+              return state.photoBlobUrls[task.key];
+            }
+            var blobUrl = URL.createObjectURL(blob);
+            state.photoBlobUrls[task.key] = blobUrl;
+            return blobUrl;
+          })
+          .catch(function (err) {
+            console.warn('[tma] photo fetch failed:', err);
+            return '';
+          })
+          .then(function (blobUrl) {
+            if (state.photoInFlight[task.key] === task) {
+              delete state.photoInFlight[task.key];
+            }
+            state.photoFetchActiveCount = Math.max(0, state.photoFetchActiveCount - 1);
+            task.resolve(blobUrl || '');
+            drainPhotoFetchQueue();
+          });
+      })(entry);
+    }
+  }
+
+  function fetchPhotoBlobUrl(matterId, filename, options) {
+    var mid = normalizeMatterId(matterId);
+    var fname = String(filename || '').trim();
+    if (!mid || !fname) return Promise.resolve('');
+    var cacheKey = mid + ':' + fname;
+    var cached = state.photoPreviewCache[cacheKey] || state.photoBlobUrls[cacheKey];
+    if (cached) return Promise.resolve(cached);
+
+    var highPriority = Boolean(options && options.priority === 'high');
+    var existing = state.photoInFlight[cacheKey];
+    if (existing && !existing.cancelled) {
+      if (highPriority && !existing.started) {
+        var existingIdx = state.photoFetchQueue.indexOf(existing);
+        if (existingIdx > 0) {
+          state.photoFetchQueue.splice(existingIdx, 1);
+          state.photoFetchQueue.unshift(existing);
+        }
+        existing.priority = 'high';
+      }
+      return existing.promise;
+    }
+
+    var entry = {
+      key: cacheKey,
+      matterId: mid,
+      filename: fname,
+      priority: highPriority ? 'high' : 'normal',
+      started: false,
+      cancelled: false,
+      resolve: null,
+      promise: null
+    };
+    entry.promise = new Promise(function (resolve) {
+      entry.resolve = resolve;
+    });
+    state.photoInFlight[cacheKey] = entry;
+    if (highPriority) {
+      state.photoFetchQueue.unshift(entry);
+    } else {
+      state.photoFetchQueue.push(entry);
+    }
+    drainPhotoFetchQueue();
+    return entry.promise;
   }
 
   function hydratePhotoThumbnail(thumbHost, matterId, filename, isPending, localDataUrl) {
@@ -1415,17 +1636,9 @@
     }
     if (isPending) return;
 
-    var rawFileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(filename);
-    var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawFileUrl) : rawFileUrl;
-    tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
-      .then(function (r) {
-        if (!r.ok) return null;
-        return r.blob();
-      })
-      .then(function (blob) {
-        if (!blob || !thumbHost.isConnected) return;
-        var blobUrl = URL.createObjectURL(blob);
-        state.photoBlobUrls[cacheKey] = blobUrl;
+    fetchPhotoBlobUrl(matterId, filename, { priority: 'normal' })
+      .then(function (blobUrl) {
+        if (!blobUrl || !thumbHost.isConnected) return;
         var img = document.createElement('img');
         img.className = 'tma-photo-thumb';
         img.alt = filename;
@@ -1445,19 +1658,7 @@
     if (cached) return Promise.resolve(cached);
     if (photo.pending) return Promise.resolve('');
 
-    var rawFileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(photo.matter_id) + '&name=' + encodeURIComponent(photo.name);
-    var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawFileUrl) : rawFileUrl;
-    return tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
-      .then(function (r) {
-        if (!r.ok) return '';
-        return r.blob();
-      })
-      .then(function (blob) {
-        if (!blob) return '';
-        var blobUrl = URL.createObjectURL(blob);
-        state.photoBlobUrls[cacheKey] = blobUrl;
-        return blobUrl;
-      })
+    return fetchPhotoBlobUrl(photo.matter_id, photo.name, { priority: 'high' })
       .catch(function (err) {
         console.warn('[tma] photo preview fetch failed:', err);
         return '';
@@ -1650,6 +1851,7 @@
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
           }
           var cacheKey = mid + ':' + fname;
+          cancelPhotoFetchKey(cacheKey);
           delete state.photoPreviewCache[cacheKey];
           if (state.photoBlobUrls[cacheKey]) {
             try {
@@ -1722,25 +1924,9 @@
     });
   }
 
-  function renderSitePhotosSection() {
-    var combined = getCombinedGalleryPhotos(state.activeMatterId);
-    var count = combined.length;
-    var badge = $('tma-photo-count-badge');
-    var badgeText = $('tma-photo-count-text');
-    var listEl = $('tma-site-photos-list');
-    var warnEl = $('tma-stage02c-photo-warning');
+  function updatePhotoUploadControls() {
     var captureBtn = $('tma-btn-capture-photo');
     var captureLbl = $('tma-btn-capture-photo-label');
-
-    if (badge) {
-      badge.className = 'tma-badge ' + (count > 0 ? 'tma-badge-ok' : 'tma-badge-warn');
-    }
-    if (badgeText) {
-      badgeText.textContent = count === 1 ? '1 reference photo' : (count + ' reference photos');
-    }
-    if (warnEl) {
-      warnEl.hidden = !(state.selectedStage === '02c' && count === 0);
-    }
     if (captureBtn) {
       captureBtn.disabled = Boolean(state.photoUploading || !state.activeMatterId);
     }
@@ -1753,6 +1939,26 @@
         captureLbl.textContent = 'Capture or Upload Photo';
       }
     }
+  }
+
+  function renderSitePhotosSection() {
+    var combined = getCombinedGalleryPhotos(state.activeMatterId);
+    var count = combined.length;
+    var badge = $('tma-photo-count-badge');
+    var badgeText = $('tma-photo-count-text');
+    var listEl = $('tma-site-photos-list');
+    var warnEl = $('tma-stage02c-photo-warning');
+
+    if (badge) {
+      badge.className = 'tma-badge ' + (count > 0 ? 'tma-badge-ok' : 'tma-badge-warn');
+    }
+    if (badgeText) {
+      badgeText.textContent = count === 1 ? '1 reference photo' : (count + ' reference photos');
+    }
+    if (warnEl) {
+      warnEl.hidden = !(state.selectedStage === '02c' && count === 0);
+    }
+    updatePhotoUploadControls();
 
     if (!listEl) return;
     listEl.textContent = '';
@@ -1942,7 +2148,7 @@
     if (manageBusy) {
       state.photoUploading = true;
       state.photoBatchProgress = null;
-      renderSitePhotosSection();
+      updatePhotoUploadControls();
       haptic('light');
     }
 
@@ -2018,7 +2224,7 @@
         if (manageBusy) {
           state.photoUploading = false;
           state.photoBatchProgress = null;
-          renderSitePhotosSection();
+          updatePhotoUploadControls();
         }
       });
   }
@@ -2037,7 +2243,7 @@
 
     state.photoUploading = true;
     state.photoBatchProgress = { current: 1, total: files.length };
-    renderSitePhotosSection();
+    updatePhotoUploadControls();
     haptic('light');
 
     var results = [];
@@ -2046,7 +2252,7 @@
       .reduce(function (chain, file, idx) {
         return chain.then(function () {
           state.photoBatchProgress = { current: idx + 1, total: files.length };
-          renderSitePhotosSection();
+          updatePhotoUploadControls();
           return uploadSitePhoto(file, { inBatch: true, skipReload: true }).then(function (res) {
             results.push(res);
             if (res && !res.queued) {
@@ -2064,7 +2270,7 @@
       .finally(function () {
         state.photoUploading = false;
         state.photoBatchProgress = null;
-        renderSitePhotosSection();
+        updatePhotoUploadControls();
       });
   }
 
@@ -2974,6 +3180,12 @@
       window.addEventListener('flightdeck:queue-updated', function () {
         reconcilePendingPhotos(state.activeMatterId);
       });
+      var handleUnloadBlobCleanup = function () {
+        cancelPendingPhotoFetches('');
+        revokePhotoBlobUrls();
+      };
+      window.addEventListener('pagehide', handleUnloadBlobCleanup);
+      window.addEventListener('beforeunload', handleUnloadBlobCleanup);
     }
     if (typeof globalScope.subscribeSyncStatus === 'function') {
       globalScope.subscribeSyncStatus(function (syncStatus) {
@@ -2992,10 +3204,16 @@
     buildTmaStages: buildTmaStages,
     switchView: switchView,
     loadMatters: loadMatters,
+    loadMatterDetail: loadMatterDetail,
     runDiagnostics: runDiagnostics,
     getReferencePhotos: getReferencePhotos,
     buildCompressedPhotoName: buildCompressedPhotoName,
     compressImageFile: compressImageFile,
+    fetchPhotoBlobUrl: fetchPhotoBlobUrl,
+    loadPhotoPreviewSource: loadPhotoPreviewSource,
+    revokePhotoBlobUrls: revokePhotoBlobUrls,
+    cancelPendingPhotoFetches: cancelPendingPhotoFetches,
+    updatePhotoUploadControls: updatePhotoUploadControls,
     uploadSitePhoto: uploadSitePhoto,
     uploadSitePhotos: uploadSitePhotos,
     cancelPendingSitePhoto: cancelPendingSitePhoto,
