@@ -25,8 +25,15 @@ from typing import Any
 # Normalized settings keys compared during drift checks (runtime-only metadata ignored).
 _SETTINGS_IGNORED_KEYS: frozenset[str] = frozenset({"callerIds", "saveManualExecutions"})
 _NODE_IGNORED_KEYS: frozenset[str] = frozenset({"credentials", "id", "webhookId"})
+_HTTP_NODE_TYPES: frozenset[str] = frozenset(
+    {
+        "n8n-nodes-base.httpRequest",
+        "n8n-nodes-base.httpRequestTool",
+    }
+)
+_WEBHOOK_NODE_TYPE: str = "n8n-nodes-base.webhook"
 _FAILURE_STATUSES: frozenset[str] = frozenset(
-    {"error", "duplicate_name", "id_mismatch", "invalid_reference"}
+    {"error", "duplicate_name", "id_mismatch", "invalid_reference", "invalid_credentials"}
 )
 
 
@@ -60,19 +67,26 @@ def load_local_workflows(n8n_dir: pathlib.Path) -> dict[str, dict[str, Any]]:
     return workflows
 
 
-def merge_credentials_from_live(
-    local_wf: dict[str, Any],
-    live_wf: dict[str, Any] | None,
-) -> dict[str, Any]:
-    """Return a deep copy of ``local_wf`` with live node ``credentials`` blocks preserved.
+def _has_bound_credentials(creds: Any) -> bool:
+    """Return True when ``creds`` is a non-empty dict containing at least one binding."""
+    if not isinstance(creds, dict) or not creds:
+        return False
+    return any(bool(v) for v in creds.values())
 
-    Matches nodes by ``(name, type)`` first, then falls back to ``name``. Neither input
-    dict is mutated.
-    """
-    merged = copy.deepcopy(local_wf)
-    if not isinstance(live_wf, dict):
-        return merged
 
+def _is_unauthenticated_http_node(node: dict[str, Any]) -> bool:
+    """Return True for HTTP Request nodes whose parameters omit authentication or set it to none."""
+    if str(node.get("type") or "") not in _HTTP_NODE_TYPES:
+        return False
+    params = node.get("parameters")
+    auth = str(params.get("authentication") or "").strip() if isinstance(params, dict) else ""
+    return auth == "" or auth.lower() == "none"
+
+
+def _index_live_credentials(
+    live_wf: dict[str, Any],
+) -> tuple[dict[tuple[str, str], Any], dict[str, Any]]:
+    """Index non-empty live node ``credentials`` blocks by ``(name, type)`` and ``name``."""
     by_name_type: dict[tuple[str, str], Any] = {}
     by_name: dict[str, Any] = {}
     for node in live_wf.get("nodes") or []:
@@ -86,9 +100,121 @@ def merge_credentials_from_live(
         if name:
             by_name_type[(name, ntype)] = copy.deepcopy(creds)
             by_name.setdefault(name, copy.deepcopy(creds))
+    return by_name_type, by_name
+
+
+def _format_credential_keys(creds: Any) -> str:
+    if isinstance(creds, dict) and creds:
+        return ", ".join(sorted(str(k) for k in creds.keys()))
+    return "unknown"
+
+
+def validate_credential_bindings(workflow: dict[str, Any]) -> list[str]:
+    """Validate node credential bindings on a workflow definition.
+
+    Flags:
+    - Any node with ``authentication`` set to ``genericCredentialType``,
+      ``predefinedCredentialType``, or webhook ``headerAuth`` whose ``credentials``
+      block is missing or empty.
+    - Any HTTP Request node carrying a non-empty ``credentials`` block when its
+      ``parameters`` omit ``authentication`` or set it to ``none``.
+    """
+    issues: list[str] = []
+    nodes = workflow.get("nodes")
+    if not isinstance(nodes, list):
+        return issues
+
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+        ntype = str(node.get("type") or "")
+        raw_params = node.get("parameters")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        auth = str(params.get("authentication") or "").strip()
+        creds = node.get("credentials")
+
+        requires_creds = auth in ("genericCredentialType", "predefinedCredentialType") or (
+            ntype == _WEBHOOK_NODE_TYPE and auth == "headerAuth"
+        )
+        if requires_creds and not _has_bound_credentials(creds):
+            details = [f"authentication={auth!r}"]
+            if auth == "genericCredentialType":
+                generic_type = str(params.get("genericAuthType") or "").strip()
+                if generic_type:
+                    details.append(f"genericAuthType={generic_type!r}")
+            elif auth == "predefinedCredentialType":
+                node_cred_type = str(params.get("nodeCredentialType") or "").strip()
+                if node_cred_type:
+                    details.append(f"nodeCredentialType={node_cred_type!r}")
+            issues.append(
+                f"node '{node_name}' requires credentials ({', '.join(details)}) "
+                "but has no bound credentials"
+            )
+            continue
+
+        if _is_unauthenticated_http_node(node) and isinstance(creds, dict) and bool(creds):
+            cred_keys = _format_credential_keys(creds)
+            issues.append(
+                f"node '{node_name}' has orphaned credentials ({cred_keys}) "
+                f"without authentication (authentication={auth or 'omitted'!r})"
+            )
+
+    return issues
+
+
+def _find_orphaned_live_http_credentials(
+    local_wf: dict[str, Any],
+    live_wf: dict[str, Any],
+) -> list[str]:
+    """Detect orphaned live credentials on unauthenticated HTTP Request nodes stripped during merge."""
+    issues: list[str] = []
+    if not isinstance(live_wf, dict):
+        return issues
+
+    by_name_type, by_name = _index_live_credentials(live_wf)
+    for node in local_wf.get("nodes") or []:
+        if not isinstance(node, dict) or not _is_unauthenticated_http_node(node):
+            continue
+        name = str(node.get("name") or "")
+        ntype = str(node.get("type") or "")
+        live_creds = by_name_type.get((name, ntype))
+        if live_creds is None and name:
+            live_creds = by_name.get(name)
+        if isinstance(live_creds, dict) and bool(live_creds):
+            node_name = name or str(node.get("id") or "<unnamed-node>")
+            raw_params = node.get("parameters")
+            params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+            auth = str(params.get("authentication") or "").strip()
+            cred_keys = _format_credential_keys(live_creds)
+            issues.append(
+                f"node '{node_name}' has orphaned live credentials ({cred_keys}) "
+                f"without authentication (authentication={auth or 'omitted'!r})"
+            )
+    return issues
+
+
+def merge_credentials_from_live(
+    local_wf: dict[str, Any],
+    live_wf: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Return a deep copy of ``local_wf`` with live node ``credentials`` blocks preserved.
+
+    Matches nodes by ``(name, type)`` first, then falls back to ``name``. Strips orphaned
+    credentials from unauthenticated HTTP Request nodes (when ``authentication`` is omitted
+    or ``none``). Neither input dict is mutated.
+    """
+    merged = copy.deepcopy(local_wf)
+    if not isinstance(live_wf, dict):
+        return merged
+
+    by_name_type, by_name = _index_live_credentials(live_wf)
 
     for node in merged.get("nodes") or []:
         if not isinstance(node, dict):
+            continue
+        if _is_unauthenticated_http_node(node):
+            node.pop("credentials", None)
             continue
         name = str(node.get("name") or "")
         ntype = str(node.get("type") or "")
@@ -357,6 +483,7 @@ def sync_workflows(
             "id_mismatch": 0,
             "duplicate_name": 0,
             "invalid_reference": 0,
+            "invalid_credentials": 0,
             "errors": len(results),
             "workflows": results,
         }
@@ -376,6 +503,7 @@ def sync_workflows(
             "id_mismatch": 0,
             "duplicate_name": 0,
             "invalid_reference": 0,
+            "invalid_credentials": 0,
             "errors": len(results),
             "workflows": results,
         }
@@ -490,11 +618,26 @@ def sync_workflows(
             continue
 
         drift = compute_workflow_drift(local_wf, live_wf)
-        if not drift:
+        merged = merge_credentials_from_live(local_wf, live_wf)
+        merged_cred_issues = validate_credential_bindings(merged)
+        orphaned_cred_issues = _find_orphaned_live_http_credentials(local_wf, live_wf)
+
+        if merged_cred_issues:
+            results.append(
+                {
+                    "id": wf_id,
+                    "name": name,
+                    "status": "invalid_credentials",
+                    "reasons": [*merged_cred_issues, *orphaned_cred_issues, *drift],
+                }
+            )
+            continue
+
+        effective_drift = [*drift, *orphaned_cred_issues]
+        if not effective_drift:
             results.append({"id": wf_id, "name": name, "status": "in_sync", "reasons": []})
             continue
 
-        merged = merge_credentials_from_live(local_wf, live_wf)
         if apply:
             unknown_refs = [
                 (node_name, target_id)
@@ -516,9 +659,9 @@ def sync_workflows(
                 continue
             body = build_n8n_update_payload(merged)
             _call_request(f"/api/v1/workflows/{wf_id}", method="PUT", payload=body)
-            results.append({"id": wf_id, "name": name, "status": "updated", "reasons": drift})
+            results.append({"id": wf_id, "name": name, "status": "updated", "reasons": effective_drift})
         else:
-            results.append({"id": wf_id, "name": name, "status": "drifted", "reasons": drift})
+            results.append({"id": wf_id, "name": name, "status": "drifted", "reasons": effective_drift})
 
     summary = {
         "mode": "apply" if apply else "dry-run",
@@ -531,6 +674,7 @@ def sync_workflows(
         "id_mismatch": sum(1 for r in results if r["status"] == "id_mismatch"),
         "duplicate_name": sum(1 for r in results if r["status"] == "duplicate_name"),
         "invalid_reference": sum(1 for r in results if r["status"] == "invalid_reference"),
+        "invalid_credentials": sum(1 for r in results if r["status"] == "invalid_credentials"),
         "errors": sum(1 for r in results if r["status"] in _FAILURE_STATUSES),
         "workflows": results,
     }

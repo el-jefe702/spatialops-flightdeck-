@@ -1616,6 +1616,14 @@ def check_live_n8n_parity(
             rule = "live-workflow-missing"
         elif status == "drifted":
             rule = "live-workflow-drifted"
+        elif status == "invalid_credentials":
+            rule = "live-workflow-invalid-credentials"
+        elif status == "duplicate_name":
+            rule = "live-workflow-duplicate-name"
+        elif status == "id_mismatch":
+            rule = "live-workflow-id-mismatch"
+        elif status == "invalid_reference":
+            rule = "live-workflow-invalid-reference"
         else:
             rule = "live-workflow-fetch-error"
         findings.append(
