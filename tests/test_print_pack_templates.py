@@ -1321,4 +1321,3 @@ def test_print_pack_standalone_without_matter_id_unchanged_and_merges_batch_defa
     assert persist_calls == []
     assert captured_payloads and captured_payloads[0]["card_mode"] == "rack_card"
     assert captured_payloads[0]["person_name"] == "Default Operator"
-
