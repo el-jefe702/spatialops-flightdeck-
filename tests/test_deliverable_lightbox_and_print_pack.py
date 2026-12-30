@@ -1246,3 +1246,442 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
     assert "2 print pack templates" in res["afterSuccess"]["status"]
 
     assert res["fetchCountAfterCacheHit"] == 3
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_lightbox_extended_text_preview_allowlist_and_binary_fallback_in_vm() -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{ const s = new Set(this._parts()); names.forEach((n) => s.add(n)); this.el.className = Array.from(s).join(' '); }}
+  remove(...names) {{ const d = new Set(names); this.el.className = this._parts().filter((n) => !d.has(n)).join(' '); }}
+  toggle(name, force) {{ const next = force !== undefined ? Boolean(force) : !this._parts().includes(name); if (next) this.add(name); else this.remove(name); return next; }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = ''; this.className = ''; this.hidden = false; this.disabled = false;
+    this.checked = false; this.open = false; this.value = ''; this.href = ''; this.src = ''; this.title = '';
+    this.dataset = {{}}; this.attributes = {{}}; this.children = []; this.parentElement = null;
+    this.listeners = {{}}; this._textContent = ''; this._innerHTML = '';
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{ this._textContent = String(v == null ? '' : v); this.children = []; }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    for (const m of this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi)) {{
+      const tag = m[1], attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        const clsMatch = attrs.match(/\\bclass="([^"]+)"/);
+        if (clsMatch) child.className = clsMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+      }}
+    }}
+  }}
+  appendChild(c) {{ c.parentElement = this; this.children.push(c); return c; }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  getAttribute(k) {{ return this.attributes[k] || null; }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  dispatchEvent(evt) {{ (this.listeners[evt.type] || []).forEach((fn) => fn(evt)); }}
+  click() {{ this.dispatchEvent({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }}); }}
+  focus() {{}}
+  querySelectorAll() {{ return []; }}
+}}
+
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {{}} }},
+  createElement: (t) => new FakeEl(t),
+  getElementById(id) {{
+    let found = null;
+    const walk = (n) => {{ if (found) return; if (n.id === id) {{ found = n; return; }} for (const c of n.children) walk(c); }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener() {{}}
+}};
+
+const fileContents = {{
+  'bracket.scad': 'module bracket(w=40) {{ cube([w, 20, 4]); }}',
+  'datasheet.typ': '#set page(paper: "us-letter")\\n= Field Spec',
+  'config.yaml': 'matter_id: MAT-20261230-001\\nmode: isolated',
+  'manifest.yml': 'version: 2\\ndeterministic: true'
+}};
+const authCalls = [];
+
+const sandbox = {{
+  console: {{ warn: () => {{}}, log: () => {{}}, error: () => {{}} }},
+  document: doc,
+  window: {{}},
+  Date,
+  encodeURIComponent,
+  loadState: () => ({{ matter_id: 'MAT-20261230-001', entity: 'SpatialOps', isolated: true }}),
+  activeMatterId: () => 'MAT-20261230-001',
+  withTenantUrl: (u) => u,
+  fmtBytes: (b) => b + ' B',
+  escapeHtml: (s) => String(s),
+  authFetch: (url) => {{
+    authCalls.push(url);
+    const match = url.match(/name=([^&]+)/);
+    const name = match ? decodeURIComponent(match[1]) : '';
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({{ name, content: fileContents[name] || '' }})
+    }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+(async () => {{
+  const files = [
+    {{ name: 'bracket.scad', bytes: 128, scope: 'deliverable' }},
+    {{ name: 'datasheet.typ', bytes: 256, scope: 'deliverable' }},
+    {{ name: 'config.yaml', bytes: 64, scope: 'workspace' }},
+    {{ name: 'manifest.yml', bytes: 48, scope: 'workspace' }},
+    {{ name: 'enclosure.stl', bytes: 8192, scope: 'deliverable' }},
+    {{ name: 'assembly.step', bytes: 16384, scope: 'deliverable' }},
+    {{ name: 'release.zip', bytes: 32768, scope: 'deliverable' }}
+  ];
+  sandbox.openDeliverableLightbox({{
+    matterId: 'MAT-20261230-001',
+    activeFileName: 'bracket.scad',
+    files
+  }});
+  const stage = doc.getElementById('fd-lightbox-viewer-stage');
+  const nextBtn = doc.getElementById('fd-lightbox-next-btn');
+  const snapshots = [];
+
+  for (let i = 0; i < files.length; i += 1) {{
+    await new Promise((r) => setTimeout(r, 15));
+    const child = stage.children[0] || null;
+    snapshots.push({{
+      name: files[i].name,
+      tag: child ? child.tagName : '',
+      className: child ? child.className : '',
+      text: child ? child.textContent : '',
+      html: child ? child.innerHTML : ''
+    }});
+    if (i < files.length - 1) {{
+      nextBtn.click();
+    }}
+  }}
+
+  console.log(JSON.stringify({{ authCalls, snapshots }}));
+}})();
+"""
+    res = _run_node(script)
+    assert len(res["authCalls"]) == 4
+    assert all("&raw=1" in u for u in res["authCalls"])
+
+    by_name = {s["name"]: s for s in res["snapshots"]}
+    assert by_name["bracket.scad"]["tag"] == "PRE"
+    assert by_name["bracket.scad"]["className"] == "fd-lightbox-code-view"
+    assert "module bracket(w=40)" in by_name["bracket.scad"]["text"]
+
+    assert by_name["datasheet.typ"]["tag"] == "PRE"
+    assert '= Field Spec' in by_name["datasheet.typ"]["text"]
+
+    assert by_name["config.yaml"]["tag"] == "PRE"
+    assert "matter_id: MAT-20261230-001" in by_name["config.yaml"]["text"]
+
+    assert by_name["manifest.yml"]["tag"] == "PRE"
+    assert "deterministic: true" in by_name["manifest.yml"]["text"]
+
+    for bin_name, ext in (("enclosure.stl", ".stl"), ("assembly.step", ".step"), ("release.zip", ".zip")):
+        snap = by_name[bin_name]
+        assert snap["tag"] == "DIV"
+        assert snap["className"] == "fd-lightbox-empty"
+        assert f"Binary deliverable ({ext})" in snap["html"]
+        assert "Download File" in snap["html"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_lightbox_print_pack_invalidation_on_template_brand_and_whitelabel_change_in_vm() -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{ const s = new Set(this._parts()); names.forEach((n) => s.add(n)); this.el.className = Array.from(s).join(' '); }}
+  remove(...names) {{ const d = new Set(names); this.el.className = this._parts().filter((n) => !d.has(n)).join(' '); }}
+  toggle(name, force) {{ const next = force !== undefined ? Boolean(force) : !this._parts().includes(name); if (next) this.add(name); else this.remove(name); return next; }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = ''; this.className = ''; this.hidden = false; this.disabled = false;
+    this.checked = false; this.open = false; this.value = ''; this.href = ''; this.src = ''; this.title = '';
+    this.dataset = {{}}; this.attributes = {{}}; this.children = []; this.parentElement = null;
+    this.listeners = {{}}; this._textContent = ''; this._innerHTML = '';
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{ this._textContent = String(v == null ? '' : v); this.children = []; }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    for (const m of this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi)) {{
+      const tag = m[1], attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        const clsMatch = attrs.match(/\\bclass="([^"]+)"/);
+        if (clsMatch) child.className = clsMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+      }}
+    }}
+  }}
+  appendChild(c) {{ c.parentElement = this; this.children.push(c); return c; }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  getAttribute(k) {{ return this.attributes[k] || null; }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  dispatchEvent(evt) {{ (this.listeners[evt.type] || []).forEach((fn) => fn(evt)); }}
+  click() {{ this.dispatchEvent({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }}); }}
+  focus() {{}}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (node) => {{
+      for (const ch of node.children) {{
+        if (sel === '.fd-lightbox-tpl-card' && ch.classList.contains('fd-lightbox-tpl-card')) out.push(ch);
+        walk(ch);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {{}} }},
+  createElement: (t) => new FakeEl(t),
+  getElementById(id) {{
+    let found = null;
+    const walk = (n) => {{ if (found) return; if (n.id === id) {{ found = n; return; }} for (const c of n.children) walk(c); }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener() {{}}
+}};
+
+let compileSeq = 0;
+const sandbox = {{
+  console: {{ warn: () => {{}}, log: () => {{}}, error: () => {{}} }},
+  document: doc,
+  window: {{}},
+  Date,
+  encodeURIComponent,
+  loadState: () => ({{ matter_id: 'MAT-20261230-001', entity: 'SpatialOps', isolated: true, revision: 'v1.1' }}),
+  activeMatterId: () => 'MAT-20261230-001',
+  withTenantUrl: (u) => u,
+  fmtBytes: (b) => b + ' B',
+  escapeHtml: (s) => String(s),
+  showToast: () => {{}},
+  apiFetch: (url, opts) => {{
+    if (url === '/api/print-pack/templates') {{
+      return Promise.resolve({{
+        ok: true,
+        status: 200,
+        data: {{
+          templates: [
+            {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }}
+          ]
+        }}
+      }});
+    }}
+    compileSeq += 1;
+    const body = opts && opts.body ? JSON.parse(opts.body) : {{}};
+    const pdfName = 'compiled_' + compileSeq + '.pdf';
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      data: {{
+        status: 'PASS',
+        pdf_file: pdfName,
+        pdf_url: '/api/stage02/file?matter_id=MAT-20261230-001&name=' + pdfName,
+        pdf_bytes: 4096 + compileSeq,
+        pdf_sha256: 'deadbeef000' + compileSeq,
+        brand: body.brand_override || 'SpatialOps',
+        white_label: Boolean(body.white_label)
+      }}
+    }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+function collectText(node) {{
+  let out = node.textContent || '';
+  for (const ch of node.children || []) {{
+    out += ' ' + collectText(ch);
+  }}
+  return out.trim();
+}}
+
+function snapshotState() {{
+  const previewWrap = doc.getElementById('fd-lb-pp-preview-wrap');
+  const openTab = doc.getElementById('fd-lightbox-open-tab');
+  const download = doc.getElementById('fd-lightbox-download');
+  const sizeEl = doc.getElementById('fd-lightbox-size');
+  const entityBadge = doc.getElementById('fd-lightbox-entity-badge');
+  return {{
+    filename: doc.getElementById('fd-lightbox-filename').textContent,
+    entityLabel: entityBadge.textContent,
+    entityClass: entityBadge.className,
+    sizeHidden: sizeEl.hidden,
+    openTabHidden: openTab.hidden,
+    openTabHref: openTab.href,
+    downloadHidden: download.hidden,
+    downloadHref: download.href,
+    statusText: doc.getElementById('fd-lb-pp-status').textContent,
+    iframeCount: previewWrap.children.filter((c) => c.tagName === 'IFRAME').length,
+    previewText: collectText(previewWrap),
+    hasRecompileBtn: Boolean(doc.getElementById('fd-lb-pp-recompile-btn'))
+  }};
+}}
+
+(async () => {{
+  sandbox.openDeliverableLightbox({{ matterId: 'MAT-20261230-001', tab: 'print-pack', files: [] }});
+  await new Promise((r) => setTimeout(r, 15));
+
+  const cards = doc.getElementById('fd-lb-pp-templates').children;
+  const findCard = (k) => cards.find((c) => c.dataset.tplKey === k);
+  const compileBtn = doc.getElementById('fd-lb-pp-compile-btn');
+  const brandSel = doc.getElementById('fd-lb-pp-brand');
+  const wlCheck = doc.getElementById('fd-lb-pp-whitelabel');
+
+  // 1. Compile initial template (2-Page Datasheet, SpatialOps)
+  findCard('datasheet').click();
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const afterFirstCompile = snapshotState();
+
+  // 2. Select a different template card -> clears stale PDF, hides links, updates header title
+  findCard('field_runsheet').click();
+  const afterTemplateChange = snapshotState();
+
+  // 3. Recompile new template -> restores PDF iframe and links
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const afterSecondCompile = snapshotState();
+
+  // 4. Change Brand Profile dropdown -> clears stale PDF, hides links, updates brand badge
+  brandSel.value = 'SLCreations';
+  brandSel.dispatchEvent({{ type: 'change', target: brandSel }});
+  const afterBrandChange = snapshotState();
+
+  // 5. Recompile with SLCreations -> restores PDF iframe and links
+  compileBtn.click();
+  await new Promise((r) => setTimeout(r, 15));
+  const afterThirdCompile = snapshotState();
+
+  // 6. Toggle White-Label Mode -> clears stale PDF, hides links, updates badge to white-label
+  wlCheck.checked = true;
+  wlCheck.dispatchEvent({{ type: 'change', target: wlCheck }});
+  const afterWhiteLabelToggle = snapshotState();
+
+  // 7. Click inline recompile button inside invalidated state -> recompiles white-label PDF
+  doc.getElementById('fd-lb-pp-recompile-btn').click();
+  await new Promise((r) => setTimeout(r, 15));
+  const afterRecompileBtn = snapshotState();
+
+  console.log(JSON.stringify({{
+    afterFirstCompile,
+    afterTemplateChange,
+    afterSecondCompile,
+    afterBrandChange,
+    afterThirdCompile,
+    afterWhiteLabelToggle,
+    afterRecompileBtn
+  }}));
+}})();
+"""
+    res = _run_node(script)
+
+    # 1. After initial compile: iframe and links are active
+    assert res["afterFirstCompile"]["iframeCount"] == 1
+    assert res["afterFirstCompile"]["openTabHidden"] is False
+    assert res["afterFirstCompile"]["downloadHidden"] is False
+    assert res["afterFirstCompile"]["sizeHidden"] is False
+    assert res["afterFirstCompile"]["entityLabel"] == "SpatialOps, LLC"
+
+    # 2. After template switch: iframe cleared, links hidden, title updated, prompt rendered
+    t_chg = res["afterTemplateChange"]
+    assert t_chg["iframeCount"] == 0
+    assert t_chg["openTabHidden"] is True
+    assert t_chg["openTabHref"] == "#"
+    assert t_chg["downloadHidden"] is True
+    assert t_chg["downloadHref"] == "#"
+    assert t_chg["sizeHidden"] is True
+    assert t_chg["filename"] == "Field Dispatch & Cutover Runsheet"
+    assert t_chg["entityLabel"] == "SpatialOps, LLC"
+    assert "Configuration changed. Click Compile & Preview to render updated PDF." in t_chg["previewText"]
+    assert t_chg["hasRecompileBtn"] is True
+
+    # 3. After recompile: iframe and links restored
+    assert res["afterSecondCompile"]["iframeCount"] == 1
+    assert res["afterSecondCompile"]["openTabHidden"] is False
+    assert res["afterSecondCompile"]["downloadHidden"] is False
+
+    # 4. After brand change: iframe cleared, links hidden, brand badge updated
+    b_chg = res["afterBrandChange"]
+    assert b_chg["iframeCount"] == 0
+    assert b_chg["openTabHidden"] is True
+    assert b_chg["downloadHidden"] is True
+    assert b_chg["sizeHidden"] is True
+    assert b_chg["filename"] == "Field Dispatch & Cutover Runsheet"
+    assert b_chg["entityLabel"] == "SLCreations, LLC"
+    assert "Configuration changed. Click Compile & Preview to render updated PDF." in b_chg["previewText"]
+    assert b_chg["hasRecompileBtn"] is True
+
+    # 5. After recompile with SLCreations
+    assert res["afterThirdCompile"]["iframeCount"] == 1
+    assert res["afterThirdCompile"]["entityLabel"] == "SLCreations, LLC"
+    assert res["afterThirdCompile"]["openTabHidden"] is False
+    assert res["afterThirdCompile"]["downloadHidden"] is False
+
+    # 6. After toggling White-Label Mode: iframe cleared, links hidden, badge switches to white-label
+    wl_chg = res["afterWhiteLabelToggle"]
+    assert wl_chg["iframeCount"] == 0
+    assert wl_chg["openTabHidden"] is True
+    assert wl_chg["downloadHidden"] is True
+    assert wl_chg["sizeHidden"] is True
+    assert wl_chg["filename"] == "Field Dispatch & Cutover Runsheet"
+    assert wl_chg["entityLabel"] == "IT Field Services (White-Label)"
+    assert "fd-lightbox-badge-wl" in wl_chg["entityClass"]
+    assert "Configuration changed. Click Compile & Preview to render updated PDF." in wl_chg["previewText"]
+    assert wl_chg["hasRecompileBtn"] is True
+
+    # 7. Clicking inline recompile button restores PDF preview and links with white-label badge
+    after_re = res["afterRecompileBtn"]
+    assert after_re["iframeCount"] == 1
+    assert after_re["openTabHidden"] is False
+    assert after_re["downloadHidden"] is False
+    assert after_re["entityLabel"] == "IT Field Services (White-Label)"
+    assert "fd-lightbox-badge-wl" in after_re["entityClass"]
