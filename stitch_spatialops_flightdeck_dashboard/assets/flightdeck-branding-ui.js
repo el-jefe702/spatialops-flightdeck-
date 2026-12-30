@@ -2509,6 +2509,7 @@
     state.slug = nextSlug;
     if (nextSlug !== prevSlug) {
       clearTemplatePdfPreview();
+      state.savedTemplateDefaults = {};
     }
     state.generative.consent = false;
     state.generative.drafts = {};
@@ -2519,6 +2520,8 @@
     generativeStatusTimer = setTimeout(function () {
       generativeStatusTimer = null;
       loadGenerativeStatus(state.slug);
+      loadTemplateDefaults(state.slug);
+      loadSavedTemplateDefaults();
     }, 200);
   }
 
@@ -3340,7 +3343,10 @@
 
   function loadSavedTemplateDefaults() {
     const slug = getActiveTenantSlugForTemplates();
-    if (!slug) return Promise.resolve();
+    if (!slug) {
+      state.savedTemplateDefaults = {};
+      return Promise.resolve();
+    }
     return apiFetch('/api/templates/defaults?tenant_slug=' + encodeURIComponent(slug))
       .then(function (res) {
         if (res && res.ok && res.data && res.data.defaults) {
@@ -4570,12 +4576,14 @@
               showStatus('Restored local draft for "' + draftSlug + '" (saved tenant unavailable).', false);
               fetchPreview({ preserveStatus: true });
               loadTemplateDefaults(state.slug);
+              loadSavedTemplateDefaults();
               loadGenerativeStatus(state.slug);
             } else {
               goToStep(1, true);
               loadAssistantSession();
               fetchPreview();
               loadTemplateDefaults(state.slug);
+              loadSavedTemplateDefaults();
               loadGenerativeStatus(state.slug);
             }
           });
@@ -4589,6 +4597,7 @@
             showStatus('Restored saved local draft' + (state.slug ? ' for "' + state.slug + '"' : '') + '.', false);
             fetchPreview({ preserveStatus: true });
             loadTemplateDefaults(state.slug);
+            loadSavedTemplateDefaults();
             loadGenerativeStatus(state.slug);
           } else {
             writeStateIntoForm();
@@ -4596,6 +4605,7 @@
             loadAssistantSession();
             fetchPreview();
             loadTemplateDefaults();
+            loadSavedTemplateDefaults();
             loadGenerativeStatus(state.slug);
           }
         }
