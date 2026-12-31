@@ -526,13 +526,16 @@ def test_run_onboarding_assist_degrades_to_deterministic_scrape_proposals_when_b
 # ---------------------------------------------------------------------------
 
 
-def test_gemini_breaker_dual_import_shares_lock_and_state() -> None:
+def test_gemini_breaker_dual_import_shares_lock_and_state(capsys: pytest.CaptureFixture[str]) -> None:
     import gemini_breaker as bare_gb
 
+    assert bare_gb._BREAKER is gemini_breaker._BREAKER
     assert bare_gb._BREAKER_LOCK is gemini_breaker._BREAKER_LOCK
     assert bare_gb._BREAKER_STATE is gemini_breaker._BREAKER_STATE
 
-    bare_gb.trip_gemini_circuit_breaker(TimeoutError("dual-import timeout"), cooldown=25.0)
+    applied = bare_gb.trip_gemini_circuit_breaker(TimeoutError("dual-import secret-token-123"), cooldown=25.0)
+    assert applied == 25.0
+    assert capsys.readouterr().out == ""
     assert gemini_breaker.is_gemini_circuit_open() is True
     assert integrations.is_gemini_embed_circuit_open() is True
     assert colab_cad_client._is_cad_backend_cooling_down("gemini") is True
