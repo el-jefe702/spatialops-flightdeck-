@@ -110,6 +110,11 @@ html.fd-tma-light .fd-auth-btn--solid {
   box-sizing: border-box;
 }
 
+html {
+  scroll-padding-bottom: calc(var(--tma-nav-h) + env(safe-area-inset-bottom, 0px) + 16px);
+  scroll-padding-top: calc(68px + env(safe-area-inset-top, 0px));
+}
+
 html,
 body {
   margin: 0;
@@ -300,6 +305,16 @@ a.tma-skip-link:not(:focus):not(:focus-visible) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.tma-main a,
+.tma-main button,
+.tma-main input,
+.tma-main select,
+.tma-main textarea,
+.tma-main [tabindex] {
+  scroll-margin-bottom: 16px;
+  scroll-margin-top: 16px;
 }
 
 .tma-view {
