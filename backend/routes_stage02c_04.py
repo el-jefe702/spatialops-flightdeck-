@@ -1873,6 +1873,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             draft_subject = branding.scrub_parent_brands(draft_subject)
             draft_body = branding.scrub_parent_brands(draft_body)
         draft_payload = {
+            "matter_id": mid,
             "tenant_id": tenant_id,
             "mode": "PLAIN_TEXT",
             "auto_send": False,

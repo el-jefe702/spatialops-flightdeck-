@@ -623,6 +623,64 @@ def stamp_tenant_n8n_payload(
     return body, tenant_headers
 
 
+def _has_n8n_webhook_config() -> bool:
+    """Return True when n8n webhook connectivity is configured via N8N_BASE_URL or N8N_PUSH_WEBHOOK_URL."""
+    return bool(
+        os.environ.get("N8N_BASE_URL", "").strip()
+        or os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
+    )
+
+
+def _resolve_n8n_base_url() -> str:
+    """Resolve the n8n base URL from N8N_BASE_URL, N8N_PUSH_WEBHOOK_URL origin, or the default host."""
+    explicit = os.environ.get("N8N_BASE_URL", "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    push_url = os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip()
+    if push_url:
+        parsed = urllib.parse.urlparse(push_url)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    return "https://n8n.spatialops.llc"
+
+
+def _map_manifest_files(manifest: dict[str, Any]) -> list[Any]:
+    """Map manifest artifacts/files into flat entries compatible with WF_04_Drive_Catalog."""
+    raw_artifacts = manifest.get("artifacts")
+    raw_files = manifest.get("files")
+    if isinstance(raw_artifacts, list) and raw_artifacts:
+        raw_items = raw_artifacts
+    elif isinstance(raw_files, list):
+        raw_items = raw_files
+    elif isinstance(raw_artifacts, list):
+        raw_items = raw_artifacts
+    else:
+        return []
+
+    mapped: list[Any] = []
+    for item in raw_items:
+        if isinstance(item, dict):
+            name = str(item.get("name") or item.get("file") or "").strip()
+            sha256 = str(item.get("sha256") or item.get("sha256_prefix") or "").strip()
+            entry: dict[str, Any] = {}
+            if name:
+                entry["name"] = name
+            if sha256:
+                entry["sha256"] = sha256
+            if "bytes" in item:
+                entry["bytes"] = item["bytes"]
+            if "text" in item:
+                entry["text"] = item["text"]
+            if "summary" in item:
+                entry["summary"] = item["summary"]
+            mapped.append(entry if entry else dict(item))
+        elif isinstance(item, str):
+            cleaned = item.strip()
+            if cleaned:
+                mapped.append(cleaned)
+    return mapped
+
+
 def dispatch_tenant_n8n_workflow(
     workflow_slug: str,
     tenant_id: str,
@@ -647,10 +705,11 @@ def dispatch_tenant_n8n_workflow(
         avenue=avenue,
     )
 
-    base_url = (os.environ.get("N8N_BASE_URL") or "https://n8n.spatialops.llc").strip().rstrip("/")
+    base_url = _resolve_n8n_base_url()
     target_url = f"{base_url}/webhook/{slug}"
     return _post_n8n_webhook(
         body,
+        tenant_id=validated_tenant,
         target_url=target_url,
         extra_headers=tenant_headers,
     )
@@ -658,8 +717,13 @@ def dispatch_tenant_n8n_workflow(
 
 def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: bool = False) -> dict[str, Any]:
     payload = draft_payload if isinstance(draft_payload, dict) else {}
+    resolved_tenant_id = str(
+        payload.get("tenant_id")
+        or os.environ.get("FLIGHTDECK_DEFAULT_TENANT_ID")
+        or "spatialops"
+    ).strip()
     external = bool(payload.get("is_external_tenant")) or is_external_tenant(
-        payload.get("tenant_id"),
+        resolved_tenant_id,
         entity=payload.get("entity"),
         avenue=payload.get("avenue"),
         brand=payload.get("brand"),
@@ -672,13 +736,44 @@ def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: b
         }
     token = os.environ.get("GMAIL_ACCESS_TOKEN", "").strip()
     if not token:
-        if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
-            pdf_b64 = ""
-            if os.path.exists(pdf_path):
-                with open(pdf_path, "rb") as f:
-                    pdf_b64 = base64.b64encode(f.read()).decode("ascii")
-            return _post_n8n_webhook({"action": "gmail_draft", "draft": draft_payload, "pdf_filename": os.path.basename(pdf_path), "pdf_base64": pdf_b64})
-        return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GMAIL_ACCESS_TOKEN in .env to push live Gmail drafts"}
+        if _has_n8n_webhook_config():
+            entity = str(payload.get("entity") or payload.get("brand") or "SpatialOps, LLC").strip()
+            to_addr = str(payload.get("to") or "").strip() or os.environ.get("GMAIL_DEFAULT_TO", "").strip()
+            raw_mode = str(payload.get("mode") or "").strip().upper()
+            wf_mode = "MODE_2_CLOSEOUT" if (not raw_mode or raw_mode == "PLAIN_TEXT") else raw_mode
+            raw_gross = payload.get("gross_amount")
+            if raw_gross is None:
+                raw_gross = payload.get("net_total")
+            if raw_gross is None:
+                raw_gross = payload.get("subtotal")
+            try:
+                gross_amount = float(raw_gross) if raw_gross is not None else 0.0
+            except (TypeError, ValueError):
+                gross_amount = 0.0
+            flat_payload: dict[str, Any] = {
+                "matter_id": str(payload.get("matter_id") or "").strip(),
+                "tenant_id": resolved_tenant_id,
+                "entity": entity,
+                "to": to_addr,
+                "mode": wf_mode,
+                "gross_amount": gross_amount,
+                "subject": str(payload.get("subject") or "").strip(),
+                "body": str(payload.get("body") or "").strip(),
+                "create_gmail_draft": True,
+                "isolated": False,
+                "isolation": IsolationClassification.INTERNAL.value,
+                "classification": IsolationClassification.INTERNAL.value,
+            }
+            return dispatch_tenant_n8n_workflow(
+                "wf-03-quote",
+                resolved_tenant_id,
+                flat_payload,
+                entity=entity,
+            )
+        return {
+            "mode": "local_staged",
+            "note": "Set N8N_BASE_URL, N8N_PUSH_WEBHOOK_URL, or GMAIL_ACCESS_TOKEN in .env to push live Gmail drafts",
+        }
 
     msg = EmailMessage()
     msg["Subject"] = draft_payload["subject"]
@@ -719,9 +814,14 @@ def create_gmail_draft(draft_payload: dict[str, Any], pdf_path: str, isolated: b
 
 def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: bool = False) -> dict[str, Any]:
     m = manifest if isinstance(manifest, dict) else {}
+    resolved_tenant_id = str(
+        m.get("tenant_id")
+        or os.environ.get("FLIGHTDECK_DEFAULT_TENANT_ID")
+        or "spatialops"
+    ).strip()
     qdrant_firewall = str(m.get("qdrant_firewall") or "").strip().upper()
     external = bool(m.get("is_external_tenant")) or is_external_tenant(
-        m.get("tenant_id"),
+        resolved_tenant_id,
         entity=m.get("entity"),
         avenue=m.get("avenue"),
         brand=m.get("brand"),
@@ -740,9 +840,40 @@ def sync_drive_catalog(manifest: dict[str, Any], manifest_path: str, isolated: b
         }
     token = os.environ.get("GDRIVE_ACCESS_TOKEN", "").strip()
     if not token:
-        if os.environ.get("N8N_PUSH_WEBHOOK_URL", "").strip():
-            return _post_n8n_webhook({"action": "drive_catalog", "manifest": manifest, "manifest_filename": os.path.basename(manifest_path)})
-        return {"mode": "local_staged", "note": "Set N8N_PUSH_WEBHOOK_URL or GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive"}
+        if _has_n8n_webhook_config():
+            entity = str(m.get("entity") or "SpatialOps, LLC").strip()
+            raw_qdrant_idx = m.get("qdrant_768d_indexing")
+            if isinstance(raw_qdrant_idx, str):
+                qdrant_indexing = raw_qdrant_idx.strip().lower() in {"true", "1", "yes"}
+            elif raw_qdrant_idx is None:
+                qdrant_indexing = False
+            else:
+                qdrant_indexing = bool(raw_qdrant_idx)
+            manifest_path_str = str(manifest_path or "").strip()
+            flat_payload: dict[str, Any] = {
+                "matter_id": str(m.get("matter_id") or "").strip(),
+                "tenant_id": resolved_tenant_id,
+                "entity": entity,
+                "isolated": False,
+                "isolation": IsolationClassification.INTERNAL.value,
+                "classification": normalize_isolation_classification(m.get("classification"))
+                or IsolationClassification.INTERNAL.value,
+                "qdrant_768d_indexing": qdrant_indexing,
+                "qdrant_collection": str(m.get("qdrant_collection") or "drive_knowledge_768d").strip(),
+                "drive_path": str(m.get("drive_path") or "").strip(),
+                "files": _map_manifest_files(m),
+                "manifest_filename": os.path.basename(manifest_path_str) or "manifest.json",
+            }
+            return dispatch_tenant_n8n_workflow(
+                "wf-04-catalog",
+                resolved_tenant_id,
+                flat_payload,
+                entity=entity,
+            )
+        return {
+            "mode": "local_staged",
+            "note": "Set N8N_BASE_URL, N8N_PUSH_WEBHOOK_URL, or GDRIVE_ACCESS_TOKEN in .env to sync to Google Drive",
+        }
 
     manifest_path_str = str(manifest_path or "").strip()
     meta: dict[str, Any] = {
