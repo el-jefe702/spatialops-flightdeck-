@@ -668,8 +668,6 @@ function wireStageFooters() {
     }
     const voiceBtn = document.getElementById('voice-interview-btn');
     const transcriptBox = document.getElementById('voice-transcript-box');
-    let recognition = null;
-    let liveTranscript = '';
 
     if (transcriptBox && !document.getElementById('fd-voice-form')) {
       const formWrap = document.createElement('div');
@@ -685,8 +683,8 @@ function wireStageFooters() {
           '</div>' +
           '<span id="fd-s01-voice-status" class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
         '</div>' +
-        '<label for="fd-voice-textarea" class="font-label text-label-sm text-on-surface-variant">Voice interview notes</label>' +
-        '<textarea id="fd-voice-textarea" rows="3" placeholder="Speak into mic or type/edit interview notes here..." class="w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>';
+        '<label for="fd-voice-textarea" class="font-label text-label-sm text-on-surface-variant">Discovery notes or pasted transcript</label>' +
+        '<textarea id="fd-voice-textarea" rows="3" placeholder="Paste a call transcript or type discovery notes here..." class="w-full p-sm rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-primary focus:outline-none"></textarea>';
       transcriptBox.parentElement.appendChild(formWrap);
 
       const ta = document.getElementById('fd-voice-textarea');
@@ -797,92 +795,63 @@ function wireStageFooters() {
     if (voiceBtn) {
       voiceBtn.addEventListener('click', function () {
         const ta = document.getElementById('fd-voice-textarea');
-        const isRecording = voiceBtn.dataset.recording === 'true';
-        const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-        if (isRecording) {
-          if (SpeechRec && !recognition) {
-            try {
-              recognition = new SpeechRec();
-              recognition.continuous = true;
-              recognition.interimResults = true;
-              recognition.lang = 'en-US';
-              recognition.onresult = function (event) {
-                let text = '';
-                for (let i = 0; i < event.results.length; i++) {
-                  text += event.results[i][0].transcript + ' ';
-                }
-                liveTranscript = text.trim();
-                if (ta) {
-                  ta.value = liveTranscript;
-                  if (window.__fdStage01VoiceTracker) {
-                    window.__fdStage01VoiceTracker.markDirty(liveTranscript);
-                  }
-                }
-              };
-              recognition.onerror = function () {};
-              recognition.start();
-            } catch (_) { console.warn("[flightdeck]", _); }
+        const finalTranscript = ta ? ta.value.trim() : '';
+        if (!finalTranscript) {
+          if (typeof showToast === 'function') {
+            showToast('Paste a call transcript or type discovery notes below, or use Re-inject JSON Spec.', 'hold');
           }
-        } else {
-          if (recognition) {
-            try { recognition.stop(); } catch (_) { console.warn("[flightdeck]", _); }
-            recognition = null;
-          }
-          const finalTranscript = (ta && ta.value.trim()) || liveTranscript;
-          if (!finalTranscript) {
-            if (typeof showToast === 'function') {
-              showToast('Enter manual discovery notes below or use Re-inject Code / Spec.', 'hold');
-            }
-            if (ta && typeof ta.focus === 'function') ta.focus();
-            return;
-          }
-          if (window.__fdStage01VoiceTracker) {
-            window.__fdStage01VoiceTracker.cancelTimers();
-            window.__fdStage01VoiceTracker.setStatus('saving');
-          }
-          apiFetch('/api/stage01/voice', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ matter_id: activeMatterId(), transcript: finalTranscript })
-          })
-            .then(function (resp) {
-              const res = resp && resp.ok ? resp.data : null;
-              if (!res) {
-                if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
-                if (resp && resp.errorMessage && !resp.queued && typeof showToast === 'function') {
-                  showToast(resp.errorMessage, 'hold');
-                }
-                return;
-              }
-              if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
-              const formWrapEl = document.getElementById('fd-voice-form');
-              if (formWrapEl) fdClearDraftRecoveryBanner(formWrapEl);
-              document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
-                row.dataset.status = 'LOCKED';
-                const badge = row.querySelector('span:last-child');
-                if (badge) {
-                  badge.textContent = 'LOCKED';
-                  badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
-                }
-              });
-              const updatedState = (res && res.state) ? saveLocalOnly(res.state) : saveLocalOnly({ gates: { '01': 'FACTS_EXTRACTED' } });
-              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(updatedState);
-              const extractedFacts = Array.isArray(res && res.facts_locked) && res.facts_locked.length
-                ? res.facts_locked.join(', ')
-                : '';
-              showToast(
-                extractedFacts
-                  ? ('Interview extracted & locked ' + extractedFacts)
-                  : 'Voice notes extracted and saved to matter state',
-                'ok'
-              );
-            })
-            .catch(function (err) {
-              if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
-              console.warn("[flightdeck]", err);
-            });
+          if (ta && typeof ta.focus === 'function') ta.focus();
+          return;
         }
+        const metricEl = document.getElementById('voice-metric-state');
+        if (metricEl) metricEl.textContent = 'Extracting...';
+        if (window.__fdStage01VoiceTracker) {
+          window.__fdStage01VoiceTracker.cancelTimers();
+          window.__fdStage01VoiceTracker.setStatus('saving');
+        }
+        apiFetch('/api/stage01/voice', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ matter_id: activeMatterId(), transcript: finalTranscript })
+        })
+          .then(function (resp) {
+            const res = resp && resp.ok ? resp.data : null;
+            if (!res) {
+              if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
+              if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(loadState());
+              if (resp && resp.errorMessage && !resp.queued && typeof showToast === 'function') {
+                showToast(resp.errorMessage, 'hold');
+              }
+              return;
+            }
+            if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.markClean();
+            const formWrapEl = document.getElementById('fd-voice-form');
+            if (formWrapEl) fdClearDraftRecoveryBanner(formWrapEl);
+            document.querySelectorAll('.fact-row[data-status="OPEN"]').forEach(function (row) {
+              row.dataset.status = 'LOCKED';
+              const badge = row.querySelector('span:last-child');
+              if (badge) {
+                badge.textContent = 'LOCKED';
+                badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
+              }
+            });
+            const updatedState = (res && res.state) ? saveLocalOnly(res.state) : saveLocalOnly({ gates: { '01': 'FACTS_EXTRACTED' } });
+            if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(updatedState);
+            const extractedFacts = Array.isArray(res && res.facts_locked) && res.facts_locked.length
+              ? res.facts_locked.join(', ')
+              : '';
+            showToast(
+              extractedFacts
+                ? ('Discovery notes extracted & locked ' + extractedFacts)
+                : 'Discovery notes extracted and saved to matter state',
+              'ok'
+            );
+          })
+          .catch(function (err) {
+            if (window.__fdStage01VoiceTracker) window.__fdStage01VoiceTracker.setStatus('offline');
+            if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(loadState());
+            console.warn("[flightdeck]", err);
+          });
       });
     }
     const plannerLockSwitch = document.getElementById('planner-lock-switch');
