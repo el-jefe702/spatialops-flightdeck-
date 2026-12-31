@@ -2755,7 +2755,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/billing/checkout":
-                if not db.require_write(self):
+                if not db.require_tenant_admin(self):
                     return
                 use_n8n_billing, default_billing_tenant_id = _resolve_billing_routing_mode()
                 tenant_id, principal = self._resolve_billing_tenant_id(
@@ -2789,7 +2789,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/billing/portal":
-                if not db.require_write(self):
+                if not db.require_tenant_admin(self):
                     return
                 use_n8n_billing, default_billing_tenant_id = _resolve_billing_routing_mode()
                 tenant_id, principal = self._resolve_billing_tenant_id(
