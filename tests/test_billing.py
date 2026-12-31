@@ -3040,4 +3040,3 @@ def test_consolidated_billing_engine_delegation_and_modes(
     assert admin_status["sync"]["source"] == db.storage_backend_name()
     assert "internal_avenues_exempt" in admin_status
     assert "internal_avenues_exempt" not in tenant_status
-
