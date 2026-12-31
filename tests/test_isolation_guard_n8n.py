@@ -101,6 +101,7 @@ def test_guard_fails_closed_to_client_isolated(payload: dict[str, Any]) -> None:
     assert res["isolated"] is True
     assert res["client_isolated"] is True
     assert res["is_client_isolated"] is True
+    assert res["is_internal_tenant"] is False
     assert res["qdrant_768d_indexing"] is False
     assert res["allow_qdrant_768d"] is False
     assert res["qdrant_allowed"] is False
@@ -125,6 +126,7 @@ def test_guard_blocks_qdrant_when_internal_opts_out() -> None:
         [res] = _run_guard_js([opt_out])
         assert res["ok"] is True
         assert res["tenant_valid"] is True
+        assert res["is_internal_tenant"] is True
         assert res["is_external_tenant"] is False
         assert res["isolation"] == "INTERNAL"
         assert res["isolated"] is False
@@ -144,6 +146,7 @@ def test_guard_allows_qdrant_only_for_explicit_internal_without_opt_out() -> Non
         [res] = _run_guard_js([payload])
         assert res["ok"] is True
         assert res["tenant_valid"] is True
+        assert res["is_internal_tenant"] is True
         assert res["is_external_tenant"] is False
         assert res["isolation"] == "INTERNAL"
         assert res["isolated"] is False
@@ -159,6 +162,7 @@ def test_guard_rejects_missing_tenant_id_and_forces_fieldit_or_external_isolatio
     assert missing["ok"] is False
     assert missing["rejected"] is True
     assert missing["tenant_valid"] is False
+    assert missing["is_internal_tenant"] is False
     assert missing["error"] == "missing_tenant_id"
     assert missing["isolation"] == "CLIENT-ISOLATED"
     assert missing["isolated"] is True
@@ -169,6 +173,7 @@ def test_guard_rejects_missing_tenant_id_and_forces_fieldit_or_external_isolatio
         [{"tenant_id": "spatialops", "avenue": "FieldIT", "isolation": "INTERNAL"}]
     )
     assert fieldit["ok"] is True
+    assert fieldit["is_internal_tenant"] is True
     assert fieldit["is_external_tenant"] is True
     assert fieldit["internal_connectors_allowed"] is False
     assert fieldit["isolation"] == "CLIENT-ISOLATED"
@@ -181,6 +186,7 @@ def test_guard_rejects_missing_tenant_id_and_forces_fieldit_or_external_isolatio
         [{"tenant_id": "tenant-acme-01", "entity": "SpatialOps, LLC", "isolation": "INTERNAL"}]
     )
     assert ext["ok"] is True
+    assert ext["is_internal_tenant"] is False
     assert ext["is_external_tenant"] is True
     assert ext["internal_connectors_allowed"] is False
     assert ext["isolation"] == "CLIENT-ISOLATED"
@@ -350,15 +356,17 @@ def test_wf00_intake_router_preserves_qdrant_opt_out_and_firewall_class() -> Non
     [opted_out] = _run_workflow_code_node(
         "WF_00_Intake_Router.json",
         "Normalize & Validate Intake",
-        [
-            {
-                "tenant_id": "spatialops",
-                "matter_id": "MAT-20261226-050",
-                "avenue": "SO,LLC",
-                "isolation": "INTERNAL",
-                "qdrant_768d_indexing": False,
-            }
-        ],
+        _run_guard_js(
+            [
+                {
+                    "tenant_id": "spatialops",
+                    "matter_id": "MAT-20261226-050",
+                    "avenue": "SO,LLC",
+                    "isolation": "INTERNAL",
+                    "qdrant_768d_indexing": False,
+                }
+            ]
+        ),
     )
     assert opted_out["isolation"] == "INTERNAL"
     assert opted_out["is_client_isolated"] is False
@@ -369,14 +377,16 @@ def test_wf00_intake_router_preserves_qdrant_opt_out_and_firewall_class() -> Non
     [allow_false] = _run_workflow_code_node(
         "WF_00_Intake_Router.json",
         "Normalize & Validate Intake",
-        [
-            {
-                "tenant_id": "spatialops",
-                "matter_id": "MAT-20261226-051",
-                "isolation": "INTERNAL",
-                "allow_qdrant_768d": False,
-            }
-        ],
+        _run_guard_js(
+            [
+                {
+                    "tenant_id": "spatialops",
+                    "matter_id": "MAT-20261226-051",
+                    "isolation": "INTERNAL",
+                    "allow_qdrant_768d": False,
+                }
+            ]
+        ),
     )
     assert allow_false["qdrant_768d_indexing"] is False
     assert allow_false["allow_qdrant_768d"] is False
@@ -384,14 +394,16 @@ def test_wf00_intake_router_preserves_qdrant_opt_out_and_firewall_class() -> Non
     [fw_isolated] = _run_workflow_code_node(
         "WF_00_Intake_Router.json",
         "Normalize & Validate Intake",
-        [
-            {
-                "tenant_id": "spatialops",
-                "matter_id": "MAT-20261226-052",
-                "isolation": "INTERNAL",
-                "firewall_class": "CLIENT-ISOLATED",
-            }
-        ],
+        _run_guard_js(
+            [
+                {
+                    "tenant_id": "spatialops",
+                    "matter_id": "MAT-20261226-052",
+                    "isolation": "INTERNAL",
+                    "firewall_class": "CLIENT-ISOLATED",
+                }
+            ]
+        ),
     )
     assert fw_isolated["isolation"] == "CLIENT-ISOLATED"
     assert fw_isolated["allow_qdrant_768d"] is False
@@ -399,7 +411,7 @@ def test_wf00_intake_router_preserves_qdrant_opt_out_and_firewall_class() -> Non
 
 
 def test_dynamic_intake_and_gmail_triage_evaluate_qdrant_opt_out() -> None:
-    [dyn] = _run_workflow_code_node(
+    dyn_pre = _run_workflow_code_node(
         "Dynamic_Intake_Compiler.json",
         "Normalize Tier 1 Isolation",
         [
@@ -412,12 +424,14 @@ def test_dynamic_intake_and_gmail_triage_evaluate_qdrant_opt_out() -> None:
             }
         ],
     )
+    [dyn] = _run_guard_js(dyn_pre)
     assert dyn["isolation"] == "INTERNAL"
+    assert dyn["is_internal_tenant"] is True
     assert dyn["qdrant_768d_indexing"] is False
     assert dyn["allow_qdrant_768d"] is False
     assert dyn["qdrant_collection"] == "BLOCKED"
 
-    [gmail] = _run_workflow_code_node(
+    gmail_pre = _run_workflow_code_node(
         "Gmail_Important_Email_Triage.json",
         "Classify & Build Intake Envelope",
         [
@@ -432,11 +446,35 @@ def test_dynamic_intake_and_gmail_triage_evaluate_qdrant_opt_out() -> None:
             }
         ],
     )
+    [gmail] = _run_guard_js(gmail_pre)
     assert gmail["tenant_id"] == "spatialops"
     assert gmail["isolation"] == "INTERNAL"
+    assert gmail["is_internal_tenant"] is True
     assert gmail["qdrant_768d_indexing"] is False
     assert gmail["allow_qdrant_768d"] is False
     assert gmail["qdrant_collection"] == "BLOCKED"
+
+    # WhiteLabel email payload classifies as FieldIT and external through WF_Common_Isolation_Guard
+    wl_pre = _run_workflow_code_node(
+        "Gmail_Important_Email_Triage.json",
+        "Classify & Build Intake Envelope",
+        [
+            {
+                "id": "msg-wl-1",
+                "tenant_id": "spatialops",
+                "brand": "whitelabel",
+                "isolation": "INTERNAL",
+                "From": "ops@partner.example",
+                "Subject": "Urgent partner update",
+                "snippet": "Action required on site",
+            }
+        ],
+    )
+    [wl_guarded] = _run_guard_js(wl_pre)
+    assert wl_guarded["is_fieldit"] is True
+    assert wl_guarded["is_external_tenant"] is True
+    assert wl_guarded["isolation"] == "CLIENT-ISOLATED"
+    assert wl_guarded["qdrant_collection"] == "BLOCKED"
 
 
 def test_assistant_query_qdrant_knowledge_enforces_internal_must_and_allow_gate() -> None:
@@ -602,7 +640,6 @@ def test_telegram_router_wo_passes_isolation_guard_with_explicit_external_tenant
     assert parsed["tenant_id"] == "acme-fieldit"
     assert parsed["args"] == "Replace AP at Site 4"
     assert parsed["avenue"] == "FieldIT"
-    assert parsed["wo_tenant_valid"] is True
     assert parsed["isolation"] == "CLIENT-ISOLATED"
 
     [guarded] = _run_guard_js([parsed])
@@ -610,6 +647,7 @@ def test_telegram_router_wo_passes_isolation_guard_with_explicit_external_tenant
     assert guarded["rejected"] is False
     assert guarded["tenant_valid"] is True
     assert guarded["tenant_id"] == "acme-fieldit"
+    assert guarded["is_internal_tenant"] is False
     assert guarded["is_external_tenant"] is True
     assert guarded["is_fieldit"] is True
     assert guarded["tenant_vault_collection"] == "tenant_acme-fieldit_768d"
@@ -625,6 +663,26 @@ def test_telegram_router_wo_passes_isolation_guard_with_explicit_external_tenant
         "/wo   ",
         "/wo ../evil Replace AP",
         "/wo bad/tenant Replace AP",
+    ],
+)
+def test_telegram_router_wo_rejects_missing_or_malformed_tenant_in_guard(wo_cmd: str) -> None:
+    [parsed] = _run_telegram_parse_command(wo_cmd)
+    assert parsed["command"] == "/wo"
+
+    [guarded] = _run_guard_js([parsed])
+    assert guarded["ok"] is False
+    assert guarded["rejected"] is True
+    assert guarded["tenant_valid"] is False
+    assert guarded["is_internal_tenant"] is False
+    assert guarded["tenant_id"] is None
+    assert guarded["tenant_vault_collection"] == "BLOCKED"
+    assert guarded["internal_connectors_allowed"] is False
+    assert guarded["isolation"] == "CLIENT-ISOLATED"
+
+
+@pytest.mark.parametrize(
+    "wo_cmd",
+    [
         "/wo spatialops Replace AP at Site 4",
         "/wo SPATIALOPS Replace AP at Site 4",
         "/wo slcreations Replace AP",
@@ -632,20 +690,20 @@ def test_telegram_router_wo_passes_isolation_guard_with_explicit_external_tenant
         "/wo internal Replace AP",
     ],
 )
-def test_telegram_router_wo_rejects_missing_malformed_or_internal_tenant_in_guard(wo_cmd: str) -> None:
+def test_telegram_router_wo_flags_internal_tenant_for_wo_gate_rejection(wo_cmd: str) -> None:
     [parsed] = _run_telegram_parse_command(wo_cmd)
     assert parsed["command"] == "/wo"
-    assert parsed["tenant_id"] == ""
-    assert parsed["wo_tenant_valid"] is False
+    assert parsed["avenue"] == "FieldIT"
 
     [guarded] = _run_guard_js([parsed])
-    assert guarded["ok"] is False
-    assert guarded["rejected"] is True
-    assert guarded["tenant_valid"] is False
-    assert guarded["tenant_id"] is None
-    assert guarded["tenant_vault_collection"] == "BLOCKED"
+    assert guarded["rejected"] is False
+    assert guarded["tenant_valid"] is True
+    assert guarded["is_internal_tenant"] is True
+    assert guarded["is_external_tenant"] is True
+    assert guarded["is_fieldit"] is True
     assert guarded["internal_connectors_allowed"] is False
     assert guarded["isolation"] == "CLIENT-ISOLATED"
+    assert guarded["qdrant_collection"] == "BLOCKED"
 
 
 def test_telegram_router_preserves_internal_commands_and_allowlists() -> None:
@@ -658,4 +716,5 @@ def test_telegram_router_preserves_internal_commands_and_allowlists() -> None:
         [guarded] = _run_guard_js([parsed])
         assert guarded["rejected"] is False
         assert guarded["tenant_valid"] is True
+        assert guarded["is_internal_tenant"] is True
         assert guarded["tenant_id"] == "spatialops"

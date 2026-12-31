@@ -121,15 +121,25 @@ DOWNSTREAM_STAGE_WORKFLOW_IDS: tuple[str, ...] = (
     "ndJSFOaHQ1kRG6JR",  # WF_05_RSI_Audit
 )
 
+GUARD_CALLING_WORKFLOW_IDS: tuple[str, ...] = (
+    "r8bbxVY8HSCuIl66",  # Dynamic Intake Compiler (Tier 1 -> Tier 3)
+    "A4XvMEl1PBSpCaPZ",  # Gmail Important Email Triage
+    "hGcFFX7VD9uWbkx7",  # WF_00_Intake_Router
+    "FXa3ZhQaBVHD6mxe",  # SpatialOps-FlightDeck Assistant
+    "DZxpSzSI3BSRl6LW",  # SpatialOps: FlightDeck Telegram Router
+)
+
 FORBIDDEN_DOWNSTREAM_HELPERS_RE = re.compile(
     r"\b(INTERNAL_TENANT_IDS|isFieldItToken|unwrapPayload|CANONICAL_MATTER_ID_RE)\b"
 )
+FORBIDDEN_GUARD_CALLER_HELPERS_RE = re.compile(
+    r"\b(INTERNAL_TENANT_IDS|FIELDIT_NORMALIZED_TOKENS|isFieldItToken|isFalseFlag|normalizeIso)\b"
+)
 FORBIDDEN_COMPILER_MERGE_HELPERS_RE = re.compile(
-    r"\b(INTERNAL_TENANT_IDS|isFieldItToken|FIELDIT_NORMALIZED_TOKENS)\b"
+    r"\b(INTERNAL_TENANT_IDS|isFieldItToken|FIELDIT_NORMALIZED_TOKENS|isFalseFlag)\b"
 )
 
 STANDALONE_ISOLATION_NODES: tuple[tuple[str, str], ...] = (
-    ("r8bbxVY8HSCuIl66", "Normalize Tier 1 Isolation"),
     ("51wm6aCPgbnUSRSC", "Classify Tenant Error Context"),
 )
 
@@ -249,6 +259,29 @@ def _extract_js_string_set(js_code: str, const_name: str) -> set[str] | None:
     if not match:
         return None
     return {m.group(2) for m in re.finditer(r"(['\"])([^'\"\\]+)\1", match.group(1))}
+
+
+def _extract_js_function_body(js_code: str, func_name: str) -> str | None:
+    """Extract and whitespace-normalize the body of `function <func_name>(...) { ... }`."""
+    cleaned = lint_n8n_workflows.strip_js_comments(js_code)
+    pattern = re.compile(rf"\bfunction\s+{re.escape(func_name)}\s*\([^)]*\)\s*\{{")
+    match = pattern.search(cleaned)
+    if not match:
+        return None
+    start = match.end()
+    depth = 1
+    idx = start
+    while idx < len(cleaned) and depth > 0:
+        ch = cleaned[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        idx += 1
+    if depth != 0:
+        return None
+    body = cleaned[start : idx - 1]
+    return re.sub(r"\s+", " ", body).strip()
 
 
 def _is_valid_int_in_range(value: Any, low: int, high: int) -> bool:
@@ -672,6 +705,7 @@ def check_n8n_directory(
     guard_wf = by_id.get("HHsaJGvWPIAg0JIU")
     canonical_internal_tenants: set[str] | None = None
     canonical_fieldit_tokens: set[str] | None = None
+    canonical_fieldit_predicate: str | None = None
     if guard_wf:
         node = _node_by_name(guard_wf, "Normalize & Enforce Fail-Closed Isolation")
         js = str((node or {}).get("parameters", {}).get("jsCode") or "")
@@ -684,6 +718,7 @@ def check_n8n_directory(
             "INTERNAL_TENANT_IDS",
             "FIELDIT_NORMALIZED_TOKENS",
             "CANONICAL_MATTER_ID_RE",
+            "is_internal_tenant",
         ):
             if needle.lower() not in js.lower():
                 findings.append(
@@ -695,6 +730,7 @@ def check_n8n_directory(
                 )
         canonical_internal_tenants = _extract_js_string_set(js, "INTERNAL_TENANT_IDS")
         canonical_fieldit_tokens = _extract_js_string_set(js, "FIELDIT_NORMALIZED_TOKENS")
+        canonical_fieldit_predicate = _extract_js_function_body(js, "isFieldItToken")
         if not canonical_internal_tenants:
             findings.append(
                 {
@@ -709,6 +745,14 @@ def check_n8n_directory(
                     "rule": "guard-missing-tenant-enforcement",
                     "source": seen_ids["HHsaJGvWPIAg0JIU"].name,
                     "message": "WF_Common_Isolation_Guard FIELDIT_NORMALIZED_TOKENS must include 'whitelabel'.",
+                }
+            )
+        if not canonical_fieldit_predicate:
+            findings.append(
+                {
+                    "rule": "guard-missing-tenant-enforcement",
+                    "source": seen_ids["HHsaJGvWPIAg0JIU"].name,
+                    "message": "WF_Common_Isolation_Guard must define isFieldItToken().",
                 }
             )
 
@@ -734,6 +778,32 @@ def check_n8n_directory(
                         "source": stage_source,
                         "message": (
                             f"Node '{node_name}' in {stage_source} defines forbidden duplicate helper "
+                            f"'{helper}'; consume canonical fields from WF_Common_Isolation_Guard instead."
+                        ),
+                    }
+                )
+
+    # Guard-calling workflows must delegate isolation to WF_Common_Isolation_Guard and
+    # must not redefine inline isolation helper Sets or predicates.
+    for caller_wf_id in GUARD_CALLING_WORKFLOW_IDS:
+        caller_wf = by_id.get(caller_wf_id)
+        if not caller_wf:
+            continue
+        caller_source = seen_ids[caller_wf_id].name
+        for node in caller_wf.get("nodes") or []:
+            if not isinstance(node, dict) or node.get("type") != "n8n-nodes-base.code":
+                continue
+            node_name = str(node.get("name") or node.get("id") or "<unnamed-node>")
+            js_code = str(node.get("parameters", {}).get("jsCode") or "")
+            cleaned = lint_n8n_workflows.strip_js_comments(js_code)
+            dups = sorted(set(FORBIDDEN_GUARD_CALLER_HELPERS_RE.findall(cleaned)))
+            for helper in dups:
+                findings.append(
+                    {
+                        "rule": "guard-caller-duplicate-isolation-helper",
+                        "source": caller_source,
+                        "message": (
+                            f"Node '{node_name}' in {caller_source} defines forbidden duplicate helper "
                             f"'{helper}'; consume canonical fields from WF_Common_Isolation_Guard instead."
                         ),
                     }
@@ -768,6 +838,18 @@ def check_n8n_directory(
                         "source": standalone_source,
                         "message": (
                             f"Node '{node_name}' FIELDIT_NORMALIZED_TOKENS does not match "
+                            "WF_Common_Isolation_Guard.json."
+                        ),
+                    }
+                )
+            actual_predicate = _extract_js_function_body(js, "isFieldItToken")
+            if canonical_fieldit_predicate is not None and actual_predicate != canonical_fieldit_predicate:
+                findings.append(
+                    {
+                        "rule": "standalone-fieldit-predicate-drift",
+                        "source": standalone_source,
+                        "message": (
+                            f"Node '{node_name}' isFieldItToken() implementation does not match "
                             "WF_Common_Isolation_Guard.json."
                         ),
                     }
@@ -1159,16 +1241,16 @@ def check_n8n_directory(
                     "source": compiler_src,
                     "message": (
                         f"Dynamic Intake Compiler 'Merge Intake JSON' defines duplicate '{helper}'; "
-                        "read normalized isolation fields from $('Normalize Tier 1 Isolation') instead."
+                        "read canonical isolation fields from $('Invoke Isolation Guard') instead."
                     ),
                 }
             )
-        if "Normalize Tier 1 Isolation" not in cleaned_merge:
+        if "Invoke Isolation Guard" not in cleaned_merge:
             findings.append(
                 {
                     "rule": "compiler-missing-tier1-isolation-ref",
                     "source": compiler_src,
-                    "message": "Dynamic Intake Compiler 'Merge Intake JSON' must read normalized isolation fields from $('Normalize Tier 1 Isolation').",
+                    "message": "Dynamic Intake Compiler 'Merge Intake JSON' must read canonical isolation fields from $('Invoke Isolation Guard').",
                 }
             )
         if (
@@ -1445,20 +1527,43 @@ def check_n8n_directory(
                     ),
                 }
             )
+        tg_conns = telegram_router.get("connections") or {}
         if parse_cmd_node is not None:
-            parse_tenants = _extract_js_string_set(parse_cmd_js, "INTERNAL_TENANT_IDS")
+            parse_targets = [
+                str(edge.get("node") or "")
+                for branch in (tg_conns.get("Parse Command", {}).get("main") or [])
+                for edge in branch
+                if isinstance(edge, dict)
+            ]
+            wo_tenant_node = _node_by_name(telegram_router, "Valid /wo Tenant?")
+            wo_tenant_params_json = json.dumps((wo_tenant_node or {}).get("parameters") or {})
+            has_inline_wo_guard = (
+                "TENANT_ID_RE" in parse_cmd_cleaned
+                or "INTERNAL_TENANT_IDS" in parse_cmd_cleaned
+            )
+            wo_gate_enforces_guard = (
+                wo_tenant_node is not None
+                and wo_tenant_node.get("type") == "n8n-nodes-base.if"
+                and "rejected !== true" in wo_tenant_params_json
+                and "tenant_valid === true" in wo_tenant_params_json
+                and "is_external_tenant === true" in wo_tenant_params_json
+                and "is_internal_tenant === false" in wo_tenant_params_json
+            )
             if (
-                CANONICAL_TENANT_ID_REGEX_LITERAL not in parse_cmd_cleaned
-                or (canonical_internal_tenants is not None and parse_tenants != canonical_internal_tenants)
+                "Invoke Isolation Guard" not in parse_targets
+                or has_inline_wo_guard
+                or not wo_gate_enforces_guard
             ):
                 findings.append(
                     {
                         "rule": "telegram-router-wo-tenant-guard-drift",
                         "source": tg_src,
                         "message": (
-                            "Telegram Router 'Parse Command' must validate /wo tenant_id with "
-                            f"{CANONICAL_TENANT_ID_REGEX_LITERAL} and INTERNAL_TENANT_IDS "
-                            "synchronized with WF_Common_Isolation_Guard.json."
+                            "Telegram Router 'Parse Command' must delegate /wo tenant validation "
+                            "to 'Invoke Isolation Guard' (no inline TENANT_ID_RE/INTERNAL_TENANT_IDS) "
+                            "and 'Valid /wo Tenant?' must enforce rejected !== true, "
+                            "tenant_valid === true, is_external_tenant === true, and "
+                            "is_internal_tenant === false."
                         ),
                     }
                 )
@@ -1481,7 +1586,6 @@ def check_n8n_directory(
                 }
             )
 
-        tg_conns = telegram_router.get("connections") or {}
         cmd_router_targets = [
             str(edge.get("node") or "")
             for branch in (tg_conns.get("Command Router", {}).get("main") or [])
