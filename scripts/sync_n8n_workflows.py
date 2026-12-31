@@ -23,7 +23,15 @@ import urllib.request
 from typing import Any
 
 # Normalized settings keys compared during drift checks (runtime-only metadata ignored).
-_SETTINGS_IGNORED_KEYS: frozenset[str] = frozenset({"callerIds", "saveManualExecutions"})
+_SETTINGS_IGNORED_KEYS: frozenset[str] = frozenset(
+    {
+        "availableInMCP",
+        "binaryMode",
+        "callerIds",
+        "saveManualExecutions",
+        "timeSavedMode",
+    }
+)
 _NODE_IGNORED_KEYS: frozenset[str] = frozenset({"credentials", "id", "webhookId"})
 _HTTP_NODE_TYPES: frozenset[str] = frozenset(
     {

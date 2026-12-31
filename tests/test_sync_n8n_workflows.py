@@ -1325,3 +1325,74 @@ def test_check_live_n8n_parity_surfaces_credential_validation_failures(tmp_path:
     orphan_finding = by_source["wf-orphan-cred (WF_Orphan_Cred)"]
     assert orphan_finding["rule"] == "live-workflow-drifted"
     assert "Check Ollama (Sablier)" in orphan_finding["message"]
+
+
+def test_compute_workflow_drift_and_sync_ignore_n8n_v2_runtime_settings_keys(
+    tmp_path: pathlib.Path,
+) -> None:
+    local_wf = {
+        "id": "CMBEj0ILCA4a8fL6",
+        "name": "WF_Billing_Checkout_Portal",
+        "nodes": [{"name": "Start", "type": "n8n-nodes-base.webhook", "parameters": {"path": "checkout"}}],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC", "executionOrder": "v1"},
+    }
+    _write_wf(tmp_path, "WF_Billing_Checkout_Portal.json", local_wf)
+
+    live_wf_with_v2_meta = {
+        **local_wf,
+        "settings": {
+            "errorWorkflow": "51wm6aCPgbnUSRSC",
+            "executionOrder": "v1",
+            "availableInMCP": False,
+            "timeSavedMode": "fixed",
+            "binaryMode": "separate",
+            "callerIds": "all",
+            "saveManualExecutions": True,
+        },
+    }
+
+    assert sync_n8n_workflows.compute_workflow_drift(local_wf, live_wf_with_v2_meta) == []
+
+    # Real settings changes must still be detected alongside ignored v2 runtime keys
+    live_wf_real_settings_drift = {
+        **live_wf_with_v2_meta,
+        "settings": {
+            **live_wf_with_v2_meta["settings"],
+            "errorWorkflow": "differentErrorWf",
+        },
+    }
+    assert sync_n8n_workflows.compute_workflow_drift(local_wf, live_wf_real_settings_drift) == [
+        "settings differ"
+    ]
+
+    calls: list[tuple[str, str]] = []
+
+    def fake_request(
+        base_url: str,
+        api_key: str,
+        path: str,
+        *,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        calls.append((method, path))
+        if method == "GET" and path == "/api/v1/workflows":
+            return {"data": [live_wf_with_v2_meta], "nextCursor": None}
+        raise AssertionError(f"Unexpected request: {method} {path}")
+
+    for apply_mode in (False, True):
+        calls.clear()
+        report = sync_n8n_workflows.sync_workflows(
+            tmp_path,
+            base_url="https://n8n.defiantfungi.com",
+            api_key="secret",
+            apply=apply_mode,
+            request_fn=fake_request,
+        )
+        assert report["in_sync"] == 1
+        assert report["drifted"] == 0
+        assert report["updated"] == 0
+        assert report["errors"] == 0
+        assert not any(method in ("PUT", "POST") for method, _ in calls)
