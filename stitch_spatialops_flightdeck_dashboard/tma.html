@@ -92,7 +92,7 @@
               </button>
             </div>
             <div class="tma-btn-grid">
-              <a id="tma-btn-open-desktop" href="/" class="tma-btn">
+              <a id="tma-btn-open-desktop" href="/?desktop=1" class="tma-btn">
                 <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
                 <span>Open Full Desktop FlightDeck</span>
               </a>
@@ -108,6 +108,11 @@
           <div class="tma-card-header">
             <h2 class="tma-section-title">Active Matters</h2>
             <span id="tma-matters-count" class="tma-mono tma-muted">Loading…</span>
+          </div>
+          <div id="tma-matters-filter" class="tma-segmented" role="group" aria-label="Filter matters by status">
+            <button type="button" class="tma-seg-btn is-active" data-matter-filter="active" aria-pressed="true">Active</button>
+            <button type="button" class="tma-seg-btn" data-matter-filter="archived" aria-pressed="false">Archived</button>
+            <button type="button" class="tma-seg-btn" data-matter-filter="all" aria-pressed="false">All</button>
           </div>
           <div id="tma-matters-list" class="tma-matter-list" aria-live="polite">
             <div class="tma-mono tma-muted">Fetching active matters…</div>
@@ -205,6 +210,21 @@
             <div class="tma-mono tma-muted">Select a matter to view deliverables.</div>
           </div>
         </div>
+
+        <div id="tma-lifecycle-card" class="tma-card">
+          <div class="tma-card-header">
+            <h2 class="tma-section-title">Matter Lifecycle</h2>
+            <span id="tma-lifecycle-status-badge" class="tma-badge tma-badge-ok">ACTIVE</span>
+          </div>
+          <div class="tma-lifecycle-meta">
+            <span id="tma-lifecycle-boundary-badge" class="tma-badge tma-badge-isolated">CLIENT-ISOLATED</span>
+            <span id="tma-lifecycle-readiness-count" class="tma-mono tma-muted">0/4 Checks Ready</span>
+          </div>
+          <div class="tma-btn-stack">
+            <button id="tma-btn-open-closeout" type="button" class="tma-btn tma-btn-primary tma-btn-full">Closeout &amp; Archive</button>
+            <button id="tma-btn-open-reopen" type="button" class="tma-btn tma-btn-secondary tma-btn-full" hidden>Reopen Matter</button>
+          </div>
+        </div>
       </section>
 
       <!-- VIEW 3: NEW MATTER INTAKE -->
@@ -274,7 +294,7 @@
             <button id="tma-btn-status-review-conflict" type="button" class="tma-btn tma-btn-compact tma-btn-danger" hidden>Review Conflict</button>
             <button id="tma-btn-sync-queue" type="button" class="tma-btn tma-btn-compact">Sync Offline Queue</button>
             <button id="tma-btn-toggle-help" type="button" class="tma-btn tma-btn-compact" aria-expanded="false" aria-controls="tma-troubleshoot-card">Troubleshooting Help</button>
-            <a href="/" class="tma-btn tma-btn-compact">Full Desktop HUD</a>
+            <a id="tma-btn-status-desktop" href="/?desktop=1" class="tma-btn tma-btn-compact">Full Desktop HUD</a>
           </div>
         </div>
 
@@ -342,6 +362,47 @@
         <div class="tma-photo-preview-footer">
           <button id="tma-photo-preview-delete" type="button" class="tma-btn tma-btn-danger tma-btn-compact">Delete Photo</button>
           <button id="tma-photo-preview-done" type="button" class="fd-modal-cancel">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Closeout & Archive / Reopen Bottom Sheet -->
+    <div id="tma-closeout-sheet" class="fd-modal-backdrop tma-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="tma-closeout-sheet-title" hidden>
+      <div class="fd-modal-panel tma-sheet-panel">
+        <div class="tma-photo-preview-header">
+          <div class="tma-photo-preview-heading">
+            <h2 id="tma-closeout-sheet-title" class="tma-photo-preview-title">Closeout &amp; Archive</h2>
+            <span id="tma-closeout-sheet-meta" class="tma-mono tma-muted"></span>
+          </div>
+          <button id="tma-closeout-sheet-close" type="button" class="fd-modal-close" aria-label="Close closeout sheet">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div id="tma-closeout-sheet-body" class="fd-modal-body tma-sheet-body"></div>
+        <div id="tma-closeout-sheet-footer" class="tma-sheet-footer">
+          <button id="tma-closeout-cancel" type="button" class="fd-modal-cancel">Cancel</button>
+          <button id="tma-closeout-confirm" type="button" class="fd-modal-confirm">Closeout &amp; Archive</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Authenticated Deliverable Preview Bottom Sheet -->
+    <div id="tma-deliverable-sheet" class="fd-modal-backdrop tma-sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="tma-deliverable-sheet-title" hidden>
+      <div class="fd-modal-panel tma-sheet-panel">
+        <div class="tma-photo-preview-header">
+          <div class="tma-photo-preview-heading">
+            <h2 id="tma-deliverable-sheet-title" class="tma-photo-preview-title">Deliverable Preview</h2>
+            <span id="tma-deliverable-sheet-meta" class="tma-mono tma-muted"></span>
+          </div>
+          <button id="tma-deliverable-sheet-close" type="button" class="fd-modal-close" aria-label="Close deliverable preview">
+            <span class="material-symbols-outlined" aria-hidden="true">close</span>
+          </button>
+        </div>
+        <div id="tma-deliverable-sheet-body" class="fd-modal-body tma-sheet-body"></div>
+        <div id="tma-deliverable-sheet-footer" class="tma-sheet-footer">
+          <a id="tma-deliverable-sheet-external" href="#" target="_blank" rel="noopener noreferrer" class="tma-btn" hidden>Open Externally</a>
+          <button id="tma-deliverable-sheet-download" type="button" class="tma-btn tma-btn-primary">Download</button>
+          <button id="tma-deliverable-sheet-done" type="button" class="fd-modal-cancel">Close</button>
         </div>
       </div>
     </div>

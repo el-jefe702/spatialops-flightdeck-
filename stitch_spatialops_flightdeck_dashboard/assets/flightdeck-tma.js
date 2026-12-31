@@ -4,6 +4,10 @@
 
   var DEFAULT_BG_COLOR = '#0B0A10';
   var DEFAULT_PRIMARY_COLOR = '#00F2FF';
+  var DEFAULT_LIGHT_BG_COLOR = '#F8FAFC';
+  var DEFAULT_LIGHT_PRIMARY_COLOR = '#0369A1';
+  var DEFAULT_LIGHT_ACCENT_TEXT = '#FFFFFF';
+  var DEFAULT_DARK_ACCENT_TEXT = '#0B0A10';
   var HUB_ROUTE = '/';
   var TMA_ROUTE = '/tma';
   var TMA_SDK_URL = '/assets/vendor/telegram-web-app.js';
@@ -52,14 +56,32 @@
     return isValidHexColor(raw) ? raw.toUpperCase() : fallback;
   }
 
-  function pickContrastTextColor(bgHex) {
-    var clean = String(bgHex || '').replace('#', '').trim();
-    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return '#0B0A10';
+  function relativeLuminance(hex) {
+    var clean = String(hex || '').replace('#', '').trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return 0;
     var r = parseInt(clean.slice(0, 2), 16) / 255;
     var g = parseInt(clean.slice(2, 4), 16) / 255;
     var b = parseInt(clean.slice(4, 6), 16) / 255;
-    var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    return lum > 0.45 ? '#0B0A10' : '#F8FAFC';
+    var sr = r <= 0.03928 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+    var sg = g <= 0.03928 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+    var sb = b <= 0.03928 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+    return 0.2126 * sr + 0.7152 * sg + 0.0722 * sb;
+  }
+
+  function contrastRatio(hexA, hexB) {
+    var lumA = relativeLuminance(hexA);
+    var lumB = relativeLuminance(hexB);
+    var lighter = Math.max(lumA, lumB);
+    var darker = Math.min(lumA, lumB);
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  function pickContrastTextColor(bgHex) {
+    var clean = String(bgHex || '').replace('#', '').trim();
+    if (!/^[0-9a-fA-F]{6}$/.test(clean)) return DEFAULT_DARK_ACCENT_TEXT;
+    var darkRatio = contrastRatio(bgHex, DEFAULT_DARK_ACCENT_TEXT);
+    var lightRatio = contrastRatio(bgHex, DEFAULT_LIGHT_ACCENT_TEXT);
+    return darkRatio >= lightRatio ? DEFAULT_DARK_ACCENT_TEXT : DEFAULT_LIGHT_ACCENT_TEXT;
   }
 
   function isActiveTelegramContext(tg) {
@@ -286,25 +308,17 @@
 
   function applyThemeParams(tg, doc) {
     var targetDoc = doc || (typeof document !== 'undefined' ? document : null);
-    if (!tg || !tg.themeParams || !targetDoc || !targetDoc.documentElement || !targetDoc.documentElement.style) {
+    if (!tg || !targetDoc || !targetDoc.documentElement) {
       return;
     }
-    var tp = tg.themeParams;
-    var map = {
-      bg_color: '--tg-theme-bg-color',
-      secondary_bg_color: '--tg-theme-secondary-bg-color',
-      section_bg_color: '--tg-theme-section-bg-color',
-      text_color: '--tg-theme-text-color',
-      hint_color: '--tg-theme-hint-color',
-      link_color: '--tg-theme-link-color',
-      button_color: '--tg-theme-button-color',
-      button_text_color: '--tg-theme-button-text-color'
-    };
-    Object.keys(map).forEach(function (k) {
-      if (typeof tp[k] === 'string' && tp[k]) {
-        targetDoc.documentElement.style.setProperty(map[k], tp[k]);
+    var root = targetDoc.documentElement;
+    if (root.classList) {
+      if (tg.colorScheme === 'light') {
+        if (typeof root.classList.add === 'function') root.classList.add('fd-tma-light');
+      } else if (typeof root.classList.remove === 'function') {
+        root.classList.remove('fd-tma-light');
       }
-    });
+    }
   }
 
   function syncViewportHeight(tg, doc) {
@@ -322,15 +336,95 @@
     return px;
   }
 
+  function isLightColorScheme(tg, doc) {
+    if (tg && typeof tg.colorScheme === 'string') {
+      return tg.colorScheme.toLowerCase() === 'light';
+    }
+    if (
+      doc &&
+      doc.documentElement &&
+      doc.documentElement.classList &&
+      typeof doc.documentElement.classList.contains === 'function'
+    ) {
+      return doc.documentElement.classList.contains('fd-tma-light');
+    }
+    return false;
+  }
+
+  function isTmaAppDocument(doc) {
+    if (!doc || !doc.body) return false;
+    if (typeof doc.body.getAttribute === 'function') {
+      return doc.body.getAttribute('data-tma-app') === 'true';
+    }
+    return Boolean(doc.body.dataset && doc.body.dataset.tmaApp === 'true');
+  }
+
   function syncBrandColors(tg, doc, win) {
     var targetTg = tg || activeWebAppRef;
     var targetDoc = doc || activeDocRef || (typeof document !== 'undefined' ? document : null);
     var targetWin = win || activeWinRef || (typeof window !== 'undefined' ? window : null);
-    var bgColor = readBrandToken(targetDoc, targetWin, '--fd-brand-bg', DEFAULT_BG_COLOR);
-    var primaryColor = readBrandToken(targetDoc, targetWin, '--fd-brand-primary', DEFAULT_PRIMARY_COLOR);
+    var lightMode = isLightColorScheme(targetTg, targetDoc);
+    var tmaApp = isTmaAppDocument(targetDoc);
+
+    var bgColor;
+    var primaryColor;
+    var textColor;
+    if (lightMode) {
+      bgColor = readBrandToken(targetDoc, targetWin, '--tma-bg', DEFAULT_LIGHT_BG_COLOR);
+      primaryColor = readBrandToken(targetDoc, targetWin, '--tma-accent', DEFAULT_LIGHT_PRIMARY_COLOR);
+      textColor = readBrandToken(targetDoc, targetWin, '--tma-accent-text', pickContrastTextColor(primaryColor));
+    } else if (tmaApp) {
+      bgColor = readBrandToken(
+        targetDoc,
+        targetWin,
+        '--tma-bg',
+        readBrandToken(targetDoc, targetWin, '--fd-brand-bg', DEFAULT_BG_COLOR)
+      );
+      primaryColor = readBrandToken(
+        targetDoc,
+        targetWin,
+        '--tma-accent',
+        readBrandToken(targetDoc, targetWin, '--fd-brand-primary', DEFAULT_PRIMARY_COLOR)
+      );
+      textColor = readBrandToken(targetDoc, targetWin, '--tma-accent-text', pickContrastTextColor(primaryColor));
+    } else {
+      bgColor = readBrandToken(
+        targetDoc,
+        targetWin,
+        '--fd-brand-bg',
+        readBrandToken(targetDoc, targetWin, '--tma-bg', DEFAULT_BG_COLOR)
+      );
+      primaryColor = readBrandToken(
+        targetDoc,
+        targetWin,
+        '--fd-brand-primary',
+        readBrandToken(targetDoc, targetWin, '--tma-accent', DEFAULT_PRIMARY_COLOR)
+      );
+      textColor = pickContrastTextColor(primaryColor);
+    }
+
+    if (contrastRatio(primaryColor, textColor) < 4.5) {
+      textColor = pickContrastTextColor(primaryColor);
+    }
+
+    try {
+      if (targetDoc && typeof targetDoc.querySelector === 'function') {
+        var themeMeta = targetDoc.querySelector('meta[name="theme-color"]');
+        if (themeMeta && typeof themeMeta.setAttribute === 'function') {
+          themeMeta.setAttribute('content', bgColor);
+        }
+      }
+    } catch (err) {
+      logTmaWarn('meta[name="theme-color"] sync failed', err);
+    }
 
     if (!targetTg) {
-      return { bgColor: bgColor, primaryColor: primaryColor };
+      return {
+        bgColor: bgColor,
+        primaryColor: primaryColor,
+        textColor: textColor,
+        colorScheme: lightMode ? 'light' : 'dark',
+      };
     }
 
     try {
@@ -361,14 +455,19 @@
       try {
         targetTg.MainButton.setParams({
           color: primaryColor,
-          text_color: pickContrastTextColor(primaryColor),
+          text_color: textColor,
         });
       } catch (err) {
         logTmaWarn('MainButton.setParams() color sync failed', err);
       }
     }
 
-    return { bgColor: bgColor, primaryColor: primaryColor };
+    return {
+      bgColor: bgColor,
+      primaryColor: primaryColor,
+      textColor: textColor,
+      colorScheme: lightMode ? 'light' : 'dark',
+    };
   }
 
   function resolvePrimaryActionElement(doc) {
@@ -531,18 +630,22 @@
       logTmaWarn('expand() failed', err);
     }
 
+    applyThemeParams(tg, doc);
     var appliedColors = syncBrandColors(tg, doc, win);
     var appliedHeight = syncViewportHeight(tg, doc);
-    applyThemeParams(tg, doc);
 
     try {
       if (typeof tg.onEvent === 'function') {
         tg.onEvent('viewportChanged', function () {
           syncViewportHeight(tg, doc);
         });
+        tg.onEvent('themeChanged', function () {
+          applyThemeParams(tg, doc);
+          syncBrandColors(tg, doc, win);
+        });
       }
     } catch (err) {
-      logTmaWarn('onEvent(viewportChanged) failed', err);
+      logTmaWarn('onEvent(viewportChanged/themeChanged) failed', err);
     }
 
     var backButtonShown = wireBackButton(tg, loc);
@@ -569,6 +672,9 @@
     maybeRedirectRootToTma: maybeRedirectRootToTma,
     ensureTelegramSdkAndInit: ensureTelegramSdkAndInit,
     readBrandToken: readBrandToken,
+    contrastRatio: contrastRatio,
+    pickContrastTextColor: pickContrastTextColor,
+    applyThemeParams: applyThemeParams,
     resolveParentRoute: resolveParentRoute,
     syncBrandColors: syncBrandColors,
     syncViewportHeight: syncViewportHeight,

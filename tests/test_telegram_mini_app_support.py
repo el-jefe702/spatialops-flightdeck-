@@ -795,3 +795,183 @@ async function runCase(initialEntries) {
         check=False,
     )
     assert proc.returncode == 0, f"Node SW fallback test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_tma_desktop_opt_out_links_and_start_param_boot_routing() -> None:
+    """Verify desktop opt-out links include desktop=1 (preventing redirect loops) and initTmaApp routes start_param deep links."""
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+    assert 'id="tma-btn-open-desktop" href="/?desktop=1"' in tma_html
+    assert 'id="tma-btn-status-desktop" href="/?desktop=1"' in tma_html
+
+    tma_app_js = ASSETS_DIR / "flightdeck-tma-app.js"
+    core_js = ASSETS_DIR / "flightdeck-core.js"
+    script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const tma = require(process.argv[1]);
+const coreSrc = fs.readFileSync(process.argv[2], 'utf8');
+const appSrc = fs.readFileSync(process.argv[3], 'utf8');
+
+function runBootCase({ search = '', hash = '', startParam = '' }) {
+  const byId = {};
+  const makeEl = (tag, id) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: id || '',
+      href: '/?desktop=1',
+      hidden: false,
+      textContent: '',
+      value: '',
+      dataset: {},
+      children: [],
+      style: { setProperty: () => {} },
+      classList: {
+        _set: new Set(),
+        add(c) { this._set.add(c); },
+        remove(c) { this._set.delete(c); },
+        toggle(c, f) { if (f === undefined ? !this._set.has(c) : f) this._set.add(c); else this._set.delete(c); },
+        contains(c) { return this._set.has(c); },
+      },
+      appendChild(c) { this.children.push(c); return c; },
+      addEventListener() {},
+      setAttribute() {},
+      removeAttribute() {},
+      querySelectorAll() { return []; },
+      querySelector() { return null; },
+    };
+    if (id) byId[id] = el;
+    return el;
+  };
+
+  makeEl('a', 'tma-btn-open-desktop');
+  makeEl('a', 'tma-btn-status-desktop');
+  makeEl('a', 'tma-btn-open-branding');
+  makeEl('a', 'tma-btn-open-stage-window');
+  makeEl('span', 'tma-header-matter');
+  makeEl('section', 'tma-view-home');
+  makeEl('section', 'tma-view-pipeline');
+  makeEl('section', 'tma-view-intake');
+  makeEl('section', 'tma-view-status');
+
+  const loc = { pathname: '/tma', search, hash, origin: 'https://flightdeck.spatialops.llc' };
+  const tg = {
+    initData: 'user=%7B%22id%22%3A7%7D',
+    initDataUnsafe: startParam ? { user: { id: 7 }, start_param: startParam } : { user: { id: 7 } },
+    platform: 'ios',
+    colorScheme: 'dark',
+    ready() {},
+    expand() {},
+    onEvent() {},
+    BackButton: { show() {}, hide() {}, onClick() {} },
+    MainButton: { setText() {}, show() {}, onClick() {}, setParams() {} },
+  };
+  const doc = {
+    readyState: 'complete',
+    documentElement: makeEl('html'),
+    body: Object.assign(makeEl('body'), { getAttribute: (k) => (k === 'data-tma-app' ? 'true' : null) }),
+    getElementById: (id) => byId[id] || null,
+    createElement: (tag) => makeEl(tag),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    addEventListener: () => {},
+  };
+  const win = {
+    location: loc,
+    document: doc,
+    history: { replaceState: () => {} },
+    Telegram: { WebApp: tg },
+    FlightDeckTMA: tma,
+    URLSearchParams,
+    URL,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Date,
+    RegExp,
+    JSON,
+    encodeURIComponent,
+    decodeURIComponent,
+    setTimeout,
+    clearTimeout,
+    console,
+    addEventListener: () => {},
+    fetch: async () => ({ ok: true, status: 200, text: async () => '{}', json: async () => ({}) }),
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.self = win;
+
+  const ctx = vm.createContext(win);
+  vm.runInContext(coreSrc, ctx, { filename: 'flightdeck-core.js' });
+  vm.runInContext(appSrc, ctx, { filename: 'flightdeck-tma-app.js' });
+
+  return {
+    state: win.FlightDeckTmaApp.state,
+    openDesktopHref: byId['tma-btn-open-desktop'].href,
+    statusDesktopHref: byId['tma-btn-status-desktop'].href,
+  };
+}
+
+// 1. start_param opens target matter in pipeline view & desktop links include desktop=1 + matter_id
+const r1 = runBootCase({ startParam: 'MAT-20260410-002' });
+assert.strictEqual(r1.state.activeMatterId, 'MAT-20260410-002');
+assert.strictEqual(r1.state.view, 'pipeline');
+assert.ok(r1.openDesktopHref.includes('desktop=1'), 'open-desktop missing desktop=1: ' + r1.openDesktopHref);
+assert.ok(r1.openDesktopHref.includes('MAT-20260410-002'), 'open-desktop missing matter_id: ' + r1.openDesktopHref);
+assert.ok(r1.statusDesktopHref.includes('desktop=1'), 'status-desktop missing desktop=1: ' + r1.statusDesktopHref);
+assert.ok(r1.statusDesktopHref.includes('MAT-20260410-002'), 'status-desktop missing matter_id: ' + r1.statusDesktopHref);
+
+// Verify resolveRootToTmaRedirect returns null for both desktop links inside Telegram WebView
+for (const href of [r1.openDesktopHref, r1.statusDesktopHref]) {
+  const u = new URL(href, 'https://flightdeck.spatialops.llc');
+  const redir = tma.resolveRootToTmaRedirect(
+    { TelegramWebviewProxy: {} },
+    { pathname: u.pathname, search: u.search, hash: u.hash },
+    null
+  );
+  assert.strictEqual(redir, null, 'Expected null redirect for desktop opt-out link: ' + href);
+}
+
+// 2. ?tgWebAppStartParam in query resolves matter and opens pipeline view
+const r2 = runBootCase({ search: '?tgWebAppStartParam=MAT-20261226-001' });
+assert.strictEqual(r2.state.activeMatterId, 'MAT-20261226-001');
+assert.strictEqual(r2.state.view, 'pipeline');
+
+// 3. #tgWebAppStartParam with __stage suffix resolves both matter and stage
+const r3 = runBootCase({ hash: '#tgWebAppStartParam=MAT-20261226-001__02c' });
+assert.strictEqual(r3.state.activeMatterId, 'MAT-20261226-001');
+assert.strictEqual(r3.state.selectedStage, '02c');
+assert.strictEqual(r3.state.view, 'pipeline');
+
+// 4. Explicit ?view=status&matter=MAT-20260410-001 takes precedence over start_param
+const r4 = runBootCase({ search: '?view=status&matter=MAT-20260410-001', startParam: 'MAT-20260410-002' });
+assert.strictEqual(r4.state.activeMatterId, 'MAT-20260410-001');
+assert.strictEqual(r4.state.view, 'status');
+
+// 5. Invalid start_param falls back cleanly to home view with no active matter
+const r5 = runBootCase({ startParam: '../etc/passwd' });
+assert.strictEqual(r5.state.activeMatterId, '');
+assert.strictEqual(r5.state.view, 'home');
+assert.strictEqual(r5.openDesktopHref, '/?desktop=1');
+assert.strictEqual(r5.statusDesktopHref, '/?desktop=1');
+
+console.log('OK: desktop opt-out links and start_param deep-link assertions passed');
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(TMA_BRIDGE_JS), str(core_js), str(tma_app_js)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node deep-link test failed:\n{proc.stdout}\n{proc.stderr}"
