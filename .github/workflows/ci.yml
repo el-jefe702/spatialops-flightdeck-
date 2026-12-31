@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -181,6 +182,22 @@ jobs:
 
       - name: Verify n8n workflow inventory, schema, secret hygiene, HTTP resilience, and tenant guards
         run: python scripts/check_n8n_drift.py n8n --repo-root .
+
+      - name: Verify live n8n workflow parity
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          N8N_API_URL: ${{ secrets.N8N_API_URL }}
+          N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${N8N_API_URL//[[:space:]]/}" ] || [ -z "${N8N_API_KEY//[[:space:]]/}" ]; then
+            echo "::notice::Skipping live n8n parity check: N8N_API_URL or N8N_API_KEY secret is not configured."
+            exit 0
+          fi
+          python3 scripts/check_n8n_drift.py n8n --repo-root . --live-url "${N8N_API_URL}"
 
   zola-site-parity:
     name: Zola 0.23.6 Site Build & Scrub Parity Gate
