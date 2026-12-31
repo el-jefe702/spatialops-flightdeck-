@@ -1015,6 +1015,9 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 },
             )
             return True
+        except (ValueError, TypeError) as exc:
+            self._send_json(400, {"error": "invalid_parameter", "message": str(exc)})
+            return True
         except PermissionError:
             self._send_json(403, {"error": "TENANT_FORBIDDEN", "message": "Access to another tenant's matter is forbidden."})
             return True
@@ -1356,19 +1359,19 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25").strip()
                 try:
                     full_val = (
-                        float(body["full_value_usd"])
+                        parse_float_field(body["full_value_usd"], field="full_value_usd")
                         if body.get("full_value_usd") is not None
-                        else float(cur.get("full_value_usd") or 0.0)
+                        else parse_float_field(cur.get("full_value_usd") or 0.0, field="full_value_usd")
                     )
                     floor_val = (
-                        float(body["overhead_floor_usd"])
+                        parse_float_field(body["overhead_floor_usd"], field="overhead_floor_usd")
                         if body.get("overhead_floor_usd") is not None
-                        else float(cur.get("overhead_floor_usd") or 0.0)
+                        else parse_float_field(cur.get("overhead_floor_usd") or 0.0, field="overhead_floor_usd")
                     )
                     quote_val = (
-                        float(body["quote_usd"])
+                        parse_float_field(body["quote_usd"], field="quote_usd")
                         if body.get("quote_usd") is not None
-                        else float(cur.get("quote_usd") or 0.0)
+                        else parse_float_field(cur.get("quote_usd") or 0.0, field="quote_usd")
                     )
                 except (TypeError, ValueError):
                     self._send_json(400, {"error": "invalid_pricing_value"})
@@ -1438,7 +1441,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     payload["overhead_floor_usd"] = defs["overhead"]
                     payload.setdefault("event", f"03-M1 reset quote line items to {ent} entity defaults")
                 state = db.save_quote_bundle(tenant_id, mid, payload)
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             self._send_json(400, {"error": "invalid_parameter", "message": str(exc)})
             return True
         except LookupError:
