@@ -74,6 +74,13 @@ function createElement(tag, id) {{
       el.children.push(child);
       return child;
     }},
+    insertBefore(child, ref) {{
+      child.parentElement = el;
+      const idx = el.children.indexOf(ref);
+      if (idx >= 0) el.children.splice(idx, 0, child);
+      else el.children.push(child);
+      return child;
+    }},
     removeChild(child) {{
       el.children = el.children.filter(c => c !== child);
       child.parentElement = null;
@@ -115,6 +122,7 @@ function createElement(tag, id) {{
         if (s.includes('[data-component-id="button-secondary"]')) return node.getAttribute('data-component-id') === 'button-secondary';
         if (s.includes('[aria-label="Stage Inspector Drawer"]')) return node.getAttribute('aria-label') === 'Stage Inspector Drawer';
         if (s.includes('[aria-label="Colab Compiler Output"]')) return node.getAttribute('aria-label') === 'Colab Compiler Output';
+        if (s.includes('[aria-label="Freeze and Ship Gate"]')) return node.getAttribute('aria-label') === 'Freeze and Ship Gate';
         if (s.startsWith('a[')) return node.tagName === 'A';
         return node.tagName === s.toUpperCase();
       }}
@@ -751,3 +759,482 @@ def test_pipeline_rail_workspace_stages_open_workspace_or_advance_when_cleared()
         assert "gates" not in c["postCalls"][0]["body"]
         assert c["postCalls"][0]["body"]["selectedStage"] == item["nextStage"]
         assert item["nextRoute"] in c["finalHref"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage05_freeze_and_ship_awaits_server_handles_409_and_omits_selected_stage_when_frozen() -> None:
+    script = _HARNESS + """
+(async () => {
+  async function runCase(mode) {
+    const calls = [];
+    let releaseState = null;
+    const fetchImpl = async (url, opts) => {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, method, body });
+      if (method === 'POST' && url === '/api/state') {
+        await new Promise(r => { releaseState = r; });
+        if (mode === '409_precondition') {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({
+              error: 'STAGE_PRECONDITION_FAILED',
+              message: 'Stage 04 must be committed before shipping Stage 05'
+            })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            matter_id: body.matter_id,
+            selectedStage: '05',
+            frozenRelease: true,
+            gates: { '04': 'COMMITTED_V1_1', '05': 'SHIPPED_V1_1' },
+            updated_at: '2026-12-31T06:00:00Z'
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ files: [], items: [] }) };
+    };
+
+    const { sandbox, win, doc, main } = createEnv('/stage_05_self_improvement_architect/code.html', fetchImpl);
+    const stepperFrozenCalls = [];
+    const lifecycleFrozenCalls = [];
+    sandbox.refreshStepperVisuals = (st) => { stepperFrozenCalls.push(Boolean(st && st.frozenRelease)); };
+    win.__fdRefreshLifecycleBar = (st) => { lifecycleFrozenCalls.push(Boolean(st && st.frozenRelease)); };
+
+    const section = createElement('section');
+    section.setAttribute('aria-label', 'Freeze and Ship Gate');
+    const freezeToggle = createElement('button', 'freeze-toggle');
+    freezeToggle.setAttribute('aria-checked', 'false');
+    freezeToggle.addEventListener('click', () => {
+      const next = freezeToggle.getAttribute('aria-checked') !== 'true';
+      freezeToggle.setAttribute('aria-checked', String(next));
+    });
+    const footer = createElement('footer');
+    const shipBtn = createElement('button', 'stage05-ship-btn');
+    shipBtn.textContent = 'Freeze v1.1 & Ship';
+    footer.appendChild(shipBtn);
+    section.appendChild(freezeToggle);
+    section.appendChild(footer);
+    main.appendChild(section);
+
+    loadScript(sandbox, 'flightdeck-core.js');
+    const initialFrozen = mode === '200_already_frozen';
+    sandbox.saveLocalOnly({
+      matter_id: 'MAT-20261231-005',
+      selectedStage: '05',
+      frozenRelease: initialFrozen,
+      gates: initialFrozen ? { '04': 'COMMITTED_V1_1', '05': 'SHIPPED_V1_1' } : { '04': 'DRAFT_V1_1' }
+    });
+    loadScript(sandbox, 'flightdeck-actions.js');
+
+    calls.length = 0;
+    stepperFrozenCalls.length = 0;
+    lifecycleFrozenCalls.length = 0;
+
+    shipBtn.click();
+    await waitUntil(() => typeof releaseState === 'function', 1500, 10);
+    const inFlightBanner = doc.getElementById('stage05-ship-confirmation');
+    const inFlight = {
+      shipBtnDisabled: shipBtn.disabled,
+      shipBtnAriaBusy: shipBtn.getAttribute('aria-busy'),
+      freezeToggleDisabled: freezeToggle.disabled,
+      freezeToggleChecked: freezeToggle.getAttribute('aria-checked'),
+      bannerVisible: Boolean(inFlightBanner && !inFlightBanner.hidden),
+      stepperFrozenCalls: stepperFrozenCalls.slice(),
+      lifecycleFrozenCalls: lifecycleFrozenCalls.slice()
+    };
+
+    releaseState();
+    await waitUntil(() => !shipBtn.disabled && !freezeToggle.disabled && Boolean(doc.getElementById('flightdeck-toast')), 1500, 10);
+    await new Promise(r => setTimeout(r, 20));
+
+    const banner = doc.getElementById('stage05-ship-confirmation');
+    const toast = doc.getElementById('flightdeck-toast');
+    const postCalls = calls.filter(c => c.method === 'POST' && c.url === '/api/state');
+    return {
+      postCalls,
+      inFlight,
+      after: {
+        shipBtnDisabled: shipBtn.disabled,
+        freezeToggleDisabled: freezeToggle.disabled,
+        freezeToggleChecked: freezeToggle.getAttribute('aria-checked'),
+        bannerVisible: Boolean(banner && !banner.hidden),
+        stepperFrozenCalls: stepperFrozenCalls.slice(),
+        lifecycleFrozenCalls: lifecycleFrozenCalls.slice(),
+        toastTone: toast ? toast.dataset.tone : '',
+        toastText: toast ? toast.textContent : '',
+        state: sandbox.loadState()
+      }
+    };
+  }
+
+  const res = {
+    err409: await runCase('409_precondition'),
+    okUnfrozen: await runCase('200_unfrozen'),
+    okFrozen: await runCase('200_already_frozen')
+  };
+  process.stdout.write(JSON.stringify(res) + '\\n');
+})();
+"""
+    out = _run_node(script)
+
+    # 409 STAGE_PRECONDITION_FAILED on unfrozen matter
+    err409 = out["err409"]
+    assert len(err409["postCalls"]) == 1
+    body409 = err409["postCalls"][0]["body"]
+    assert body409["frozenRelease"] is True
+    assert body409["selectedStage"] == "05"
+    assert body409["gates"] == {"05": "SHIPPED_V1_1"}
+    assert err409["inFlight"]["shipBtnDisabled"] is True
+    assert err409["inFlight"]["shipBtnAriaBusy"] == "true"
+    assert err409["inFlight"]["freezeToggleDisabled"] is True
+    assert err409["inFlight"]["bannerVisible"] is False
+    assert err409["inFlight"]["stepperFrozenCalls"] == []
+    assert err409["inFlight"]["lifecycleFrozenCalls"] == []
+    assert err409["after"]["shipBtnDisabled"] is False
+    assert err409["after"]["freezeToggleDisabled"] is False
+    assert err409["after"]["freezeToggleChecked"] == "false"
+    assert err409["after"]["bannerVisible"] is False
+    assert True not in err409["after"]["stepperFrozenCalls"]
+    assert err409["after"]["lifecycleFrozenCalls"] == []
+    assert err409["after"]["toastTone"] == "error"
+    assert "Stage 04 must be committed" in err409["after"]["toastText"]
+    assert err409["after"]["state"]["frozenRelease"] is False
+
+    # 200 on unfrozen matter
+    ok_unfrozen = out["okUnfrozen"]
+    assert len(ok_unfrozen["postCalls"]) == 1
+    assert ok_unfrozen["postCalls"][0]["body"]["selectedStage"] == "05"
+    assert ok_unfrozen["postCalls"][0]["body"]["frozenRelease"] is True
+    assert ok_unfrozen["postCalls"][0]["body"]["gates"] == {"05": "SHIPPED_V1_1"}
+    assert ok_unfrozen["inFlight"]["shipBtnDisabled"] is True
+    assert ok_unfrozen["inFlight"]["freezeToggleDisabled"] is True
+    assert ok_unfrozen["inFlight"]["bannerVisible"] is False
+    assert ok_unfrozen["after"]["shipBtnDisabled"] is False
+    assert ok_unfrozen["after"]["freezeToggleDisabled"] is False
+    assert ok_unfrozen["after"]["freezeToggleChecked"] == "true"
+    assert ok_unfrozen["after"]["bannerVisible"] is True
+    assert True in ok_unfrozen["after"]["stepperFrozenCalls"]
+    assert True in ok_unfrozen["after"]["lifecycleFrozenCalls"]
+    assert ok_unfrozen["after"]["toastTone"] == "ok"
+    assert ok_unfrozen["after"]["state"]["frozenRelease"] is True
+    assert ok_unfrozen["after"]["state"]["gates"]["05"] == "SHIPPED_V1_1"
+
+    # 200 on already-frozen matter omits selectedStage
+    ok_frozen = out["okFrozen"]
+    assert len(ok_frozen["postCalls"]) == 1
+    body_frozen = ok_frozen["postCalls"][0]["body"]
+    assert "selectedStage" not in body_frozen
+    assert body_frozen["frozenRelease"] is True
+    assert body_frozen["gates"] == {"05": "SHIPPED_V1_1"}
+    assert ok_frozen["inFlight"]["shipBtnDisabled"] is True
+    assert ok_frozen["inFlight"]["freezeToggleDisabled"] is True
+    assert ok_frozen["after"]["shipBtnDisabled"] is False
+    assert ok_frozen["after"]["freezeToggleDisabled"] is False
+    assert ok_frozen["after"]["freezeToggleChecked"] == "true"
+    assert ok_frozen["after"]["bannerVisible"] is True
+    assert ok_frozen["after"]["toastTone"] == "ok"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage00_stage02_and_stage02c_transition_buttons_await_server_gates_and_lock_busy_state() -> None:
+    script = _HARNESS + """
+(async () => {
+  async function runStage00(mode) {
+    const postCalls = [];
+    let releaseState = null;
+    const fetchImpl = async (url, opts) => {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (method === 'POST' && url === '/api/state') {
+        postCalls.push(body);
+        await new Promise(r => { releaseState = r; });
+        if (mode === '409') {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ error: 'MATTER_FROZEN', message: 'Matter is frozen and cannot lock Stage 00' })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            matter_id: body.matter_id,
+            selectedStage: '01',
+            gates: { '00': 'LOCKED' },
+            intake_summary: body.intake_summary,
+            server_applied_marker: 'stage00_ok',
+            updated_at: '2026-12-31T06:01:00Z'
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+
+    const { sandbox, win, doc, main } = createEnv('/stage_00_intake_router_canonical_json/code.html', fetchImpl);
+    let markCleanCount = 0;
+    win.__fdStage00ScopeTracker = { markClean() { markCleanCount += 1; } };
+    const scopeTa = createElement('textarea', 'fd-stage00-scope');
+    scopeTa.value = '  Canonical scope summary  ';
+    const btn = createElement('button', 'stage00-lock-btn');
+    btn.textContent = 'Lock Constants & Route to 01';
+    main.appendChild(scopeTa);
+    main.appendChild(btn);
+
+    loadScript(sandbox, 'flightdeck-core.js');
+    sandbox.saveLocalOnly({ matter_id: 'MAT-20261231-001', selectedStage: '00', gates: { '00': 'OPEN' } });
+    loadScript(sandbox, 'flightdeck-actions.js');
+
+    postCalls.length = 0;
+    const startHref = win.location.href;
+    btn.click();
+    await waitUntil(() => typeof releaseState === 'function', 1500, 10);
+    const inFlight = {
+      disabled: btn.disabled,
+      ariaBusy: btn.getAttribute('aria-busy'),
+      stayedOnPage: win.location.href === startHref,
+      markCleanCount
+    };
+
+    releaseState();
+    if (mode === '200') {
+      await waitUntil(() => win.location.href !== startHref && !btn.disabled, 1500, 10);
+    } else {
+      await waitUntil(() => !btn.disabled && Boolean(doc.getElementById('flightdeck-toast')), 1500, 10);
+      await new Promise(r => setTimeout(r, 20));
+    }
+    const toast = doc.getElementById('flightdeck-toast');
+    return {
+      postCalls,
+      inFlight,
+      disabledAfter: btn.disabled,
+      stayedOnPage: win.location.href === startHref,
+      finalHref: win.location.href,
+      markCleanCount,
+      state: sandbox.loadState(),
+      toastTone: toast ? toast.dataset.tone : '',
+      toastText: toast ? toast.textContent : ''
+    };
+  }
+
+  async function runStage02(mode) {
+    const postCalls = [];
+    let releaseState = null;
+    const fetchImpl = async (url, opts) => {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (method === 'POST' && url === '/api/state') {
+        postCalls.push(body);
+        await new Promise(r => { releaseState = r; });
+        if (mode === '409') {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ error: 'STAGE_PRECONDITION_FAILED', message: 'Stage 02 output missing before 02c QA' })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            matter_id: body.matter_id,
+            selectedStage: '02c',
+            gates: { '03-m1': 'APPROVED', '02': 'FILES_PRODUCED' },
+            server_applied_marker: 'stage02_ok',
+            updated_at: '2026-12-31T06:02:00Z'
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+
+    const { sandbox, win, doc, main } = createEnv('/stage_02_build_doc_executor_02b/code.html', fetchImpl);
+    const btn = createElement('button', 'stage02-send-02c-btn');
+    btn.textContent = 'Send to 02c Pre-Compile QA';
+    main.appendChild(btn);
+
+    loadScript(sandbox, 'flightdeck-core.js');
+    sandbox.saveLocalOnly({ matter_id: 'MAT-20261231-002', selectedStage: '02', gates: { '03-m1': 'APPROVED', '02': 'FILES_PRODUCED' } });
+    loadScript(sandbox, 'flightdeck-actions.js');
+
+    postCalls.length = 0;
+    const startHref = win.location.href;
+    btn.click();
+    await waitUntil(() => typeof releaseState === 'function', 1500, 10);
+    const inFlight = {
+      disabled: btn.disabled,
+      ariaBusy: btn.getAttribute('aria-busy'),
+      stayedOnPage: win.location.href === startHref
+    };
+
+    releaseState();
+    if (mode === '200') {
+      await waitUntil(() => win.location.href !== startHref && !btn.disabled, 1500, 10);
+    } else {
+      await waitUntil(() => !btn.disabled && Boolean(doc.getElementById('flightdeck-toast')), 1500, 10);
+      await new Promise(r => setTimeout(r, 20));
+    }
+    const toast = doc.getElementById('flightdeck-toast');
+    return {
+      postCalls,
+      inFlight,
+      disabledAfter: btn.disabled,
+      stayedOnPage: win.location.href === startHref,
+      finalHref: win.location.href,
+      state: sandbox.loadState(),
+      toastTone: toast ? toast.dataset.tone : '',
+      toastText: toast ? toast.textContent : ''
+    };
+  }
+
+  async function runStage02cHold(mode) {
+    const postCalls = [];
+    let releaseState = null;
+    const fetchImpl = async (url, opts) => {
+      const method = (opts && opts.method) || 'GET';
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (method === 'POST' && url === '/api/state') {
+        postCalls.push(body);
+        await new Promise(r => { releaseState = r; });
+        if (mode === '409') {
+          return {
+            ok: false,
+            status: 409,
+            text: async () => JSON.stringify({ error: 'MATTER_FROZEN', message: 'Frozen matter cannot hold Stage 02c' })
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            matter_id: body.matter_id,
+            selectedStage: '02',
+            gates: { '02': 'FILES_PRODUCED', '02c': 'HOLD' },
+            server_applied_marker: 'stage02c_hold_ok',
+            updated_at: '2026-12-31T06:03:00Z'
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ files: [] }) };
+    };
+
+    const { sandbox, win, doc, main } = createEnv('/stage_02c_pre_compile_qa_colab_status/code.html', fetchImpl);
+    const btn = createElement('button', 'stage02c-hold-btn');
+    btn.textContent = 'Hold Build / Return to 02';
+    main.appendChild(btn);
+
+    loadScript(sandbox, 'flightdeck-core.js');
+    sandbox.saveLocalOnly({ matter_id: 'MAT-20261231-003', selectedStage: '02c', gates: { '02': 'FILES_PRODUCED', '02c': 'PASS' } });
+    loadScript(sandbox, 'flightdeck-actions.js');
+
+    postCalls.length = 0;
+    const startHref = win.location.href;
+    btn.click();
+    await waitUntil(() => typeof releaseState === 'function', 1500, 10);
+    const inFlight = {
+      disabled: btn.disabled,
+      ariaBusy: btn.getAttribute('aria-busy'),
+      stayedOnPage: win.location.href === startHref
+    };
+
+    releaseState();
+    if (mode === '200') {
+      await waitUntil(() => win.location.href !== startHref && !btn.disabled, 1500, 10);
+    } else {
+      await waitUntil(() => !btn.disabled && Boolean(doc.getElementById('flightdeck-toast')), 1500, 10);
+      await new Promise(r => setTimeout(r, 20));
+    }
+    const toast = doc.getElementById('flightdeck-toast');
+    return {
+      postCalls,
+      inFlight,
+      disabledAfter: btn.disabled,
+      stayedOnPage: win.location.href === startHref,
+      finalHref: win.location.href,
+      state: sandbox.loadState(),
+      toastTone: toast ? toast.dataset.tone : '',
+      toastText: toast ? toast.textContent : ''
+    };
+  }
+
+  const res = {
+    s00Err: await runStage00('409'),
+    s00Ok: await runStage00('200'),
+    s02Err: await runStage02('409'),
+    s02Ok: await runStage02('200'),
+    s02cErr: await runStage02cHold('409'),
+    s02cOk: await runStage02cHold('200')
+  };
+  process.stdout.write(JSON.stringify(res) + '\\n');
+})();
+"""
+    out = _run_node(script)
+
+    # Stage 00: Lock Constants & Route to 01
+    s00_err = out["s00Err"]
+    assert len(s00_err["postCalls"]) == 1
+    assert s00_err["postCalls"][0]["selectedStage"] == "01"
+    assert s00_err["postCalls"][0]["gates"] == {"00": "LOCKED"}
+    assert s00_err["postCalls"][0]["intake_summary"] == "Canonical scope summary"
+    assert s00_err["inFlight"] == {"disabled": True, "ariaBusy": "true", "stayedOnPage": True, "markCleanCount": 0}
+    assert s00_err["disabledAfter"] is False
+    assert s00_err["stayedOnPage"] is True
+    assert s00_err["markCleanCount"] == 0
+    assert s00_err["state"]["selectedStage"] == "00"
+    assert s00_err["state"]["gates"]["00"] == "OPEN"
+    assert s00_err["toastTone"] == "error"
+    assert "cannot lock Stage 00" in s00_err["toastText"]
+
+    s00_ok = out["s00Ok"]
+    assert s00_ok["inFlight"] == {"disabled": True, "ariaBusy": "true", "stayedOnPage": True, "markCleanCount": 0}
+    assert s00_ok["disabledAfter"] is False
+    assert s00_ok["markCleanCount"] == 1
+    assert s00_ok["state"]["selectedStage"] == "01"
+    assert s00_ok["state"]["gates"]["00"] == "LOCKED"
+    assert s00_ok["state"]["server_applied_marker"] == "stage00_ok"
+    assert "stage_01_build_solution_planner_01b" in s00_ok["finalHref"]
+
+    # Stage 02: Send to 02c Pre-Compile QA
+    s02_err = out["s02Err"]
+    assert len(s02_err["postCalls"]) == 1
+    assert s02_err["postCalls"][0]["selectedStage"] == "02c"
+    assert "gates" not in s02_err["postCalls"][0]
+    assert s02_err["inFlight"] == {"disabled": True, "ariaBusy": "true", "stayedOnPage": True}
+    assert s02_err["disabledAfter"] is False
+    assert s02_err["stayedOnPage"] is True
+    assert s02_err["state"]["selectedStage"] == "02"
+    assert s02_err["toastTone"] == "error"
+    assert "Stage 02 output missing" in s02_err["toastText"]
+
+    s02_ok = out["s02Ok"]
+    assert s02_ok["inFlight"] == {"disabled": True, "ariaBusy": "true", "stayedOnPage": True}
+    assert s02_ok["disabledAfter"] is False
+    assert s02_ok["state"]["selectedStage"] == "02c"
+    assert s02_ok["state"]["server_applied_marker"] == "stage02_ok"
+    assert "stage_02c_pre_compile_qa_colab_status" in s02_ok["finalHref"]
+
+    # Stage 02c: Hold Build / Return to 02
+    s02c_err = out["s02cErr"]
+    assert len(s02c_err["postCalls"]) == 1
+    assert s02c_err["postCalls"][0]["selectedStage"] == "02"
+    assert s02c_err["postCalls"][0]["gates"] == {"02c": "HOLD"}
+    assert s02c_err["inFlight"] == {"disabled": True, "ariaBusy": "true", "stayedOnPage": True}
+    assert s02c_err["disabledAfter"] is False
+    assert s02c_err["stayedOnPage"] is True
+    assert s02c_err["state"]["selectedStage"] == "02c"
+    assert s02c_err["state"]["gates"]["02c"] == "PASS"
+    assert s02c_err["toastTone"] == "error"
+    assert "cannot hold Stage 02c" in s02c_err["toastText"]
+
+    s02c_ok = out["s02cOk"]
+    assert s02c_ok["inFlight"] == {"disabled": True, "ariaBusy": "true", "stayedOnPage": True}
+    assert s02c_ok["disabledAfter"] is False
+    assert s02c_ok["state"]["selectedStage"] == "02"
+    assert s02c_ok["state"]["gates"]["02c"] == "HOLD"
+    assert s02c_ok["state"]["server_applied_marker"] == "stage02c_hold_ok"
+    assert "stage_02_build_doc_executor_02b" in s02c_ok["finalHref"]

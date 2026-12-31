@@ -644,17 +644,26 @@ function wireStageFooters() {
     if (typeof mountStage00LiveIntake === 'function') {
       mountStage00LiveIntake();
     }
-    bindButtonByText('Lock Constants & Route to 01', function () {
+    bindButtonByText('Lock Constants & Route to 01', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
       const scopeTa = document.getElementById('fd-stage00-scope');
-      const patch = { selectedStage: '01', gates: { '00': 'LOCKED' } };
+      const patch = { gates: { '00': 'LOCKED' } };
       if (scopeTa) {
         patch.intake_summary = scopeTa.value.trim();
       }
-      if (window.__fdStage00ScopeTracker) {
-        window.__fdStage00ScopeTracker.markClean();
-      }
-      saveState(patch, 'Stage 00 locked 4 constants');
-      navigateTo(STAGE_ROUTES['01'], '4 standing constants locked · routing to Stage 01');
+      withPendingButton(triggerBtn, { pendingLabel: 'Locking Constants…' }, function () {
+        return advanceSelectedStage('01', 'Stage 00 locked 4 constants', {
+          patch: patch,
+          route: STAGE_ROUTES['01'],
+          toastMessage: '4 standing constants locked · routing to Stage 01',
+          errorMessage: 'Failed to lock Stage 00 constants',
+          onSuccess: function () {
+            if (window.__fdStage00ScopeTracker) {
+              window.__fdStage00ScopeTracker.markClean();
+            }
+          }
+        });
+      });
     });
     bindButtonByText('Quarantine / Hold Intake', function () {
       saveState({ gates: { '00': 'QUARANTINED' } }, 'Stage 00 quarantined intake');
@@ -1047,6 +1056,7 @@ function wireStageFooters() {
     }
 
     const handleSendTo02c = function (e) {
+      const triggerBtn = (e && e.currentTarget) || document.getElementById('stage02-send-02c-btn');
       const held = isStage02ParityHeld(loadState());
       if (e && typeof e.preventDefault === 'function') {
         e.preventDefault();
@@ -1055,8 +1065,13 @@ function wireStageFooters() {
         showToast('Parity hold active · clear parity hold before sending to 02c QA', 'hold');
         return;
       }
-      saveState({ selectedStage: '02c' }, 'Stage 02 sent deliverables to 02c Pre-Compile QA');
-      navigateTo(STAGE_ROUTES['02c'], 'Advancing to Stage 02c Pre-Compile QA');
+      withPendingButton(triggerBtn, { pendingLabel: 'Sending to 02c QA…' }, function () {
+        return advanceSelectedStage('02c', 'Stage 02 sent deliverables to 02c Pre-Compile QA', {
+          route: STAGE_ROUTES['02c'],
+          toastMessage: 'Advancing to Stage 02c Pre-Compile QA',
+          errorMessage: 'Failed to send deliverables to Stage 02c QA'
+        });
+      });
     };
     const send02cBtn = document.getElementById('stage02-send-02c-btn');
     if (send02cBtn && !send02cBtn.dataset.fdWired) {
@@ -1069,9 +1084,16 @@ function wireStageFooters() {
 
   if (path.includes('stage_02c_pre_compile_qa_colab_status')) {
     wireStage02cCompiler();
-    bindButtonByText('Hold Build / Return to 02', function () {
-      saveState({ selectedStage: '02', gates: { '02c': 'HOLD' } }, 'Stage 02c held build and returned to Stage 02');
-      navigateTo(STAGE_ROUTES['02'], 'Stage 02c QA held · returning to Stage 02 Build & Doc Executor');
+    bindButtonByText('Hold Build / Return to 02', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      withPendingButton(triggerBtn, { pendingLabel: 'Holding Build…' }, function () {
+        return advanceSelectedStage('02', 'Stage 02c held build and returned to Stage 02', {
+          patch: { gates: { '02c': 'HOLD' } },
+          route: STAGE_ROUTES['02'],
+          toastMessage: 'Stage 02c QA held · returning to Stage 02 Build & Doc Executor',
+          errorMessage: 'Failed to hold Stage 02c build'
+        });
+      });
     });
     bindButtonByText('Approve 02c QA & Release to 03-M2', function (e) {
       const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
@@ -1626,13 +1648,16 @@ function wireStageFooters() {
         suppressFreezeSync = false;
       }
     }
-    function applyFreezeState(frozen, eventMsg, prevFrozen, onOk) {
+    function applyFreezeState(frozen, eventMsg, prevFrozen, onOk, patchOverride) {
       if (freezeSwitch) freezeSwitch.disabled = true;
       const revert = function (errMsg) {
         setFreezeVisual(prevFrozen);
         showToast(errMsg || 'Failed to update release freeze state', 'error');
       };
-      return syncRemoteState({ frozenRelease: frozen }, eventMsg)
+      const payload = patchOverride && typeof patchOverride === 'object'
+        ? patchOverride
+        : { frozenRelease: frozen };
+      return syncRemoteState(payload, eventMsg)
         .then(function (res) {
           if (freezeSwitch) freezeSwitch.disabled = false;
           if (!res || !res.ok) {
@@ -1642,7 +1667,7 @@ function wireStageFooters() {
           }
           const next = (res.data && res.data.matter_id)
             ? applyServerStateLocal(res.data)
-            : saveLocalOnly({ frozenRelease: frozen });
+            : saveLocalOnly(payload);
           setFreezeVisual(Boolean(next.frozenRelease));
           if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(next);
           if (typeof window.__fdRefreshLifecycleBar === 'function') window.__fdRefreshLifecycleBar(next);
@@ -1813,11 +1838,22 @@ function wireStageFooters() {
       });
     });
 
-    bindButtonByText('Freeze v1.1 & Ship', function () {
-      setFreezeVisual(true);
-      saveState({ frozenRelease: true, selectedStage: '05', gates: { '05': 'SHIPPED_V1_1' } }, 'Release v1.1 frozen & shipped');
-      setShipConfirmation(true);
-      showToast('Release v1.1 FROZEN & SHIPPED · Release .zip ready for download', 'ok');
+    bindButtonByText('Freeze v1.1 & Ship', function (e) {
+      const triggerBtn = e && e.currentTarget ? e.currentTarget : null;
+      const currentState = loadState();
+      const prevFrozen = freezeSwitch
+        ? freezeSwitch.getAttribute('aria-checked') === 'true'
+        : Boolean(currentState.frozenRelease);
+      const payload = { frozenRelease: true, gates: { '05': 'SHIPPED_V1_1' } };
+      if (!currentState.frozenRelease) {
+        payload.selectedStage = '05';
+      }
+      withPendingButton(triggerBtn, { pendingLabel: 'Freezing & Shipping…' }, function () {
+        return applyFreezeState(true, 'Release v1.1 frozen & shipped', prevFrozen, function () {
+          setShipConfirmation(true);
+          showToast('Release v1.1 FROZEN & SHIPPED · Release .zip ready for download', 'ok');
+        }, payload);
+      });
     });
   }
 }
