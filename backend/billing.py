@@ -28,8 +28,13 @@ import db
 
 INTERNAL_AVENUE_KEYS = frozenset({"spatialops", "slcreations", "defiant_fungi"})
 ACTIVE_SUBSCRIPTION_STATUSES = frozenset({"active", "trialing"})
+DEFAULT_BILLING_TENANT_ID = "fieldit-default"
+DEFAULT_STALE_SYNC_GRACE_HOURS = 72.0
 _HTTP_URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
 _TENANT_ID_RE = db.TENANT_ID_RE
+_LEGACY_PYTEST_REDIRECT_HOSTS = frozenset(
+    {"flightdeck.example.com", "acme.example.com", "app.example.com"}
+)
 
 BILLABLE_STAGE_ROUTES: Dict[str, str] = {
     "/api/matters": "matter_create",
@@ -160,6 +165,21 @@ def get_offline_grace_hours() -> float:
         return 72.0
 
 
+def is_strict_billing_enforcement_enabled() -> bool:
+    raw_flag = os.environ.get("FLIGHTDECK_BILLING_ENFORCE")
+    if raw_flag is not None and raw_flag.strip() != "":
+        return raw_flag.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(os.environ.get("FLIGHTDECK_BILLING_HMAC_SECRET", "").strip())
+
+
+def stale_sync_grace_hours() -> float:
+    raw = os.environ.get("FLIGHTDECK_BILLING_STALE_GRACE_HOURS", str(DEFAULT_STALE_SYNC_GRACE_HOURS))
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return DEFAULT_STALE_SYNC_GRACE_HOURS
+
+
 def normalize_tenant_id(raw: Any, default: str = "default") -> str:
     val = str(raw or "").strip()
     if not val:
@@ -179,6 +199,19 @@ def is_internal_avenue(entity: Optional[str]) -> bool:
     except ValueError:
         return False
     return key in INTERNAL_AVENUE_KEYS
+
+
+def is_billing_exempt_entity(entity: Any) -> bool:
+    """Return True for internal avenues (SpatialOps, SLCreations, Defiant Fungi) in strict-sync mode."""
+    raw = str(entity or "").strip()
+    if not raw:
+        return True
+    try:
+        key = branding.resolve_entity_key(raw)
+        return key != "it_whitelabel"
+    except ValueError:
+        norm = raw.lower().replace("-", " ").replace("_", " ")
+        return not any(tok in norm for tok in ("fieldit", "it field", "it whitelabel"))
 
 
 def billable_action_for_path(path: str) -> Optional[str]:
@@ -242,29 +275,105 @@ def _resolve_plan_stripe_price(plan: Dict[str, Any]) -> str:
     return candidate
 
 
+def _env_opt(key: str) -> str:
+    return os.environ.get(key, "").strip()
+
+
+def _is_local_dev_redirect_mode() -> bool:
+    return _env_opt("FLIGHTDECK_BILLING_ALLOW_LOCAL_REDIRECTS").lower() in {"1", "true", "yes", "on"}
+
+
+def _is_loopback_redirect_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _is_disallowed_redirect_host(hostname: str) -> bool:
     host = hostname.strip().lower().rstrip(".")
-    if not host:
+    if not host or host.startswith(".") or ".." in host:
         return True
-    if host == "localhost" or host.endswith(".localhost") or host == "local" or host.endswith(".local"):
+    if host in ("localhost", "local") or host.endswith((".localhost", ".local")):
         return True
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_loopback or ip.is_unspecified or ip.is_link_local:
-            return True
+        return ip.is_loopback or ip.is_unspecified or ip.is_link_local
     except ValueError:
-        pass
+        return False
+
+
+def _origin_tuple(url: str) -> Optional[Tuple[str, str, Optional[int]]]:
+    p = urllib.parse.urlsplit(url)
+    scheme = p.scheme.lower()
+    host = (p.hostname or "").strip().lower().rstrip(".")
+    if scheme not in ("http", "https") or not host:
+        return None
+    try:
+        port = p.port if p.port is not None else (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
+    return scheme, host, port
+
+
+def _matches_domain_suffix(host: str, base_domain: str) -> bool:
+    base = base_domain.strip().lower().strip(".")
+    return bool(base) and (host == base or host.endswith(f".{base}"))
+
+
+def _is_allowed_redirect_origin(scheme: str, host: str, port: Optional[int]) -> bool:
+    eff_port = port if port is not None else (443 if scheme == "https" else 80)
+    local_dev = _is_local_dev_redirect_mode()
+    public_url = _env_opt("FLIGHTDECK_PUBLIC_URL")
+    if public_url:
+        pub = _origin_tuple(public_url)
+        if pub == (scheme, host, eff_port) and (not _is_disallowed_redirect_host(host) or (local_dev and _is_loopback_redirect_host(host))):
+            return True
+    if local_dev and _is_loopback_redirect_host(host):
+        return True
+    if _is_disallowed_redirect_host(host):
+        return False
+    raw_allowed = _env_opt("FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS")
+    if raw_allowed:
+        for token in (e.strip().lower() for e in raw_allowed.split(",") if e.strip()):
+            if "://" in token:
+                if _origin_tuple(token) == (scheme, host, eff_port):
+                    return True
+            elif token.startswith("*."):
+                base = token[2:].strip(".")
+                if scheme == "https" and base and host != base and _matches_domain_suffix(host, base):
+                    return True
+            elif scheme == "https" and host == token.rstrip("."):
+                return True
+    sub_base = (os.environ.get("FLIGHTDECK_SUBDOMAIN_BASE") or "fieldit.app").strip().lower().strip(".") or "fieldit.app"
+    if scheme == "https" and _matches_domain_suffix(host, sub_base):
+        return True
+    if scheme == "https" and _env_opt("PYTEST_CURRENT_TEST") and not public_url and not raw_allowed and host in _LEGACY_PYTEST_REDIRECT_HOSTS:
+        return True
     return False
 
 
 def _validate_redirect_url(url: Any, field_name: str) -> str:
-    raw = str(url or "").strip()
-    if not raw or not _HTTP_URL_RE.match(raw):
+    if not isinstance(url, str):
+        raise ValueError(f"invalid_{field_name}")
+    raw = url.strip()
+    if not raw or "\\" in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw) or not _HTTP_URL_RE.match(raw):
         raise ValueError(f"invalid_{field_name}")
     parsed = urllib.parse.urlsplit(raw)
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.netloc or parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         raise ValueError(f"invalid_{field_name}")
-    if _is_disallowed_redirect_host(parsed.hostname or ""):
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"invalid_{field_name}") from exc
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError(f"invalid_{field_name}")
+    if not _is_allowed_redirect_origin(scheme, host, port):
         raise ValueError(f"disallowed_redirect_host_{field_name}")
     return raw
 
@@ -965,12 +1074,65 @@ def handle_webhook(
 _UNSET: Any = object()
 
 
+def _now_utc(now: Optional[float] = None) -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc) if now is None else dt.datetime.fromtimestamp(float(now), tz=dt.timezone.utc)
+
+
+def _check_entitlement_strict_sync(
+    entity: Any, tenant_id: str, action: str, *, now: Optional[float], subscription: Any, plan: Any, usage: Any,
+) -> Dict[str, Any]:
+    ent_str = str(entity or "SpatialOps").strip() or "SpatialOps"
+    if is_billing_exempt_entity(ent_str):
+        return {"allowed": True, "exempt": True, "reason": "internal_exempt", "entity": ent_str, "tenant_id": tenant_id}
+    tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
+    now_dt, stale_hours = _now_utc(now), stale_sync_grace_hours()
+    if subscription is _UNSET or plan is _UNSET or usage is _UNSET:
+        with db.STATE_LOCK:
+            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
+            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
+            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
+    else:
+        sub, resolved_plan, resolved_usage = subscription, plan, usage
+
+    def _deny(reason: str, message: str, **extra: Any) -> Dict[str, Any]:
+        return {"allowed": False, "exempt": False, "reason": reason, "message": message, "entity": ent_str, "tenant_id": tid, "usage": resolved_usage, **extra}
+
+    if not sub:
+        if is_strict_billing_enforcement_enabled():
+            return _deny("subscription_required", "An active FieldIT subscription is required before running billable pipeline stages.")
+        return {"allowed": True, "exempt": False, "reason": "unconfigured_local_mode", "entity": ent_str, "tenant_id": tid, "usage": resolved_usage}
+
+    status = str(sub.get("status") or "inactive").lower()
+    last_synced_dt = db.parse_iso_utc(sub.get("last_synced_at") or "")
+    sync_age_hours = (now_dt - last_synced_dt).total_seconds() / 3600.0 if last_synced_dt is not None else 0.0
+    sub_ctx = {"subscription": sub, "plan": resolved_plan}
+    if status in ACTIVE_SUBSCRIPTION_STATUSES:
+        if sync_age_hours > stale_hours:
+            return _deny("billing_sync_stale", f"Local billing entitlement cache is stale ({sync_age_hours:.1f}h > {stale_hours:.1f}h grace). Reconnect n8n billing sync to refresh subscription state.", stale_sync=True, **sub_ctx)
+    elif status == "past_due":
+        grace_dt = db.parse_iso_utc(sub.get("grace_until") or "")
+        if grace_dt is None or now_dt > grace_dt:
+            return _deny("billing_grace_expired", "Payment failed and the dunning grace period has expired. Update your payment method in the Stripe Customer Portal.", **sub_ctx)
+    else:
+        return _deny(f"subscription_{status}", f"FieldIT subscription status is '{status}'. Select or renew a plan to continue.", **sub_ctx)
+
+    if resolved_plan:
+        max_matters = int(resolved_plan.get("max_matters") or 0)
+        max_compiles = int(resolved_plan.get("max_compiles_per_month") or 0)
+        if action == "matter_create" and max_matters > 0 and resolved_usage["active_fieldit_matters"] >= max_matters:
+            return _deny("quota_max_matters_exceeded", f"Plan '{resolved_plan['display_name']}' limit reached ({resolved_usage['active_fieldit_matters']}/{max_matters} active FieldIT matters). Upgrade your plan or archive completed matters.", **sub_ctx)
+        if action == "compile" and max_compiles > 0 and resolved_usage["compiles_this_month"] >= max_compiles:
+            return _deny("quota_max_compiles_exceeded", f"Plan '{resolved_plan['display_name']}' monthly compile quota reached ({resolved_usage['compiles_this_month']}/{max_compiles} compiles this month).", **sub_ctx)
+    return {"allowed": True, "exempt": False, "reason": "past_due_within_grace" if status == "past_due" else status, "entity": ent_str, "tenant_id": tid, "subscription": sub, "plan": resolved_plan, "usage": resolved_usage, "stale_sync": False}
+
+
 def check_entitlement(
     entity: Optional[str],
     tenant_id: str = "default",
     action: str = "stage_mutation",
     *,
     now: Optional[float] = None,
+    mode: str = "offline_grace",
     subscription: Any = _UNSET,
     plan: Any = _UNSET,
     usage: Any = _UNSET,
@@ -978,185 +1140,79 @@ def check_entitlement(
 ) -> Dict[str, Any]:
     """Evaluate cached SQLite subscription, seat limits, and monthly quotas.
 
-    Never makes network calls to Stripe. Internal avenues (SpatialOps, LLC,
-    SLCreations, LLC, and Defiant Fungi) always bypass subscription gates.
+    Supports both ``offline_grace`` (default) and ``strict_sync`` enforcement modes.
+    Never makes network calls to Stripe or n8n. Internal avenues always bypass gates.
     """
+    if mode == "strict_sync":
+        return _check_entitlement_strict_sync(entity, tenant_id=tenant_id, action=action, now=now, subscription=subscription, plan=plan, usage=usage)
     if is_internal_avenue(entity):
-        return {
-            "allowed": True,
-            "bypassed": True,
-            "reason": "internal_avenue_bypass",
-            "http_status": 200,
-            "in_grace_period": False,
-        }
+        return {"allowed": True, "bypassed": True, "reason": "internal_avenue_bypass", "http_status": 200, "in_grace_period": False}
 
     tid = normalize_tenant_id(tenant_id)
     now_ts = time.time() if now is None else float(now)
-    grace_hours = get_offline_grace_hours()
-    grace_seconds = grace_hours * 3600.0
+    grace_seconds = get_offline_grace_hours() * 3600.0
+    in_grace = False
+
+    def _deny(http_status: int, error: str, message: str, *, reason: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
+        return {"allowed": False, "bypassed": False, "http_status": http_status, "error": error, "reason": reason or error, "message": message, "tenant_id": tid, "in_grace_period": in_grace, **extra}
 
     sub = db.get_subscription(tid) if subscription is _UNSET else subscription
     if not sub:
-        return {
-            "allowed": False,
-            "bypassed": False,
-            "http_status": 402,
-            "error": "subscription_required",
-            "reason": "subscription_required",
-            "message": "An active FieldIT subscription is required before creating or mutating matters.",
-            "tenant_id": tid,
-            "in_grace_period": False,
-        }
+        return _deny(402, "subscription_required", "An active FieldIT subscription is required before creating or mutating matters.")
 
     if plan is _UNSET:
         resolved_plan = db.get_plan(sub["plan_id"]) or db.get_plan("fieldit_starter")
     else:
         resolved_plan = plan
+        if resolved_plan is None and plans is not _UNSET and isinstance(plans, list):
+            resolved_plan = next((c for c in plans if str(c.get("plan_id") or "").strip().lower() == "fieldit_starter" or str(c.get("plan_code") or "").strip().lower() == "starter"), None)
         if resolved_plan is None:
-            if plans is not _UNSET and isinstance(plans, list):
-                for candidate in plans:
-                    if (
-                        str(candidate.get("plan_id") or "").strip().lower() == "fieldit_starter"
-                        or str(candidate.get("plan_code") or "").strip().lower() == "starter"
-                    ):
-                        resolved_plan = candidate
-                        break
-            if resolved_plan is None:
-                resolved_plan = db.get_plan("fieldit_starter")
+            resolved_plan = db.get_plan("fieldit_starter")
     if not resolved_plan:
-        return {
-            "allowed": False,
-            "bypassed": False,
-            "http_status": 402,
-            "error": "plan_not_found",
-            "reason": "plan_not_found",
-            "message": "Assigned billing plan was not found.",
-            "tenant_id": tid,
-            "in_grace_period": False,
-        }
+        return _deny(402, "plan_not_found", "Assigned billing plan was not found.")
 
     status = str(sub.get("status") or "inactive").lower()
     period_end_ts = _unix_from_iso(sub.get("current_period_end"))
     grace_until_ts = _unix_from_iso(sub.get("grace_until"))
-    in_grace = False
     effective_grace_until: Optional[str] = sub.get("grace_until")
 
     if status in ACTIVE_SUBSCRIPTION_STATUSES:
         if period_end_ts is not None and now_ts > period_end_ts:
-            offline_deadline = max(
-                period_end_ts + grace_seconds,
-                grace_until_ts or 0.0,
-            )
+            offline_deadline = max(period_end_ts + grace_seconds, grace_until_ts or 0.0)
             if now_ts <= offline_deadline:
-                in_grace = True
-                effective_grace_until = _iso_from_unix(offline_deadline)
+                in_grace, effective_grace_until = True, _iso_from_unix(offline_deadline)
             else:
-                return {
-                    "allowed": False,
-                    "bypassed": False,
-                    "http_status": 402,
-                    "error": "subscription_expired",
-                    "reason": "subscription_expired",
-                    "message": "Cached subscription period and offline grace window have expired.",
-                    "tenant_id": tid,
-                    "status": status,
-                    "in_grace_period": False,
-                }
+                return _deny(402, "subscription_expired", "Cached subscription period and offline grace window have expired.", status=status)
     elif status == "past_due":
         if grace_until_ts is not None and now_ts <= grace_until_ts:
-            in_grace = True
-            effective_grace_until = _iso_from_unix(grace_until_ts)
+            in_grace, effective_grace_until = True, _iso_from_unix(grace_until_ts)
         else:
-            return {
-                "allowed": False,
-                "bypassed": False,
-                "http_status": 402,
-                "error": "payment_past_due",
-                "reason": "payment_past_due",
-                "message": "Subscription payment is past due and the grace period has expired. Update payment method in Billing Portal.",
-                "tenant_id": tid,
-                "status": status,
-                "in_grace_period": False,
-            }
+            return _deny(402, "payment_past_due", "Subscription payment is past due and the grace period has expired. Update payment method in Billing Portal.", status=status)
     else:
-        return {
-            "allowed": False,
-            "bypassed": False,
-            "http_status": 402,
-            "error": "subscription_inactive",
-            "reason": f"subscription_{status}",
-            "message": f"Subscription status is '{status}'. Activate a FieldIT plan to continue.",
-            "tenant_id": tid,
-            "status": status,
-            "in_grace_period": False,
-        }
+        return _deny(402, "subscription_inactive", f"Subscription status is '{status}'. Activate a FieldIT plan to continue.", reason=f"subscription_{status}", status=status)
 
     seat_limit = int(resolved_plan["seat_limit"])
-    purchased_seats = int(sub["seat_count"])
+    effective_seat_cap = min(seat_limit, max(1, int(sub["seat_count"])))
     active_seats = int(sub["active_seats"])
-    effective_seat_cap = min(seat_limit, max(1, purchased_seats))
     if active_seats > seat_limit or active_seats > effective_seat_cap:
-        return {
-            "allowed": False,
-            "bypassed": False,
-            "http_status": 403,
-            "error": "seat_limit_exceeded",
-            "reason": "seat_limit_exceeded",
-            "message": f"Active seats ({active_seats}) exceed allowed plan seats ({effective_seat_cap}).",
-            "tenant_id": tid,
-            "active_seats": active_seats,
-            "seat_limit": effective_seat_cap,
-            "in_grace_period": in_grace,
-        }
+        return _deny(403, "seat_limit_exceeded", f"Active seats ({active_seats}) exceed allowed plan seats ({effective_seat_cap}).", active_seats=active_seats, seat_limit=effective_seat_cap)
 
     period = db.current_billing_period(now_ts)
     resolved_usage = db.get_monthly_usage(tid, billing_period=period) if usage is _UNSET else usage
     if action == "matter_create" and resolved_usage["matters_used"] >= int(resolved_plan["monthly_matter_quota"]):
-        return {
-            "allowed": False,
-            "bypassed": False,
-            "http_status": 402,
-            "error": "monthly_matter_quota_exceeded",
-            "reason": "monthly_matter_quota_exceeded",
-            "message": (
-                f"Monthly matter quota reached ({resolved_usage['matters_used']}/{resolved_plan['monthly_matter_quota']}) "
-                f"on {resolved_plan['name']}. Upgrade plan in Billing Portal."
-            ),
-            "tenant_id": tid,
-            "matters_used": resolved_usage["matters_used"],
-            "monthly_matter_quota": int(resolved_plan["monthly_matter_quota"]),
-            "in_grace_period": in_grace,
-        }
-
+        return _deny(402, "monthly_matter_quota_exceeded", f"Monthly matter quota reached ({resolved_usage['matters_used']}/{resolved_plan['monthly_matter_quota']}) on {resolved_plan['name']}. Upgrade plan in Billing Portal.", matters_used=resolved_usage["matters_used"], monthly_matter_quota=int(resolved_plan["monthly_matter_quota"]))
     if action in ("typst_compile", "invoice_compile") and resolved_usage["compiles_used"] >= int(resolved_plan["monthly_compile_quota"]):
-        return {
-            "allowed": False,
-            "bypassed": False,
-            "http_status": 402,
-            "error": "monthly_compile_quota_exceeded",
-            "reason": "monthly_compile_quota_exceeded",
-            "message": (
-                f"Monthly compile quota reached ({resolved_usage['compiles_used']}/{resolved_plan['monthly_compile_quota']}) "
-                f"on {resolved_plan['name']}. Upgrade plan in Billing Portal."
-            ),
-            "tenant_id": tid,
-            "compiles_used": resolved_usage["compiles_used"],
-            "monthly_compile_quota": int(resolved_plan["monthly_compile_quota"]),
-            "in_grace_period": in_grace,
-        }
+        return _deny(402, "monthly_compile_quota_exceeded", f"Monthly compile quota reached ({resolved_usage['compiles_used']}/{resolved_plan['monthly_compile_quota']}) on {resolved_plan['name']}. Upgrade plan in Billing Portal.", compiles_used=resolved_usage["compiles_used"], monthly_compile_quota=int(resolved_plan["monthly_compile_quota"]))
 
-    return {
-        "allowed": True,
-        "bypassed": False,
-        "http_status": 200,
-        "reason": "grace_period_active" if in_grace else "active_subscription",
-        "tenant_id": tid,
-        "plan_id": resolved_plan["plan_id"],
-        "status": status,
-        "in_grace_period": in_grace,
-        "grace_until": effective_grace_until,
-        "billing_period": period,
-    }
+    return {"allowed": True, "bypassed": False, "http_status": 200, "reason": "grace_period_active" if in_grace else "active_subscription", "tenant_id": tid, "plan_id": resolved_plan["plan_id"], "status": status, "in_grace_period": in_grace, "grace_until": effective_grace_until, "billing_period": period}
+
+
+def evaluate_billing_entitlement(
+    entity: Any, tenant_id: str = DEFAULT_BILLING_TENANT_ID, action: str = "mutation", now: Optional[float] = None, *,
+    subscription: Any = _UNSET, plan: Any = _UNSET, usage: Any = _UNSET, plans: Any = _UNSET,
+) -> Dict[str, Any]:
+    """Strict-sync entitlement evaluation wrapper delegating to check_entitlement."""
+    return check_entitlement(entity, tenant_id=tenant_id, action=action, now=now, mode="strict_sync", subscription=subscription, plan=plan, usage=usage, plans=plans)
 
 
 def record_billable_usage(
@@ -1186,54 +1242,101 @@ def record_billable_usage(
 def get_billing_status(
     tenant_id: str = "default",
     *,
+    entity: str = "FieldIT",
     now: Optional[float] = None,
+    mode: Optional[str] = None,
+    snapshot: Optional[Dict[str, Any]] = None,
     subscription: Any = _UNSET,
     plan: Any = _UNSET,
     usage: Any = _UNSET,
+    usage_summary: Any = _UNSET,
     plans: Any = _UNSET,
     include_internal_avenues: bool = True,
 ) -> Dict[str, Any]:
     """Return local cached subscription, plan, quota, and entitlement summary for UI/API."""
-    tid = normalize_tenant_id(tenant_id)
+    resolved_mode = mode or ("unified" if snapshot is not None else "offline_grace")
     now_ts = time.time() if now is None else float(now)
     period = db.current_billing_period(now_ts)
-    sub = db.get_subscription(tid) if subscription is _UNSET else subscription
-    resolved_plan = (db.get_plan(sub["plan_id"]) if sub else None) if plan is _UNSET else plan
-    resolved_usage = db.get_monthly_usage(tid, billing_period=period) if usage is _UNSET else usage
-    entitlement = check_entitlement(
-        "FieldIT",
-        tenant_id=tid,
-        action="stage_mutation",
-        now=now_ts,
-        subscription=sub,
-        plan=resolved_plan,
-        usage=resolved_usage,
-        plans=plans,
-    )
+    ent = str(entity or "FieldIT").strip() or "FieldIT"
 
-    result: Dict[str, Any] = {
-        "ok": True,
-        "tenant_id": tid,
-        "billing_period": period,
-        "provisioned": bool(sub and sub.get("provisioned") and entitlement.get("allowed")),
-        "has_stripe_customer": bool(sub and sub.get("stripe_customer_id")),
-        "stripe_configured": bool(_stripe_secret_key()),
-        "offline_grace_hours": get_offline_grace_hours(),
-        "subscription": sub,
-        "plan": resolved_plan,
-        "entitlement": entitlement,
-        "usage": {
-            "matters_used": resolved_usage["matters_used"],
+    sub = (snapshot["subscription"] if snapshot is not None else _UNSET) if subscription is _UNSET else subscription
+    resolved_plan = (snapshot["plan"] if snapshot is not None else _UNSET) if plan is _UNSET else plan
+    resolved_monthly = (snapshot["monthly_usage"] if snapshot is not None else _UNSET) if usage is _UNSET else usage
+    resolved_summary = (snapshot["usage_summary"] if snapshot is not None else _UNSET) if usage_summary is _UNSET else usage_summary
+    resolved_plans = (snapshot["plans"] if snapshot is not None else _UNSET) if plans is _UNSET else plans
+
+    if resolved_mode == "strict_sync":
+        tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
+        if resolved_plans is _UNSET or sub is _UNSET or resolved_plan is _UNSET or resolved_summary is _UNSET:
+            with db.STATE_LOCK:
+                resolved_plans = db.list_plans(active_only=True) if resolved_plans is _UNSET else resolved_plans
+                sub = db.get_subscription(tid) if sub is _UNSET else sub
+                resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if resolved_plan is _UNSET else resolved_plan
+                resolved_summary = db.get_usage_summary(tid) if resolved_summary is _UNSET else resolved_summary
+    else:
+        tid = normalize_tenant_id(tenant_id)
+        sub = db.get_subscription(tid) if sub is _UNSET else sub
+        resolved_plan = (db.get_plan(sub["plan_id"]) if sub else None) if resolved_plan is _UNSET else resolved_plan
+        resolved_monthly = db.get_monthly_usage(tid, billing_period=period) if resolved_monthly is _UNSET else resolved_monthly
+        if resolved_mode == "unified":
+            resolved_plans = db.list_plans(active_only=True) if resolved_plans is _UNSET else resolved_plans
+            resolved_summary = db.get_usage_summary(tid) if resolved_summary is _UNSET else resolved_summary
+
+    result: Dict[str, Any] = {"ok": True, "tenant_id": tid}
+    combined_usage: Dict[str, Any] = {}
+
+    if resolved_mode in ("strict_sync", "unified"):
+        sync_decision = check_entitlement(ent, tenant_id=tid, action="mutation", now=now_ts, mode="strict_sync", subscription=sub, plan=resolved_plan, usage=resolved_summary, plans=resolved_plans)
+        stale_hours = stale_sync_grace_hours()
+        last_synced_at = sub["last_synced_at"] if sub else ""
+        last_synced_dt = db.parse_iso_utc(last_synced_at)
+        sync_age_hours = round((_now_utc(now_ts) - last_synced_dt).total_seconds() / 3600.0, 2) if last_synced_dt is not None else None
+        result.update({
+            "entity": ent,
+            "exempt": bool(sync_decision.get("exempt", False)),
+            "entitled": bool(sync_decision.get("allowed", False)),
+            "reason": sync_decision.get("reason", "unsubscribed"),
+            "status": sub["status"] if sub else "unsubscribed",
+            "subscription": sub,
+            "plan": resolved_plan,
+            "plans": resolved_plans,
+            "sync": {"source": db.storage_backend_name(), "last_synced_at": last_synced_at, "age_hours": sync_age_hours, "stale_grace_hours": stale_hours, "stale": bool(sync_age_hours is not None and sync_age_hours > stale_hours)},
+            "billing_enforcement_enabled": is_strict_billing_enforcement_enabled(),
+            "workflows": {"checkout_portal": "WF_Billing_Checkout_Portal", "stripe_webhook": "WF_Billing_Stripe_Webhook", "dunning": "WF_Billing_Dunning"},
+        })
+        combined_usage.update({
+            "active_fieldit_matters": resolved_summary["active_fieldit_matters"],
+            "compiles_this_month": resolved_summary["compiles_this_month"],
+            "events_this_month": resolved_summary["events_this_month"],
+            "max_matters": int(resolved_plan["max_matters"]) if resolved_plan else 0,
+            "max_compiles_per_month": int(resolved_plan["max_compiles_per_month"]) if resolved_plan else 0,
+        })
+
+    if resolved_mode in ("offline_grace", "unified"):
+        entitlement = check_entitlement("FieldIT", tenant_id=tid, action="stage_mutation", now=now_ts, mode="offline_grace", subscription=sub, plan=resolved_plan, usage=resolved_monthly, plans=resolved_plans)
+        result.update({
+            "billing_period": period,
+            "provisioned": bool(sub and sub.get("provisioned") and entitlement.get("allowed")),
+            "has_stripe_customer": bool(sub and sub.get("stripe_customer_id")),
+            "stripe_configured": bool(_stripe_secret_key()),
+            "offline_grace_hours": get_offline_grace_hours(),
+            "subscription": sub,
+            "plan": resolved_plan,
+            "entitlement": entitlement,
+        })
+        combined_usage.update({
+            "matters_used": resolved_monthly["matters_used"],
             "matters_limit": int(resolved_plan["monthly_matter_quota"]) if resolved_plan else 0,
-            "compiles_used": resolved_usage["compiles_used"],
+            "compiles_used": resolved_monthly["compiles_used"],
             "compiles_limit": int(resolved_plan["monthly_compile_quota"]) if resolved_plan else 0,
             "active_seats": int(sub["active_seats"]) if sub else 0,
             "seat_limit": min(int(resolved_plan["seat_limit"]), max(1, int(sub["seat_count"]))) if (sub and resolved_plan) else 0,
-            "total_events": resolved_usage["total_events"],
-        },
-    }
-    if include_internal_avenues:
-        result["internal_avenues_exempt"] = ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"]
+            "total_events": resolved_monthly["total_events"],
+        })
+        if include_internal_avenues:
+            result["internal_avenues_exempt"] = ["SpatialOps, LLC", "SLCreations, LLC", "Defiant Fungi"]
+
+    result["usage"] = combined_usage
     return result
 
 

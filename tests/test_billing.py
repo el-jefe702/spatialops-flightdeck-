@@ -2847,3 +2847,196 @@ def test_billing_checkout_and_portal_require_tenant_admin_or_internal_admin(
         api_server.server_close()
         n8n_server.shutdown()
         n8n_server.server_close()
+
+
+def test_redirect_url_allowlist_blocks_open_redirects_across_all_billing_entrypoints(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Checkout, portal, n8n billing proxy, and matter payment links reject untrusted redirect URLs with HTTP 400."""
+    _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_redirect_allowlist")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_STARTER", "price_live_starter_redirect")
+    monkeypatch.delenv("FLIGHTDECK_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS", raising=False)
+    monkeypatch.delenv("FLIGHTDECK_BILLING_ALLOW_LOCAL_REDIRECTS", raising=False)
+    monkeypatch.delenv("STRIPE_INVOICE_SUCCESS_URL", raising=False)
+    monkeypatch.delenv("STRIPE_INVOICE_CANCEL_URL", raising=False)
+
+    db.upsert_subscription(
+        "tenant-portal-test",
+        "fieldit_starter",
+        stripe_customer_id="cus_portal_redirect_test",
+        stripe_subscription_id="sub_portal_redirect_test",
+        status="active",
+        provisioned=True,
+    )
+
+    stripe_calls: List[Tuple[str, Dict[str, Any]]] = []
+    n8n_calls: List[str] = []
+
+    def _fake_stripe(endpoint: str, params: Dict[str, Any], *, api_key_override: Optional[str] = None) -> Tuple[bool, int, Dict[str, Any]]:
+        stripe_calls.append((endpoint, dict(params)))
+        return True, 200, {"id": "cs_allowlist_ok", "url": "https://checkout.stripe.com/c/pay/cs_allowlist_ok"}
+
+    def _fail_urlopen(req: Any, timeout: float = 10.0) -> Any:
+        n8n_calls.append(str(getattr(req, "full_url", "")))
+        return _MockHTTPResponse({"ok": True, "url": "https://checkout.stripe.com/c/pay/n8n_ok", "session_id": "cs_n8n_ok"})
+
+    monkeypatch.setattr(billing, "stripe_api_post", _fake_stripe)
+    monkeypatch.setattr(flightdeck_app.urllib.request, "urlopen", _fail_urlopen)
+
+    malicious_urls = (
+        "https://example.invalid/after-checkout",
+        "https://app.fieldit.app@example.invalid/phish",
+        "https://user:pass@tenant.fieldit.app/phish",
+        "https://evilfieldit.app/spoof",
+        "https://fieldit.app.example.invalid/spoof",
+        "https://example.invalid\\@tenant.fieldit.app/backslash",
+        "https://tenant.fieldit.app\\@example.invalid/backslash",
+        "https://tenant.fieldit.app/\r\nLocation:https://example.invalid",
+        "javascript:alert(1)",
+        "http://tenant.fieldit.app/downgrade",
+        "http://example.invalid/plain",
+        "http://localhost:8080/local-disabled",
+        "http://127.0.0.1:8080/local-disabled",
+    )
+
+    # 1. Direct Stripe checkout & portal HTTP routes reject every malicious URL with 400
+    for bad_url in malicious_urls:
+        raw_co = json.dumps({
+            "tenant_id": "tenant-checkout-test",
+            "plan_id": "fieldit_starter",
+            "success_url": bad_url,
+            "cancel_url": "https://tenant.fieldit.app/canceled",
+        }).encode("utf-8")
+        h_co = _CapturingHandler("/api/billing/checkout", {"Content-Length": str(len(raw_co)), "Content-Type": "application/json"}, raw_co)
+        h_co.do_POST()
+        assert h_co.sent[-1][0] == 400, f"Expected 400 on /api/billing/checkout for {bad_url!r}, got {h_co.sent[-1]}"
+
+        raw_po = json.dumps({
+            "tenant_id": "tenant-portal-test",
+            "return_url": bad_url,
+        }).encode("utf-8")
+        h_po = _CapturingHandler("/api/billing/portal", {"Content-Length": str(len(raw_po)), "Content-Type": "application/json"}, raw_po)
+        h_po.do_POST()
+        assert h_po.sent[-1][0] == 400, f"Expected 400 on /api/billing/portal for {bad_url!r}, got {h_po.sent[-1]}"
+
+        # 2. Matter payment links reject malicious caller-supplied URLs AND malicious env defaults
+        code_ml, res_ml = billing.create_matter_payment_link(
+            tenant_id="internal",
+            matter_id="MAT-20261231-001",
+            amount_usd=125.0,
+            description="Invoice MAT-20261231-001",
+            success_url=bad_url,
+            cancel_url="https://tenant.fieldit.app/?payment=canceled",
+        )
+        assert code_ml == 400, f"Expected 400 on create_matter_payment_link for {bad_url!r}, got {code_ml}: {res_ml}"
+
+    monkeypatch.setenv("STRIPE_INVOICE_SUCCESS_URL", "https://example.invalid/default-success")
+    monkeypatch.setenv("STRIPE_INVOICE_CANCEL_URL", "https://tenant.fieldit.app/default-cancel")
+    code_env_bad, res_env_bad = billing.create_matter_payment_link(
+        tenant_id="internal",
+        matter_id="MAT-20261231-002",
+        amount_usd=125.0,
+        description="Invoice MAT-20261231-002",
+    )
+    assert code_env_bad == 400
+    assert res_env_bad["ok"] is False
+    monkeypatch.delenv("STRIPE_INVOICE_SUCCESS_URL", raising=False)
+    monkeypatch.delenv("STRIPE_INVOICE_CANCEL_URL", raising=False)
+
+    # 3. n8n billing proxy mode rejects malicious success_url, cancel_url, and return_url with exact error codes
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "")
+    monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", "https://n8n.spatialops.llc/webhook/billing")
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "whsec_n8n_redirect_test")
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "n8n-service-tok-redirect")
+
+    for bad_url in malicious_urls:
+        c_s, r_s = flightdeck_app.request_n8n_billing_session(
+            "checkout",
+            {"plan_code": "starter", "success_url": bad_url, "cancel_url": "https://tenant.fieldit.app/cancel"},
+            tenant_id="tenant-checkout-test",
+        )
+        assert c_s == 400 and r_s["error"] == "invalid_success_url", f"Failed on {bad_url!r}: {(c_s, r_s)}"
+
+        c_c, r_c = flightdeck_app.request_n8n_billing_session(
+            "checkout",
+            {"plan_code": "starter", "success_url": "https://tenant.fieldit.app/ok", "cancel_url": bad_url},
+            tenant_id="tenant-checkout-test",
+        )
+        assert c_c == 400 and r_c["error"] == "invalid_cancel_url", f"Failed on {bad_url!r}: {(c_c, r_c)}"
+
+        c_r, r_r = flightdeck_app.request_n8n_billing_session(
+            "portal",
+            {"return_url": bad_url},
+            tenant_id="tenant-portal-test",
+        )
+        assert c_r == 400 and r_r["error"] == "invalid_return_url", f"Failed on {bad_url!r}: {(c_r, r_r)}"
+
+    assert len(stripe_calls) == 0
+    assert len(n8n_calls) == 0
+
+    # 4. Allowed origins succeed: *.fieldit.app, FLIGHTDECK_PUBLIC_URL, FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS, local dev loopback
+    c_ok, r_ok = flightdeck_app.request_n8n_billing_session(
+        "checkout",
+        {
+            "plan_code": "starter",
+            "success_url": "https://acme.fieldit.app/billing?ok=1",
+            "cancel_url": "https://fieldit.app/billing?cancel=1",
+        },
+        tenant_id="tenant-checkout-test",
+    )
+    assert c_ok == 200 and r_ok["ok"] is True
+
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_redirect_allowlist")
+    monkeypatch.setenv("FLIGHTDECK_PUBLIC_URL", "https://ops.custom-flightdeck.org:8443/dashboard")
+    assert billing._validate_redirect_url("https://ops.custom-flightdeck.org:8443/billing/done", "success_url").startswith("https://ops.custom-flightdeck.org:8443/")
+    with pytest.raises(ValueError):
+        billing._validate_redirect_url("https://ops.custom-flightdeck.org/billing/done", "success_url")
+
+    monkeypatch.setenv("FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS", "portal.partner.io, *.whitelabel.net")
+    assert billing._validate_redirect_url("https://portal.partner.io/return", "return_url") == "https://portal.partner.io/return"
+    assert billing._validate_redirect_url("https://tenant1.whitelabel.net/return", "return_url") == "https://tenant1.whitelabel.net/return"
+    with pytest.raises(ValueError):
+        billing._validate_redirect_url("https://evilwhitelabel.net/return", "return_url")
+
+    monkeypatch.setenv("FLIGHTDECK_BILLING_ALLOW_LOCAL_REDIRECTS", "true")
+    assert billing._validate_redirect_url("http://localhost:8080/billing", "return_url") == "http://localhost:8080/billing"
+    assert billing._validate_redirect_url("http://127.0.0.1:8726/billing", "return_url") == "http://127.0.0.1:8726/billing"
+
+
+def test_consolidated_billing_engine_delegation_and_modes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """backend/app.py delegates billing helpers, entitlement modes, and unified status assembly to backend/billing.py."""
+    _init_temp_db(monkeypatch, tmp_path)
+    assert flightdeck_app.is_billing_exempt_entity is billing.is_billing_exempt_entity
+    assert flightdeck_app.is_strict_billing_enforcement_enabled is billing.is_strict_billing_enforcement_enabled
+    assert flightdeck_app.stale_sync_grace_hours is billing.stale_sync_grace_hours
+
+    tid = "tenant-unified-check"
+    db.upsert_subscription(
+        tid,
+        "fieldit_pro",
+        stripe_customer_id="cus_unified_1",
+        stripe_subscription_id="sub_unified_1",
+        status="active",
+        seat_count=3,
+        active_seats=1,
+        provisioned=True,
+        last_synced_at=db.utc_now(),
+    )
+
+    off_dec = billing.check_entitlement("FieldIT", tenant_id=tid, action="stage_mutation", mode="offline_grace")
+    sync_dec = billing.check_entitlement("FieldIT", tenant_id=tid, action="mutation", mode="strict_sync")
+    assert off_dec["allowed"] is True and off_dec["http_status"] == 200
+    assert sync_dec["allowed"] is True and sync_dec["exempt"] is False
+
+    snapshot = db.get_billing_status_snapshot(tid, billing_period=db.current_billing_period())
+    admin_status = billing.get_billing_status(tenant_id=tid, entity="FieldIT", snapshot=snapshot, include_internal_avenues=True)
+    tenant_status = billing.get_billing_status(tenant_id=tid, entity="FieldIT", snapshot=snapshot, include_internal_avenues=False)
+    assert admin_status["entitled"] is True
+    assert admin_status["entitlement"]["allowed"] is True
+    assert admin_status["sync"]["source"] == db.storage_backend_name()
+    assert "internal_avenues_exempt" in admin_status
+    assert "internal_avenues_exempt" not in tenant_status
