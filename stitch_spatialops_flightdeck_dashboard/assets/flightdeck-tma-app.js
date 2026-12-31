@@ -478,6 +478,8 @@
       triggerEl: triggerEl || null,
       onResolved: function (resolution) {
         if (resolution && resolution.action === 'accept_server' && resolution.state) {
+          var resolvedMid = normalizeMatterId(resolution.state.matter_id || state.activeMatterId);
+          prepareMatterSwitch(resolvedMid);
           state.activeMatter = resolution.state;
           state.activeMatterId = resolution.state.matter_id || state.activeMatterId;
           state.selectedStage = normalizeStageKey(resolution.state.selectedStage || '00');
@@ -707,9 +709,7 @@
 
       btn.addEventListener('click', function () {
         haptic('light');
-        if (state.activeMatterId !== mid) {
-          state.showAllFiles = false;
-        }
+        prepareMatterSwitch(mid);
         state.activeMatterId = mid;
         state.activeMatter = m;
         state.explicitUrlStage = false;
@@ -809,13 +809,22 @@
     });
   }
 
+  function prepareMatterSwitch(nextMatterId) {
+    var targetMid = normalizeMatterId(nextMatterId);
+    var prevMid = normalizeMatterId(state.activeMatterId);
+    if (!targetMid || prevMid === targetMid) return false;
+    cancelPendingPhotoFetches(targetMid);
+    revokePhotoBlobUrls({ keepMatterId: targetMid });
+    state.files = [];
+    state.showAllFiles = false;
+    state.explicitUrlStage = false;
+    return true;
+  }
+
   function loadMatterDetail(matterId) {
     var mid = normalizeMatterId(matterId);
     if (!mid) return Promise.resolve(null);
-    var prevMatterId = normalizeMatterId(state.activeMatterId);
-    if (prevMatterId && prevMatterId !== mid) {
-      cancelPendingPhotoFetches(mid);
-    }
+    cancelPendingPhotoFetches(mid);
     return Promise.all([
       tmaApiFetch('/api/state?matter_id=' + encodeURIComponent(mid))
         .then(function (r) { return r.ok ? r.json() : null; })
@@ -826,9 +835,9 @@
     ]).then(function (results) {
       var remote = results[0];
       var fileData = results[1];
-      var matterChanged = false;
+      var resolvedMatterId = normalizeMatterId((remote && remote.matter_id) || mid);
       if (remote && remote.matter_id) {
-        matterChanged = Boolean(state.activeMatterId && state.activeMatterId !== remote.matter_id);
+        var matterChanged = Boolean(state.activeMatterId && normalizeMatterId(state.activeMatterId) !== resolvedMatterId);
         state.activeMatter = remote;
         state.activeMatterId = remote.matter_id;
         if (matterChanged) {
@@ -838,10 +847,8 @@
           state.selectedStage = normalizeStageKey(remote.selectedStage);
         }
       }
-      if (matterChanged) {
-        cancelPendingPhotoFetches(state.activeMatterId);
-        revokePhotoBlobUrls({ keepMatterId: state.activeMatterId });
-      }
+      cancelPendingPhotoFetches(resolvedMatterId);
+      revokePhotoBlobUrls({ keepMatterId: resolvedMatterId });
       state.files = Array.isArray(fileData && fileData.files) ? fileData.files : [];
       reconcilePendingPhotos(mid);
       updateDesktopLinks();
@@ -2593,6 +2600,7 @@
           if (scopeInput) scopeInput.value = '';
           state.intakeWorkOrderMode = false;
           if (createdId) {
+            prepareMatterSwitch(createdId);
             state.activeMatterId = createdId;
             state.selectedStage = '00';
           }
@@ -2759,10 +2767,7 @@
       matterSel.addEventListener('change', function () {
         var mid = normalizeMatterId(matterSel.value);
         if (mid) {
-          if (state.activeMatterId !== mid) {
-            state.showAllFiles = false;
-            state.explicitUrlStage = false;
-          }
+          prepareMatterSwitch(mid);
           state.activeMatterId = mid;
           loadMatterDetail(mid);
           syncUrlState();
