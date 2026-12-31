@@ -1,3 +1,4 @@
+import fnmatch
 import hashlib
 import importlib.util
 import os
@@ -7,12 +8,14 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 import types
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+PYPROJECT_PATH = ROOT / "pyproject.toml"
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release.yml"
 CI_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "ci.yml"
 ENCODING_WORKFLOW_PATH = ROOT / ".github" / "workflows" / "encoding-check.yml"
@@ -707,3 +710,61 @@ def test_colab_script_pins_packages_and_rejects_cloudflared_sha256_mismatch(monk
     assert dest.read_bytes() == payload
     assert os.access(dest, os.X_OK)
     assert [c[0] for c in seen_cmds] == ["wget", "sha256sum", "chmod", "mv"]
+
+
+def test_pyproject_setuptools_subpackage_discovery_and_ci_wheel_check():
+    pyproject = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
+    setuptools_cfg = pyproject.get("tool", {}).get("setuptools", {})
+    packages_cfg = setuptools_cfg.get("packages")
+
+    # Static [tool.setuptools] packages = [...] must not override subpackage discovery
+    assert isinstance(packages_cfg, dict), (
+        f"Expected [tool.setuptools.packages.find] table, got packages={packages_cfg!r}"
+    )
+    find_cfg = packages_cfg.get("find")
+    assert isinstance(find_cfg, dict), "Missing [tool.setuptools.packages.find] section in pyproject.toml"
+
+    include_patterns = find_cfg.get("include", [])
+    exclude_patterns = find_cfg.get("exclude", [])
+    assert isinstance(include_patterns, list) and "backend*" in include_patterns, (
+        f"Expected 'backend*' in [tool.setuptools.packages.find] include, got {include_patterns!r}"
+    )
+
+    # Every package directory containing __init__.py under backend/ must be covered by discovery
+    discovered_packages = sorted(
+        ".".join(init_file.parent.relative_to(ROOT).parts)
+        for init_file in (ROOT / "backend").rglob("__init__.py")
+    )
+    for expected_pkg in (
+        "backend",
+        "backend.auth",
+        "backend.print_pack",
+        "backend.template_schemas",
+        "backend.whitelabel",
+    ):
+        assert expected_pkg in discovered_packages, f"Expected package directory not found: {expected_pkg}"
+
+    for pkg in discovered_packages:
+        assert any(fnmatch.fnmatchcase(pkg, pat) for pat in include_patterns), (
+            f"Package {pkg!r} is not matched by [tool.setuptools.packages.find] include={include_patterns!r}"
+        )
+        assert not any(fnmatch.fnmatchcase(pkg, pat) for pat in exclude_patterns), (
+            f"Package {pkg!r} is excluded by [tool.setuptools.packages.find] exclude={exclude_patterns!r}"
+        )
+
+    # Non-package top-level directories must not be matched by include patterns
+    for non_pkg in ("tests", "scripts", "mcp", "colab"):
+        assert not any(fnmatch.fnmatchcase(non_pkg, pat) for pat in include_patterns), (
+            f"Non-package directory {non_pkg!r} must not match include={include_patterns!r}"
+        )
+
+    # CI test job must build the wheel and inspect it with zipfile after pytest
+    ci_jobs = _extract_workflow_jobs(CI_WORKFLOW_PATH.read_text(encoding="utf-8"))
+    test_job = ci_jobs["test"]
+    pytest_idx = test_job.index("pytest -n auto --dist worksteal -v")
+    wheel_cmd = "python -m pip wheel --no-deps --wheel-dir /tmp/dist ."
+    assert wheel_cmd in test_job, "ci.yml test job is missing wheel build command"
+    wheel_idx = test_job.index(wheel_cmd)
+    assert wheel_idx > pytest_idx, "Wheel build and inspection step must run after pytest in ci.yml test job"
+    assert "import zipfile" in test_job[wheel_idx:], "ci.yml test job must inspect the built wheel with zipfile"
+    assert "zipfile.ZipFile" in test_job[wheel_idx:], "ci.yml test job must open the built wheel with zipfile.ZipFile"
