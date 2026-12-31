@@ -21,6 +21,10 @@ from xml.sax.saxutils import escape as xml_escape
 
 import brand_publisher
 import branding
+try:
+    import color_utils
+except ImportError:  # pragma: no cover - package-style import fallback
+    from backend import color_utils  # type: ignore[no-redef]
 import db
 import doc_helpers
 try:
@@ -506,43 +510,37 @@ def _validate_hex(color: Any, field_name: str) -> str:
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
-    h = hex_color.lstrip("#")
-    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    rgb = color_utils.parse_hex_rgb(hex_color)
+    if rgb is None:
+        raise ValueError(f"Invalid hex color: {hex_color!r}")
+    return rgb
 
 
 def _rgb_to_hex(r: float | int, g: float | int, b: float | int) -> str:
-    return f"#{max(0, min(255, int(round(r)))):02X}{max(0, min(255, int(round(g)))):02X}{max(0, min(255, int(round(b)))):02X}"
+    return color_utils.rgb_to_hex((r, g, b))
 
 
 def _mix_hex(hex_a: str, hex_b: str, weight_b: float) -> str:
-    ra, ga, ba = _hex_to_rgb(hex_a)
-    rb, gb, bb = _hex_to_rgb(hex_b)
-    w = max(0.0, min(1.0, float(weight_b)))
-    return _rgb_to_hex(
-        ra * (1.0 - w) + rb * w,
-        ga * (1.0 - w) + gb * w,
-        ba * (1.0 - w) + bb * w,
-    )
+    return color_utils.mix_hex(hex_a, hex_b, weight_b)
 
 
 def relative_luminance(hex_color: str) -> float:
-    """Compute WCAG 2.1 relative luminance for a #RRGGBB hex color."""
-    r, g, b = _hex_to_rgb(hex_color)
-    channels = []
-    for ch in (r / 255.0, g / 255.0, b / 255.0):
-        if ch <= 0.03928:
-            channels.append(ch / 12.92)
-        else:
-            channels.append(((ch + 0.055) / 1.055) ** 2.4)
-    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+    """Compute WCAG 2.2 relative luminance for a #RRGGBB hex color."""
+    return color_utils.relative_luminance(_hex_to_rgb(hex_color))
 
 
-def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
-    """Return WCAG 2.1 contrast ratio (1.0 to 21.0) between two #RRGGBB colors."""
-    l1 = relative_luminance(fg_hex)
-    l2 = relative_luminance(bg_hex)
-    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
-    return round((lighter + 0.05) / (darker + 0.05), 2)
+def contrast_ratio(
+    fg_hex: str,
+    bg_hex: str,
+    *,
+    round_digits: int | None = None,
+) -> float:
+    """Return WCAG 2.2 contrast ratio (1.0 to 21.0) between two #RRGGBB colors."""
+    return color_utils.contrast_ratio(
+        _hex_to_rgb(fg_hex),
+        _hex_to_rgb(bg_hex),
+        round_digits=round_digits,
+    )
 
 
 def _best_accessible_fg(bg_hex: str, dark_opt: str = "#0B0A10", light_opt: str = "#F8FAFC") -> str:
@@ -552,7 +550,7 @@ def _best_accessible_fg(bg_hex: str, dark_opt: str = "#0B0A10", light_opt: str =
 
 
 def _ensure_min_contrast(fg_hex: str, bg_hex: str, target: float, toward_hex: str) -> str:
-    """Nudge fg_hex toward toward_hex until it meets target WCAG contrast against bg_hex."""
+    """Nudge fg_hex toward toward_hex until it meets target WCAG 2.2 contrast against bg_hex."""
     if contrast_ratio(fg_hex, bg_hex) >= target:
         return fg_hex
     best = fg_hex
@@ -625,7 +623,7 @@ def derive_theme_tokens(
 
 
 def evaluate_wcag_contrast(tokens: dict[str, str]) -> dict[str, Any]:
-    """Evaluate WCAG 2.1 AA contrast ratios across key derived UI pairs."""
+    """Evaluate WCAG 2.2 AA contrast ratios across key derived UI pairs."""
     pairs = [
         ("text_on_canvas", "Primary Text / Canvas", tokens["text_primary"], tokens["bg_canvas"], 4.5),
         ("text_on_panel", "Primary Text / Surface", tokens["text_primary"], tokens["bg_panel"], 4.5),
@@ -639,8 +637,8 @@ def evaluate_wcag_contrast(tokens: dict[str, str]) -> dict[str, Any]:
     checks: list[dict[str, Any]] = []
     all_pass = True
     for key, label, fg, bg, threshold in pairs:
-        ratio = contrast_ratio(fg, bg)
-        passed = ratio >= threshold
+        raw_ratio = contrast_ratio(fg, bg)
+        passed = raw_ratio >= threshold
         if not passed:
             all_pass = False
         checks.append({
@@ -648,10 +646,10 @@ def evaluate_wcag_contrast(tokens: dict[str, str]) -> dict[str, Any]:
             "label": label,
             "fg": fg,
             "bg": bg,
-            "ratio": ratio,
+            "ratio": round(raw_ratio, 2),
             "threshold": threshold,
             "pass_aa": passed,
-            "grade": "AAA" if ratio >= 7.0 else ("AA" if passed else "FAIL"),
+            "grade": "AAA" if raw_ratio >= 7.0 else ("AA" if passed else "FAIL"),
         })
     return {
         "passes_aa": all_pass,

@@ -119,6 +119,33 @@ def test_wcag_contrast_and_accessible_foreground_derivation() -> None:
     assert tb.contrast_ratio(dark_tokens["on_primary"], dark_tokens["accent_primary"]) >= 4.5
 
 
+def test_borderline_wcag_2_2_unrounded_threshold_and_report_rounding() -> None:
+    # #7E8081 on #0F172A has WCAG 2.2 contrast ~4.498659:1: fails 4.5:1 unrounded,
+    # even though rounding to 2 decimals displays 4.5.
+    raw = tb.contrast_ratio("#7E8081", "#0F172A")
+    assert raw == pytest.approx(4.498659, abs=1e-5)
+    assert raw < 4.5
+    assert tb.contrast_ratio("#7E8081", "#0F172A", round_digits=2) == 4.5
+
+    nudged = tb._ensure_min_contrast("#7E8081", "#0F172A", 4.5, "#FFFFFF")
+    assert nudged != "#7E8081"
+    assert tb.contrast_ratio(nudged, "#0F172A") >= 4.5
+
+    tokens = tb.derive_theme_tokens(
+        primary="#38BDF8",
+        secondary="#818CF8",
+        canvas="#0B0D14",
+        surface="#0F172A",
+    )
+    tokens["text_muted"] = "#7E8081"
+    report = tb.evaluate_wcag_contrast(tokens)
+    assert report["passes_aa"] is False
+    muted_check = next(c for c in report["checks"] if c["key"] == "muted_on_panel")
+    assert muted_check["ratio"] == 4.5
+    assert muted_check["pass_aa"] is False
+    assert muted_check["grade"] == "FAIL"
+
+
 @pytest.mark.parametrize(
     "bad_slug",
     [
