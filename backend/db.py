@@ -132,27 +132,53 @@ def calculate_due_date(issue_date: str, payment_terms: str, custom_due_date: str
     return (base + dt.timedelta(days=days)).isoformat()
 
 
+def _parse_strict_int(raw: Any, *, field: str) -> int:
+    """Parse a finite integer field, rejecting booleans, None, NaN, inf/-inf, and non-integer values."""
+    if raw is None:
+        raise ValueError(f"invalid {field}: integer value is required")
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid {field}: boolean value is not allowed")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise ValueError(f"invalid {field}: must be a finite integer")
+        return int(raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            raise ValueError(f"invalid {field}: integer value is required")
+        try:
+            return int(text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"invalid {field}: {raw!r}") from exc
+    raise ValueError(f"invalid {field}: {raw!r}")
+
+
 def normalize_line_item(raw: dict[str, Any], sort_order: int = 0) -> dict[str, Any]:
-    """Sanitize and normalize a quote line item dict with deterministic line_total."""
+    """Sanitize and normalize a quote line item dict with deterministic finite line_total."""
     title = str(raw.get("title") or "").strip()[:200] or "Custom Line Item"
     category = str(raw.get("category") or "Services").strip()[:64] or "Services"
     unit_label = str(raw.get("unit_label") or "hrs").strip()[:32] or "hrs"
-    try:
-        quantity = max(0.0, float(raw.get("quantity", 1.0)))
-    except (TypeError, ValueError):
-        quantity = 1.0
-    try:
-        unit_rate = max(0.0, float(raw.get("unit_rate", 0.0)))
-    except (TypeError, ValueError):
-        unit_rate = 0.0
+    quantity_raw = raw["quantity"] if "quantity" in raw else 1.0
+    quantity = max(0.0, _parse_finite_float(quantity_raw, field="quantity"))
+    unit_rate_raw = raw["unit_rate"] if "unit_rate" in raw else 0.0
+    unit_rate = max(0.0, _parse_finite_float(unit_rate_raw, field="unit_rate"))
+    sort_order_raw = raw["sort_order"] if "sort_order" in raw else sort_order
+    parsed_sort_order = _parse_strict_int(sort_order_raw, field="sort_order")
     taxable_raw = raw.get("taxable", True)
     if isinstance(taxable_raw, str):
         taxable = taxable_raw.strip().lower() not in ("0", "false", "no", "off")
     else:
         taxable = bool(taxable_raw)
-    line_total = round(quantity * unit_rate, 2)
+    raw_total = quantity * unit_rate
+    if not math.isfinite(raw_total):
+        raise ValueError("invalid line_total: must be a finite number")
+    line_total = round(raw_total, 2)
+    if not math.isfinite(line_total):
+        raise ValueError("invalid line_total: must be a finite number")
     return {
-        "sort_order": int(raw.get("sort_order", sort_order)),
+        "sort_order": parsed_sort_order,
         "title": title,
         "category": category,
         "quantity": round(quantity, 4),
@@ -3553,14 +3579,16 @@ def _replace_line_items_conn(
     tid = _resolve_tenant(tenant_id)
     is_pg = not _is_sqlite_conn(conn)
     ph = "%s" if is_pg else "?"
+    normalized_items: list[tuple[int, dict[str, Any]]] = [
+        (idx, normalize_line_item(raw, sort_order=idx))
+        for idx, raw in enumerate(items)
+        if isinstance(raw, dict)
+    ]
     conn.execute(
         f"DELETE FROM quote_line_items WHERE tenant_id = {ph} AND matter_id = {ph}",
         (tid, matter_id),
     )
-    for idx, raw in enumerate(items):
-        if not isinstance(raw, dict):
-            continue
-        norm = normalize_line_item(raw, sort_order=idx)
+    for idx, norm in normalized_items:
         conn.execute(
             f"""
             INSERT INTO quote_line_items (
@@ -3713,7 +3741,7 @@ def update_quote_line_item(
             "unit_rate": patch.get("unit_rate", cur_row["unit_rate"]),
             "taxable": patch.get("taxable", bool(cur_row["taxable"])),
         }
-        norm = normalize_line_item(merged, sort_order=int(merged["sort_order"]))
+        norm = normalize_line_item(merged, sort_order=int(cur_row["sort_order"]))
         conn.execute(
             f"""
             UPDATE quote_line_items
@@ -4340,7 +4368,10 @@ def update_state(
             "nickname": ("nickname", str),
             "intake_summary": ("intake_summary", str),
             "discovery_json": ("discovery_json", lambda v: json.dumps(v) if isinstance(v, (dict, list)) else str(v)),
-            "viability_score": ("viability_score", lambda v: None if v is None or v == "" else round(float(v), 1)),
+            "viability_score": (
+                "viability_score",
+                lambda v: None if v is None or v == "" else round(_parse_finite_float(v, field="viability_score"), 1),
+            ),
             "viability_factors": (
                 "viability_factors",
                 lambda v: json.dumps(v) if isinstance(v, dict) and v else (str(v) if isinstance(v, str) and v.strip() else ""),
@@ -4353,14 +4384,20 @@ def update_state(
             "frozenRelease": ("frozen_release", lambda v: 1 if v else 0),
             "archived": ("archived", lambda v: 1 if v else 0),
             "pricing_tier": ("pricing_tier", str),
-            "full_value_usd": ("full_value_usd", float),
-            "overhead_floor_usd": ("overhead_floor_usd", float),
-            "quote_usd": ("quote_usd", float),
+            "full_value_usd": ("full_value_usd", lambda v: _parse_finite_float(v, field="full_value_usd")),
+            "overhead_floor_usd": ("overhead_floor_usd", lambda v: _parse_finite_float(v, field="overhead_floor_usd")),
+            "quote_usd": ("quote_usd", lambda v: _parse_finite_float(v, field="quote_usd")),
             "quote_breakdown": ("quote_breakdown", lambda v: json.dumps(v) if isinstance(v, dict) else str(v)),
-            "tax_rate_pct": ("tax_rate_pct", lambda v: round(max(0.0, min(100.0, float(v or 0.0))), 4)),
+            "tax_rate_pct": (
+                "tax_rate_pct",
+                lambda v: round(max(0.0, min(100.0, _parse_finite_float(v, field="tax_rate_pct"))), 4),
+            ),
             "tax_exempt": ("tax_exempt", lambda v: 1 if v else 0),
             "deposit_type": ("deposit_type", lambda v: str(v or "percent").strip().lower() if str(v or "percent").strip().lower() in VALID_DEPOSIT_TYPES else "percent"),
-            "deposit_value": ("deposit_value", lambda v: round(max(0.0, float(v or 0.0)), 2)),
+            "deposit_value": (
+                "deposit_value",
+                lambda v: round(max(0.0, _parse_finite_float(v, field="deposit_value")), 2),
+            ),
             "payment_terms": ("payment_terms", lambda v: str(v or "Net 15").strip() if str(v or "Net 15").strip() in VALID_PAYMENT_TERMS else "Net 15"),
             "issue_date": ("issue_date", lambda v: str(v or "").strip()[:10]),
             "due_date": ("due_date", lambda v: str(v or "").strip()[:10]),

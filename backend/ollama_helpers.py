@@ -7,25 +7,27 @@ import json
 import math
 import os
 import re
-import sys
 import threading
 import time
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-_OTHER_OH_MOD = sys.modules.get("backend.ollama_helpers") if __name__ == "ollama_helpers" else sys.modules.get("ollama_helpers")
-_BREAKER_LOCK: threading.Lock = getattr(_OTHER_OH_MOD, "_BREAKER_LOCK", None) or threading.Lock()
-_BREAKER_STATE: dict[str, Any] = getattr(_OTHER_OH_MOD, "_BREAKER_STATE", None) or {
-    "tags_cache": (0.0, []),
-    "trip_until": 0.0,
-    "state": "closed",
-    "probe_in_flight": False,
-}
-_BREAKER_STATE.setdefault("tags_cache", (0.0, []))
-_BREAKER_STATE.setdefault("trip_until", 0.0)
-_BREAKER_STATE.setdefault("state", "closed")
-_BREAKER_STATE.setdefault("probe_in_flight", False)
+try:
+    from backend import circuit_breaker
+except ImportError:
+    import circuit_breaker  # type: ignore[no-redef]
+
+_BREAKER: circuit_breaker.HalfOpenCircuitBreaker = circuit_breaker.resolve_shared_attr(
+    __name__,
+    "_BREAKER",
+    lambda: circuit_breaker.HalfOpenCircuitBreaker(
+        extra_defaults={"tags_cache": (0.0, [])},
+        log_prefix="[flightdeck-api]",
+    ),
+)
+_BREAKER_LOCK: threading.Lock = _BREAKER.lock
+_BREAKER_STATE: dict[str, Any] = _BREAKER.state
 
 
 OUTBOUND_HTTP_MAX_TIMEOUT = 15.0
@@ -112,11 +114,7 @@ def clamp_timeout_value(
 
 def reset_ollama_circuit_breaker() -> None:
     """Reset cached tags and circuit breaker state (used by unit tests)."""
-    with _BREAKER_LOCK:
-        _BREAKER_STATE["tags_cache"] = (0.0, [])
-        _BREAKER_STATE["trip_until"] = 0.0
-        _BREAKER_STATE["state"] = "closed"
-        _BREAKER_STATE["probe_in_flight"] = False
+    _BREAKER.reset(extra_values={"tags_cache": (0.0, [])})
 
 
 def _ollama_base_url() -> str:
@@ -144,14 +142,7 @@ def _clamp_timeout(requested: float) -> float:
 
 def is_ollama_circuit_open() -> bool:
     """Return True while the shared Ollama circuit breaker is open or a half-open probe is in flight."""
-    now = time.monotonic()
-    with _BREAKER_LOCK:
-        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
-        if now < trip_until:
-            return True
-        if _BREAKER_STATE.get("state") == "half_open" and _BREAKER_STATE.get("probe_in_flight"):
-            return True
-        return False
+    return _BREAKER.is_open(now=time.monotonic())
 
 
 def acquire_ollama_breaker_slot() -> tuple[bool, bool]:
@@ -162,58 +153,29 @@ def acquire_ollama_breaker_slot() -> tuple[bool, bool]:
       - (True, True): cooldown expired; caller acquired the single-flight half-open probe slot.
       - (False, False): breaker is open or another half-open probe is already in flight.
     """
-    now = time.monotonic()
-    with _BREAKER_LOCK:
-        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
-        state = _BREAKER_STATE.get("state", "closed")
-        if now < trip_until:
-            _BREAKER_STATE["state"] = "open"
-            return False, False
-        if state == "half_open":
-            if _BREAKER_STATE.get("probe_in_flight"):
-                return False, False
-            _BREAKER_STATE["probe_in_flight"] = True
-            return True, True
-        if state == "open" or trip_until > 0.0:
-            _BREAKER_STATE["state"] = "half_open"
-            _BREAKER_STATE["probe_in_flight"] = True
-            return True, True
-        return True, False
+    return _BREAKER.acquire_slot(now=time.monotonic())
 
 
 def record_ollama_breaker_success(is_probe: bool = False) -> None:
     """Close the shared Ollama circuit breaker and clear any in-flight half-open probe slot."""
-    with _BREAKER_LOCK:
-        if is_probe or _BREAKER_STATE.get("state") == "half_open":
-            _BREAKER_STATE["state"] = "closed"
-            _BREAKER_STATE["trip_until"] = 0.0
-            _BREAKER_STATE["probe_in_flight"] = False
+    _BREAKER.record_success(is_probe)
 
 
 def release_ollama_probe_slot(reopen: bool = True, reason: str = "ollama probe did not complete") -> None:
     """Release an in-flight half-open probe slot, optionally re-opening the breaker for cooldown."""
     cooldown = parse_positive_float_env("OLLAMA_CIRCUIT_COOLDOWN", 15.0) if reopen else 0.0
-    reopened = False
-    with _BREAKER_LOCK:
-        if not _BREAKER_STATE.get("probe_in_flight"):
-            return
-        _BREAKER_STATE["probe_in_flight"] = False
-        _BREAKER_STATE["state"] = "open"
-        if reopen:
-            _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
-            reopened = True
-    if reopened:
-        print(f"[flightdeck-api] {reason}; re-opened circuit breaker ({cooldown:.0f}s)", flush=True)
+    _BREAKER.release_probe_slot(
+        reopen=reopen,
+        cooldown=cooldown,
+        reason=reason,
+        now=time.monotonic(),
+    )
 
 
 def trip_ollama_circuit_breaker(exc: Exception, source: str = "ollama generate") -> None:
     """Trip the shared Ollama circuit breaker for OLLAMA_CIRCUIT_COOLDOWN seconds (default 15s)."""
     cooldown = parse_positive_float_env("OLLAMA_CIRCUIT_COOLDOWN", 15.0)
-    with _BREAKER_LOCK:
-        _BREAKER_STATE["trip_until"] = time.monotonic() + cooldown
-        _BREAKER_STATE["state"] = "open"
-        _BREAKER_STATE["probe_in_flight"] = False
-    print(f"[flightdeck-api] {source} tripped circuit breaker ({cooldown:.0f}s): {exc}", flush=True)
+    _BREAKER.trip(cooldown, exc=exc, source=source, now=time.monotonic())
 
 
 def _trip_breaker(exc: Exception, source: str = "ollama generate") -> None:
@@ -369,18 +331,14 @@ def get_ollama_tags(force_refresh: bool = False) -> dict[str, Any]:
 def get_ollama_gen_breaker_state() -> dict[str, Any]:
     """Return structured Ollama generate circuit-breaker telemetry."""
     now = time.monotonic()
+    snap = _BREAKER.get_state(now=now)
     with _BREAKER_LOCK:
-        trip_until = float(_BREAKER_STATE.get("trip_until") or 0.0)
-        state = str(_BREAKER_STATE.get("state") or "closed")
-        probe_in_flight = bool(_BREAKER_STATE.get("probe_in_flight", False))
         cached_at, cached_names = _BREAKER_STATE.get("tags_cache", (0.0, []))
         cached_count = len(cached_names) if isinstance(cached_names, list) else 0
-    remaining = max(0.0, round(trip_until - now, 1))
-    circuit_open = remaining > 0.0 or (state == "half_open" and probe_in_flight)
     return {
-        "circuit_open": circuit_open,
-        "state": state,
-        "cooldown_remaining_s": remaining,
+        "circuit_open": snap["circuit_open"],
+        "state": snap["state"],
+        "cooldown_remaining_s": snap["cooldown_remaining_s"],
         "model": os.environ.get("OLLAMA_MODEL", "qwen2.5:3b-instruct").strip(),
         "cached_models_count": cached_count,
         "tags_cache_age_s": round(max(0.0, now - float(cached_at)), 1) if cached_at else None,

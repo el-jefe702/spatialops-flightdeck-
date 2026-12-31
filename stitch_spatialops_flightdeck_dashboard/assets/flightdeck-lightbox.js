@@ -1418,6 +1418,38 @@
         _invalidateCompiledPreview();
       });
     }
+    function _invalidateIfCompiled() {
+      if (lbState.compiledPreview) {
+        _invalidateCompiledPreview();
+      }
+    }
+    [
+      els.ppOutputMode,
+      els.ppPageSize,
+      els.ppCardMode
+    ].forEach(function (selectEl) {
+      if (selectEl) {
+        selectEl.addEventListener('change', _invalidateIfCompiled);
+      }
+    });
+    [
+      els.ppTitleInput,
+      els.ppSubtitleInput,
+      els.ppPersonNameInput,
+      els.ppPersonTitleInput,
+      els.ppEmailInput,
+      els.ppPhoneInput,
+      els.lhRecipientNameInput,
+      els.lhRecipientOrgInput,
+      els.lhSubjectInput,
+      els.lhBodyInput,
+      els.ppJsonOverrideInput
+    ].forEach(function (inputEl) {
+      if (inputEl) {
+        inputEl.addEventListener('input', _invalidateIfCompiled);
+        inputEl.addEventListener('change', _invalidateIfCompiled);
+      }
+    });
 
     document.addEventListener('keydown', _handleKeydown);
     lbState.mounted = true;

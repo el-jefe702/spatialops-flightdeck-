@@ -352,7 +352,10 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
     for wf_path in (CI_WORKFLOW_PATH, WORKFLOW_PATH):
         wf_text = wf_path.read_text(encoding="utf-8")
         assert 'cache-dependency-path: ".github/workflows/ci.yml"' not in wf_text
-        assert not re.search(r"pip install[^\n]*\b(?:pytest|ruff|mypy|fonttools|brotli|pre-commit)\b", wf_text)
+        assert not re.search(
+            r"pip install[^\n]*\b(?:pytest-xdist|pytest|ruff|mypy|fonttools|brotli|pre-commit)\b",
+            wf_text,
+        )
         wf_jobs = _extract_workflow_jobs(wf_text)
         for job_id in ("test", "lint"):
             job_body = wf_jobs[job_id]
@@ -363,9 +366,10 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
             assert "python -m pip install -r requirements-dev.txt" in job_body
         assert "pre-commit run --all-files" in wf_jobs["lint"]
 
-    # 4. requirements-dev.txt must pin pytest, fonttools, brotli, ruff, mypy, and pre-commit with ==
+    # 4. requirements-dev.txt must pin pytest, pytest-xdist, fonttools, brotli, ruff, mypy, and pre-commit with ==
     req_text = REQUIREMENTS_DEV_PATH.read_text(encoding="utf-8")
     assert re.search(r"^pytest==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
+    assert re.search(r"^pytest-xdist==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
     assert re.search(r"^fonttools==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
     assert re.search(r"^brotli==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)
     assert re.search(r"^ruff==[0-9]+(?:\.[0-9]+)+$", req_text, re.MULTILINE)

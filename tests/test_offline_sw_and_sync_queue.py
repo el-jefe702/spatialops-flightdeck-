@@ -455,12 +455,18 @@ const nav = {{
   get onLine() {{ return navOnline; }}
 }};
 
+const unrefSetTimeout = (fn, ms, ...args) => {{
+  const handle = setTimeout(fn, ms, ...args);
+  if (handle && typeof handle.unref === 'function') handle.unref();
+  return handle;
+}};
+
 const sandbox = {{
   window: win,
   document: doc,
   navigator: nav,
   console: {{ warn() {{}}, log() {{}}, error() {{}} }},
-  setTimeout,
+  setTimeout: unrefSetTimeout,
   clearTimeout,
   Promise,
   JSON,
@@ -586,6 +592,7 @@ vm.runInContext(shellCode, sandbox);
     queueLenAfter503: queueAfter503.length,
     queueLenAfterFailedFlush: queueAfterFailedFlush.length
   }}) + '\\n');
+  process.exit(0);
 }})();
 """
     out = _run_node(script)
