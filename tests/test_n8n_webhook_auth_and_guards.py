@@ -16,6 +16,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TELEGRAM_ROUTER_PATH = REPO_ROOT / "n8n" / "SpatialOps_FlightDeck_Telegram_Router.json"
 INTAKE_COMPILER_PATH = REPO_ROOT / "n8n" / "Dynamic_Intake_Compiler.json"
+ISOLATION_GUARD_PATH = REPO_ROOT / "n8n" / "WF_Common_Isolation_Guard.json"
 AUTO_DRAFT_PATH = REPO_ROOT / "n8n" / "FlightDeck_Deterministic_Doc_Auto_Draft.json"
 SMOKE_TEST_PATH = REPO_ROOT / "scripts" / "n8n_webhook_smoke_test.py"
 
@@ -413,10 +414,12 @@ def test_dynamic_intake_compiler_rejects_traversal_job_id(bad_job_id: str) -> No
 
 def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     wf = _load_json(INTAKE_COMPILER_PATH)
+    guard_wf = _load_json(ISOLATION_GUARD_PATH)
     norm_js = _get_node(wf, "Normalize Tier 1 Isolation")["parameters"]["jsCode"]
+    guard_js = _get_node(guard_wf, "Normalize & Enforce Fail-Closed Isolation")["parameters"]["jsCode"]
     merge_js = _get_node(wf, "Merge Intake JSON")["parameters"]["jsCode"]
     assert "INTERNAL_TENANT_IDS" not in merge_js
-    assert "Normalize Tier 1 Isolation" in merge_js
+    assert "Invoke Isolation Guard" in merge_js
 
     tier1 = {
         "Tenant ID": "spatialops",
@@ -429,12 +432,16 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     assert proc_norm.returncode == 0, proc_norm.stderr
     norm_items = json.loads(proc_norm.stdout)
 
+    proc_guard = _run_code_node(guard_js, norm_items)
+    assert proc_guard.returncode == 0, proc_guard.stderr
+    guard_items = json.loads(proc_guard.stdout)
+
     proc = _run_code_node(
         merge_js,
         [{"tier2_field": "ok"}],
         node_refs={
             "Page 1 - Tier 1 Baseline": [tier1],
-            "Normalize Tier 1 Isolation": norm_items,
+            "Invoke Isolation Guard": guard_items,
         },
     )
     assert proc.returncode == 0, proc.stderr
@@ -444,7 +451,7 @@ def test_dynamic_intake_compiler_accepts_safe_job_id() -> None:
     assert out["job_id"] == "MAT-20261226-001"
     assert out["compiled_pdf"] == "/data/compiled/spatialops/MAT-20261226-001.pdf"
 
-    # Without Normalize Tier 1 Isolation output, Merge Intake JSON fails closed
+    # Without Invoke Isolation Guard output, Merge Intake JSON fails closed
     proc_bypass = _run_code_node(
         merge_js,
         [{"tier2_field": "ok"}],
