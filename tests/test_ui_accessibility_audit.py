@@ -1405,4 +1405,3 @@ def test_header_sync_badge_axtree_button_role_and_live_announcements() -> None:
     finally:
         server.shutdown()
         server.server_close()
-
