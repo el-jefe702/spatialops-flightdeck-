@@ -122,11 +122,11 @@
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
           <div class="flex items-center justify-between">
-            <span class="font-label text-label-sm text-on-surface-variant">VOICE / NOTES</span>
-            <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">mic</span>
+            <span class="font-label text-label-sm text-on-surface-variant">DISCOVERY NOTES</span>
+            <span class="material-symbols-outlined text-tertiary text-title-md" aria-hidden="true">description</span>
           </div>
           <span id="voice-metric-state" class="font-headline text-headline-md text-on-surface">Not Run</span>
-          <span class="font-mono text-mono-sm text-tertiary">MANUAL ENTRY OR REINJECT</span>
+          <span class="font-mono text-mono-sm text-tertiary">NOTES OR SPEC REINJECT</span>
         </article>
 
         <article class="panel-elevation border border-outline-variant rounded-md p-lg flex flex-col justify-between gap-sm">
@@ -159,22 +159,36 @@
           </div>
         </section>
 
-        <section aria-label="Optional Voice Interview and Million-O-Meter" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
+        <section aria-label="Discovery Notes and Million-O-Meter" class="panel-elevation border border-outline-variant rounded-md p-xl flex flex-col justify-between gap-lg">
           <div class="flex flex-col gap-lg">
             <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-md">
               <div class="flex flex-wrap items-center justify-between gap-md">
                 <div class="flex items-center gap-sm">
-                  <span class="material-symbols-outlined text-primary text-title-md" aria-hidden="true">mic</span>
-                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Optional Voice Interview</h2>
+                  <span class="inline-flex items-center text-primary shrink-0" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5m-1.414-9.414a2 2 0 1 1 2.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                    </svg>
+                  </span>
+                  <h2 class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">Discovery Notes &amp; Transcript Paste</h2>
                 </div>
-                <button id="voice-interview-btn" type="button" data-recording="false" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="inline-flex shrink-0 items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer">
-                  <span id="voice-btn-icon" class="material-symbols-outlined text-body-md" aria-hidden="true">mic</span>
-                  <span id="voice-btn-label" data-design-text-token="label-sm">Start Voice Interview</span>
+                <button id="voice-interview-btn" type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="inline-flex shrink-0 items-center gap-xs px-md py-xs rounded bg-primary-container text-on-primary-container border border-primary font-label text-label-sm transition-colors duration-state-change ease-state-change cursor-pointer">
+                  <span id="voice-btn-icon" class="inline-flex items-center shrink-0" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5m-1.414-9.414a2 2 0 1 1 2.828 2.828L11.828 15H9v-2.828l8.586-8.586z"/>
+                    </svg>
+                  </span>
+                  <span id="voice-btn-label" data-design-text-token="label-sm">Add Discovery Notes</span>
                 </button>
               </div>
               <p id="voice-transcript-box" class="font-mono text-mono-sm text-on-surface-variant leading-relaxed">
-                Optional: capture founder voice notes to resolve OPEN items directly into locked JSON.
+                Paste a call transcript or enter manual discovery notes to extract locked facts into the ledger.
               </p>
+              <div class="flex flex-wrap items-center gap-sm">
+                <button id="fd-s01-notes-reinject-btn" type="button" class="inline-flex items-center gap-xs px-sm py-xs rounded bg-surface-container text-on-surface-variant border border-outline-variant font-mono text-mono-sm hover:border-primary hover:text-primary cursor-pointer transition-colors">
+                  <span aria-hidden="true">↻</span>
+                  <span>Re-inject JSON Spec</span>
+                </button>
+              </div>
             </div>
 
             <div class="p-lg rounded bg-surface border border-outline-variant flex flex-col gap-md">
@@ -239,34 +253,49 @@
     });
 
     document.getElementById('voice-interview-btn').addEventListener('click', function () {
-      const label = document.getElementById('voice-btn-label');
-      const metric = document.getElementById('voice-metric-state');
       const box = document.getElementById('voice-transcript-box');
       const notesInput = document.getElementById('fd-voice-textarea');
+      const hasNotes = Boolean(notesInput && notesInput.value && notesInput.value.trim());
 
-      if (metric) metric.textContent = 'Manual Entry · Active';
-      if (label) label.textContent = 'Paste Notes / Re-inject';
-      if (box) {
-        box.textContent = 'Live browser voice transcription is unavailable here. Enter manual discovery notes below or open Re-inject Code / Spec to submit a validated JSON payload.';
+      if (!notesInput) {
+        if (typeof openReinjectModal === 'function') {
+          openReinjectModal({ defaultStage: '02', triggerEl: this });
+        }
+        return;
       }
-      if (notesInput && typeof notesInput.focus === 'function') {
-        notesInput.focus();
-      } else if (typeof openReinjectModal === 'function') {
-        openReinjectModal({ defaultStage: '02', triggerEl: this });
+
+      if (!hasNotes) {
+        if (box) {
+          box.textContent = 'Enter discovery notes or paste a call transcript below, then click Add Discovery Notes to extract locked facts.';
+        }
+        if (typeof notesInput.focus === 'function') {
+          notesInput.focus();
+        }
       }
     });
+
+    const openStage01Reinject = function (triggerEl) {
+      if (typeof openReinjectModal === 'function') {
+        const notesEl = document.getElementById('fd-voice-textarea');
+        openReinjectModal({
+          defaultStage: '02',
+          triggerEl: triggerEl,
+          initialSummary: notesEl && notesEl.value ? notesEl.value.trim() : undefined
+        });
+      }
+    };
 
     const s01ReinjectBtn = document.getElementById('fd-s01-reinject-btn');
     if (s01ReinjectBtn) {
       s01ReinjectBtn.addEventListener('click', function () {
-        if (typeof openReinjectModal === 'function') {
-          const notesEl = document.getElementById('fd-voice-textarea');
-          openReinjectModal({
-            defaultStage: '02',
-            triggerEl: s01ReinjectBtn,
-            initialSummary: notesEl && notesEl.value ? notesEl.value.trim() : undefined
-          });
-        }
+        openStage01Reinject(s01ReinjectBtn);
+      });
+    }
+
+    const s01NotesReinjectBtn = document.getElementById('fd-s01-notes-reinject-btn');
+    if (s01NotesReinjectBtn) {
+      s01NotesReinjectBtn.addEventListener('click', function () {
+        openStage01Reinject(s01NotesReinjectBtn);
       });
     }
 

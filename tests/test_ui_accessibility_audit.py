@@ -1219,3 +1219,49 @@ def test_sc1411_control_border_nontext_contrast_all_views_and_tma_themes() -> No
         assert switch_ratios[switch_id] >= 3.75, (
             f"Switch #{switch_id} track contrast {switch_ratios[switch_id]}:1 below expected >= 3.75:1"
         )
+
+
+def test_stage01_discovery_notes_replaces_voice_interview_chrome() -> None:
+    stage01_html = (
+        DASHBOARD_DIR / "stage_01_build_solution_planner_01b" / "code.html"
+    ).read_text(encoding="utf-8")
+    actions_js = (DASHBOARD_DIR / "assets" / "flightdeck-actions.js").read_text(encoding="utf-8")
+
+    for forbidden in (
+        "Start Voice Interview",
+        "Optional Voice Interview",
+        "VOICE / NOTES",
+        'data-recording="false"',
+        "Live browser voice transcription is unavailable",
+    ):
+        assert forbidden not in stage01_html, f"Stage 01 HTML must not contain misleading copy/attr: {forbidden}"
+        assert forbidden not in actions_js, f"flightdeck-actions.js must not contain misleading copy/attr: {forbidden}"
+
+    assert "SpeechRecognition" not in actions_js, "Dead SpeechRecognition branch must be removed from flightdeck-actions.js"
+
+    # Preserved DOM hooks and honest discovery notes copy
+    for expected in (
+        'id="voice-metric-state"',
+        'id="voice-interview-btn"',
+        'id="voice-btn-icon"',
+        'id="voice-btn-label"',
+        'id="voice-transcript-box"',
+        "DISCOVERY NOTES",
+        "NOTES OR SPEC REINJECT",
+        "Discovery Notes &amp; Transcript Paste",
+        "Add Discovery Notes",
+        "openReinjectModal",
+    ):
+        assert expected in stage01_html, f"Stage 01 HTML missing expected hook/copy: {expected}"
+
+    for expected_js in (
+        'id="fd-voice-textarea"',
+        'for="fd-voice-textarea"',
+        "Discovery notes or pasted transcript",
+        "Paste a call transcript or type discovery notes here...",
+        "window.__fdStage01VoiceTracker",
+        "window.__fdHydrateStage01Voice",
+        "/api/stage01/voice",
+    ):
+        assert expected_js in actions_js, f"flightdeck-actions.js missing expected hook/copy: {expected_js}"
+
