@@ -593,14 +593,36 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if validated_rows:
                     with db.pg_transaction(tenant_id) as conn:
                         db._ensure_tenant_pg(conn, tenant_id, now=now)
+                        explicit_ids = [item["matter_id"] for item in validated_rows if item["matter_id"]]
+                        existing_ids: set[str] = set()
+                        if len(explicit_ids) == 1:
+                            if conn.execute(
+                                "SELECT 1 FROM matters WHERE tenant_id = %s AND matter_id = %s",
+                                (tenant_id, explicit_ids[0]),
+                            ).fetchone():
+                                existing_ids.add(explicit_ids[0])
+                        elif explicit_ids:
+                            placeholders = ", ".join(["%s"] * len(explicit_ids))
+                            existing_rows = conn.execute(
+                                f"SELECT matter_id FROM matters WHERE tenant_id = %s AND matter_id IN ({placeholders})",
+                                (tenant_id, *explicit_ids),
+                            ).fetchall()
+                            existing_ids = {row["matter_id"] for row in existing_rows}
+                        auto_count = sum(1 for item in validated_rows if not item["matter_id"])
+                        reserved_ids = [mid for mid in explicit_ids if mid not in existing_ids]
+                        allocated_ids = iter(
+                            db.allocate_matter_id_batch(
+                                conn,
+                                tenant_id,
+                                auto_count,
+                                date_str=now[:10],
+                                reserved_ids=reserved_ids,
+                            )
+                        )
                         for item in validated_rows:
                             mid = item["matter_id"]
                             if mid:
-                                exists = conn.execute(
-                                    "SELECT 1 FROM matters WHERE tenant_id = %s AND matter_id = %s",
-                                    (tenant_id, mid),
-                                ).fetchone()
-                                if exists:
+                                if mid in existing_ids:
                                     errors.append(
                                         {
                                             "row": item["row"],
@@ -611,7 +633,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                                     )
                                     continue
                             else:
-                                mid = db.generate_next_matter_id(conn, tenant_id=tenant_id)
+                                mid = next(allocated_ids)
                             db._seed_matter_pg(
                                 conn,
                                 tenant_id,
@@ -635,48 +657,71 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                                 }
                             )
             else:
-                with db.get_write_conn() as conn:
-                    for item in validated_rows:
-                        mid = item["matter_id"]
-                        if mid:
-                            exists = conn.execute(
+                if validated_rows:
+                    with db.get_write_conn() as conn:
+                        explicit_ids = [item["matter_id"] for item in validated_rows if item["matter_id"]]
+                        existing_ids = set()
+                        if len(explicit_ids) == 1:
+                            if conn.execute(
                                 "SELECT 1 FROM matters WHERE tenant_id = ? AND matter_id = ?",
-                                (tenant_id, mid),
-                            ).fetchone()
-                            if exists:
-                                errors.append(
-                                    {
-                                        "row": item["row"],
-                                        "matter_id": mid,
-                                        "error": "duplicate_matter_id",
-                                        "message": f"Matter '{mid}' already exists.",
-                                    }
-                                )
-                                continue
-                        else:
-                            mid = db.generate_next_matter_id(conn, tenant_id=tenant_id)
-                        db.seed_matter(
-                            conn,
-                            tenant_id,
-                            mid,
-                            item["entity"],
-                            item["isolated"],
-                            now,
-                            selected_stage=item["selected_stage"],
-                            nickname=item["nickname"],
-                            intake_summary=item["intake_summary"],
-                            is_demo=False,
+                                (tenant_id, explicit_ids[0]),
+                            ).fetchone():
+                                existing_ids.add(explicit_ids[0])
+                        elif explicit_ids:
+                            placeholders = ", ".join(["?"] * len(explicit_ids))
+                            existing_rows = conn.execute(
+                                f"SELECT matter_id FROM matters WHERE tenant_id = ? AND matter_id IN ({placeholders})",
+                                (tenant_id, *explicit_ids),
+                            ).fetchall()
+                            existing_ids = {row["matter_id"] for row in existing_rows}
+                        auto_count = sum(1 for item in validated_rows if not item["matter_id"])
+                        reserved_ids = [mid for mid in explicit_ids if mid not in existing_ids]
+                        allocated_ids = iter(
+                            db.allocate_matter_id_batch(
+                                conn,
+                                tenant_id,
+                                auto_count,
+                                date_str=now[:10],
+                                reserved_ids=reserved_ids,
+                            )
                         )
-                        created.append(
-                            {
-                                "row": item["row"],
-                                "matter_id": mid,
-                                "entity": item["entity"],
-                                "isolated": item["isolated"],
-                                "selectedStage": item["selected_stage"],
-                                "nickname": item["nickname"],
-                            }
-                        )
+                        for item in validated_rows:
+                            mid = item["matter_id"]
+                            if mid:
+                                if mid in existing_ids:
+                                    errors.append(
+                                        {
+                                            "row": item["row"],
+                                            "matter_id": mid,
+                                            "error": "duplicate_matter_id",
+                                            "message": f"Matter '{mid}' already exists.",
+                                        }
+                                    )
+                                    continue
+                            else:
+                                mid = next(allocated_ids)
+                            db.seed_matter(
+                                conn,
+                                tenant_id,
+                                mid,
+                                item["entity"],
+                                item["isolated"],
+                                now,
+                                selected_stage=item["selected_stage"],
+                                nickname=item["nickname"],
+                                intake_summary=item["intake_summary"],
+                                is_demo=False,
+                            )
+                            created.append(
+                                {
+                                    "row": item["row"],
+                                    "matter_id": mid,
+                                    "entity": item["entity"],
+                                    "isolated": item["isolated"],
+                                    "selectedStage": item["selected_stage"],
+                                    "nickname": item["nickname"],
+                                }
+                            )
 
         errors.sort(key=lambda e: e.get("row", 0))
         all_forbidden = bool(errors) and all(e.get("error") == "FORBIDDEN_AVENUE" for e in errors)
