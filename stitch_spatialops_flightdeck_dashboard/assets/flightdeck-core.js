@@ -3511,18 +3511,21 @@ function applyServerStateLocal(serverState) {
 }
 function advanceSelectedStage(nextStage, eventMessage, options) {
  const opts = options && typeof options === 'object' ? options : {}, cur = loadState();
+ const payload = Object.assign({}, opts.patch && typeof opts.patch === 'object' ? opts.patch : null, { selectedStage: nextStage });
  const finish = (res) => {
-  const next = saveLocalOnly({ selectedStage: nextStage });
+  const next = (res && res.data && typeof res.data === 'object' && res.data.matter_id)
+   ? applyServerStateLocal(res.data)
+   : saveLocalOnly(payload);
   if (typeof refreshStepperVisuals === 'function') refreshStepperVisuals(next);
   if (typeof opts.onSuccess === 'function') opts.onSuccess(next, res);
   if (opts.route) navigateTo(opts.route, opts.toastMessage);
   return res;
  };
  if (!String(cur.matter_id || '').trim()) return Promise.resolve(finish({ ok: true, status: 200, data: null }));
- return syncRemoteState({ selectedStage: nextStage }, eventMessage, cur.selectedStage, opts).then((res) => {
+ return syncRemoteState(payload, eventMessage, cur.selectedStage, opts).then((res) => {
   if (!res || !res.ok) {
    const handled409 = res && res.status === 409 && res.data && (res.data.error === 'QUOTE_BRAKE_ENGAGED' || res.data.error === 'STATE_CONFLICT');
-   if (!handled409) showToast((res && res.errorMessage) || opts.errorMessage || 'Failed to advance stage', 'error');
+   if (!handled409) showToast((res && ((res.data && res.data.message) || res.errorMessage)) || opts.errorMessage || 'Failed to advance stage', 'error');
    if (typeof opts.onError === 'function') opts.onError(res);
    return res;
   }
