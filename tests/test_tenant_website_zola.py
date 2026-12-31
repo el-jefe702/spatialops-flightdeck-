@@ -567,4 +567,3 @@ def test_site_stale_transitions_across_brand_and_asset_edits_and_rebuilds(
     assert h_build3.status_code == 200
     assert h_build3.json_body["published"]["site_stale"] is False
     assert brand_publisher.get_tenant_publish_status("meridian-ops")["site_stale"] is False
-

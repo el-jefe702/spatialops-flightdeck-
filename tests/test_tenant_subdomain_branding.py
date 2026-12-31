@@ -599,4 +599,3 @@ if (!elems['site-build-summary'].textContent.includes('Site compiled & atomicall
 """
         proc = subprocess.run([node_bin, "-e", script, str(ui_js_path)], capture_output=True, text=True, check=False)
         assert proc.returncode == 0, f"Node UI check failed: {proc.stderr}"
-

@@ -799,4 +799,3 @@ def test_zola_templates_render_cta_and_contact_with_auto_escaping_zero_js_and_fo
     # Accessible :focus-visible styling in site.css
     assert ".fd-cta-link:focus-visible" in site_css
     assert ".fd-footer-contact:focus-visible" in site_css
-
