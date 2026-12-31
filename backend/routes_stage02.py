@@ -20,13 +20,13 @@ import db
 import doc_helpers
 import job_runner
 import ollama_helpers
-from request_helpers import resolve_brand_tenant_scope, resolve_tenant_or_400, validate_optional_matter_id
+from request_helpers import prepare_stage_post_request, resolve_brand_tenant_scope
 import stage_guards
 from svg_sanitizer import sanitize_svg
 from doc_helpers import (
     safe_slug_filename, list_matter_files,
     strip_forbidden_markers, parse_discovery,
-    fallback_discovery_questions, validate_matter_id, validate_revision,
+    fallback_discovery_questions, validate_revision,
     is_blocked_db_file,
 )
 
@@ -81,6 +81,28 @@ def _svg_brand_palette(
 
 def _svg_esc(value: Any) -> str:
     return html.escape(str(value or ""), quote=True)
+
+
+def _resolve_stage02_brand(
+    self: Any,
+    body: dict[str, Any],
+    entity: str,
+) -> tuple[bool, str | None, str | None, str, dict[str, Any] | None]:
+    """Resolve brand scope and load branding config for Stage 02 generate/revise."""
+    ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
+    if not ok_brand_scope:
+        return False, None, None, "", None
+    try:
+        if tenant_slug:
+            entity_key = "it_whitelabel"
+            brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
+        else:
+            entity_key = branding.resolve_entity_key(entity)
+            brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
+    except (ValueError, LookupError) as exc:
+        self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        return False, None, None, "", None
+    return True, tenant_slug, brand_tenant_id, entity_key, brand
 
 
 def _build_jewelry_tree_scad(
@@ -389,61 +411,36 @@ def _sync_bom_csv_for_revision(
 
 def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02/generate":
-        if not db.require_write(self):
+        principal: Any = None
+
+        def _check_cad_rbac(st: dict[str, Any], valid_mid: str, clean_body: dict[str, Any]) -> bool:
+            nonlocal principal
+            principal = db.get_handler_principal(self)
+            ok_cad_rbac, cad_rbac_code, cad_rbac_err = stage_guards.check_cad_archetype_rbac(
+                principal, st, clean_body, matter_id=valid_mid
+            )
+            if not ok_cad_rbac:
+                self._send_json(cad_rbac_code, cad_rbac_err)
+                return False
             return True
-        principal = db.get_handler_principal(self)
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
+
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage02/generate",
+            validate_state_revision=True,
+            in_lock_check=_check_cad_rbac,
+        )
+        if ctx is None:
             return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                try:
-                    rev = validate_revision(state.get("revision", "v1.1"))
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02/generate", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-                ok_cad_rbac, cad_rbac_code, cad_rbac_err = stage_guards.check_cad_archetype_rbac(
-                    principal, state, body, matter_id=mid
-                )
-                if not ok_cad_rbac:
-                    self._send_json(cad_rbac_code, cad_rbac_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
+        rev = ctx.revision or "v1.1"
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
-        if not ok_brand_scope:
-            return True
-        try:
-            if tenant_slug:
-                entity_key = "it_whitelabel"
-                brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
-            else:
-                entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
-        except (ValueError, LookupError) as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        ok_brand, tenant_slug, brand_tenant_id, entity_key, brand = _resolve_stage02_brand(
+            self, body, entity
+        )
+        if not ok_brand or brand is None:
             return True
         is_whitelabel = (entity_key == "it_whitelabel") or bool(tenant_slug)
         display_name = brand["display_name"]
@@ -772,49 +769,20 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage02/revise":
-        if not db.require_write(self):
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage02/revise",
+        )
+        if ctx is None:
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02/revise", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
         slug = mid
         entity = state.get("entity", "SpatialOps")
-        ok_brand_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(self, body)
-        if not ok_brand_scope:
-            return True
-        try:
-            if tenant_slug:
-                entity_key = "it_whitelabel"
-                brand = branding.load_brand(entity_key, white_label=True, tenant_slug=tenant_slug)
-            else:
-                entity_key = branding.resolve_entity_key(entity)
-                brand = branding.load_brand(entity_key, tenant_id=brand_tenant_id)
-        except (ValueError, LookupError) as exc:
-            self._send_json(422, {"status": "ERROR", "error": "invalid_brand", "detail": str(exc)})
+        ok_brand, tenant_slug, brand_tenant_id, entity_key, brand = _resolve_stage02_brand(
+            self, body, entity
+        )
+        if not ok_brand or brand is None:
             return True
         is_whitelabel = (entity_key == "it_whitelabel") or bool(tenant_slug)
         display_name = brand["display_name"]
@@ -1143,35 +1111,14 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage02/save":
-        if not db.require_write(self):
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage02/save",
+        )
+        if ctx is None:
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02/save", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
         safe_name = safe_slug_filename(str(body.get("name") or ""))
         if not safe_name:
             self._send_json(400, {"error": "valid filename is required"})
@@ -1277,35 +1224,14 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage02/delete":
-        if not db.require_write(self):
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage02/save",
+        )
+        if ctx is None:
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02/save", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
         raw_name = str(body.get("name") or "").strip()
         if (
             not raw_name

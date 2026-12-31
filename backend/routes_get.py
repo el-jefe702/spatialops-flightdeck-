@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -92,6 +93,57 @@ def _resolve_job_tenant_filter(
     if tenant_id is None:
         return False, None
     return True, tenant_id
+
+
+def _validate_active_matter_id(
+    self: Any,
+    state: dict[str, Any],
+    *,
+    send_body: bool = True,
+) -> str | None:
+    """Validate state['matter_id'], sending HTTP 400 invalid_matter_id on ValueError."""
+    try:
+        return validate_matter_id(state["matter_id"])
+    except ValueError:
+        self._send_json(
+            400,
+            {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))},
+            send_body=send_body,
+        )
+        return None
+
+
+def _load_authorized_matter_state(
+    self: Any,
+    qs: dict[str, list[str]],
+    matter_id: str | None,
+    *,
+    send_body: bool = True,
+    after_load_in_lock: Callable[[str, dict[str, Any]], tuple[bool, Any]] | None = None,
+) -> tuple[bool, str, dict[str, Any], Any]:
+    """Resolve tenant, check matter access, and load state under a single non-nested STATE_LOCK."""
+    tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
+    if tenant_id is None:
+        return False, "", {}, None
+    ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+    if not ok_access:
+        return False, "", {}, None
+    extra: Any = None
+    try:
+        with STATE_LOCK:
+            state = db.get_state(tenant_id, scoped_mid)
+            if after_load_in_lock is not None:
+                ok_after, extra = after_load_in_lock(tenant_id, state)
+                if not ok_after:
+                    return False, "", {}, None
+    except LookupError:
+        self._send_json(
+            404,
+            {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+            send_body=send_body,
+        )
+        return False, "", {}, None
+    return True, tenant_id, state, extra
 
 
 def handle_get(self: Any, send_body: bool = True) -> None:
@@ -425,41 +477,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/state":
-        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
-        if tenant_id is None:
-            return
-        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
-        if not ok_access:
-            return
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-        except LookupError:
-            self._send_json(
-                404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
-                send_body=send_body,
-            )
+        ok_state, _tenant_id, state, _ = _load_authorized_matter_state(
+            self, qs, matter_id, send_body=send_body
+        )
+        if not ok_state:
             return
         self._send_json(200, state, send_body=send_body)
         return
 
     if path == "/api/stage03m1/quote":
-        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
-        if tenant_id is None:
-            return
-        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
-        if not ok_access:
-            return
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-        except LookupError:
-            self._send_json(
-                404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
-                send_body=send_body,
-            )
+        ok_state, tenant_id, state, _ = _load_authorized_matter_state(
+            self, qs, matter_id, send_body=send_body
+        )
+        if not ok_state:
             return
         self._send_json(
             200,
@@ -559,21 +589,10 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, safe_payload, send_body=send_body)
         return
     if path == "/api/stage02/files":
-        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
-        if tenant_id is None:
-            return
-        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
-        if not ok_access:
-            return
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-        except LookupError:
-            self._send_json(
-                404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
-                send_body=send_body,
-            )
+        ok_state, tenant_id, state, _ = _load_authorized_matter_state(
+            self, qs, matter_id, send_body=send_body
+        )
+        if not ok_state:
             return
         is_admin = db.get_handler_principal(self).is_admin()
         if not state.get("matter_id"):
@@ -591,10 +610,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
                 send_body=send_body,
             )
             return
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+        mid = _validate_active_matter_id(self, state, send_body=send_body)
+        if mid is None:
             return
         prefix = doc_helpers.matter_prefix(mid, tenant_id=tenant_id)
         files_payload: dict[str, Any] = {
@@ -618,29 +635,16 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
-        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
-        if tenant_id is None:
-            return
-        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
-        if not ok_access:
-            return
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-        except LookupError:
-            self._send_json(
-                404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
-                send_body=send_body,
-            )
+        ok_state, tenant_id, state, _ = _load_authorized_matter_state(
+            self, qs, matter_id, send_body=send_body
+        )
+        if not ok_state:
             return
         if not state.get("matter_id"):
             self._send_json(404, {"error": "no_active_matter"}, send_body=send_body)
             return
-        try:
-            mid = validate_matter_id(state["matter_id"])
-        except ValueError:
-            self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
+        mid = _validate_active_matter_id(self, state, send_body=send_body)
+        if mid is None:
             return
         raw_name = (qs.get("name", [""])[0] or "").strip()
         if (
@@ -700,35 +704,30 @@ def handle_get(self: Any, send_body: bool = True) -> None:
 
     if path == "/api/stage05/bundle":
         import zipfile
-        tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
-        if tenant_id is None:
-            return
-        ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
-        if not ok_access:
-            return
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                if not state.get("matter_id"):
-                    self._send_json(404, {"error": "no_active_matter", "tenant_id": tenant_id}, send_body=send_body)
-                    return
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))}, send_body=send_body)
-                    return
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "GET /api/stage05/bundle", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err, send_body=send_body)
-                    return
-        except LookupError:
-            self._send_json(
-                404,
-                {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
-                send_body=send_body,
+
+        def _check_bundle_in_lock(tid: str, st: dict[str, Any]) -> tuple[bool, str | None]:
+            if not st.get("matter_id"):
+                self._send_json(404, {"error": "no_active_matter", "tenant_id": tid}, send_body=send_body)
+                return False, None
+            valid_mid = _validate_active_matter_id(self, st, send_body=send_body)
+            if valid_mid is None:
+                return False, None
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                "GET /api/stage05/bundle", st, matter_id=valid_mid
             )
+            if not ok_guard:
+                self._send_json(guard_code, guard_err, send_body=send_body)
+                return False, None
+            return True, valid_mid
+
+        ok_state, tenant_id, state, mid = _load_authorized_matter_state(
+            self,
+            qs,
+            matter_id,
+            send_body=send_body,
+            after_load_in_lock=_check_bundle_in_lock,
+        )
+        if not ok_state or mid is None:
             return
         ok_art, art_code, art_payload = stage_guards.check_route_artifact_preconditions(
             "GET /api/stage05/bundle", state, tenant_id=tenant_id, matter_id=mid

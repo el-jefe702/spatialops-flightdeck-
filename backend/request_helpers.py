@@ -1,6 +1,8 @@
 """Shared HTTP request validation and tenant-resolution helpers for FlightDeck route handlers."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 import math
 from typing import Any
 import urllib.parse
@@ -8,9 +10,13 @@ import urllib.parse
 try:
     import branding
     import db
+    import doc_helpers
+    import stage_guards
 except ImportError:
     from backend import branding  # type: ignore[no-redef]
     from backend import db  # type: ignore[no-redef]
+    from backend import doc_helpers  # type: ignore[no-redef]
+    from backend import stage_guards  # type: ignore[no-redef]
 
 _NON_WHITELABEL_AVENUES: tuple[str, ...] = ("SpatialOps", "SLCreations", "Defiant Fungi")
 _DEFAULT_TENANT_IDS: frozenset[str] = frozenset({db.DEFAULT_TENANT_ID, "spatialops-internal"})
@@ -328,3 +334,132 @@ def resolve_effective_white_label(
     if requested_white_label is None:
         return bool(default_white_label)
     return bool(requested_white_label)
+
+
+@dataclass(frozen=True)
+class StagePostContext:
+    """Validated request context returned by prepare_stage_post_request for stage POST routes."""
+
+    body: dict[str, Any]
+    tenant_id: str
+    matter_id: str
+    state: dict[str, Any]
+    revision: str | None = None
+    matter_scoped: bool = True
+    tenant_slug: str | None = None
+    brand_tenant_id: str | None = None
+
+
+def prepare_stage_post_request(
+    handler: Any,
+    body: dict[str, Any],
+    *,
+    route_key: str,
+    check_avenue_access: bool = False,
+    validate_state_revision: bool = False,
+    require_matter_state: bool = True,
+    resolve_brand_scope: bool = False,
+    pre_tenant_check: Callable[[dict[str, Any]], bool] | None = None,
+    post_tenant_check: Callable[[dict[str, Any], str], bool] | None = None,
+    in_lock_check: Callable[[dict[str, Any], str, dict[str, Any]], bool] | None = None,
+) -> StagePostContext | None:
+    """Run the standard fail-closed stage POST preamble and return a StagePostContext or None.
+
+    Execution order:
+      1. db.require_write
+      2. stage_guards.strip_untrusted_bypass_keys
+      3. Optional pre_tenant_check(clean_body)
+      4. resolve_tenant_or_400
+      5. Optional resolve_brand_tenant_scope (when resolve_brand_scope=True) and post_tenant_check
+      6. validate_optional_matter_id
+      7. If require_matter_state=False and matter_id is absent, return unscoped context without locking
+      8. db.check_matter_access
+      9. Optional db.require_avenue_access (when check_avenue_access=True and body['entity'] is not None)
+     10. Under db.STATE_LOCK: db.get_state, doc_helpers.validate_matter_id,
+         optional doc_helpers.validate_revision, stage_guards.check_route_preconditions,
+         and optional in_lock_check(state, matter_id, clean_body).
+    """
+    if not db.require_write(handler):
+        return None
+    clean_body = stage_guards.strip_untrusted_bypass_keys(body)
+    if pre_tenant_check is not None and not pre_tenant_check(clean_body):
+        return None
+    tenant_id = resolve_tenant_or_400(handler, body=clean_body)
+    if tenant_id is None:
+        return None
+    tenant_slug: str | None = None
+    brand_tenant_id: str | None = None
+    if resolve_brand_scope:
+        ok_scope, tenant_slug, brand_tenant_id = resolve_brand_tenant_scope(handler, clean_body)
+        if not ok_scope:
+            return None
+    if post_tenant_check is not None and not post_tenant_check(clean_body, tenant_id):
+        return None
+    ok_mid, req_mid = validate_optional_matter_id(handler, clean_body)
+    if not ok_mid:
+        return None
+    if not require_matter_state and req_mid is None:
+        return StagePostContext(
+            body=clean_body,
+            tenant_id=tenant_id,
+            matter_id="",
+            state={},
+            revision=None,
+            matter_scoped=False,
+            tenant_slug=tenant_slug,
+            brand_tenant_id=brand_tenant_id,
+        )
+    ok_access, scoped_mid = db.check_matter_access(handler, req_mid)
+    if not ok_access:
+        return None
+    if (
+        check_avenue_access
+        and clean_body.get("entity") is not None
+        and not db.require_avenue_access(handler, str(clean_body.get("entity")))
+    ):
+        return None
+    rev: str | None = None
+    try:
+        with db.STATE_LOCK:
+            state = db.get_state(tenant_id, scoped_mid)
+            try:
+                mid = doc_helpers.validate_matter_id(state["matter_id"])
+            except ValueError:
+                handler._send_json(
+                    400,
+                    {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))},
+                )
+                return None
+            if validate_state_revision:
+                try:
+                    rev = doc_helpers.validate_revision(state.get("revision", "v1.1"))
+                except ValueError:
+                    handler._send_json(
+                        400,
+                        {"error": "invalid_revision", "revision": str(state.get("revision"))},
+                    )
+                    return None
+            ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                route_key, state, matter_id=mid
+            )
+            if not ok_guard:
+                handler._send_json(guard_code, guard_err)
+                return None
+            if in_lock_check is not None and not in_lock_check(state, mid, clean_body):
+                return None
+    except LookupError:
+        handler._send_json(
+            404,
+            {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+        )
+        return None
+    return StagePostContext(
+        body=clean_body,
+        tenant_id=tenant_id,
+        matter_id=mid,
+        state=state,
+        revision=rev,
+        matter_scoped=True,
+        tenant_slug=tenant_slug,
+        brand_tenant_id=brand_tenant_id,
+    )

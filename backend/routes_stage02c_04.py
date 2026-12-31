@@ -23,6 +23,7 @@ import job_runner
 from request_helpers import (
     is_white_label_locked,
     parse_float_field,
+    prepare_stage_post_request,
     request_tenant_slug,
     resolve_brand_tenant_scope,
     resolve_effective_white_label,
@@ -548,56 +549,39 @@ def _run_stage02c_zola_site_build(
 
 def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/stage02c/compile":
-        if not db.require_write(self):
-            return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        waiver_flags = stage_guards.extract_stage02c_waiver_flags(body)
-        principal = db.get_handler_principal(self)
-        if waiver_flags and not principal.is_admin():
-            self._send_json(
-                403,
-                {
-                    "error": "FORBIDDEN_ADMIN_ONLY",
-                    "message": "Stage 02c QA waivers require internal_admin role.",
-                    "role": principal.role,
-                    "tenant_id": principal.tenant_id,
-                    "waiver_flags": waiver_flags,
-                },
-            )
-            return True
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                try:
-                    rev = validate_revision(state.get("revision", "v1.1"))
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02c/compile", state, matter_id=mid
+        waiver_flags: list[str] = []
+        principal: Any = None
+
+        def _check_stage02c_waiver(clean_body: dict[str, Any]) -> bool:
+            nonlocal waiver_flags, principal
+            waiver_flags = stage_guards.extract_stage02c_waiver_flags(clean_body)
+            principal = db.get_handler_principal(self)
+            if waiver_flags and not principal.is_admin():
+                self._send_json(
+                    403,
+                    {
+                        "error": "FORBIDDEN_ADMIN_ONLY",
+                        "message": "Stage 02c QA waivers require internal_admin role.",
+                        "role": principal.role,
+                        "tenant_id": principal.tenant_id,
+                        "waiver_flags": waiver_flags,
+                    },
                 )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
+                return False
             return True
+
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage02c/compile",
+            check_avenue_access=True,
+            validate_state_revision=True,
+            pre_tenant_check=_check_stage02c_waiver,
+        )
+        if ctx is None:
+            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
+        rev = ctx.revision or "v1.1"
         slug = mid
         nick = state.get("nickname") or ""
         brief = state.get("intake_summary") or ""
@@ -1212,42 +1196,17 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage02c/compile-site":
-        if not db.require_write(self):
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage02c/compile-site",
+            check_avenue_access=True,
+            validate_state_revision=True,
+        )
+        if ctx is None:
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                try:
-                    rev = validate_revision(state.get("revision", "v1.1"))
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02c/compile-site", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
+        rev = ctx.revision or "v1.1"
         slug = mid
         ok_brand, brand, white_label = _resolve_matter_brand(self, state, body, tenant_id=tenant_id)
         if not ok_brand or brand is None:
@@ -1374,46 +1333,25 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage03m2/invoice":
-        if not db.require_write(self):
+        def _check_invoice_ingress_isolation(clean_body: dict[str, Any]) -> bool:
+            ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(clean_body)
+            if not ok_iso_cls and iso_cls_err is not None:
+                self._send_json(400, iso_cls_err)
+                return False
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(body)
-        if not ok_iso_cls and iso_cls_err is not None:
-            self._send_json(400, iso_cls_err)
+
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage03m2/invoice",
+            check_avenue_access=True,
+            validate_state_revision=True,
+            pre_tenant_check=_check_invoice_ingress_isolation,
+        )
+        if ctx is None:
             return True
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                try:
-                    rev = validate_revision(state.get("revision", "v1.1"))
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage03m2/invoice", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
+        rev = ctx.revision or "v1.1"
         slug = mid
         nick = state.get("nickname") or ""
         summary = strip_forbidden_markers(state.get("intake_summary") or "")
@@ -2102,44 +2040,24 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/stage04/commit":
-        if not db.require_write(self):
+        def _check_commit_ingress_isolation(clean_body: dict[str, Any]) -> bool:
+            ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(clean_body)
+            if not ok_iso_cls and iso_cls_err is not None:
+                self._send_json(400, iso_cls_err)
+                return False
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        ok_iso_cls, iso_cls_err, _ = integrations.validate_ingress_isolation_fields(body)
-        if not ok_iso_cls and iso_cls_err is not None:
-            self._send_json(400, iso_cls_err)
+
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/stage04/commit",
+            validate_state_revision=True,
+            pre_tenant_check=_check_commit_ingress_isolation,
+        )
+        if ctx is None:
             return True
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                try:
-                    rev = validate_revision(state.get("revision", "v1.1"))
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_revision", "revision": str(state.get("revision"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage04/commit", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
+        rev = ctx.revision or "v1.1"
         isolated = bool(state.get("isolated", True))
         route_prefix = "/[CLIENT-ISOLATED]/" if isolated else "/INTERNAL/"
         drive_path = f"{route_prefix}{mid}/"
@@ -2462,15 +2380,19 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/templates/letterhead/compile":
-        if not db.require_write(self):
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/templates/letterhead/compile",
+            require_matter_state=False,
+            resolve_brand_scope=True,
+        )
+        if ctx is None:
             return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-        ok_scope, scoped_tenant_slug, brand_tid = resolve_brand_tenant_scope(self, body)
-        if not ok_scope:
-            return True
+        body = ctx.body
+        tenant_id = ctx.tenant_id
+        scoped_tenant_slug = ctx.tenant_slug
+        brand_tid = ctx.brand_tenant_id
         _LETTERHEAD_CONTROL_KEYS = {
             "tenant_id",
             "tenant_slug",
@@ -2485,36 +2407,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "revision",
             "strict_warnings",
         }
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-
-        matter_scoped = req_mid is not None
-        state: dict[str, Any] = {}
-        mid = ""
+        matter_scoped = ctx.matter_scoped
+        state = ctx.state
+        mid = ctx.matter_id
         rev = "v1.0"
         req_tenant_slug: str | None = None
         if matter_scoped:
-            ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-            if not ok_access:
-                return True
-            try:
-                with STATE_LOCK:
-                    state = db.get_state(tenant_id, scoped_mid)
-                    try:
-                        mid = validate_matter_id(state["matter_id"])
-                    except ValueError:
-                        self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                        return True
-                    ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                        "POST /api/templates/letterhead/compile", state, matter_id=mid
-                    )
-                    if not ok_guard:
-                        self._send_json(guard_code, guard_err)
-                        return True
-            except LookupError:
-                self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-                return True
             raw_rev = body.get("revision") or state.get("revision", "v1.1")
             try:
                 rev = validate_revision(raw_rev)
@@ -2831,51 +2729,34 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         return True
 
     if path == "/api/templates/compile":
-        if not db.require_write(self):
-            return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
-        template_name = str(body.get("template") or "").strip()
-        if template_name not in branding.DYNAMIC_TEMPLATES:
-            self._send_json(
-                400,
-                {
-                    "status": "ERROR",
-                    "error": "unknown_template",
-                    "template": template_name,
-                    "allowed": sorted(branding.DYNAMIC_TEMPLATES.keys()),
-                },
-            )
-            return True
+        template_name = ""
 
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
-            return True
-
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/templates/compile", state, matter_id=mid
+        def _check_template_allowlist(clean_body: dict[str, Any]) -> bool:
+            nonlocal template_name
+            template_name = str(clean_body.get("template") or "").strip()
+            if template_name not in branding.DYNAMIC_TEMPLATES:
+                self._send_json(
+                    400,
+                    {
+                        "status": "ERROR",
+                        "error": "unknown_template",
+                        "template": template_name,
+                        "allowed": sorted(branding.DYNAMIC_TEMPLATES.keys()),
+                    },
                 )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
+                return False
             return True
+
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key="POST /api/templates/compile",
+            check_avenue_access=True,
+            pre_tenant_check=_check_template_allowlist,
+        )
+        if ctx is None:
+            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
         try:
             rev = validate_revision(body.get("revision") or state.get("revision", "v1.1"))
         except ValueError:
@@ -3068,40 +2949,16 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         "/api/stage04/handoff_signoff": "handoff_signoff",
     }
     if path in _lifecycle_route_map:
-        if not db.require_write(self):
-            return True
-        body = stage_guards.strip_untrusted_bypass_keys(body)
         template_name = _lifecycle_route_map[path]
-
-        tenant_id = resolve_tenant_or_400(self, body=body)
-        if tenant_id is None:
+        ctx = prepare_stage_post_request(
+            self,
+            body,
+            route_key=f"POST {path}",
+            check_avenue_access=True,
+        )
+        if ctx is None:
             return True
-
-        ok_mid, req_mid = validate_optional_matter_id(self, body)
-        if not ok_mid:
-            return True
-        ok_access, scoped_mid = db.check_matter_access(self, req_mid)
-        if not ok_access:
-            return True
-        if body.get("entity") is not None and not db.require_avenue_access(self, str(body.get("entity"))):
-            return True
-        try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, scoped_mid)
-                try:
-                    mid = validate_matter_id(state["matter_id"])
-                except ValueError:
-                    self._send_json(400, {"error": "invalid_matter_id", "matter_id": str(state.get("matter_id"))})
-                    return True
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    f"POST {path}", state, matter_id=mid
-                )
-                if not ok_guard:
-                    self._send_json(guard_code, guard_err)
-                    return True
-        except LookupError:
-            self._send_json(404, {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid})
-            return True
+        body, tenant_id, state, mid = ctx.body, ctx.tenant_id, ctx.state, ctx.matter_id
         raw_rev = body.get("rev") if body.get("rev") is not None else state.get("revision", "v1.1")
         try:
             rev = validate_revision(raw_rev)
