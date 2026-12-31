@@ -77,19 +77,75 @@
     },
     "font_heading": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "enum": [
+        "Barlow",
+        "DejaVu Sans",
+        "Fira Code",
+        "IBM Plex Mono",
+        "Inter",
+        "JetBrains Mono",
+        "Lora",
+        "Roboto Mono",
+        "Source Code Pro",
+        "Space Grotesk",
+        "UnifrakturCook",
+        "UnifrakturMaguntia"
+      ]
     },
     "font_body": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "enum": [
+        "Barlow",
+        "DejaVu Sans",
+        "Fira Code",
+        "IBM Plex Mono",
+        "Inter",
+        "JetBrains Mono",
+        "Lora",
+        "Roboto Mono",
+        "Source Code Pro",
+        "Space Grotesk",
+        "UnifrakturCook",
+        "UnifrakturMaguntia"
+      ]
     },
     "font_mono": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "enum": [
+        "Barlow",
+        "DejaVu Sans",
+        "Fira Code",
+        "IBM Plex Mono",
+        "Inter",
+        "JetBrains Mono",
+        "Lora",
+        "Roboto Mono",
+        "Source Code Pro",
+        "Space Grotesk",
+        "UnifrakturCook",
+        "UnifrakturMaguntia"
+      ]
     },
     "font_caption": {
       "type": "string",
-      "minLength": 1
+      "minLength": 1,
+      "enum": [
+        "Barlow",
+        "DejaVu Sans",
+        "Fira Code",
+        "IBM Plex Mono",
+        "Inter",
+        "JetBrains Mono",
+        "Lora",
+        "Roboto Mono",
+        "Source Code Pro",
+        "Space Grotesk",
+        "UnifrakturCook",
+        "UnifrakturMaguntia"
+      ]
     }
   }
 }
