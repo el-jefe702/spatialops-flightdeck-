@@ -202,21 +202,22 @@ print('OK: all tracked JSON files pass json.loads()')
 "
 ```
 
-### 6. Release Container Verification Parity (`release.yml` / `build-and-verify` job)
+### 6. Release Container Verification Parity (`release.yml`)
 
-To reproduce the tag-release Buildx image build and container verification gates from `.github/workflows/release.yml` (which mirror the live Typst `0.15.1` and Zola `0.23.6` container checks in `.github/workflows/ci.yml`'s `docker-build` job without bundling `tests/` or `requirements-dev.txt` into the release tarball):
+To reproduce the release Buildx image build and unified container verification gate from `.github/workflows/release.yml` (which verifies both Typst `0.15.1` and Zola `0.23.6` in a single container run with a single `pip3 install` without bundling `tests/` or `requirements-dev.txt` into the release tarball):
 
 ```bash
 # 1. Build and load the release verification image with Buildx (CI uses --cache-from type=gha --cache-to type=gha,mode=max --load)
 docker buildx build --load -t spatialops-flightdeck:release-verify .
 
-# 2. Verify Typst 0.15.1, all 8 Typst container pytest modules (0 skipped), and strict parity
+# 2. Verify Typst 0.15.1, Zola 0.23.6, all 8 Typst + 2 Zola container pytest modules (0 skipped), and strict parity in one container run
 docker run --rm -i --entrypoint sh \
   -v "${PWD}:/workspace:ro" \
   -w /workspace \
   -e PYTHONDONTWRITEBYTECODE=1 \
   spatialops-flightdeck:release-verify -es <<'EOF'
 typst --version
+zola --version
 pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
 pytest -v -o cache_dir=/tmp/pytest_cache \
   tests/test_doc_helpers.py \
@@ -228,16 +229,6 @@ pytest -v -o cache_dir=/tmp/pytest_cache \
   tests/test_typst_determinism.py \
   tests/test_whitelabel_field_qa_templates.py
 python3 scripts/verify_typst_parity.py --strict-warnings
-EOF
-
-# 3. Verify Zola 0.23.6, both Zola container pytest modules (0 skipped), and 4-brand site parity
-docker run --rm -i --entrypoint sh \
-  -v "${PWD}:/workspace:ro" \
-  -w /workspace \
-  -e PYTHONDONTWRITEBYTECODE=1 \
-  spatialops-flightdeck:release-verify -es <<'EOF'
-zola --version
-pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
 pytest -v -o cache_dir=/tmp/pytest_cache \
   tests/test_zola_runner.py \
   tests/test_zola_compile_parity.py
@@ -245,7 +236,11 @@ python3 scripts/verify_zola_site_parity.py
 EOF
 ```
 
-- In `.github/workflows/release.yml`, `build-and-verify` builds from the extracted deterministic release tarball (`${VERIFY_DIR}/spatialops-flightdeck-${TAG}`) with `docker buildx build --cache-from type=gha --cache-to type=gha,mode=max --load`, then mounts `${{ github.workspace }}:/workspace:ro` read-only to execute the Typst and Zola test/parity gates before uploading the release artifact.
+- **Pre-publish CI gates:** `.github/workflows/release.yml` runs the full `test`, `lint`, `n8n-drift-check`, `encoding-check`, and `build-and-verify` jobs before `publish-release` can start.
+- **Tag & ancestry validation:** On `push` tag events, `build-and-verify` rejects any tag not matching strict semantic versioning (`^v[0-9]+\.[0-9]+\.[0-9]+$`, blocking slash-containing tags like `v1/beta` and pre-release suffixes) and verifies the tagged commit is an ancestor of `origin/main` (`git merge-base --is-ancestor HEAD origin/main`) before tarball staging or Docker builds start.
+- **Dry-run mode (`workflow_dispatch`):** Maintainers can trigger `.github/workflows/release.yml` manually via `workflow_dispatch` on `main` to run all verification gates, Buildx caching, and container parity checks using the sanitized bundle label `dry-run` (`release-bundle-dry-run`). `publish-release` is guarded by `if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')` so dry-runs never attest or publish a GitHub Release.
+- **Environment protection:** `publish-release` declares `environment: release` (requiring GitHub deployment environment approval when configured in repository settings) and grants `contents: write`, `id-token: write`, and `attestations: write` only to that job.
+- **Tarball verification:** `build-and-verify` builds from the extracted deterministic release tarball (`${VERIFY_DIR}/spatialops-flightdeck-${TAG}`) with `docker buildx build --cache-from type=gha --cache-to type=gha,mode=max --load`, then mounts `${{ github.workspace }}:/workspace:ro` read-only to execute the unified Typst and Zola test/parity gate before uploading the release artifact.
 
 ### 7. n8n Workflow Drift & Guard Check (`n8n-drift-check` job)
 

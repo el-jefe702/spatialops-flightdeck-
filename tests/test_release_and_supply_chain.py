@@ -84,9 +84,10 @@ def _assert_workflow_actions_pinned(workflow_path: Path, min_actions: int) -> li
 def test_release_workflow_permissions_pins_and_steps():
     text = WORKFLOW_PATH.read_text(encoding="utf-8")
 
-    # Triggered on v* tag pushes
-    assert 'tags:' in text
+    # Triggered on v* tag pushes and manual workflow_dispatch dry-runs
+    assert "tags:" in text
     assert '"v*"' in text or "'v*'" in text
+    assert re.search(r"^  workflow_dispatch:\s*$", text, re.MULTILINE)
 
     # Top-level permissions: contents: read and no packages: write anywhere
     assert re.search(r"^permissions:\n  contents: read\b", text, re.MULTILINE)
@@ -100,13 +101,9 @@ def test_release_workflow_permissions_pins_and_steps():
         re.MULTILINE,
     )
 
-    # Job-scoped permissions on release job
-    assert "contents: write" in text
-    assert "id-token: write" in text
-    assert "attestations: write" in text
-
     # Every third-party action is pinned to a full 40-char commit SHA
-    uses_lines = _assert_workflow_actions_pinned(WORKFLOW_PATH, min_actions=4)
+    uses_lines = _assert_workflow_actions_pinned(WORKFLOW_PATH, min_actions=14)
+    assert len(uses_lines) == 14
 
     # Required actions and tarball/checksum/buildx-verify steps
     assert any(ref.startswith("actions/attest-build-provenance@") for ref in uses_lines)
@@ -120,11 +117,48 @@ def test_release_workflow_permissions_pins_and_steps():
     assert "${{ github.workspace }}:/workspace:ro" in text
     assert "gh release create" in text
 
-    # Container verification gates run inside build-and-verify before uploading the release bundle
     jobs = _extract_workflow_jobs(text)
+
+    # Pre-publish core CI gates exist in release.yml
+    test_job = jobs["test"]
+    assert "pytest -v" in test_job
+    assert "scripts/subset_material_symbols.py --check" in test_job
+    assert "scripts/verify_typst_parity.py" in test_job
+
+    lint_job = jobs["lint"]
+    assert "py_compile" in lint_job
+    assert "ruff check ." in lint_job
+    assert "mypy backend/ mcp/ scripts/ colab/" in lint_job
+    assert "pre-commit run --all-files --show-diff-on-failure" in lint_job
+
+    n8n_job = jobs["n8n-drift-check"]
+    assert "scripts/lint_n8n_workflows.py" in n8n_job
+    assert "scripts/check_n8n_drift.py" in n8n_job
+
+    enc_job = jobs["encoding-check"]
+    assert "scripts/check_encoding.py" in enc_job
+
+    # Tag/ancestry validation and dry-run label resolution happen before tarball staging
     build_job = jobs["build-and-verify"]
+    assert "fetch-depth: 0" in build_job
+    stage_idx = build_job.index("Package deterministic release tarball and SHA256SUMS")
+    pre_stage = build_job[:stage_idx]
+    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in pre_stage
+    assert "git merge-base --is-ancestor HEAD origin/main" in pre_stage
+    assert 'RELEASE_LABEL="dry-run"' in pre_stage
+
+    # Artifact upload uses the sanitized release-meta label (safe on dry-run and validated tags)
+    assert "name: release-bundle-${{ steps.release-meta.outputs.label }}" in build_job
+    assert "dist/spatialops-flightdeck-${{ steps.release-meta.outputs.label }}.tar.gz" in build_job
+
+    # Container verification gates run inside build-and-verify before uploading the release bundle
     upload_idx = build_job.index("actions/upload-artifact@")
     pre_upload = build_job[:upload_idx]
+
+    # Single container pip3 install (merged Typst + Zola container execution)
+    assert pre_upload.count("pip3 install") == 1, (
+        f"Expected exactly 1 container pip3 install in build-and-verify, found {pre_upload.count('pip3 install')}"
+    )
 
     # Do not bundle tests/ or requirements-dev.txt into the release tarball
     staged_files, staged_dirs = _parse_release_staged_paths(text)
@@ -153,6 +187,107 @@ def test_release_workflow_permissions_pins_and_steps():
     for token in expected_container_checks:
         assert token in pre_upload, f"Missing release container verification gate before upload: {token}"
 
+    # publish-release depends on all verification gates, skips dry-runs, and requires environment: release
+    publish_job = jobs["publish-release"]
+    for required_need in ("test", "lint", "n8n-drift-check", "encoding-check", "build-and-verify"):
+        assert re.search(rf"^\s*-\s*{re.escape(required_need)}\s*$", publish_job, re.MULTILINE), (
+            f"publish-release must depend on {required_need}"
+        )
+    assert (
+        "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in publish_job
+    )
+    assert re.search(r"^    environment:\s*release\s*$", publish_job, re.MULTILINE)
+
+    # Write and attestation permissions are scoped only to publish-release
+    assert "contents: write" in publish_job
+    assert "id-token: write" in publish_job
+    assert "attestations: write" in publish_job
+    for non_publish_id, job_body in jobs.items():
+        if non_publish_id == "publish-release":
+            continue
+        assert "contents: write" not in job_body, f"{non_publish_id} must not grant contents: write"
+        assert "id-token: write" not in job_body, f"{non_publish_id} must not grant id-token: write"
+        assert "attestations: write" not in job_body, f"{non_publish_id} must not grant attestations: write"
+
+
+def _extract_release_validation_script(workflow_text: str) -> str:
+    match = re.search(
+        r"      - name: Validate release tag and resolve bundle label\n"
+        r"        id: release-meta\n"
+        r"        shell: bash\n"
+        r"        run: \|\n"
+        r"((?:          .*\n|\n)+?)"
+        r"(?=      - name: )",
+        workflow_text,
+    )
+    assert match, "Could not locate release-meta validation script in release.yml"
+    lines = match.group(1).splitlines()
+    return "\n".join(line[10:] if line.startswith(" " * 10) else line for line in lines) + "\n"
+
+
+def test_release_tag_validation_script_enforces_semver_main_ancestry_and_dry_run(tmp_path):
+    script = _extract_release_validation_script(WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+    # Create a bare origin repo and a working clone with main + an unmerged feature commit
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)], check=True, capture_output=True)
+    subprocess.run(["git", "clone", str(origin), str(work)], check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=work, check=True)
+    subprocess.run(["git", "config", "user.name", "CI"], cwd=work, check=True)
+
+    (work / "README.md").write_text("main commit\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=work, check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=work, check=True, capture_output=True)
+    main_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+
+    def _run_validation(event_name: str, ref_name: str, sha: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        gh_out = tmp_path / f"github_output_{event_name}_{ref_name.replace('/', '_')}"
+        gh_out.write_text("", encoding="utf-8")
+        env = os.environ.copy()
+        env.update(
+            {
+                "GITHUB_EVENT_NAME": event_name,
+                "GITHUB_REF_NAME": ref_name,
+                "GITHUB_SHA": sha,
+                "GITHUB_OUTPUT": str(gh_out),
+            }
+        )
+        res = subprocess.run(["bash", "-c", script], cwd=work, env=env, capture_output=True, text=True)
+        return res, gh_out.read_text(encoding="utf-8")
+
+    # 1. Valid semver tag on origin/main succeeds and emits label=v1.2.3
+    res_ok, out_ok = _run_validation("push", "v1.2.3", main_sha)
+    assert res_ok.returncode == 0, res_ok.stderr
+    assert "label=v1.2.3\n" in out_ok
+
+    # 2. Malformed slash tag v1/beta fails immediately
+    res_slash, _ = _run_validation("push", "v1/beta", main_sha)
+    assert res_slash.returncode != 0
+    assert "Invalid release tag" in res_slash.stderr
+
+    # 3. Non-semver pre-release tag fails immediately
+    res_pre, _ = _run_validation("push", "v1.2.3-rc1", main_sha)
+    assert res_pre.returncode != 0
+    assert "Invalid release tag" in res_pre.stderr
+
+    # 4. workflow_dispatch dry-run succeeds and emits sanitized label=dry-run
+    res_dry, out_dry = _run_validation("workflow_dispatch", "main", main_sha)
+    assert res_dry.returncode == 0, res_dry.stderr
+    assert "label=dry-run\n" in out_dry
+
+    # 5. Valid semver tag on an unmerged branch commit (not an ancestor of origin/main) fails
+    subprocess.run(["git", "checkout", "-b", "feature-unmerged"], cwd=work, check=True, capture_output=True)
+    (work / "unmerged.txt").write_text("unmerged\n", encoding="utf-8")
+    subprocess.run(["git", "add", "unmerged.txt"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-m", "unmerged feature"], cwd=work, check=True)
+    feat_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+
+    res_unmerged, _ = _run_validation("push", "v1.2.4", feat_sha)
+    assert res_unmerged.returncode != 0
+    assert "not an ancestor of origin/main" in res_unmerged.stderr
+
 
 def _extract_workflow_jobs(text: str) -> dict[str, str]:
     jobs_match = re.search(r"^jobs:\n(.*)$", text, re.MULTILINE | re.DOTALL)
@@ -169,7 +304,7 @@ def _extract_workflow_jobs(text: str) -> dict[str, str]:
 
 
 def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
-    # 1. All 9 jobs across all 3 workflows must define explicit timeout-minutes
+    # 1. All 13 jobs across all 3 workflows must define explicit timeout-minutes
     expected_timeouts = {
         CI_WORKFLOW_PATH: {
             "test": 15,
@@ -183,6 +318,10 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
             "encoding-check": 5,
         },
         WORKFLOW_PATH: {
+            "test": 15,
+            "lint": 5,
+            "n8n-drift-check": 5,
+            "encoding-check": 5,
             "build-and-verify": 20,
             "publish-release": 10,
         },
@@ -209,19 +348,20 @@ def test_ci_and_release_workflows_triggers_timeouts_and_pip_caching():
         re.MULTILINE,
     )
 
-    # 3. ci.yml must key pip cache on requirements-dev.txt + pyproject.toml and use pinned installs
-    ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
-    assert 'cache-dependency-path: ".github/workflows/ci.yml"' not in ci_text
-    assert not re.search(r"pip install[^\n]*\b(?:pytest|ruff|mypy|fonttools|brotli|pre-commit)\b", ci_text)
-    ci_jobs = _extract_workflow_jobs(ci_text)
-    for job_id in ("test", "lint"):
-        job_body = ci_jobs[job_id]
-        assert re.search(
-            r"cache-dependency-path:\s*\|\n\s+requirements-dev\.txt\n\s+pyproject\.toml\b",
-            job_body,
-        ), f"ci.yml:{job_id} must key pip cache on requirements-dev.txt and pyproject.toml"
-        assert "python -m pip install -r requirements-dev.txt" in job_body
-    assert "pre-commit run --all-files" in ci_jobs["lint"]
+    # 3. ci.yml and release.yml must key pip cache on requirements-dev.txt + pyproject.toml and use pinned installs
+    for wf_path in (CI_WORKFLOW_PATH, WORKFLOW_PATH):
+        wf_text = wf_path.read_text(encoding="utf-8")
+        assert 'cache-dependency-path: ".github/workflows/ci.yml"' not in wf_text
+        assert not re.search(r"pip install[^\n]*\b(?:pytest|ruff|mypy|fonttools|brotli|pre-commit)\b", wf_text)
+        wf_jobs = _extract_workflow_jobs(wf_text)
+        for job_id in ("test", "lint"):
+            job_body = wf_jobs[job_id]
+            assert re.search(
+                r"cache-dependency-path:\s*\|\n\s+requirements-dev\.txt\n\s+pyproject\.toml\b",
+                job_body,
+            ), f"{wf_path.name}:{job_id} must key pip cache on requirements-dev.txt and pyproject.toml"
+            assert "python -m pip install -r requirements-dev.txt" in job_body
+        assert "pre-commit run --all-files" in wf_jobs["lint"]
 
     # 4. requirements-dev.txt must pin pytest, fonttools, brotli, ruff, mypy, and pre-commit with ==
     req_text = REQUIREMENTS_DEV_PATH.read_text(encoding="utf-8")
