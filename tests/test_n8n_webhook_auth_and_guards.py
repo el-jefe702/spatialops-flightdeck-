@@ -16,6 +16,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TELEGRAM_ROUTER_PATH = REPO_ROOT / "n8n" / "SpatialOps_FlightDeck_Telegram_Router.json"
 INTAKE_COMPILER_PATH = REPO_ROOT / "n8n" / "Dynamic_Intake_Compiler.json"
+AUTO_DRAFT_PATH = REPO_ROOT / "n8n" / "FlightDeck_Deterministic_Doc_Auto_Draft.json"
 SMOKE_TEST_PATH = REPO_ROOT / "scripts" / "n8n_webhook_smoke_test.py"
 
 EXPECTED_ERROR_WORKFLOW_ID = "51wm6aCPgbnUSRSC"
@@ -177,8 +178,13 @@ def test_telegram_parse_command_accepts_authorized_sender_and_validates_reinject
         assert "MAT-YYYYMMDD-NNN" in out_bad["rejectionMessage"]
 
 
-def _eval_n8n_expression(expr_raw: str, item: dict[str, Any]) -> Any:
-    """Evaluate an n8n `={{ ... }}` expression in Node.js with `$json` bound to `item`."""
+def _eval_n8n_expression(
+    expr_raw: str,
+    item: dict[str, Any],
+    *,
+    node_refs: dict[str, list[dict[str, Any]]] | None = None,
+) -> Any:
+    """Evaluate an n8n `={{ ... }}` expression in Node.js with `$json` and `$()` bound."""
     node_bin = shutil.which("node")
     if not node_bin:
         pytest.skip("node binary not available in PATH")
@@ -187,13 +193,19 @@ def _eval_n8n_expression(expr_raw: str, item: dict[str, Any]) -> Any:
         expr = raw[3:-2].strip()
     else:
         return raw
+    payload = {"item": item, "nodeRefs": node_refs or {}}
     harness = (
-        "const $json = JSON.parse(process.argv[1]);\n"
-        "const fn = new Function('$json', 'return (' + process.argv[2] + ');');\n"
-        "process.stdout.write(JSON.stringify(fn($json)));\n"
+        "const cfg = JSON.parse(process.argv[1]);\n"
+        "const $json = cfg.item;\n"
+        "const $ = (name) => ({\n"
+        "  first: () => ((cfg.nodeRefs[name] || [])[0] ? { json: cfg.nodeRefs[name][0] } : undefined),\n"
+        "  all: () => (cfg.nodeRefs[name] || []).map(j => ({ json: j })),\n"
+        "});\n"
+        "const fn = new Function('$json', '$', 'return (' + process.argv[2] + ');');\n"
+        "process.stdout.write(JSON.stringify(fn($json, $)));\n"
     )
     proc = subprocess.run(
-        [node_bin, "-e", harness, json.dumps(item), expr],
+        [node_bin, "-e", harness, json.dumps(payload), expr],
         capture_output=True,
         text=True,
         check=False,
@@ -540,7 +552,29 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                 return
 
             if self.path == "/webhook/flightdeck-doc-autodraft":
-                self._send(400, {"ok": False})
+                matter_id = str(body.get("matter_id") or "").strip()
+                if not smoke.CANONICAL_MATTER_ID_RE.fullmatch(matter_id):
+                    self._send(400, {"ok": False, "error": "invalid_matter_id"})
+                else:
+                    kind = str(body.get("kind") or "all").strip().lower()
+                    if kind not in ("spec", "bom", "cad", "all"):
+                        kind = "all"
+                    self._send(
+                        200,
+                        {
+                            "status": "DRAFTED_AWAITING_HUMAN_GATE",
+                            "matter_id": matter_id,
+                            "doc_type": str(body.get("doc_type") or kind),
+                            "kind": kind,
+                            "source": str(body.get("source") or "n8n-autodraft"),
+                            "gate": str(body.get("gate") or "PRE_BUILD_HUMAN_GATE"),
+                            "isolation": "CLIENT-ISOLATED",
+                            "generated": [f"{matter_id}_Spec_revA.md"],
+                            "files": [{"name": f"{matter_id}_Spec_revA.md", "size": 1024}],
+                            "state": {"matter_id": matter_id, "gates": {"02": "FILES_PRODUCED"}},
+                            "cad_archetype": None,
+                        },
+                    )
                 return
 
             if self.path == "/webhook/flightdeck-print-batch":
@@ -1251,3 +1285,143 @@ def test_full_suite_aborts_on_preflight_failure_unless_skipped(
     assert rc_skip == 0
     assert suite_called is True
     assert "N8N WEBHOOK SMOKE TEST PASSED" in out_skip
+
+
+def test_autodraft_workflow_aligns_with_stage02_contract_and_preserves_output() -> None:
+    wf = _load_json(AUTO_DRAFT_PATH)
+    assert wf["id"] == "1LbsHxu3AJD1pK66"
+    assert wf["settings"]["errorWorkflow"] == EXPECTED_ERROR_WORKFLOW_ID
+
+    # 1. Verify wiring: Has Matter ID? -> Validate Draft Gate & Payload -> Draft Strict JSON -> Respond Drafted (200) / 502
+    has_matter_outputs = wf["connections"]["Has Matter ID?"]["main"]
+    assert [edge["node"] for edge in has_matter_outputs[0]] == ["Validate Draft Gate & Payload"]
+    assert [edge["node"] for edge in has_matter_outputs[1]] == ["Respond Missing Matter ID (400)"]
+
+    validate_outputs = wf["connections"]["Validate Draft Gate & Payload"]["main"]
+    assert [edge["node"] for edge in validate_outputs[0]] == ["Draft Strict JSON (FlightDeck + Ollama)"]
+
+    draft_outputs = wf["connections"]["Draft Strict JSON (FlightDeck + Ollama)"]["main"]
+    assert [edge["node"] for edge in draft_outputs[0]] == ["Respond Drafted (200)"]
+    assert [edge["node"] for edge in draft_outputs[1]] == ["Respond Upstream Error (502)"]
+
+    # 2. Verify Draft Strict JSON (FlightDeck + Ollama) timeout, onError, retryOnFail, and headers
+    draft_node = _get_node(wf, "Draft Strict JSON (FlightDeck + Ollama)")
+    assert draft_node["retryOnFail"] is False
+    assert draft_node["onError"] == "continueErrorOutput"
+    assert draft_node["parameters"]["options"]["timeout"] >= 30000
+    assert draft_node["parameters"]["options"]["timeout"] == 45000
+    headers = {
+        h["name"]: h["value"]
+        for h in draft_node["parameters"]["headerParameters"]["parameters"]
+    }
+    assert headers["X-Tenant-Id"] == "={{ $json.tenant_id }}"
+    assert "kind" in draft_node["parameters"]["jsonBody"]
+
+    # 3. Verify Validate Draft Gate & Payload Code node behavior across doc_type/kind/optional fields
+    validate_node = _get_node(wf, "Validate Draft Gate & Payload")
+    validate_js = validate_node["parameters"]["jsCode"]
+    assert "process.env" not in validate_js
+
+    guard_internal = {
+        "tenant_id": "spatialops",
+        "isolation": "INTERNAL",
+        "isolated": False,
+        "is_external_tenant": False,
+        "isolation_guard_applied": True,
+        "internal_connectors_allowed": True,
+        "allow_qdrant_768d": True,
+        "qdrant_768d_indexing": True,
+    }
+
+    cases = [
+        # (input_overrides, expected_kind, expected_doc_type)
+        ({"matter_id": "mat-20261230-001", "doc_type": "spec"}, "spec", "spec"),
+        ({"matter_id": "MAT-20261230-002", "doc_type": "invoice"}, "bom", "invoice"),
+        ({"matter_id": "MAT-20261230-003", "doc_type": "cad", "cad_archetype": "vertical_stand", "cad_params": {"dim_base_d": 140}, "tenant_slug": "acme-wl"}, "cad", "cad"),
+        ({"matter_id": "MAT-20261230-004", "doc_type": "invoice", "kind": "spec"}, "spec", "invoice"),
+        ({"matter_id": "MAT-20261230-005", "doc_type": "mystery_type"}, "all", "mystery_type"),
+        ({"matter_id": "MAT-20261230-006"}, "all", "all"),
+    ]
+    for overrides, expected_kind, expected_doc_type in cases:
+        item = {**guard_internal, **overrides}
+        proc = _run_code_node(
+            validate_js,
+            [item],
+            node_refs={"Invoke Isolation Guard": [guard_internal]},
+        )
+        assert proc.returncode == 0, proc.stderr
+        [validated] = json.loads(proc.stdout)
+        assert validated["matter_id"] == overrides["matter_id"].upper()
+        assert validated["tenant_id"] == "spatialops"
+        assert validated["kind"] == expected_kind
+        assert validated["doc_type"] == expected_doc_type
+        assert validated["isolation"] == "INTERNAL"
+
+        # Evaluate Draft Strict JSON jsonBody expression
+        serialized_req = _eval_n8n_expression(draft_node["parameters"]["jsonBody"], validated)
+        req_body = json.loads(serialized_req)
+        assert req_body["matter_id"] == overrides["matter_id"].upper()
+        assert req_body["tenant_id"] == "spatialops"
+        assert req_body["kind"] == expected_kind
+        if "cad_archetype" in overrides:
+            assert req_body["cad_archetype"] == "vertical_stand"
+            assert req_body["cad_params"] == {"dim_base_d": 140}
+            assert req_body["tenant_slug"] == "acme-wl"
+        else:
+            assert "cad_archetype" not in req_body
+            assert "cad_params" not in req_body
+            assert "tenant_slug" not in req_body
+
+    # 4. Verify Respond Drafted (200) expression preserves Stage 02 output + request metadata
+    respond_node = _get_node(wf, "Respond Drafted (200)")
+    respond_expr = respond_node["parameters"]["responseBody"]
+    assert "$('Validate Draft Gate & Payload').first().json" in respond_expr
+    assert "$json.cad_archetype ?? null" in respond_expr
+
+    validated_spec = {
+        "matter_id": "MAT-20261230-001",
+        "doc_type": "spec",
+        "kind": "spec",
+        "source": "n8n-autodraft",
+        "gate": "PRE_BUILD_HUMAN_GATE",
+        "isolation": "CLIENT-ISOLATED",
+    }
+    stage02_spec_resp = {
+        "generated": ["MAT-20261230-001_Spec_revA.md"],
+        "files": [{"name": "MAT-20261230-001_Spec_revA.md", "size": 512}],
+        "state": {"matter_id": "MAT-20261230-001", "gates": {"02": "FILES_PRODUCED"}},
+    }
+    spec_out = json.loads(
+        _eval_n8n_expression(
+            respond_expr,
+            stage02_spec_resp,
+            node_refs={"Validate Draft Gate & Payload": [validated_spec]},
+        )
+    )
+    assert spec_out == {
+        "status": "DRAFTED_AWAITING_HUMAN_GATE",
+        "matter_id": "MAT-20261230-001",
+        "doc_type": "spec",
+        "kind": "spec",
+        "source": "n8n-autodraft",
+        "gate": "PRE_BUILD_HUMAN_GATE",
+        "isolation": "CLIENT-ISOLATED",
+        "generated": ["MAT-20261230-001_Spec_revA.md"],
+        "files": [{"name": "MAT-20261230-001_Spec_revA.md", "size": 512}],
+        "state": {"matter_id": "MAT-20261230-001", "gates": {"02": "FILES_PRODUCED"}},
+        "cad_archetype": None,
+    }
+
+    stage02_cad_resp = {
+        **stage02_spec_resp,
+        "cad_archetype": "vertical_stand",
+    }
+    cad_out = json.loads(
+        _eval_n8n_expression(
+            respond_expr,
+            stage02_cad_resp,
+            node_refs={"Validate Draft Gate & Payload": [{**validated_spec, "doc_type": "cad", "kind": "cad"}]},
+        )
+    )
+    assert cad_out["cad_archetype"] == "vertical_stand"
+    assert cad_out["kind"] == "cad"
