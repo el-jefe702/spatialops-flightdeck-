@@ -9,10 +9,12 @@
   --tma-accent-text: var(--tg-theme-button-text-color, #0B0A10);
   --tma-link: var(--tg-theme-link-color, #7DD3FC);
   --tma-secondary: #D030F0;
+  --tma-secondary-text: #0B0A10;
   --tma-isolated-text: #E879F9;
   --tma-success: #22C55E;
   --tma-warn: #F59E0B;
   --tma-danger: #FF5449;
+  --tma-danger-text: #0B0A10;
   --tma-border: rgba(148, 163, 184, 0.24);
   --tma-border-control: #64748B;
   --tma-border-strong: rgba(0, 242, 255, 0.45);
@@ -30,10 +32,13 @@ html.fd-tma-light {
   --tma-accent: var(--tg-theme-button-color, #0369A1);
   --tma-accent-text: var(--tg-theme-button-text-color, #FFFFFF);
   --tma-link: var(--tg-theme-link-color, #0369A1);
+  --tma-secondary: #86198F;
+  --tma-secondary-text: #FFFFFF;
   --tma-isolated-text: #86198F;
   --tma-success: #15803D;
   --tma-warn: #B45309;
   --tma-danger: #B91C1C;
+  --tma-danger-text: #FFFFFF;
   --fd-accent-cyan: var(--tma-accent);
   --fd-bg-canvas: var(--tma-bg);
   --fd-bg-panel: var(--tma-surface);
@@ -43,6 +48,13 @@ html.fd-tma-light {
   --fd-text-secondary: var(--tma-text);
   --fd-text-muted: var(--tma-muted);
   --fd-accent-error: var(--tma-danger);
+  --fd-on-error: #FFFFFF;
+  --fd-conflict-local-fg: #075985;
+  --fd-conflict-local-bg: #E0F2FE;
+  --fd-conflict-server-fg: #92400E;
+  --fd-conflict-server-bg: #FEF3C7;
+  --fd-conflict-error-fg: #991B1B;
+  --fd-conflict-error-bg: #FEF2F2;
   --tma-border: rgba(15, 23, 42, 0.16);
   --tma-border-control: #64748B;
   --tma-border-strong: rgba(3, 105, 161, 0.55);
@@ -1357,7 +1369,9 @@ body[data-tma-app="true"] .fd-modal-body p {
 }
 
 body[data-tma-app="true"] .fd-modal-body .fd-conflict-table-wrap .fd-conflict-empty {
+  background: var(--fd-bg-canvas);
   color: #CBD5E1;
+  color: var(--fd-text-secondary);
 }
 
 body[data-tma-app="true"] .fd-modal-panel > div:last-child {
@@ -1394,13 +1408,13 @@ body[data-tma-app="true"] .fd-modal-confirm {
 
 body[data-tma-app="true"] .fd-modal-panel.border-secondary .fd-modal-confirm {
   background: var(--tma-secondary);
-  color: #FFFFFF;
+  color: var(--tma-secondary-text);
   border-color: var(--tma-secondary);
 }
 
 body[data-tma-app="true"] .fd-modal-panel.border-error .fd-modal-confirm {
   background: var(--tma-danger);
-  color: #FFFFFF;
+  color: var(--tma-danger-text);
   border-color: var(--tma-danger);
 }
 

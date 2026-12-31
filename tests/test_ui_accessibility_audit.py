@@ -626,6 +626,184 @@ def test_tma_semantic_nav_skip_link_and_aa_light_tokens() -> None:
     assert ".tma-skip-link:focus" in tma_css
 
 
+def _parse_css_custom_properties(block: str) -> dict[str, str]:
+    props: dict[str, str] = {}
+    for match in re.finditer(r"(--[a-zA-Z0-9_-]+)\s*:\s*([^;]+);", block):
+        props[match.group(1).strip()] = match.group(2).strip()
+    return props
+
+
+def _resolve_css_color(
+    value: str,
+    tokens: dict[str, str],
+    *,
+    backdrop: tuple[int, int, int] = (11, 10, 16),
+    depth: int = 0,
+) -> tuple[int, int, int]:
+    assert depth < 8, f"Cyclic CSS token reference while resolving {value!r}"
+    raw = value.strip()
+    if raw.startswith("var(") and raw.endswith(")"):
+        inner = raw[4:-1].strip()
+        # Split on the first top-level comma (respecting nested var(...) calls)
+        paren_depth = 0
+        comma_idx = -1
+        for idx, ch in enumerate(inner):
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")":
+                paren_depth -= 1
+            elif ch == "," and paren_depth == 0:
+                comma_idx = idx
+                break
+        if comma_idx >= 0:
+            var_name = inner[:comma_idx].strip()
+            fallback = inner[comma_idx + 1 :].strip()
+        else:
+            var_name = inner
+            fallback = ""
+        if var_name in tokens:
+            return _resolve_css_color(tokens[var_name], tokens, backdrop=backdrop, depth=depth + 1)
+        assert fallback, f"Unresolved CSS variable {var_name!r} with no fallback"
+        return _resolve_css_color(fallback, tokens, backdrop=backdrop, depth=depth + 1)
+
+    hex_match = re.fullmatch(r"#([0-9a-fA-F]{6})", raw)
+    if hex_match:
+        h = hex_match.group(1)
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+    rgba_match = re.fullmatch(
+        r"rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9]*\.?[0-9]+)\s*\)",
+        raw,
+    )
+    if rgba_match:
+        r, g, b = (int(rgba_match.group(i)) for i in (1, 2, 3))
+        alpha = float(rgba_match.group(4))
+        br, bg, bb = backdrop
+        return (
+            round(r * alpha + br * (1.0 - alpha)),
+            round(g * alpha + bg * (1.0 - alpha)),
+            round(b * alpha + bb * (1.0 - alpha)),
+        )
+
+    raise AssertionError(f"Unsupported CSS color format: {raw!r}")
+
+
+def _wcag22_contrast_ratio(fg_rgb: tuple[int, int, int], bg_rgb: tuple[int, int, int]) -> float:
+    def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+        linear = []
+        for channel in rgb:
+            c = channel / 255.0
+            linear.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    l1 = _relative_luminance(fg_rgb)
+    l2 = _relative_luminance(bg_rgb)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def test_tma_sync_recovery_modal_semantic_contrast_tokens() -> None:
+    polish_css = POLISH_CSS.read_text(encoding="utf-8")
+    tma_css = (DASHBOARD_DIR / "assets" / "flightdeck-tma.css").read_text(encoding="utf-8")
+
+    polish_root_match = re.search(r":root\s*\{([^}]*)\}", polish_css, re.DOTALL)
+    tma_root_match = re.search(r":root\s*\{([^}]*)\}", tma_css, re.DOTALL)
+    tma_light_match = re.search(r"html\.fd-tma-light\s*\{([^}]*)\}", tma_css, re.DOTALL)
+    assert polish_root_match is not None
+    assert tma_root_match is not None
+    assert tma_light_match is not None
+
+    dark_tokens = {
+        **_parse_css_custom_properties(polish_root_match.group(1)),
+        **_parse_css_custom_properties(tma_root_match.group(1)),
+    }
+    light_tokens = {
+        **dark_tokens,
+        **_parse_css_custom_properties(tma_light_match.group(1)),
+    }
+
+    required_polish_tokens = (
+        "--fd-on-error",
+        "--fd-conflict-local-fg",
+        "--fd-conflict-local-bg",
+        "--fd-conflict-server-fg",
+        "--fd-conflict-server-bg",
+        "--fd-conflict-error-fg",
+        "--fd-conflict-error-bg",
+    )
+    for token in required_polish_tokens:
+        assert token in dark_tokens, f"Missing {token} in :root"
+        assert token in _parse_css_custom_properties(tma_light_match.group(1)), (
+            f"Missing {token} override in html.fd-tma-light"
+        )
+
+    for token in ("--tma-secondary-text", "--tma-danger-text"):
+        assert token in dark_tokens, f"Missing {token} in flightdeck-tma.css :root"
+        assert token in _parse_css_custom_properties(tma_light_match.group(1)), (
+            f"Missing {token} override in html.fd-tma-light"
+        )
+
+    dark_canvas_rgb = _resolve_css_color(dark_tokens["--fd-bg-canvas"], dark_tokens)
+    dark_panel_rgb = _resolve_css_color(dark_tokens["--fd-bg-panel"], dark_tokens)
+    light_canvas_rgb = _resolve_css_color(light_tokens["--fd-bg-canvas"], light_tokens)
+    light_panel_rgb = _resolve_css_color(light_tokens["--fd-bg-panel"], light_tokens)
+
+    # Every dark and light foreground/background pair must meet WCAG 2.2 AA (>= 4.5:1)
+    pairs: list[tuple[str, str, str, tuple[int, int, int], tuple[int, int, int]]] = [
+        ("secondary-confirm", "--tma-secondary-text", "--tma-secondary", dark_panel_rgb, light_panel_rgb),
+        ("danger-confirm", "--tma-danger-text", "--tma-danger", dark_panel_rgb, light_panel_rgb),
+        ("keep-mine-btn", "--fd-on-error", "--fd-accent-error", dark_panel_rgb, light_panel_rgb),
+        ("conflict-local", "--fd-conflict-local-fg", "--fd-conflict-local-bg", dark_canvas_rgb, light_canvas_rgb),
+        ("conflict-server", "--fd-conflict-server-fg", "--fd-conflict-server-bg", dark_canvas_rgb, light_canvas_rgb),
+        ("conflict-error", "--fd-conflict-error-fg", "--fd-conflict-error-bg", dark_panel_rgb, light_panel_rgb),
+        ("conflict-empty", "--fd-text-secondary", "--fd-bg-canvas", dark_canvas_rgb, light_canvas_rgb),
+    ]
+
+    for label, fg_token, bg_token, dark_backdrop, light_backdrop in pairs:
+        dark_fg = _resolve_css_color(dark_tokens[fg_token], dark_tokens, backdrop=dark_backdrop)
+        dark_bg = _resolve_css_color(dark_tokens[bg_token], dark_tokens, backdrop=dark_backdrop)
+        dark_ratio = _wcag22_contrast_ratio(dark_fg, dark_bg)
+        assert dark_ratio >= 4.5, (
+            f"Dark mode {label} ({fg_token} on {bg_token}) contrast {dark_ratio:.2f}:1 < 4.5:1"
+        )
+
+        light_fg = _resolve_css_color(light_tokens[fg_token], light_tokens, backdrop=light_backdrop)
+        light_bg = _resolve_css_color(light_tokens[bg_token], light_tokens, backdrop=light_backdrop)
+        light_ratio = _wcag22_contrast_ratio(light_fg, light_bg)
+        assert light_ratio >= 4.5, (
+            f"Light mode {label} ({fg_token} on {bg_token}) contrast {light_ratio:.2f}:1 < 4.5:1"
+        )
+
+    # Verify CSS rules consume semantic tokens rather than hardcoded unadapted colors
+    assert "background:var(--fd-conflict-error-bg" in polish_css
+    assert "color:var(--fd-conflict-error-fg" in polish_css
+    assert "color:var(--fd-conflict-local-fg" in polish_css
+    assert "background:var(--fd-conflict-local-bg" in polish_css
+    assert "color:var(--fd-conflict-server-fg" in polish_css
+    assert "background:var(--fd-conflict-server-bg" in polish_css
+    assert "color:var(--fd-on-error" in polish_css
+    assert "color:var(--fd-text-secondary, #CBD5E1)" in polish_css
+
+    secondary_confirm_rule = re.search(
+        r'body\[data-tma-app="true"\]\s+\.fd-modal-panel\.border-secondary\s+\.fd-modal-confirm\s*\{([^}]*)\}',
+        tma_css,
+        re.DOTALL,
+    )
+    error_confirm_rule = re.search(
+        r'body\[data-tma-app="true"\]\s+\.fd-modal-panel\.border-error\s+\.fd-modal-confirm\s*\{([^}]*)\}',
+        tma_css,
+        re.DOTALL,
+    )
+    tma_empty_rule = re.search(
+        r'body\[data-tma-app="true"\]\s+\.fd-modal-body\s+\.fd-conflict-table-wrap\s+\.fd-conflict-empty\s*\{([^}]*)\}',
+        tma_css,
+        re.DOTALL,
+    )
+    assert secondary_confirm_rule is not None and "color: var(--tma-secondary-text);" in secondary_confirm_rule.group(1)
+    assert error_confirm_rule is not None and "color: var(--tma-danger-text);" in error_confirm_rule.group(1)
+    assert tma_empty_rule is not None and "color: var(--fd-text-secondary);" in tma_empty_rule.group(1)
+
+
 def test_pipeline_progressbar_name_and_footer_link_target_size() -> None:
     content = PIPELINE_HTML.read_text(encoding="utf-8")
     polish_css = POLISH_CSS.read_text(encoding="utf-8")
