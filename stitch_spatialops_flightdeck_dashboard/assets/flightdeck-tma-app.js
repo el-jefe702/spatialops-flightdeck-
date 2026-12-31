@@ -1777,6 +1777,30 @@
     modal.hidden = false;
   }
 
+  var photoPreviewDialog = null;
+
+  function resetPhotoPreviewState() {
+    state.photoPreview.open = false;
+    state.photoPreview.items = [];
+    state.photoPreview.index = 0;
+    state.photoPreview.triggerEl = null;
+  }
+
+  function ensurePhotoPreviewDialog() {
+    if (photoPreviewDialog) return photoPreviewDialog;
+    var modal = $('tma-photo-preview-modal');
+    if (!modal || typeof globalScope.createAccessibleDialog !== 'function') return null;
+    photoPreviewDialog = globalScope.createAccessibleDialog(modal, {
+      labelledBy: 'tma-photo-preview-title',
+      initialFocus: '#tma-photo-preview-close',
+      isActive: function () {
+        return !$('tma-photo-delete-confirm-modal');
+      },
+      onClose: resetPhotoPreviewState
+    });
+    return photoPreviewDialog;
+  }
+
   function openPhotoPreviewModal(index, triggerEl) {
     var items = getCombinedGalleryPhotos(state.activeMatterId);
     if (!items.length) return;
@@ -1786,28 +1810,27 @@
     state.photoPreview.triggerEl = triggerEl || document.activeElement || null;
     haptic('light');
     renderPhotoPreviewModal();
-    var closeBtn = $('tma-photo-preview-close');
-    if (closeBtn && typeof closeBtn.focus === 'function') {
-      closeBtn.focus();
+    var dlg = ensurePhotoPreviewDialog();
+    if (dlg) {
+      dlg.open(state.photoPreview.triggerEl);
+    } else {
+      var closeBtn = $('tma-photo-preview-close');
+      if (closeBtn && typeof closeBtn.focus === 'function') {
+        closeBtn.focus();
+      }
     }
   }
 
   function closePhotoPreviewModal() {
+    var dlg = ensurePhotoPreviewDialog();
     var modal = $('tma-photo-preview-modal');
-    var prevFocus = state.photoPreview.triggerEl;
-    state.photoPreview.open = false;
-    state.photoPreview.items = [];
-    state.photoPreview.index = 0;
-    state.photoPreview.triggerEl = null;
+    if (dlg && modal && !modal.hidden) {
+      dlg.close({ restoreFocus: true });
+      return;
+    }
+    resetPhotoPreviewState();
     if (modal) {
       modal.hidden = true;
-    }
-    if (prevFocus && typeof prevFocus.focus === 'function' && prevFocus.isConnected) {
-      try {
-        prevFocus.focus();
-      } catch (err) {
-        console.warn('[tma] preview focus restore failed:', err);
-      }
     }
   }
 
@@ -2907,6 +2930,7 @@
     }
 
     var previewModal = $('tma-photo-preview-modal');
+    ensurePhotoPreviewDialog();
     var previewCloseBtn = $('tma-photo-preview-close');
     var previewDoneBtn = $('tma-photo-preview-done');
     var previewPrevBtn = $('tma-photo-preview-prev');
@@ -2950,10 +2974,7 @@
       document.addEventListener('keydown', function (evt) {
         if (!state.photoPreview.open) return;
         if ($('tma-photo-delete-confirm-modal')) return;
-        if (evt.key === 'Escape') {
-          evt.preventDefault();
-          closePhotoPreviewModal();
-        } else if (evt.key === 'ArrowLeft') {
+        if (evt.key === 'ArrowLeft') {
           evt.preventDefault();
           navigatePhotoPreview(-1);
         } else if (evt.key === 'ArrowRight') {

@@ -455,8 +455,13 @@
     const opts = options && typeof options === 'object' ? options : {};
     const ctx = resolveActiveMatterContext(opts);
     const existing = document.getElementById('fd-reinject-modal');
-    if (existing && existing.parentNode) {
-      existing.parentNode.removeChild(existing);
+    if (existing) {
+      if (existing._fdDialog && typeof existing._fdDialog.destroy === 'function') {
+        existing._fdDialog.destroy();
+      }
+      if (existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
     }
 
     const triggerEl = opts.triggerEl || (typeof document !== 'undefined' ? document.activeElement : null);
@@ -464,9 +469,11 @@
     const backdrop = document.createElement('div');
     backdrop.id = 'fd-reinject-modal';
     backdrop.className = 'fd-reinject-backdrop';
+    backdrop.hidden = true;
     backdrop.setAttribute('role', 'dialog');
     backdrop.setAttribute('aria-modal', 'true');
     backdrop.setAttribute('aria-labelledby', 'fd-reinject-modal-title');
+    backdrop.setAttribute('tabindex', '-1');
 
     const dialog = document.createElement('div');
     dialog.className = 'fd-reinject-dialog';
@@ -600,12 +607,32 @@
       });
     }
 
-    function closeModal() {
-      document.removeEventListener('keydown', onKeyDown);
+    let dialogCtrl = null;
+    function cleanupModal() {
+      if (dialogCtrl && typeof dialogCtrl.destroy === 'function') {
+        dialogCtrl.destroy();
+      }
       if (backdrop.parentNode) {
         backdrop.parentNode.removeChild(backdrop);
       }
-      if (triggerEl && typeof triggerEl.focus === 'function') {
+    }
+    if (typeof global.createAccessibleDialog === 'function') {
+      dialogCtrl = global.createAccessibleDialog(backdrop, {
+        labelledBy: 'fd-reinject-modal-title',
+        initialFocus: '#fd-reinject-payload-input',
+        onClose: cleanupModal
+      });
+      backdrop._fdDialog = dialogCtrl;
+    }
+
+    function closeModal() {
+      if (dialogCtrl) {
+        dialogCtrl.close({ restoreFocus: true });
+        return;
+      }
+      backdrop.hidden = true;
+      cleanupModal();
+      if (triggerEl && typeof triggerEl.focus === 'function' && triggerEl.isConnected !== false) {
         try {
           triggerEl.focus();
         } catch (err) {
@@ -614,14 +641,6 @@
       }
     }
 
-    function onKeyDown(e) {
-      if (e && e.key === 'Escape') {
-        e.preventDefault();
-        closeModal();
-      }
-    }
-
-    document.addEventListener('keydown', onKeyDown);
     if (closeBtn) closeBtn.addEventListener('click', closeModal);
     if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
     backdrop.addEventListener('click', function (e) {
@@ -759,8 +778,13 @@
       });
     }
 
-    if (payloadInput && typeof payloadInput.focus === 'function') {
-      payloadInput.focus();
+    if (dialogCtrl) {
+      dialogCtrl.open(triggerEl);
+    } else {
+      backdrop.hidden = false;
+      if (payloadInput && typeof payloadInput.focus === 'function') {
+        payloadInput.focus();
+      }
     }
 
     return {

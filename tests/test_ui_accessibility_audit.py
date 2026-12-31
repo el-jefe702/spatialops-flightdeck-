@@ -1405,3 +1405,333 @@ def test_header_sync_badge_axtree_button_role_and_live_announcements() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_all_modal_dialogs_use_shared_focus_trapping() -> None:
+    core_js = (DASHBOARD_DIR / "assets" / "flightdeck-core.js").read_text(encoding="utf-8")
+    upload_js = (DASHBOARD_DIR / "assets" / "flightdeck-upload.js").read_text(encoding="utf-8")
+    tma_app_js = (DASHBOARD_DIR / "assets" / "flightdeck-tma-app.js").read_text(encoding="utf-8")
+
+    # 1. createAccessibleDialog supports destroy() listener cleanup and optional isActive guard
+    dialog_fn = re.search(
+        r"function createAccessibleDialog\(modal,\s*options\)\s*\{.*?\n\}\nfunction wireDisclosureDropdown",
+        core_js,
+        re.DOTALL,
+    )
+    assert dialog_fn is not None, "createAccessibleDialog() not found in flightdeck-core.js"
+    dialog_src = dialog_fn.group(0)
+    assert "typeof opts.isActive === 'function' && !opts.isActive()" in dialog_src
+    assert "function destroy()" in dialog_src
+    assert "document.removeEventListener('keydown', onKeyDown);" in dialog_src
+    assert "return { open: open, close: close, destroy: destroy };" in dialog_src
+    assert "trapTabFocus(e, modal, modal);" in dialog_src
+
+    # 2. #fd-reinject-modal uses createAccessibleDialog with destroy() cleanup and no manual Escape-only handler
+    reinject_fn = re.search(
+        r"function openReinjectModal\(options\)\s*\{.*?\n  \}\n\n  global\.MAX_STAGE02_UPLOAD_BYTES",
+        upload_js,
+        re.DOTALL,
+    )
+    assert reinject_fn is not None, "openReinjectModal() not found in flightdeck-upload.js"
+    reinject_src = reinject_fn.group(0)
+    assert "global.createAccessibleDialog(backdrop," in reinject_src
+    assert "labelledBy: 'fd-reinject-modal-title'" in reinject_src
+    assert "initialFocus: '#fd-reinject-payload-input'" in reinject_src
+    assert "dialogCtrl.destroy()" in reinject_src
+    assert "backdrop.setAttribute('role', 'dialog')" in reinject_src
+    assert "backdrop.setAttribute('aria-modal', 'true')" in reinject_src
+    assert "backdrop.setAttribute('aria-labelledby', 'fd-reinject-modal-title')" in reinject_src
+    assert "backdrop.setAttribute('tabindex', '-1')" in reinject_src
+    assert "document.addEventListener('keydown'" not in reinject_src
+
+    # 3. #tma-photo-preview-modal initializes createAccessibleDialog once with nested-modal isActive guard
+    assert "function ensurePhotoPreviewDialog()" in tma_app_js
+    assert "labelledBy: 'tma-photo-preview-title'" in tma_app_js
+    assert "initialFocus: '#tma-photo-preview-close'" in tma_app_js
+    assert "return !$('tma-photo-delete-confirm-modal');" in tma_app_js
+    assert "onClose: resetPhotoPreviewState" in tma_app_js
+    assert "evt.key === 'ArrowLeft'" in tma_app_js
+    assert "evt.key === 'ArrowRight'" in tma_app_js
+    assert "evt.key === 'Escape'" not in tma_app_js
+    assert "prevFocus.focus()" not in tma_app_js
+
+    # 4. Every role="dialog" implementation across dashboard HTML/JS wires createAccessibleDialog or trapTabFocus
+    role_dialog_re = re.compile(
+        r"""role\s*=\s*["']dialog["']|setAttribute\(\s*["']role["']\s*,\s*["']dialog["']\s*\)"""
+    )
+    focus_trap_re = re.compile(r"\b(?:createAccessibleDialog|trapTabFocus)\s*\(")
+
+    dialog_files: list[Path] = []
+    for path in sorted(DASHBOARD_DIR.rglob("*")):
+        if not path.is_file() or path.suffix not in {".html", ".js"}:
+            continue
+        if "vendor" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not role_dialog_re.search(text):
+            continue
+        dialog_files.append(path)
+        has_trap = bool(focus_trap_re.search(text))
+        if not has_trap and path.name == "tma.html":
+            has_trap = bool(focus_trap_re.search(tma_app_js))
+        assert has_trap, (
+            f"{path.relative_to(REPO_ROOT)} declares role='dialog' without createAccessibleDialog or trapTabFocus"
+        )
+
+    assert len(dialog_files) >= 7, f"Expected at least 7 files declaring role='dialog', found {len(dialog_files)}"
+
+
+class _ModalAuditStaticHandler(_AuditStaticHandler):
+    _ONE_BY_ONE_PNG = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+        b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path == "/api/stage02/files":
+            payload = {
+                "matter_id": "MAT-20261228-001",
+                "files": [
+                    {"name": "site-photo-01.png", "bytes": 2048},
+                    {"name": "site-photo-02.png", "bytes": 4096},
+                ],
+            }
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/stage02/file":
+            body = self._ONE_BY_ONE_PNG
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/state":
+            payload = {
+                "matter_id": "MAT-20261228-001",
+                "nickname": "Alpha Site",
+                "entity": "SpatialOps",
+                "selectedStage": "02c",
+                "isolated": False,
+                "gates": {"00": "LOCKED", "01": "LOCKED", "03-m1": "APPROVED"},
+            }
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        super().do_GET()
+
+
+def test_reinject_and_tma_photo_preview_modals_trap_focus_and_restore_opener() -> None:
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    handler = functools.partial(_ModalAuditStaticHandler, directory=str(DASHBOARD_DIR))
+    server = _AuditThreadingServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            try:
+                # 1. Desktop #fd-reinject-modal focus trap, Escape close, focus restore, and listener cleanup
+                page = browser.new_page(viewport={"width": 1440, "height": 900})
+                page.goto(base_url + "/stage_01_build_solution_planner_01b/code.html", wait_until="load")
+                page.wait_for_function("() => typeof window.openReinjectModal === 'function'", timeout=5000)
+
+                page.evaluate(
+                    """() => {
+                        window.__keydownDelta = 0;
+                        const origAdd = document.addEventListener.bind(document);
+                        const origRemove = document.removeEventListener.bind(document);
+                        document.addEventListener = function (type, fn, opts) {
+                            if (type === 'keydown') window.__keydownDelta += 1;
+                            return origAdd(type, fn, opts);
+                        };
+                        document.removeEventListener = function (type, fn, opts) {
+                            if (type === 'keydown') window.__keydownDelta -= 1;
+                            return origRemove(type, fn, opts);
+                        };
+                        const btn = document.createElement('button');
+                        btn.id = 'test-reinject-opener';
+                        btn.type = 'button';
+                        btn.textContent = 'Open Reinject';
+                        document.body.appendChild(btn);
+                        btn.focus();
+                        window.openReinjectModal({ triggerEl: btn });
+                    }"""
+                )
+                page.wait_for_selector("#fd-reinject-modal", state="visible", timeout=5000)
+
+                reinject_attrs = page.evaluate(
+                    """() => {
+                        const m = document.getElementById('fd-reinject-modal');
+                        return {
+                            role: m.getAttribute('role'),
+                            ariaModal: m.getAttribute('aria-modal'),
+                            labelledBy: m.getAttribute('aria-labelledby'),
+                            tabindex: m.getAttribute('tabindex'),
+                            activeId: document.activeElement && document.activeElement.id,
+                        };
+                    }"""
+                )
+                assert reinject_attrs == {
+                    "role": "dialog",
+                    "ariaModal": "true",
+                    "labelledBy": "fd-reinject-modal-title",
+                    "tabindex": "-1",
+                    "activeId": "fd-reinject-payload-input",
+                }
+
+                # Tab forward across the modal until wrapping from #fd-reinject-submit -> #fd-reinject-close
+                wrapped_forward = False
+                for _ in range(12):
+                    prev_id = page.evaluate("document.activeElement && document.activeElement.id")
+                    page.keyboard.press("Tab")
+                    step = page.evaluate(
+                        """() => {
+                            const m = document.getElementById('fd-reinject-modal');
+                            const a = document.activeElement;
+                            return { inside: Boolean(m && m.contains(a)), id: a ? a.id : null };
+                        }"""
+                    )
+                    assert step["inside"], f"Focus escaped #fd-reinject-modal to {step['id']!r}"
+                    if prev_id == "fd-reinject-submit" and step["id"] == "fd-reinject-close":
+                        wrapped_forward = True
+                        break
+                assert wrapped_forward, "Expected Tab to wrap from #fd-reinject-submit to #fd-reinject-close"
+
+                # Shift+Tab from #fd-reinject-close wraps back to #fd-reinject-submit
+                page.keyboard.press("Shift+Tab")
+                assert page.evaluate("document.activeElement && document.activeElement.id") == "fd-reinject-submit"
+
+                # Escape closes modal, restores opener focus, and removes keydown listener
+                page.keyboard.press("Escape")
+                page.wait_for_selector("#fd-reinject-modal", state="detached", timeout=3000)
+                assert page.evaluate("document.activeElement && document.activeElement.id") == "test-reinject-opener"
+                assert page.evaluate("window.__keydownDelta") == 0
+
+                # Repeated open/close including detached trigger fails safely with zero leaked listeners
+                page.evaluate(
+                    """() => {
+                        const opener = document.getElementById('test-reinject-opener');
+                        window.openReinjectModal({ triggerEl: opener });
+                        window.openReinjectModal({ triggerEl: opener });
+                        opener.remove();
+                    }"""
+                )
+                page.wait_for_selector("#fd-reinject-modal", state="visible", timeout=3000)
+                page.keyboard.press("Escape")
+                page.wait_for_selector("#fd-reinject-modal", state="detached", timeout=3000)
+                assert page.evaluate("window.__keydownDelta") == 0
+                page.close()
+
+                # 2. Mobile TMA #tma-photo-preview-modal focus trap, arrow navigation, and nested confirm modal
+                tma_page = browser.new_page(viewport={"width": 390, "height": 844})
+                tma_page.goto(
+                    base_url + "/tma.html?view=pipeline&stage=02c&matter=MAT-20261228-001",
+                    wait_until="load",
+                )
+                tma_page.wait_for_selector("#tma-site-photos-list .tma-photo-row", state="visible", timeout=5000)
+
+                first_photo_row = tma_page.locator("#tma-site-photos-list .tma-photo-row").first
+                first_photo_row.click()
+                tma_page.wait_for_selector("#tma-photo-preview-modal", state="visible", timeout=5000)
+
+                preview_attrs = tma_page.evaluate(
+                    """() => {
+                        const m = document.getElementById('tma-photo-preview-modal');
+                        return {
+                            role: m.getAttribute('role'),
+                            ariaModal: m.getAttribute('aria-modal'),
+                            labelledBy: m.getAttribute('aria-labelledby'),
+                            tabindex: m.getAttribute('tabindex'),
+                            activeId: document.activeElement && document.activeElement.id,
+                            counter: document.getElementById('tma-photo-preview-counter')?.textContent?.trim(),
+                        };
+                    }"""
+                )
+                assert preview_attrs == {
+                    "role": "dialog",
+                    "ariaModal": "true",
+                    "labelledBy": "tma-photo-preview-title",
+                    "tabindex": "-1",
+                    "activeId": "tma-photo-preview-close",
+                    "counter": "1 / 2",
+                }
+
+                # Tab forward past #tma-photo-preview-done wraps back to #tma-photo-preview-close (tab_escaped: false)
+                preview_wrapped = False
+                for _ in range(10):
+                    prev_id = tma_page.evaluate("document.activeElement && document.activeElement.id")
+                    tma_page.keyboard.press("Tab")
+                    step = tma_page.evaluate(
+                        """() => {
+                            const m = document.getElementById('tma-photo-preview-modal');
+                            const a = document.activeElement;
+                            return { inside: Boolean(m && m.contains(a)), id: a ? a.id : null };
+                        }"""
+                    )
+                    assert step["inside"], f"Focus escaped #tma-photo-preview-modal to {step['id']!r}"
+                    if prev_id == "tma-photo-preview-done" and step["id"] == "tma-photo-preview-close":
+                        preview_wrapped = True
+                        break
+                assert preview_wrapped, "Expected Tab to wrap from #tma-photo-preview-done to #tma-photo-preview-close"
+
+                # Shift+Tab from #tma-photo-preview-close wraps to #tma-photo-preview-done
+                tma_page.keyboard.press("Shift+Tab")
+                assert tma_page.evaluate("document.activeElement && document.activeElement.id") == "tma-photo-preview-done"
+
+                # ArrowRight / ArrowLeft photo navigation still works
+                tma_page.keyboard.press("ArrowRight")
+                assert tma_page.locator("#tma-photo-preview-counter").inner_text().strip() == "2 / 2"
+                tma_page.keyboard.press("ArrowLeft")
+                assert tma_page.locator("#tma-photo-preview-counter").inner_text().strip() == "1 / 2"
+
+                # Opening #tma-photo-delete-confirm-modal on top takes precedence for Tab and Escape
+                tma_page.locator("#tma-photo-preview-delete").click()
+                tma_page.wait_for_selector("#tma-photo-delete-confirm-modal", state="visible", timeout=5000)
+
+                for _ in range(5):
+                    tma_page.keyboard.press("Tab")
+                    in_confirm = tma_page.evaluate(
+                        """() => {
+                            const c = document.getElementById('tma-photo-delete-confirm-modal');
+                            return Boolean(c && c.contains(document.activeElement));
+                        }"""
+                    )
+                    assert in_confirm, "Focus escaped #tma-photo-delete-confirm-modal"
+
+                # Escape dismisses only #tma-photo-delete-confirm-modal, keeping #tma-photo-preview-modal open
+                tma_page.keyboard.press("Escape")
+                tma_page.wait_for_selector("#tma-photo-delete-confirm-modal", state="detached", timeout=3000)
+                assert tma_page.evaluate("document.getElementById('tma-photo-preview-modal').hidden") is False
+
+                # Second Escape closes #tma-photo-preview-modal and restores focus to opener
+                tma_page.keyboard.press("Escape")
+                tma_page.wait_for_selector("#tma-photo-preview-modal", state="hidden", timeout=3000)
+                restored_in_list = tma_page.evaluate(
+                    """() => {
+                        const list = document.getElementById('tma-site-photos-list');
+                        return Boolean(list && list.contains(document.activeElement));
+                    }"""
+                )
+                assert restored_in_list, "Expected Escape on #tma-photo-preview-modal to restore focus to opener"
+                tma_page.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
