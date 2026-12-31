@@ -784,3 +784,19 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_sw_offline_primary_button_contrast_regression() -> None:
+    """Verify sw.js offline 503 Retry button uses high-contrast sky-blue primary colors."""
+    sw_js = (DASHBOARD_DIR / "sw.js").read_text(encoding="utf-8")
+    sw_js_lower = sw_js.lower()
+
+    assert "#0284c7" not in sw_js_lower, (
+        "sw.js must not use low-contrast #0284C7 (4.09:1 with #FFFFFF fails WCAG 2.2 AA 4.5:1)"
+    )
+    assert "#0369a1" not in sw_js_lower, (
+        "sw.js must not use #0369A1 for .btn-primary:hover (2.99:1 card-boundary dip against #111827)"
+    )
+    assert ".btn-primary{background:#38BDF8;color:#0B0F1A}" in sw_js
+    assert ".btn-primary:hover{background:#7DD3FC}" in sw_js
+    assert ".btn:focus-visible{outline:2px solid #38BDF8;outline-offset:2px}" in sw_js
