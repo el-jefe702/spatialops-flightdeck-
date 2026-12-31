@@ -880,3 +880,335 @@ def test_rsi_snapshot_and_rollback_restore_sqlite_database(
     with sqlite3.connect(db_file) as conn:
         row = conn.execute("SELECT status FROM triage_items WHERE id = 'TRIAGE-P1-001'").fetchone()
     assert row is not None and row[0] == "OPEN"
+
+
+class _FakePgConn:
+    """In-memory SQLite-backed stand-in for psycopg dict_row connections."""
+
+    def __init__(self, sqlite_conn: Any) -> None:
+        self._conn = sqlite_conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+        return self._conn.execute(sql.replace("%s", "?"), params)
+
+
+def _make_fake_pg_db(sqlite_conn: Any, tx_log: list[str]) -> Any:
+    import contextlib
+
+    class _FakePgDb:
+        @staticmethod
+        def is_postgres_enabled() -> bool:
+            return True
+
+        @staticmethod
+        def validate_tenant_id(tenant_id: Any) -> str:
+            return str(tenant_id).strip().lower()
+
+        @staticmethod
+        def _resolve_tenant(tenant_id: Any = None) -> str:
+            return str(tenant_id or "internal").strip().lower()
+
+        @staticmethod
+        @contextlib.contextmanager
+        def pg_transaction(tenant_id: str | None = None) -> Any:
+            tx_log.append(str(tenant_id or "internal"))
+            try:
+                yield _FakePgConn(sqlite_conn)
+                sqlite_conn.commit()
+            except BaseException:
+                sqlite_conn.rollback()
+                raise
+
+    return _FakePgDb()
+
+
+def _init_fake_pg_schema(sqlite_conn: Any) -> None:
+    sqlite_conn.row_factory = lambda cursor, row: {
+        col[0]: row[idx] for idx, col in enumerate(cursor.description)
+    }
+    sqlite_conn.executescript(
+        """
+        CREATE TABLE matters (
+            tenant_id TEXT NOT NULL,
+            matter_id TEXT NOT NULL,
+            idempotency_locked INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (tenant_id, matter_id)
+        );
+        CREATE TABLE triage_items (
+            tenant_id TEXT NOT NULL,
+            id TEXT NOT NULL,
+            matter_id TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            title TEXT NOT NULL,
+            detail TEXT NOT NULL,
+            status TEXT NOT NULL,
+            resolved_at TEXT,
+            PRIMARY KEY (tenant_id, id)
+        );
+        CREATE TABLE events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id TEXT NOT NULL,
+            matter_id TEXT NOT NULL,
+            ts TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            msg TEXT NOT NULL
+        );
+        """
+    )
+    sqlite_conn.commit()
+
+
+def test_rsi_snapshot_and_rollback_restore_postgres_state_and_preserve_non_rsi_events(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import sqlite3
+
+    pg_conn = sqlite3.connect(":memory:")
+    _init_fake_pg_schema(pg_conn)
+    pg_conn.execute(
+        "INSERT INTO matters (tenant_id, matter_id, idempotency_locked, updated_at) VALUES (?, ?, ?, ?)",
+        ("tenant-a", "MAT-001", 0, "2026-01-01T00:00:00Z"),
+    )
+    pg_conn.execute(
+        "INSERT INTO matters (tenant_id, matter_id, idempotency_locked, updated_at) VALUES (?, ?, ?, ?)",
+        ("tenant-b", "MAT-999", 0, "2026-01-01T00:00:00Z"),
+    )
+    pg_conn.execute(
+        "INSERT INTO triage_items (tenant_id, id, matter_id, priority, title, detail, status, resolved_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("tenant-a", "TRIAGE-P1-001", "MAT-001", "P1", "Idempotency", "detail", "OPEN", None),
+    )
+    pg_conn.execute(
+        "INSERT INTO triage_items (tenant_id, id, matter_id, priority, title, detail, status, resolved_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("tenant-a", "TRIAGE-P2-001", "MAT-001", "P2", "Checksum", "detail", "OPEN", None),
+    )
+    pg_conn.execute(
+        "INSERT INTO triage_items (tenant_id, id, matter_id, priority, title, detail, status, resolved_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("tenant-b", "TRIAGE-P1-001", "MAT-999", "P1", "Other", "detail", "OPEN", None),
+    )
+    pg_conn.execute(
+        "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, ?, ?)",
+        ("tenant-a", "MAT-001", "2026-01-01T00:00:00Z", "rsi-engine", "prior rsi event"),
+    )
+    pg_conn.commit()
+
+    tx_log: list[str] = []
+    fake_db = _make_fake_pg_db(pg_conn, tx_log)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(rsi, "_get_db_module", lambda: fake_db)
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    monkeypatch.setattr(rsi, "NGINX_CONF", str(tmp_path / "nginx.conf"))
+    monkeypatch.setattr(rsi, "_resolve_sqlite_db_path", lambda: str(data_dir / "absent.db"))
+    monkeypatch.setattr(rsi, "html_files", lambda: [])
+
+    backup_dir = tmp_path / "backup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    rsi.snapshot_targets(str(backup_dir), tenant_id="tenant-a")
+
+    snap_file = backup_dir / "pg_snapshot.json"
+    assert snap_file.is_file()
+    snap = json.loads(snap_file.read_text(encoding="utf-8"))
+    assert snap["tenant_id"] == "tenant-a"
+    assert snap["max_event_id"] == 1
+    assert len(snap["matters"]) == 1
+    assert len(snap["triage_items"]) == 2
+
+    # Apply live RSI PostgreSQL mutations plus a concurrent non-RSI event and cross-tenant event
+    did_p1, _ = rsi.mutation_remediate_p1_idempotency(tenant_id="tenant-a")
+    did_p2, _ = rsi.mutation_remediate_p2_optimizations(tenant_id="tenant-a")
+    assert did_p1 is True
+    assert did_p2 is True
+    pg_conn.execute(
+        "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, ?, ?)",
+        ("tenant-a", "MAT-001", "2026-01-01T00:05:00Z", "operator", "concurrent operator note"),
+    )
+    pg_conn.execute(
+        "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, ?, ?)",
+        ("tenant-b", "MAT-999", "2026-01-01T00:05:00Z", "rsi-engine", "other tenant rsi event"),
+    )
+    pg_conn.commit()
+
+    tx_count_before_rollback = len(tx_log)
+    rsi.rollback_targets(str(backup_dir))
+    # Rollback executes inside a single pg_transaction for the snapshotted tenant
+    assert tx_log[tx_count_before_rollback:] == ["tenant-a"]
+
+    matter_a = pg_conn.execute(
+        "SELECT idempotency_locked, updated_at FROM matters WHERE tenant_id = ? AND matter_id = ?",
+        ("tenant-a", "MAT-001"),
+    ).fetchone()
+    assert matter_a == {"idempotency_locked": 0, "updated_at": "2026-01-01T00:00:00Z"}
+
+    triage_a = pg_conn.execute(
+        "SELECT id, status, resolved_at FROM triage_items WHERE tenant_id = ? ORDER BY id",
+        ("tenant-a",),
+    ).fetchall()
+    assert triage_a == [
+        {"id": "TRIAGE-P1-001", "status": "OPEN", "resolved_at": None},
+        {"id": "TRIAGE-P2-001", "status": "OPEN", "resolved_at": None},
+    ]
+
+    events_a = pg_conn.execute(
+        "SELECT actor, msg FROM events WHERE tenant_id = ? ORDER BY id",
+        ("tenant-a",),
+    ).fetchall()
+    assert events_a == [
+        {"actor": "rsi-engine", "msg": "prior rsi event"},
+        {"actor": "operator", "msg": "concurrent operator note"},
+    ]
+
+    events_b = pg_conn.execute(
+        "SELECT actor, msg FROM events WHERE tenant_id = ? ORDER BY id",
+        ("tenant-b",),
+    ).fetchall()
+    assert events_b == [{"actor": "rsi-engine", "msg": "other tenant rsi event"}]
+    pg_conn.close()
+
+
+def test_rsi_postgres_snapshot_handles_empty_events_and_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import contextlib
+    import sqlite3
+
+    pg_conn = sqlite3.connect(":memory:")
+    _init_fake_pg_schema(pg_conn)
+    pg_conn.execute(
+        "INSERT INTO matters (tenant_id, matter_id, idempotency_locked, updated_at) VALUES (?, ?, ?, ?)",
+        ("internal", "MAT-EMPTY", 0, "2026-01-01T00:00:00Z"),
+    )
+    pg_conn.commit()
+
+    tx_log: list[str] = []
+    fake_db = _make_fake_pg_db(pg_conn, tx_log)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(rsi, "_get_db_module", lambda: fake_db)
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "LEDGER_PATH", str(data_dir / "rsi_ledger.json"))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    monkeypatch.setattr(rsi, "NGINX_CONF", str(tmp_path / "nginx.conf"))
+    monkeypatch.setattr(rsi, "_resolve_sqlite_db_path", lambda: str(data_dir / "absent.db"))
+    monkeypatch.setattr(rsi, "html_files", lambda: [])
+
+    # 1. Empty events table produces max_event_id == 0 and prunes post-snapshot rsi-engine events
+    backup_dir = tmp_path / "backup_empty"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    rsi.snapshot_targets(str(backup_dir), tenant_id="internal")
+    snap = json.loads((backup_dir / "pg_snapshot.json").read_text(encoding="utf-8"))
+    assert snap["max_event_id"] == 0
+
+    pg_conn.execute(
+        "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, ?, ?)",
+        ("internal", "MAT-EMPTY", "2026-01-01T00:01:00Z", "rsi-engine", "should be deleted"),
+    )
+    pg_conn.execute(
+        "INSERT INTO events (tenant_id, matter_id, ts, actor, msg) VALUES (?, ?, ?, ?, ?)",
+        ("internal", "MAT-EMPTY", "2026-01-01T00:01:05Z", "operator", "should survive"),
+    )
+    pg_conn.commit()
+
+    rsi.rollback_targets(str(backup_dir))
+    remaining = pg_conn.execute(
+        "SELECT actor, msg FROM events WHERE tenant_id = ? ORDER BY id",
+        ("internal",),
+    ).fetchall()
+    assert remaining == [{"actor": "operator", "msg": "should survive"}]
+    pg_conn.close()
+
+    # 2. Fail-closed: snapshot error raises and prevents MUTATION_PIPELINE from executing
+    class _FailingPgDb:
+        @staticmethod
+        def is_postgres_enabled() -> bool:
+            return True
+
+        @staticmethod
+        def validate_tenant_id(tenant_id: Any) -> str:
+            return str(tenant_id).strip().lower()
+
+        @staticmethod
+        def _resolve_tenant(tenant_id: Any = None) -> str:
+            return str(tenant_id or "internal").strip().lower()
+
+        @staticmethod
+        @contextlib.contextmanager
+        def pg_transaction(tenant_id: str | None = None) -> Any:
+            raise RuntimeError("postgres snapshot unavailable")
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(rsi, "_get_db_module", lambda: _FailingPgDb())
+    backup_fail = tmp_path / "backup_fail"
+    backup_fail.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(RuntimeError, match="postgres snapshot unavailable"):
+        rsi.snapshot_targets(str(backup_fail), tenant_id="internal")
+
+    mutation_called = False
+
+    def _sentinel_mutation() -> tuple[bool, str]:
+        nonlocal mutation_called
+        mutation_called = True
+        return True, "should not run"
+
+    monkeypatch.setattr(rsi, "MUTATION_PIPELINE", [("MUT-SENTINEL", _sentinel_mutation)])
+    monkeypatch.setattr(
+        rsi,
+        "evaluate_fitness",
+        lambda tenant_id=None: {
+            "score": 80.0,
+            "findings": [],
+            "manifest_digest": "abc",
+            "breakdown": {},
+        },
+    )
+    with pytest.raises(RuntimeError, match="postgres snapshot unavailable"):
+        rsi.run_single_generation(allow_mutations=True, tenant_id="internal")
+    assert mutation_called is False
+
+
+def test_rsi_snapshot_and_rollback_nginx_security_headers_new_and_preexisting(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    nginx_conf = tmp_path / "nginx.conf"
+    nginx_conf.write_text("server {\n    absolute_redirect off;\n}\n", encoding="utf-8")
+    snippet_path = tmp_path / "nginx-security-headers.conf"
+
+    monkeypatch.setattr(rsi, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(rsi, "STATE_PATH", str(data_dir / "pipeline_state.json"))
+    monkeypatch.setattr(rsi, "NGINX_CONF", str(nginx_conf))
+    monkeypatch.setattr(rsi, "_resolve_nginx_security_headers_path", lambda: str(snippet_path))
+    monkeypatch.setattr(rsi, "_resolve_sqlite_db_path", lambda: str(data_dir / "absent.db"))
+    monkeypatch.setattr(rsi, "html_files", lambda: [])
+
+    # 1. Newly created nginx-security-headers.conf is deleted on rollback (and idempotent if already absent)
+    assert not snippet_path.exists()
+    backup_new = tmp_path / "backup_new"
+    backup_new.mkdir(parents=True, exist_ok=True)
+    rsi.snapshot_targets(str(backup_new))
+
+    did_apply, _ = rsi.mutation_harden_nginx_delivery()
+    assert did_apply is True
+    assert snippet_path.is_file()
+
+    rsi.rollback_targets(str(backup_new))
+    assert not snippet_path.exists()
+    # Second rollback ignores FileNotFoundError cleanly
+    rsi.rollback_targets(str(backup_new))
+    assert not snippet_path.exists()
+
+    # 2. Pre-existing nginx-security-headers.conf is restored to its original contents
+    original_content = 'add_header X-Custom-Original "1" always;\n'
+    snippet_path.write_text(original_content, encoding="utf-8")
+    backup_existing = tmp_path / "backup_existing"
+    backup_existing.mkdir(parents=True, exist_ok=True)
+    rsi.snapshot_targets(str(backup_existing))
+
+    snippet_path.write_text('add_header X-Mutated "1" always;\n', encoding="utf-8")
+    rsi.rollback_targets(str(backup_existing))
+    assert snippet_path.read_text(encoding="utf-8") == original_content
