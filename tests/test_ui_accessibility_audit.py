@@ -1264,3 +1264,145 @@ def test_stage01_discovery_notes_replaces_voice_interview_chrome() -> None:
         "/api/stage01/voice",
     ):
         assert expected_js in actions_js, f"flightdeck-actions.js missing expected hook/copy: {expected_js}"
+
+
+def test_header_sync_badge_preserves_native_button_role_and_reuses_live_region() -> None:
+    shell_js = (DASHBOARD_DIR / "assets" / "flightdeck-shell.js").read_text(encoding="utf-8")
+    match = re.search(
+        r"function mountSyncStatusBadge\(\)\s*\{.*?\n\}\nfunction wireResponsiveHeader\(\)",
+        shell_js,
+        re.DOTALL,
+    )
+    assert match is not None, "mountSyncStatusBadge() not found in flightdeck-shell.js"
+    fn_body = match.group(0)
+
+    # SC 4.1.2: #fd-sync-status-badge must keep native <button> role (no role="status" or aria-live on the button)
+    assert "badge.setAttribute('role', 'status')" not in fn_body
+    assert 'badge.setAttribute("role", "status")' not in fn_body
+    assert "badge.setAttribute('aria-live'" not in fn_body
+    assert 'badge.setAttribute("aria-live"' not in fn_body
+
+    # Preserved children structure, click handler, and shared shell live-region wiring (SC 4.1.3)
+    assert "ensureShellLiveRegion();" in fn_body
+    assert "announceStatus('Sync status: ' + label.textContent, 'polite');" in fn_body
+    assert "dot.className = 'fd-sync-dot';" in fn_body
+    assert "dot.setAttribute('aria-hidden', 'true');" in fn_body
+    assert "label.className = 'fd-sync-label';" in fn_body
+    assert "badge.appendChild(dot);" in fn_body
+    assert "badge.appendChild(label);" in fn_body
+    assert "badge.addEventListener('click'" in fn_body
+
+
+def test_header_sync_badge_axtree_button_role_and_live_announcements() -> None:
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    handler = functools.partial(_AuditStaticHandler, directory=str(DASHBOARD_DIR))
+    server = _AuditThreadingServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+
+    views = [
+        ("pipeline", "/pipeline.html"),
+        ("stage_00", "/stage_00_intake_router_canonical_json/code.html"),
+        ("stage_01", "/stage_01_build_solution_planner_01b/code.html"),
+        ("stage_02", "/stage_02_build_doc_executor_02b/code.html"),
+        ("stage_02c", "/stage_02c_pre_compile_qa_colab_status/code.html"),
+        ("stage_03", "/stage_03_rev_invoicer_mode_1_mode_2/code.html"),
+        ("stage_04", "/stage_04_drive_catalog_architect/code.html"),
+        ("stage_05", "/stage_05_self_improvement_architect/code.html"),
+    ]
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            try:
+                context = browser.new_context(viewport={"width": 1440, "height": 900})
+                page = context.new_page()
+                cdp = context.new_cdp_session(page)
+                cdp.send("DOM.enable")
+                cdp.send("Accessibility.enable")
+
+                for view_name, route in views:
+                    page.goto(base_url + route, wait_until="load")
+                    page.wait_for_selector("#fd-sync-status-badge", state="attached", timeout=5000)
+                    page.wait_for_timeout(150)
+
+                    dom_info = page.evaluate(
+                        """() => {
+                            const badge = document.getElementById('fd-sync-status-badge');
+                            const live = document.getElementById('fd-shell-live-region');
+                            return {
+                                tag: badge ? badge.tagName : null,
+                                roleAttr: badge ? badge.getAttribute('role') : null,
+                                ariaLiveAttr: badge ? badge.getAttribute('aria-live') : null,
+                                child0Class: badge && badge.children[0] ? badge.children[0].className : null,
+                                child0Hidden: badge && badge.children[0] ? badge.children[0].getAttribute('aria-hidden') : null,
+                                child1Class: badge && badge.children[1] ? badge.children[1].className : null,
+                                child1Text: badge && badge.children[1] ? badge.children[1].textContent : null,
+                                liveExists: Boolean(live),
+                                liveRole: live ? live.getAttribute('role') : null,
+                                livePoliteness: live ? live.getAttribute('aria-live') : null,
+                                liveText: live ? live.textContent.trim() : null,
+                            };
+                        }"""
+                    )
+                    assert dom_info["tag"] == "BUTTON", f"{view_name}: expected BUTTON, got {dom_info}"
+                    assert dom_info["roleAttr"] is None, f"{view_name}: badge must not set role attribute"
+                    assert dom_info["ariaLiveAttr"] is None, f"{view_name}: badge must not set aria-live attribute"
+                    assert dom_info["child0Class"] == "fd-sync-dot"
+                    assert dom_info["child0Hidden"] == "true"
+                    assert dom_info["child1Class"] == "fd-sync-label"
+                    assert dom_info["child1Text"] == "ONLINE"
+                    assert dom_info["liveExists"], f"{view_name}: #fd-shell-live-region must exist after mount"
+                    assert dom_info["liveRole"] == "status"
+                    assert dom_info["livePoliteness"] == "polite"
+                    assert dom_info["liveText"] == "", (
+                        f"{view_name}: initial hydration must not emit redundant ONLINE announcement, got {dom_info['liveText']!r}"
+                    )
+
+                    doc_node = cdp.send("DOM.getDocument", {"depth": -1})["root"]
+                    badge_node = cdp.send(
+                        "DOM.querySelector",
+                        {"nodeId": doc_node["nodeId"], "selector": "#fd-sync-status-badge"},
+                    )
+                    ax_tree = cdp.send(
+                        "Accessibility.getPartialAXTree",
+                        {"nodeId": badge_node["nodeId"], "fetchRelatives": False},
+                    )
+                    ax_nodes = ax_tree.get("nodes", [])
+                    assert ax_nodes, f"{view_name}: no AXTree node returned for #fd-sync-status-badge"
+                    ax_role = ax_nodes[0].get("role", {}).get("value")
+                    ax_name = ax_nodes[0].get("name", {}).get("value")
+                    assert ax_role == "button", f"{view_name}: expected AXTree role 'button', got {ax_role!r}"
+                    assert ax_name == "ONLINE", f"{view_name}: expected AXTree name 'ONLINE', got {ax_name!r}"
+
+                # Verify live-region announcement on offline -> online transition without moving focus
+                page.goto(base_url + "/pipeline.html", wait_until="load")
+                page.wait_for_selector("#fd-sync-status-badge", state="attached", timeout=5000)
+                page.wait_for_timeout(150)
+                page.locator("#fd-sync-status-badge").focus()
+                context.set_offline(True)
+                page.evaluate("window.dispatchEvent(new Event('offline'))")
+                page.wait_for_function(
+                    "() => (document.getElementById('fd-shell-live-region')?.textContent || '').includes('OFFLINE')",
+                    timeout=3000,
+                )
+                active_after_offline = page.evaluate("document.activeElement && document.activeElement.id")
+                assert active_after_offline == "fd-sync-status-badge"
+
+                context.set_offline(False)
+                page.evaluate("window.dispatchEvent(new Event('online'))")
+                page.wait_for_function(
+                    "() => (document.getElementById('fd-shell-live-region')?.textContent || '').includes('ONLINE')",
+                    timeout=3000,
+                )
+                active_after_online = page.evaluate("document.activeElement && document.activeElement.id")
+                assert active_after_online == "fd-sync-status-badge"
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+

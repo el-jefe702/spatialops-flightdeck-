@@ -957,12 +957,11 @@ function mountSyncStatusBadge() {
  const header = document.querySelector('header');
  if (!header || document.getElementById('fd-sync-status-badge')) return;
  if (typeof document.createElement !== 'function') return;
+ ensureShellLiveRegion();
  const badge = document.createElement('button');
  badge.type = 'button';
  badge.id = 'fd-sync-status-badge';
  badge.className = 'fd-sync-badge';
- badge.setAttribute('role', 'status');
- badge.setAttribute('aria-live', 'polite');
  badge.dataset.syncState = 'online';
  badge.dataset.pendingCount = '0';
  badge.title = 'Connectivity and offline sync queue status';
@@ -985,6 +984,7 @@ function mountSyncStatusBadge() {
  } else {
   header.appendChild(badge);
  }
+ let lastSyncStatusKey = null;
  function renderBadge(info) {
   const status = (info && info.status) || 'online';
   const pending = Number(info && info.pendingCount) || 0;
@@ -1018,6 +1018,11 @@ function mountSyncStatusBadge() {
    label.textContent = 'ONLINE';
    badge.title = 'Online · state synced';
   }
+  const statusKey = status + ':' + label.textContent;
+  if (lastSyncStatusKey !== null && statusKey !== lastSyncStatusKey) {
+   announceStatus('Sync status: ' + label.textContent, 'polite');
+  }
+  lastSyncStatusKey = statusKey;
  }
  badge.addEventListener('click', function () {
   const state = typeof getSyncBadgeState === 'function' ? getSyncBadgeState() : null;
