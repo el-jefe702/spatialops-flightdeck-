@@ -207,6 +207,12 @@ function createEnv(pathname, search, fetchResponder) {{
     href: 'http://localhost' + (pathname || '/stage_02c_pre_compile_qa_colab_status/code.html') + (search || '')
   }};
 
+  const unrefSetTimeout = (fn, ms, ...args) => {{
+    const handle = setTimeout(fn, ms, ...args);
+    if (handle && typeof handle.unref === 'function') handle.unref();
+    return handle;
+  }};
+
   const win = {{
     location: loc,
     localStorage: {{
@@ -222,7 +228,7 @@ function createEnv(pathname, search, fetchResponder) {{
     history: {{ replaceState() {{}} }},
     matchMedia() {{ return {{ matches: false, addEventListener() {{}}, addListener() {{}} }}; }},
     addEventListener() {{}},
-    setTimeout,
+    setTimeout: unrefSetTimeout,
     clearTimeout
   }};
 
@@ -237,7 +243,7 @@ function createEnv(pathname, search, fetchResponder) {{
     document: doc,
     console: {{ warn() {{}}, log() {{}}, error() {{}} }},
     fetch: fetchImpl,
-    setTimeout,
+    setTimeout: unrefSetTimeout,
     clearTimeout,
     setInterval() {{ return 0; }},
     clearInterval() {{}},
@@ -576,6 +582,7 @@ def test_stage01_and_stage04_toggles_persist_and_rollback_on_error() -> None:
   };
 
   process.stdout.write(JSON.stringify({ s01AfterFail, s04AfterFail, s04AfterMaster, s04AfterDraft }) + '\\n');
+  process.exit(0);
 })();
 """
     out = _run_node(script)

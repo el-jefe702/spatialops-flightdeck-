@@ -4,7 +4,7 @@ This file documents the repository conventions, local quality guardrails, verifi
 
 ## Environment Setup
 
-Install the project and development tooling (`pytest`, `ruff`, `mypy`, `pre-commit`) from `pyproject.toml`:
+Install the project and development tooling (`pytest`, `pytest-xdist`, `ruff`, `mypy`, `pre-commit`) from `pyproject.toml`:
 
 ```bash
 pip install -e ".[dev]"
@@ -28,7 +28,7 @@ Run all checks from the repository root before opening a pull request:
 
 ```bash
 # 1. Unit tests
-pytest -v
+pytest -n auto --dist worksteal -v
 
 # 2. Lint (strict Ruff F, W, B rules configured in pyproject.toml)
 ruff check .
@@ -75,7 +75,7 @@ Run these commands from the repository root to match the parallel GitHub Actions
 
 ```bash
 typst --version # must report 0.15.1 (matching Dockerfile TYPST_SHA256)
-pytest -v
+pytest -n auto --dist worksteal -v
 python scripts/verify_typst_parity.py
 ```
 

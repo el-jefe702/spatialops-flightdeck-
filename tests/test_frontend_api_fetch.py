@@ -163,12 +163,17 @@ function createEnv(pathname, fetchImpl) {{
     confirm: () => true,
     addEventListener() {{}}
   }};
+  const unrefSetTimeout = (fn, ms, ...args) => {{
+    const handle = setTimeout(fn, ms, ...args);
+    if (handle && typeof handle.unref === 'function') handle.unref();
+    return handle;
+  }};
   const sandbox = {{
     window: win,
     document: doc,
     console: {{ warn() {{}}, log() {{}}, error() {{}} }},
     fetch: fetchImpl,
-    setTimeout,
+    setTimeout: unrefSetTimeout,
     clearTimeout,
     Promise,
     JSON,
