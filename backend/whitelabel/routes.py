@@ -788,6 +788,8 @@ def handle_post_branding(
                     },
                 )
                 return True
+            if requested_isolated:
+                ag.set_tenant_egress_consent(clean_slug, False, updated_by=_resolve_actor(handler))
             try:
                 pub_info = brand_publisher.publish_tenant_brand(kit["slug"])
             except (LookupError, ValueError, OSError) as exc:
@@ -944,6 +946,18 @@ def handle_post_branding(
                 return True
             try:
                 record = ag.set_tenant_egress_consent(slug, raw_consent, updated_by=actor)
+            except ag.ClientIsolatedEgressBlockedError as exc:
+                handler._send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "CLIENT_ISOLATED_EGRESS_BLOCKED",
+                        "message": str(exc),
+                        "isolated": True,
+                        "isolation_mode": "CLIENT-ISOLATED",
+                    },
+                )
+                return True
             except ValueError as exc:
                 handler._send_json(422, {"error": "invalid_tenant_slug", "message": str(exc)})
                 return True
@@ -965,6 +979,18 @@ def handle_post_branding(
                     entity=entity,
                     brand_name=brand_name,
                 )
+            except ag.ClientIsolatedEgressBlockedError as exc:
+                handler._send_json(
+                    403,
+                    {
+                        "ok": False,
+                        "error": "CLIENT_ISOLATED_EGRESS_BLOCKED",
+                        "message": str(exc),
+                        "isolated": True,
+                        "isolation_mode": "CLIENT-ISOLATED",
+                    },
+                )
+                return True
             except ag.CloudEgressBlockedError as exc:
                 handler._send_json(
                     403,

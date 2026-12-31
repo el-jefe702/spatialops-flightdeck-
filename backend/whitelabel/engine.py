@@ -1016,6 +1016,25 @@ def _resolve_brand_isolation(
     return is_iso, ("CLIENT-ISOLATED" if is_iso else "STANDARD")
 
 
+def resolve_persisted_tenant_isolation(slug: str) -> bool:
+    """Fail-closed check returning True if the persisted tenant brand is missing, unreadable, or CLIENT-ISOLATED."""
+    try:
+        persisted = load_tenant_brand(slug)
+    except (LookupError, ValueError, OSError, json.JSONDecodeError):
+        return True
+    if not isinstance(persisted, dict):
+        return True
+    is_iso, _ = _resolve_brand_isolation(persisted, existing_isolated=False)
+    if is_iso:
+        return True
+    for flag_key in ("client_isolated", "is_client_isolated"):
+        if _parse_isolated_flag_value(persisted.get(flag_key)) is True:
+            return True
+    if _parse_isolation_mode_value(persisted.get("isolation")) is True:
+        return True
+    return False
+
+
 def build_brand_kit_payload(
     slug: str,
     raw_payload: dict[str, Any],

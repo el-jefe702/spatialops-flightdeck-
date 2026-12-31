@@ -143,15 +143,7 @@ def _record_signals_isolation(record: dict[str, Any]) -> bool:
 
 def resolve_tenant_isolation(slug: str, body: dict[str, Any]) -> bool:
     """Determine if a tenant is CLIENT-ISOLATED (fail-closed: missing/unreadable or persisted policy cannot be downgraded)."""
-    try:
-        persisted = tb.load_tenant_brand(slug)
-    except (LookupError, ValueError, OSError, json.JSONDecodeError):
-        return True
-
-    if not isinstance(persisted, dict):
-        return True
-
-    if _record_signals_isolation(persisted):
+    if tb.resolve_persisted_tenant_isolation(slug):
         return True
 
     if isinstance(body, dict) and _record_signals_isolation(body):
