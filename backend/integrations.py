@@ -30,10 +30,12 @@ from typing import Any
 
 try:
     import branding  # type: ignore
+    import circuit_breaker  # type: ignore
     import gemini_breaker  # type: ignore
     import ollama_helpers  # type: ignore
 except ImportError:
     from backend import branding  # type: ignore
+    from backend import circuit_breaker  # type: ignore
     from backend import gemini_breaker  # type: ignore
     from backend import ollama_helpers  # type: ignore
 
@@ -43,7 +45,7 @@ except ImportError:
     from backend import colab_cad_client  # type: ignore
 
 SHARED_REQUIRED_EMBED_MODEL = "models/gemini-embedding-001"
-_OTHER_INT_MOD = sys.modules.get("backend.integrations") if __name__ == "integrations" else sys.modules.get("integrations")
+_OTHER_INT_MOD = circuit_breaker.get_dual_import_module(__name__)
 _CIRCUIT_LOCK: threading.Lock = gemini_breaker._BREAKER_LOCK
 
 
@@ -76,10 +78,32 @@ class _GeminiEmbedBreakerStateProxy(dict[str, Any]):
         super().__setitem__(key, value)
 
 
-_EMBED_BREAKER_STATE: dict[str, Any] = _GeminiEmbedBreakerStateProxy()
+_EMBED_BREAKER_STATE: dict[str, Any] = circuit_breaker.resolve_shared_attr(
+    __name__,
+    "_EMBED_BREAKER_STATE",
+    _GeminiEmbedBreakerStateProxy,
+)
 _GEMINI_EMBED_TRIP_UNTIL = float(gemini_breaker._BREAKER_STATE["trip_until"])
-_QDRANT_ENSURED_LOCK = threading.Lock()
-_QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = set()
+_QDRANT_ENSURED_LOCK: threading.Lock = circuit_breaker.resolve_shared_attr(
+    __name__,
+    "_QDRANT_ENSURED_LOCK",
+    threading.Lock,
+)
+_QDRANT_ENSURED_COLLECTIONS: set[tuple[str, str]] = circuit_breaker.resolve_shared_attr(
+    __name__,
+    "_QDRANT_ENSURED_COLLECTIONS",
+    set,
+)
+
+
+def _sync_gemini_embed_trip_until(val: float | None = None) -> float:
+    global _GEMINI_EMBED_TRIP_UNTIL
+    synced = float(gemini_breaker._BREAKER_STATE["trip_until"] if val is None else val)
+    _GEMINI_EMBED_TRIP_UNTIL = synced
+    other_mod = circuit_breaker.get_dual_import_module(__name__)
+    if other_mod is not None:
+        other_mod.__dict__["_GEMINI_EMBED_TRIP_UNTIL"] = synced
+    return synced
 
 
 def _get_gemini_embed_trip_until() -> float:
@@ -87,9 +111,8 @@ def _get_gemini_embed_trip_until() -> float:
 
 
 def _set_gemini_embed_trip_until(val: float) -> None:
-    global _GEMINI_EMBED_TRIP_UNTIL
     gemini_breaker._BREAKER_STATE["trip_until"] = float(val)
-    _GEMINI_EMBED_TRIP_UNTIL = float(val)
+    _sync_gemini_embed_trip_until(float(val))
 
 
 def _acquire_gemini_embed_breaker_slot() -> tuple[bool, bool]:
@@ -99,32 +122,29 @@ def _acquire_gemini_embed_breaker_slot() -> tuple[bool, bool]:
 
 def _record_gemini_embed_breaker_success(is_probe: bool = False) -> None:
     """Close the shared Gemini circuit breaker and clear any in-flight half-open probe slot."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     gemini_breaker.record_gemini_breaker_success(is_probe)
-    _GEMINI_EMBED_TRIP_UNTIL = float(gemini_breaker._BREAKER_STATE["trip_until"])
+    _sync_gemini_embed_trip_until()
 
 
 def _trip_gemini_embed_circuit_breaker(cooldown: float) -> None:
     """Trip the shared Gemini circuit breaker for cooldown seconds."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     gemini_breaker.trip_gemini_circuit_breaker(
         source="gemini embed",
         cooldown=cooldown,
         primary_env="GEMINI_CIRCUIT_COOLDOWN",
     )
-    _GEMINI_EMBED_TRIP_UNTIL = float(gemini_breaker._BREAKER_STATE["trip_until"])
+    _sync_gemini_embed_trip_until()
 
 
 def _release_gemini_embed_probe_slot(reopen: bool = True, cooldown: float = 15.0) -> None:
     """Release an in-flight Gemini half-open probe slot, optionally re-opening for cooldown."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     gemini_breaker.release_gemini_probe_slot(
         reopen=reopen,
         cooldown=cooldown,
         primary_env="GEMINI_CIRCUIT_COOLDOWN",
         reason="gemini embed probe did not complete",
     )
-    _GEMINI_EMBED_TRIP_UNTIL = float(gemini_breaker._BREAKER_STATE["trip_until"])
+    _sync_gemini_embed_trip_until()
 
 
 def is_gemini_embed_circuit_open() -> bool:
@@ -134,10 +154,9 @@ def is_gemini_embed_circuit_open() -> bool:
 
 def reset_embed_circuit_breaker() -> None:
     """Reset the shared Ollama and Gemini circuit breakers (used by unit tests)."""
-    global _GEMINI_EMBED_TRIP_UNTIL
     ollama_helpers.reset_ollama_circuit_breaker()
     gemini_breaker.reset_gemini_circuit_breaker()
-    _GEMINI_EMBED_TRIP_UNTIL = 0.0
+    _sync_gemini_embed_trip_until(0.0)
 
 
 def get_embed_breaker_state() -> dict[str, dict[str, Any]]:
