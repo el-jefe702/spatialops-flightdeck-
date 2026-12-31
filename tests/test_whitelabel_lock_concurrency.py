@@ -251,8 +251,8 @@ def test_concurrent_publishes_for_same_tenant_serialize_cleanly(
     assert (target_link / "brand.css").is_file()
     assert (target_link / "brand.json").is_file()
 
-    releases_root = isolated_env / "tenants" / ".releases"
-    remaining = [p.name for p in releases_root.iterdir() if p.name.startswith("same-tenant-")]
+    tenant_releases = isolated_env / "tenants" / ".releases" / "same-tenant"
+    remaining = [p.name for p in tenant_releases.iterdir() if p.name.startswith("same-tenant-")]
     assert len(remaining) == 1, f"Expected 1 active release after pruning, got {remaining}"
 
 
@@ -448,3 +448,52 @@ def test_no_state_lock_block_executes_slow_io_or_subprocess_ast_guard() -> None:
                         )
 
     assert not violations, "Forbidden slow I/O or lock-order calls inside STATE_LOCK:\n" + "\n".join(violations)
+
+
+def test_prefix_sharing_tenants_publish_sequentially_and_concurrently_without_cross_pruning(
+    isolated_env: Path,
+) -> None:
+    """Publishing 'acme' must never prune live releases of prefix-sharing 'acme-west' sequentially or concurrently."""
+    tenants_dir = isolated_env / "tenants"
+    slugs = ("acme", "acme-west", "acme-west-2")
+    for slug in slugs:
+        tb.save_tenant_brand(slug, {"identity": {"brand_name": f"{slug.title()} Ops"}})
+
+    # Sequential publish: publish longer slug first, then shorter prefix slug.
+    res_west = brand_publisher.publish_tenant_brand("acme-west", output_dir=str(tenants_dir))
+    res_west_2 = brand_publisher.publish_tenant_brand("acme-west-2", output_dir=str(tenants_dir))
+    res_acme = brand_publisher.publish_tenant_brand("acme", output_dir=str(tenants_dir))
+
+    for slug, res in (("acme-west", res_west), ("acme-west-2", res_west_2), ("acme", res_acme)):
+        assert res["status"] == "published"
+        link = tenants_dir / slug
+        assert link.is_symlink()
+        resolved = link.resolve()
+        assert resolved.is_dir(), f"Symlink for {slug} dangled -> {resolved}"
+        assert resolved.parent == (tenants_dir / ".releases" / slug).resolve()
+        assert (link / "brand.css").is_file()
+        assert (link / "brand.json").is_file()
+
+    # Concurrent reconciliation across multiple rounds with ThreadPoolExecutor workers.
+    for _ in range(3):
+        results = brand_publisher.publish_all_tenant_brands(
+            output_dir=str(tenants_dir),
+            skip_unchanged=False,
+            isolate_errors=False,
+            workers=4,
+        )
+        assert len(results) == len(slugs)
+        assert all(r["status"] == "published" for r in results)
+
+        for slug in slugs:
+            link = tenants_dir / slug
+            assert link.is_symlink()
+            resolved = link.resolve()
+            assert resolved.is_dir(), f"Symlink for {slug} dangled after concurrent publish -> {resolved}"
+            assert resolved.parent == (tenants_dir / ".releases" / slug).resolve()
+            assert (link / "brand.css").is_file()
+            tenant_releases = tenants_dir / ".releases" / slug
+            remaining = [p.name for p in tenant_releases.iterdir()]
+            assert remaining == [resolved.name], (
+                f"Expected only active release {resolved.name!r} in .releases/{slug}, got {remaining!r}"
+            )

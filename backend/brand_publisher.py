@@ -1138,13 +1138,64 @@ def _atomic_swap_symlink(target_dir: str, release_dir: str) -> None:
                 )
 
 
-def _prune_old_releases(releases_dir: str, slug: str, keep_name: str) -> None:
-    if not os.path.isdir(releases_dir):
+def _collect_live_symlink_targets(tenants_root: str) -> set[str]:
+    """Return canonical realpaths currently targeted by symlinks in tenants_root."""
+    targets: set[str] = set()
+    if not os.path.isdir(tenants_root):
+        return targets
+    for entry in os.listdir(tenants_root):
+        if entry in {".releases", ".locks"}:
+            continue
+        link_path = os.path.join(tenants_root, entry)
+        try:
+            if os.path.islink(link_path):
+                targets.add(os.path.realpath(link_path))
+        except OSError:
+            continue
+    return targets
+
+
+def _prune_old_releases(
+    releases_root: str,
+    slug: str,
+    keep_name: str,
+    *,
+    tenants_root: str | None = None,
+) -> None:
+    if not os.path.isdir(releases_root):
         return
-    prefix = f"{slug}-"
-    for entry in os.listdir(releases_dir):
-        if entry.startswith(prefix) and entry != keep_name:
-            shutil.rmtree(os.path.join(releases_dir, entry), ignore_errors=True)
+
+    tenant_releases_dir = os.path.join(releases_root, slug)
+    if os.path.isdir(tenant_releases_dir):
+        for entry in os.listdir(tenant_releases_dir):
+            if entry == keep_name or entry.startswith(".staging-"):
+                continue
+            entry_path = os.path.join(tenant_releases_dir, entry)
+            if os.path.isdir(entry_path) and not os.path.islink(entry_path):
+                shutil.rmtree(entry_path, ignore_errors=True)
+
+    resolved_tenants_root = (
+        os.path.abspath(tenants_root)
+        if tenants_root is not None
+        else os.path.dirname(os.path.abspath(releases_root))
+    )
+    live_targets = _collect_live_symlink_targets(resolved_tenants_root)
+    legacy_pattern = re.compile(
+        rf"^{re.escape(slug)}-[0-9a-f]{{12}}-[0-9]+-[0-9a-f]{{8}}$"
+    )
+    for entry in os.listdir(releases_root):
+        if not legacy_pattern.match(entry):
+            continue
+        entry_path = os.path.join(releases_root, entry)
+        if not os.path.isdir(entry_path) or os.path.islink(entry_path):
+            continue
+        entry_real = os.path.realpath(entry_path)
+        if any(
+            target == entry_real or target.startswith(entry_real + os.sep)
+            for target in live_targets
+        ):
+            continue
+        shutil.rmtree(entry_path, ignore_errors=True)
 
 
 def _stage_validated_site_tree(
@@ -1257,7 +1308,8 @@ def publish_tenant_brand(
 
         tenants_root = os.path.abspath(output_dir or get_tenants_output_dir())
         releases_root = os.path.join(tenants_root, ".releases")
-        os.makedirs(releases_root, exist_ok=True)
+        tenant_releases_dir = os.path.join(releases_root, slug)
+        os.makedirs(tenant_releases_dir, exist_ok=True)
 
         templates = (
             page_templates
@@ -1265,8 +1317,9 @@ def publish_tenant_brand(
             else _load_page_templates(dashboard_dir)
         )
 
-        stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=releases_root)
+        stage_dir = tempfile.mkdtemp(prefix=f".staging-{slug}-", dir=tenant_releases_dir)
         release_dir = ""
+        swapped = False
         try:
             logo_url = ""
             if resolved_logo:
@@ -1344,14 +1397,27 @@ def publish_tenant_brand(
                     os.fsync(icon_fh.fileno())
 
             release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}-{os.urandom(4).hex()}"
-            release_dir = os.path.join(releases_root, release_name)
+            release_dir = os.path.join(tenant_releases_dir, release_name)
             os.chmod(stage_dir, 0o755)
             os.rename(stage_dir, release_dir)
             stage_dir = ""
 
             target_link = os.path.join(tenants_root, slug)
             _atomic_swap_symlink(target_link, release_dir)
-            _prune_old_releases(releases_root, slug, release_name)
+            swapped = True
+            try:
+                _prune_old_releases(
+                    releases_root,
+                    slug,
+                    release_name,
+                    tenants_root=tenants_root,
+                )
+            except OSError as exc:
+                print(
+                    f"[brand-publisher] Warning: failed to prune old releases for {slug!r}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             published_at = _format_utc_mtime(os.path.join(target_link, "brand.css"))
 
             published_files = sorted(
@@ -1379,7 +1445,7 @@ def publish_tenant_brand(
         except Exception:
             if stage_dir and os.path.isdir(stage_dir):
                 shutil.rmtree(stage_dir, ignore_errors=True)
-            if release_dir and os.path.isdir(release_dir):
+            if not swapped and release_dir and os.path.isdir(release_dir):
                 shutil.rmtree(release_dir, ignore_errors=True)
             raise
 
