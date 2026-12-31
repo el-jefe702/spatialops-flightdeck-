@@ -171,7 +171,7 @@ def test_all_six_pdf_producers_emit_canonical_sidecars_and_pass_stage05_bundle(
     mdir.mkdir(parents=True, exist_ok=True)
 
     # 1. Stage 01 Discovery Brief, Stage 03-M1 Quote/SOW, Stage 04 Handoff Sign-Off (lifecycle compiler)
-    for route_path, template_key in (
+    for route_path, _template_key in (
         ("/api/stage01/discovery_brief", "discovery_brief"),
         ("/api/stage03m1/quote_sow", "quote_sow"),
         ("/api/stage04/handoff_signoff", "handoff_signoff"),

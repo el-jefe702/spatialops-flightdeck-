@@ -770,7 +770,7 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                         emb_results = integrations.embed_ollama_batch(texts)
                         pts_by_col: dict[str, list[dict[str, Any]]] = {}
                         succeeded_v_items: list[dict[str, Any]] = []
-                        for (item, ent_key, vault_col, item_tid), (vec, src) in zip(eligible_v, emb_results):
+                        for (item, ent_key, vault_col, item_tid), (vec, src) in zip(eligible_v, emb_results, strict=True):
                             if src == "ollama" and len(vec) == 768:
                                 doc_id = str(item.get("doc_id") or "doc")
                                 c_idx = int(item.get("chunk_index") or 0)
@@ -884,7 +884,7 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
                             kb_by_col: dict[str, list[dict[str, Any]]] = {}
                             shared_pts: list[dict[str, Any]] = []
                             succeeded_s_items: list[dict[str, Any]] = []
-                            for (item, ent_key), (vec, src) in zip(eligible_s, emb_results):
+                            for (item, ent_key), (vec, src) in zip(eligible_s, emb_results, strict=True):
                                 if src == integrations.SHARED_REQUIRED_EMBED_MODEL and len(vec) == 768:
                                     kb_col = f"flightdeck_{ent_key}_768d"
                                     doc_id = str(item.get("doc_id") or "doc")

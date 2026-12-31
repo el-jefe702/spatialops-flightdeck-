@@ -1192,9 +1192,13 @@ def test_webhook_atomic_rollback_on_write_failure_allows_retry_and_rejects_repla
 
         fail_once = {"triggered": False}
 
-        def _flaky_upsert_in_conn(*args: Any, **kwargs: Any) -> Dict[str, Any]:
-            if not fail_once["triggered"]:
-                fail_once["triggered"] = True
+        def _flaky_upsert_in_conn(
+            *args: Any,
+            _fail_once: Dict[str, bool] = fail_once,
+            **kwargs: Any,
+        ) -> Dict[str, Any]:
+            if not _fail_once["triggered"]:
+                _fail_once["triggered"] = True
                 raise RuntimeError("simulated_transient_db_failure")
             return real_upsert_in_conn(*args, **kwargs)
 

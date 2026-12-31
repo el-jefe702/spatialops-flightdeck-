@@ -5,6 +5,7 @@ import mimetypes
 import threading
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -333,12 +334,12 @@ def test_auth_slot_svg_size_wcag_contrast_target_sizes_and_320px_non_clipping(
         with playwright_sync.sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
 
-            def _route_local(route: object) -> None:
-                req = getattr(route, "request")
+            def _route_local(route: Any) -> None:
+                req = route.request
                 if req.url.startswith(f"http://127.0.0.1:{port}") or req.url.startswith("data:"):
-                    getattr(route, "continue_")()
+                    route.continue_()
                 else:
-                    getattr(route, "abort")()
+                    route.abort()
 
             # 1. Desktop (1440x900) dark mode: 16x16 SVG, message width, >=24x24 targets, >=4.5:1 input contrast
             page = browser.new_page(viewport={"width": 1440, "height": 900})

@@ -720,20 +720,29 @@ def test_concurrent_record_stripe_webhook_event_atomic_dedup(
         errors: list[BaseException] = []
         lock = threading.Lock()
 
-        def worker(idx: int) -> None:
+        def worker(
+            idx: int,
+            *,
+            _barrier: threading.Barrier = barrier,
+            _event_id: str = event_id,
+            _round_idx: int = round_idx,
+            _lock: threading.Lock = lock,
+            _results: list[dict[str, Any]] = results,
+            _errors: list[BaseException] = errors,
+        ) -> None:
             try:
-                barrier.wait(timeout=5.0)
+                _barrier.wait(timeout=5.0)
                 res = db.record_stripe_webhook_event(
-                    event_id,
+                    _event_id,
                     "customer.subscription.updated",
                     "tenant-stripe",
-                    f"sha-{round_idx}-{idx}",
+                    f"sha-{_round_idx}-{idx}",
                 )
-                with lock:
-                    results.append(res)
+                with _lock:
+                    _results.append(res)
             except BaseException as exc:  # pragma: no cover - assertion target
-                with lock:
-                    errors.append(exc)
+                with _lock:
+                    _errors.append(exc)
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(num_threads)]
         for t in threads:
@@ -766,22 +775,31 @@ def test_concurrent_apply_billing_sync_event_atomic_dedup(
         errors: list[BaseException] = []
         lock = threading.Lock()
 
-        def worker(idx: int) -> None:
+        def worker(
+            idx: int,
+            *,
+            _barrier: threading.Barrier = barrier,
+            _event_id: str = event_id,
+            _round_idx: int = round_idx,
+            _lock: threading.Lock = lock,
+            _results: list[dict[str, Any]] = results,
+            _errors: list[BaseException] = errors,
+        ) -> None:
             try:
-                barrier.wait(timeout=5.0)
+                _barrier.wait(timeout=5.0)
                 res = db.apply_billing_sync_event(
-                    event_id=event_id,
+                    event_id=_event_id,
                     tenant_id="tenant-billing",
                     event_type="billing.sync",
-                    payload_sha256=f"sha-sync-{round_idx}-{idx}",
+                    payload_sha256=f"sha-sync-{_round_idx}-{idx}",
                     plan_data=None,
                     subscription_data={"plan_code": "starter", "status": "active"},
                 )
-                with lock:
-                    results.append(res)
+                with _lock:
+                    _results.append(res)
             except BaseException as exc:  # pragma: no cover - assertion target
-                with lock:
-                    errors.append(exc)
+                with _lock:
+                    _errors.append(exc)
 
         threads = [threading.Thread(target=worker, args=(i,)) for i in range(num_threads)]
         for t in threads:
@@ -860,13 +878,19 @@ def test_concurrent_save_quote_bundle_disjoint_fields_no_lost_updates(
         errors: list[BaseException] = []
         lock = threading.Lock()
 
-        def save_patch(patch: dict[str, Any]) -> None:
+        def save_patch(
+            patch: dict[str, Any],
+            *,
+            _barrier: threading.Barrier = barrier,
+            _lock: threading.Lock = lock,
+            _errors: list[BaseException] = errors,
+        ) -> None:
             try:
-                barrier.wait(timeout=5.0)
+                _barrier.wait(timeout=5.0)
                 db.save_quote_bundle("internal", "MAT-20261227-301", patch)
             except BaseException as exc:  # pragma: no cover - assertion target
-                with lock:
-                    errors.append(exc)
+                with _lock:
+                    _errors.append(exc)
 
         t1 = threading.Thread(target=save_patch, args=({"client_name": expected_name},))
         t2 = threading.Thread(target=save_patch, args=({"client_email": expected_email},))

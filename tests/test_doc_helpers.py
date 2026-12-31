@@ -427,8 +427,8 @@ def _install_fake_botocore(monkeypatch: pytest.MonkeyPatch) -> None:
                 super().__init__(code)
                 self.response = {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": 404}}
 
-        setattr(botocore_exc_mod, "ClientError", _FakeClientError)
-        setattr(botocore_mod, "exceptions", botocore_exc_mod)
+        botocore_exc_mod.ClientError = _FakeClientError
+        botocore_mod.exceptions = botocore_exc_mod
         monkeypatch.setitem(sys.modules, "botocore", botocore_mod)
         monkeypatch.setitem(sys.modules, "botocore.exceptions", botocore_exc_mod)
 

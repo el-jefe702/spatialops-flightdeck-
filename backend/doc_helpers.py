@@ -3010,7 +3010,7 @@ def verify_matter_pdf_sidecars(
     if fetch_targets:
         if is_s3_enabled() and len(fetch_targets) > 1:
             with ThreadPoolExecutor(max_workers=min(_S3_DEFAULT_MAX_WORKERS, len(fetch_targets))) as pool:
-                for target_name, res in zip(fetch_targets, pool.map(_safe_get_bytes, fetch_targets)):
+                for target_name, res in zip(fetch_targets, pool.map(_safe_get_bytes, fetch_targets), strict=True):
                     fetched_map[target_name] = res
         else:
             for target_name in fetch_targets:

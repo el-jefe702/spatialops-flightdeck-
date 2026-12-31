@@ -327,7 +327,7 @@ def test_playwright_pipeline_stepper_active_pill_visible_and_reachable(
                     context = browser.new_context(viewport={"width": width, "height": height})
                     page = context.new_page()
                     page_errors: list[str] = []
-                    page.on("pageerror", lambda exc: page_errors.append(str(exc)))
+                    page.on("pageerror", lambda exc, _errors=page_errors: _errors.append(str(exc)))
                     try:
                         for stage_key, route in stage_routes:
                             page.goto(f"{base_url}{route}", wait_until="load")

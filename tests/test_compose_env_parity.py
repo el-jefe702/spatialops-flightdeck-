@@ -174,7 +174,7 @@ def extract_backend_env_keys(backend_root: Path) -> set[str]:
                     if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
                         found.add(node.slice.value)
             elif isinstance(node, ast.Compare):
-                for op, comparator in zip(node.ops, node.comparators):
+                for op, comparator in zip(node.ops, node.comparators, strict=True):
                     if (
                         isinstance(op, (ast.In, ast.NotIn))
                         and isinstance(comparator, ast.Attribute)
