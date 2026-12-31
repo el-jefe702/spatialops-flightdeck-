@@ -220,6 +220,10 @@
       document.body.style.fontFamily = "'" + kit.tokens.font_body + "', sans-serif";
     }
     root.dataset.whiteLabelTenant = kit.slug || '';
+    const hydratedBrandName = (kit.identity && kit.identity.brand_name) ? String(kit.identity.brand_name).trim() : '';
+    if (hydratedBrandName) {
+      root.dataset.tenantName = hydratedBrandName;
+    }
     document.querySelectorAll('[data-internal-only="true"]').forEach(function (el) {
       el.hidden = true;
     });
@@ -228,6 +232,23 @@
         window.FlightDeckTMA.syncBrandColors();
       } catch (err) {
         console.warn('[flightdeck-branding] TMA brand color sync failed:', err);
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try {
+        const detail = {
+          slug: kit.slug || '',
+          brandName: hydratedBrandName,
+          kit: kit
+        };
+        const evt = typeof CustomEvent === 'function'
+          ? new CustomEvent('flightdeck:brand-hydrated', { detail: detail })
+          : (typeof Event === 'function' ? Object.assign(new Event('flightdeck:brand-hydrated'), { detail: detail }) : null);
+        if (evt) {
+          window.dispatchEvent(evt);
+        }
+      } catch (err) {
+        console.warn('[flightdeck-branding] brand-hydrated event dispatch failed:', err);
       }
     }
   }
@@ -593,6 +614,16 @@
     });
   }
 
+  function scrubElementValue(el, brandName, re) {
+    if (!el || typeof el.value !== 'string') return;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA') return;
+    if (tag === 'INPUT' && String(el.type || '').toLowerCase() === 'file') return;
+    if (el.value && PARENT_BRAND_RE.test(el.value)) {
+      el.value = el.value.replace(re, brandName);
+    }
+  }
+
   function scrubContainerForBrand(rootEl, brandName) {
     if (!rootEl) return;
     const re = new RegExp(PARENT_BRAND_RE.source, 'gi');
@@ -605,9 +636,13 @@
       }
     }
     scrubElementAttrs(rootEl, brandName);
+    scrubElementValue(rootEl, brandName, re);
     if (typeof rootEl.querySelectorAll === 'function') {
       Array.from(rootEl.querySelectorAll('[title],[aria-label],[placeholder]')).forEach(function (el) {
         scrubElementAttrs(el, brandName);
+      });
+      Array.from(rootEl.querySelectorAll('input,textarea')).forEach(function (el) {
+        scrubElementValue(el, brandName, re);
       });
     }
   }

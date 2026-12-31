@@ -151,7 +151,8 @@
     authErrorMessage: '',
     authBannerDismissedKey: '',
     explicitUrlStage: false,
-    helpManualOpen: null
+    helpManualOpen: null,
+    whiteLabelBrandName: ''
   };
 
   function isForcedIsolatedEntity(entityVal) {
@@ -160,13 +161,57 @@
   }
 
   function isWhiteLabelSession() {
-    return Boolean(
+    var ds = (
       typeof document !== 'undefined' &&
       document &&
       document.documentElement &&
-      document.documentElement.dataset &&
-      document.documentElement.dataset.whiteLabelTenant
-    );
+      document.documentElement.dataset
+    ) ? document.documentElement.dataset : null;
+    if (ds && (String(ds.whiteLabelTenant || '').trim() || String(ds.tenantSlug || '').trim())) {
+      return true;
+    }
+    var branding = globalScope && globalScope.FlightDeckBranding;
+    if (branding) {
+      if (typeof branding.isTenantSubdomainHost === 'function' && branding.isTenantSubdomainHost()) {
+        return true;
+      }
+      if (typeof branding.getActiveTenantSlug === 'function' && String(branding.getActiveTenantSlug() || '').trim()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getWhiteLabelDisplayName() {
+    var ds = (
+      typeof document !== 'undefined' &&
+      document &&
+      document.documentElement &&
+      document.documentElement.dataset
+    ) ? document.documentElement.dataset : null;
+    var candidates = [
+      state.whiteLabelBrandName,
+      ds && ds.tenantName,
+      globalScope && globalScope.__fdTenantBrand && globalScope.__fdTenantBrand.display_name
+    ];
+    var branding = globalScope && globalScope.FlightDeckBranding;
+    for (var i = 0; i < candidates.length; i++) {
+      var candidate = String(candidates[i] || '').trim();
+      if (!candidate) continue;
+      if (branding && typeof branding.containsParentBrand === 'function' && branding.containsParentBrand(candidate)) {
+        continue;
+      }
+      return candidate;
+    }
+    return '';
+  }
+
+  function getDefaultWorkOrderTitle() {
+    if (isWhiteLabelSession()) {
+      var brandName = getWhiteLabelDisplayName();
+      return brandName ? (brandName + ' Work Order (00b)') : 'Work Order (00b)';
+    }
+    return 'FieldIT Work Order (00b)';
   }
 
   function $(id) {
@@ -550,6 +595,13 @@
         headerSub.textContent = mid + ' · Stage ' + state.selectedStage.toUpperCase();
       } else if (!isWhiteLabelSession()) {
         headerSub.textContent = 'FlightDeck Mobile Command';
+      } else if (
+        globalScope.FlightDeckBranding &&
+        typeof globalScope.FlightDeckBranding.containsParentBrand === 'function' &&
+        globalScope.FlightDeckBranding.containsParentBrand(headerSub.textContent)
+      ) {
+        var wlName = getWhiteLabelDisplayName();
+        headerSub.textContent = wlName ? (wlName + ' Mobile Command') : 'Mobile Command';
       }
     }
   }
@@ -2497,16 +2549,21 @@
     var wlActive = isWhiteLabelSession();
     var entitiesToShow = wlActive
       ? TMA_ENTITIES.filter(function (ent) {
+          if (ent.value === 'FieldIT-WhiteLabel') return true;
           if (globalScope.FlightDeckBranding && typeof globalScope.FlightDeckBranding.containsParentBrand === 'function') {
-            return !globalScope.FlightDeckBranding.containsParentBrand(ent.value);
+            return !globalScope.FlightDeckBranding.containsParentBrand(ent.value) && ent.defaultIsolated;
           }
           return ent.defaultIsolated;
         })
       : TMA_ENTITIES;
 
     if (wlActive && !entitiesToShow.some(function (e) { return e.value === state.intakeEntity; })) {
-      state.intakeEntity = entitiesToShow.length ? entitiesToShow[0].value : 'FieldIT-WhiteLabel';
+      state.intakeEntity = entitiesToShow.some(function (e) { return e.value === 'FieldIT-WhiteLabel'; })
+        ? 'FieldIT-WhiteLabel'
+        : (entitiesToShow.length ? entitiesToShow[0].value : 'FieldIT-WhiteLabel');
     }
+
+    var wlDisplayName = wlActive ? getWhiteLabelDisplayName() : '';
 
     if (grid) {
       grid.textContent = '';
@@ -2517,7 +2574,11 @@
         btn.dataset.entity = ent.value;
 
         var title = document.createElement('span');
-        title.textContent = ent.label;
+        if (wlActive && ent.value === 'FieldIT-WhiteLabel') {
+          title.textContent = wlDisplayName ? (wlDisplayName + ' (White-Label)') : 'White-Label';
+        } else {
+          title.textContent = ent.label;
+        }
 
         var sub = document.createElement('span');
         sub.className = 'tma-entity-sub';
@@ -2552,7 +2613,7 @@
     if (isoToggle) {
       isoToggle.disabled = forcedIso;
       isoToggle.textContent = forcedIso
-        ? 'Isolation Locked (Client / FieldIT)'
+        ? (wlActive ? 'Isolation Locked (White-Label)' : 'Isolation Locked (Client / FieldIT)')
         : (state.intakeIsolated ? 'Switch to INTERNAL' : 'Switch to CLIENT-ISOLATED');
     }
   }
@@ -2576,7 +2637,7 @@
     var payload = {
       entity: state.intakeEntity,
       isolated: isForcedIsolatedEntity(state.intakeEntity) ? true : Boolean(state.intakeIsolated),
-      nickname: nickname || (state.intakeWorkOrderMode ? 'FieldIT Work Order (00b)' : 'New Matter'),
+      nickname: nickname || (state.intakeWorkOrderMode ? getDefaultWorkOrderTitle() : 'New Matter'),
       intake_summary: scope || nickname,
       selectedStage: '00'
     };
@@ -2735,7 +2796,7 @@
     if (newBtn) {
       newBtn.addEventListener('click', function () {
         state.intakeWorkOrderMode = false;
-        state.intakeEntity = 'SpatialOps';
+        state.intakeEntity = isWhiteLabelSession() ? 'FieldIT-WhiteLabel' : 'SpatialOps';
         state.intakeIsolated = true;
         switchView('intake');
       });
@@ -2749,7 +2810,7 @@
         state.intakeIsolated = true;
         var titleEl = $('tma-intake-title');
         if (titleEl && !titleEl.value) {
-          titleEl.value = 'FieldIT Work Order (00b)';
+          titleEl.value = getDefaultWorkOrderTitle();
         }
         switchView('intake');
       });
@@ -3185,6 +3246,17 @@
       window.addEventListener('flightdeck:queue-updated', function () {
         reconcilePendingPhotos(state.activeMatterId);
       });
+      window.addEventListener('flightdeck:brand-hydrated', function (evt) {
+        var detail = evt && evt.detail ? evt.detail : null;
+        var hydratedName = (
+          detail && (detail.brandName || (detail.kit && detail.kit.identity && detail.kit.identity.brand_name))
+        ) || '';
+        if (hydratedName) {
+          state.whiteLabelBrandName = String(hydratedName).trim();
+        }
+        renderIntakeControls();
+        updateDesktopLinks();
+      });
       var handleUnloadBlobCleanup = function () {
         cancelPendingPhotoFetches('');
         revokePhotoBlobUrls();
@@ -3198,6 +3270,10 @@
       });
     } else {
       renderConflictUi();
+    }
+    if (isWhiteLabelSession()) {
+      state.intakeEntity = 'FieldIT-WhiteLabel';
+      state.intakeIsolated = true;
     }
     renderIntakeControls();
     switchView(initialView, { skipHistory: true, silent: true });
