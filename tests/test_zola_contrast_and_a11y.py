@@ -141,6 +141,66 @@ def test_ensure_aa_contrast_handles_passing_dark_light_mixed_shorthand_and_malfo
     assert bad_surface_result == "#38BDF8"
 
 
+def test_color_utils_borderline_wcag_2_2_parity_across_brand_publisher_and_whitelabel() -> None:
+    import ast
+    from backend import color_utils
+    from backend.whitelabel import engine as wl_engine
+
+    # color_utils must remain pure stdlib with zero sibling/app imports
+    color_utils_src = (REPO_ROOT / "backend" / "color_utils.py").read_text(encoding="utf-8")
+    tree = ast.parse(color_utils_src)
+    forbidden = {"db", "branding", "zola_runner", "brand_publisher", "whitelabel", "backend"}
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert imported.isdisjoint(forbidden), f"color_utils must stay pure stdlib, found {imported & forbidden}"
+
+    # Canonical helpers on color_utils
+    assert color_utils.parse_hex_rgb("#7e8081") == (126, 128, 129)
+    assert color_utils.parse_hex_rgb("#0f172a") == (15, 23, 42)
+    assert color_utils.rgb_to_hex((126, 128, 129)) == "#7E8081"
+    assert color_utils.mix_hex("#000000", "#FFFFFF", 0.5) == "#808080"
+
+    # Borderline WCAG 2.2 pair: #7E8081 on #0F172A is ~4.498659:1 (< 4.5 unrounded)
+    fg_hex, bg_hex = "#7E8081", "#0F172A"
+    fg_rgb = color_utils.parse_hex_rgb(fg_hex)
+    bg_rgb = color_utils.parse_hex_rgb(bg_hex)
+    assert fg_rgb is not None and bg_rgb is not None
+
+    cu_ratio = color_utils.contrast_ratio(fg_rgb, bg_rgb)
+    bp_ratio = brand_publisher.contrast_ratio(fg_rgb, bg_rgb)
+    wl_ratio = wl_engine.contrast_ratio(fg_hex, bg_hex)
+
+    assert cu_ratio == pytest.approx(4.498659, abs=1e-5)
+    assert bp_ratio == pytest.approx(cu_ratio, abs=1e-12)
+    assert wl_ratio == pytest.approx(cu_ratio, abs=1e-12)
+    assert bp_ratio < 4.5
+    assert wl_ratio < 4.5
+    assert color_utils.contrast_ratio(fg_rgb, bg_rgb, round_digits=2) == 4.5
+
+    # Both publisher clamping and whitelabel nudging reject #7E8081 at 4.5:1 and adjust it
+    bp_clamped = brand_publisher.ensure_aa_contrast(fg_hex, (bg_hex,))
+    wl_nudged = wl_engine._ensure_min_contrast(fg_hex, bg_hex, 4.5, "#FFFFFF")
+    assert bp_clamped != fg_hex
+    assert wl_nudged != fg_hex
+    bp_clamped_rgb = brand_publisher._parse_hex_rgb(bp_clamped)
+    assert bp_clamped_rgb is not None
+    assert brand_publisher.contrast_ratio(bp_clamped_rgb, bg_rgb) >= 4.5
+    assert wl_engine.contrast_ratio(wl_nudged, bg_hex) >= 4.5
+
+    # render_tenant_pwa_icons uses shared parse_hex_rgb cleanly (including invalid hex fallbacks)
+    icons = brand_publisher.render_tenant_pwa_icons(
+        _make_brand(background="#000000", primary="not-a-hex", accent="#0ff")
+    )
+    assert set(icons.keys()) == {"apple-touch-icon.png", "icon-192.png", "icon-512.png"}
+    for png_bytes in icons.values():
+        assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+
+
 # ---------------------------------------------------------------------------
 # 2. All four canonical brand presets & byte-for-byte parity
 # ---------------------------------------------------------------------------
