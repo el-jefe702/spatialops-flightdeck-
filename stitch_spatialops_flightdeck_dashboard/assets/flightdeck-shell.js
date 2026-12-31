@@ -853,6 +853,7 @@ function wireHeaderShell() {
       saveLocalOnly({ matter_id: '' });
      }
      renderMatterStatusBanner('empty', '');
+     refreshLifecycleStatusBar(loadState());
      if (typeof emitSyncStatusChange === 'function') emitSyncStatusChange();
      return;
     }
@@ -2298,6 +2299,10 @@ function mountInspectorEntityMetadata() {
  });
  archiveBtn.addEventListener('click', function () {
   const cur = loadState();
+  if (_isEmptyMatterState(cur)) {
+   showToast('Select or create an active matter before opening closeout.', 'hold');
+   return;
+  }
   openMatterCloseoutModal({
    mode: cur.archived ? 'reopen' : 'closeout',
    matterId: cur.matter_id,
@@ -2634,8 +2639,13 @@ function isLifecycleSurfacePath() {
  p.includes('stage_05_self_improvement_architect')
  );
 }
+function _isEmptyMatterState(state) {
+ const s = state;
+ return !s || !String(s.matter_id || '').trim() || Boolean(s.empty);
+}
 function computeMatterLifecycleState(state) {
  const s = state || {};
+ if (_isEmptyMatterState(s)) return 'NONE';
  if (Boolean(s.archived)) return 'ARCHIVED';
  const g05 = String((s.gates && s.gates['05']) || '').toUpperCase();
  if (Boolean(s.frozenRelease) || g05 === 'SHIPPED_V1_1') return 'FROZEN';
@@ -2679,6 +2689,43 @@ function computeCloseoutReadiness(state, options) {
  g04 === 'PASS';
  const isolated = Boolean(s.isolated);
  const boundaryLabel = isolated ? '[CLIENT-ISOLATED]' : 'INTERNAL';
+ if (_isEmptyMatterState(s)) {
+  const emptyItems = [
+   {
+    key: 'catalog',
+    ready: false,
+    label: 'Stage 04 Drive Catalog committed (' + revision + ')',
+    statusText: 'No matter'
+   },
+   {
+    key: 'boundary',
+    ready: false,
+    label: 'Data Boundary verified (' + boundaryLabel + ')',
+    statusText: 'No matter'
+   },
+   {
+    key: 'manifest',
+    ready: false,
+    label: 'Release bundle manifest hydrated',
+    statusText: 'No matter'
+   },
+   {
+    key: 'p1',
+    ready: false,
+    label: 'Stage 05 P1 blockers cleared (0 open)',
+    statusText: 'No matter',
+    p1Open: 0
+   }
+  ];
+  return {
+   items: emptyItems,
+   readyCount: 0,
+   totalCount: emptyItems.length,
+   p1Open: 0,
+   boundaryLabel: boundaryLabel,
+   isolated: isolated
+  };
+ }
  const upstreamKeys = ['00', '01', '03-m1', '02', '02c', '03-m2'];
  const heldOrUnapproved = upstreamKeys.filter(function (k) {
  const v = String(gates[k] || '').toUpperCase();
@@ -2786,6 +2833,10 @@ function mountLifecycleStatusBar() {
  closeoutBtn.textContent = 'Closeout & Archive';
  closeoutBtn.addEventListener('click', function () {
  const cur = loadState();
+ if (_isEmptyMatterState(cur)) {
+  showToast('Select or create an active matter before opening closeout.', 'hold');
+  return;
+ }
  openMatterCloseoutModal({
  mode: 'closeout',
  matterId: cur.matter_id,
@@ -2800,6 +2851,10 @@ function mountLifecycleStatusBar() {
  reopenBtn.textContent = 'Reopen Matter';
  reopenBtn.addEventListener('click', function () {
  const cur = loadState();
+ if (_isEmptyMatterState(cur)) {
+  showToast('Select or create an active matter before reopening.', 'hold');
+  return;
+ }
  openMatterCloseoutModal({
  mode: 'reopen',
  matterId: cur.matter_id,
@@ -2839,32 +2894,50 @@ function refreshLifecycleStatusBar(state) {
  const bar = document.getElementById('fd-lifecycle-status-bar');
  if (!bar) return;
  const s = state || loadState();
- const lifecycle = computeMatterLifecycleState(s);
- const readiness = computeCloseoutReadiness(s);
  const pill = document.getElementById('fd-lifecycle-pill');
  const pillText = document.getElementById('fd-lifecycle-pill-text');
+ const midEl = document.getElementById('fd-lifecycle-matter-id');
+ const boundaryEl = document.getElementById('fd-lifecycle-boundary-pill');
+ const readinessEl = document.getElementById('fd-lifecycle-readiness');
+ const rText = document.getElementById('fd-lifecycle-readiness-text');
+ const closeoutBtn = document.getElementById('fd-lifecycle-closeout-btn');
+ const reopenBtn = document.getElementById('fd-lifecycle-reopen-btn');
+ if (_isEmptyMatterState(s)) {
+  bar.hidden = true;
+  if (pill && pillText) {
+   pill.className = 'fd-lifecycle-pill';
+   pillText.textContent = 'LIFECYCLE: NONE';
+  }
+  if (midEl) midEl.textContent = 'NO ACTIVE MATTER';
+  if (readinessEl && rText) {
+   readinessEl.className = 'fd-lifecycle-readiness';
+   rText.textContent = '';
+  }
+  if (closeoutBtn) closeoutBtn.hidden = true;
+  if (reopenBtn) reopenBtn.hidden = true;
+  const stepperNavEmpty = document.getElementById('fd-pipeline-stepper');
+  if (stepperNavEmpty && typeof stepperNavEmpty._syncStepperFade === 'function') stepperNavEmpty._syncStepperFade();
+  return;
+ }
+ bar.hidden = false;
+ const lifecycle = computeMatterLifecycleState(s);
+ const readiness = computeCloseoutReadiness(s);
  if (pill && pillText) {
  pill.className = 'fd-lifecycle-pill ' + (
  lifecycle === 'ARCHIVED' ? 'is-archived' : (lifecycle === 'FROZEN' ? 'is-frozen' : 'is-active')
  );
  pillText.textContent = 'LIFECYCLE: ' + lifecycle;
  }
- const midEl = document.getElementById('fd-lifecycle-matter-id');
  if (midEl) midEl.textContent = s.matter_id || 'NO ACTIVE MATTER';
- const boundaryEl = document.getElementById('fd-lifecycle-boundary-pill');
  if (boundaryEl) {
  boundaryEl.textContent = readiness.boundaryLabel;
  boundaryEl.className = 'fd-lifecycle-boundary ' + (readiness.isolated ? 'is-isolated' : 'is-internal');
  }
- const readinessEl = document.getElementById('fd-lifecycle-readiness');
- const rText = document.getElementById('fd-lifecycle-readiness-text');
  if (readinessEl && rText) {
  const allReady = readiness.readyCount === readiness.totalCount;
  readinessEl.className = 'fd-lifecycle-readiness' + (allReady ? ' is-all-ready' : '');
  rText.textContent = readiness.readyCount + '/' + readiness.totalCount + ' Checks Ready';
  }
- const closeoutBtn = document.getElementById('fd-lifecycle-closeout-btn');
- const reopenBtn = document.getElementById('fd-lifecycle-reopen-btn');
  const isArchived = Boolean(s.archived);
  const isFrozenOrArchived = Boolean(s.frozenRelease) || isArchived || lifecycle === 'FROZEN';
  if (closeoutBtn) {
@@ -2873,12 +2946,23 @@ function refreshLifecycleStatusBar(state) {
  if (reopenBtn) {
  reopenBtn.hidden = !isFrozenOrArchived;
  }
+ const stepperNavActive = document.getElementById('fd-pipeline-stepper');
+ if (stepperNavActive && typeof stepperNavActive._syncStepperFade === 'function') stepperNavActive._syncStepperFade();
 }
 window.__fdRefreshLifecycleBar = refreshLifecycleStatusBar;
 function openMatterCloseoutModal(options) {
  const opts = options || {};
  const initialState = opts.stateSnapshot || loadState();
- const targetMid = opts.matterId || initialState.matter_id || activeMatterId();
+ const hasExplicitMid = Object.prototype.hasOwnProperty.call(opts, 'matterId');
+ const targetMid = hasExplicitMid
+  ? String(opts.matterId || '').trim()
+  : (_isEmptyMatterState(initialState) ? '' : String(initialState.matter_id || activeMatterId() || '').trim());
+ if (!targetMid || Boolean(initialState && initialState.empty)) {
+  if (typeof showToast === 'function') {
+   showToast('Select or create an active matter before opening closeout.', 'hold');
+  }
+  return;
+ }
  let currentMode = opts.mode || (initialState.archived ? 'reopen' : 'closeout');
  let modalState = Object.assign({}, initialState, { matter_id: targetMid });
  let waiveP1 = false;
@@ -2978,7 +3062,7 @@ function openMatterCloseoutModal(options) {
  return updated;
  }
  function postStateUpdate(payload, successToast, tone) {
- if (busy) return;
+ if (!targetMid || busy) return;
  busy = true;
  errorMsg = '';
  renderModal();
@@ -3009,7 +3093,7 @@ function openMatterCloseoutModal(options) {
  });
  }
  function postFailHard(reason) {
- if (busy) return;
+ if (!targetMid || busy) return;
  busy = true;
  errorMsg = '';
  renderModal();
