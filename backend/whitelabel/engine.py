@@ -2095,17 +2095,38 @@ def build_and_publish_tenant_site(
         site_override = overrides.get("site") if isinstance(overrides.get("site"), dict) else {}
         merged_override = dict(site_override)
         web_override = overrides.get("website") if isinstance(overrides.get("website"), dict) else {}
-        for k in ("website_enabled", "site_title", "site_description", "base_url", "index_body"):
+        for k in ("website_enabled", "site_title", "site_description", "base_url", "contact_email", "index_body"):
             if k in web_override and k not in merged_override:
                 merged_override[k] = web_override[k]
-        for k in ("enabled", "site_enabled", "website_enabled", "title", "site_title", "description", "site_description", "index_body", "extra_pages"):
+        for k in ("enabled", "site_enabled", "website_enabled", "title", "site_title", "description", "site_description", "contact_email", "index_body", "extra_pages"):
             if k in overrides and k not in merged_override:
                 merged_override[k] = overrides[k]
         if "enabled" not in merged_override and "site_enabled" not in merged_override and "website_enabled" in merged_override:
             merged_override["enabled"] = _coerce_bool(merged_override["website_enabled"])
 
-        if isinstance(existing_site, dict) and not existing_site.get("enabled") and db_row and db_row.get("website_enabled"):
-            existing_site = {**existing_site, "enabled": True}
+        if isinstance(existing_site, dict):
+            if not existing_site.get("enabled") and db_row and db_row.get("website_enabled"):
+                existing_site = {**existing_site, "enabled": True}
+            if not existing_site.get("contact_email") and isinstance(kit, dict):
+                kit_web = kit.get("website") if isinstance(kit.get("website"), dict) else {}
+                if kit_web.get("contact_email"):
+                    existing_site = {**existing_site, "contact_email": kit_web["contact_email"]}
+
+        schemas_override = overrides.get("schemas") if isinstance(overrides.get("schemas"), dict) else {}
+        kit_schemas = kit.get("schemas") if isinstance(kit, dict) and isinstance(kit.get("schemas"), dict) else {}
+        raw_site_cta = (
+            schemas_override.get("site_cta")
+            if "site_cta" in schemas_override
+            else (
+                overrides.get("site_cta")
+                if "site_cta" in overrides
+                else kit_schemas.get("site_cta", "")
+            )
+        )
+        site_cta = assert_no_script_tags(
+            assert_no_parent_brands(raw_site_cta or "", "schemas.site_cta"),
+            "schemas.site_cta",
+        )[:120]
 
         site_cfg = validate_site_config(
             merged_override,
@@ -2202,6 +2223,8 @@ def build_and_publish_tenant_site(
                 site_description=site_cfg["description"],
                 index_body=site_cfg["index_body"],
                 base_url=base_url,
+                contact_email=site_cfg["contact_email"],
+                site_cta=site_cta,
                 extra_pages=active_pages,
                 build_log_path=log_path,
                 expected_version=expected_version or zola_runner.REQUIRED_ZOLA_VERSION,

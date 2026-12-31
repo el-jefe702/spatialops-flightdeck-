@@ -8,6 +8,15 @@
   {% if section.description %}
   <p class="fd-hero-summary">{{ section.description }}</p>
   {% endif %}
+  {% if config.extra.site_cta %}
+  <div class="fd-hero-cta">
+    {% if config.extra.contact_email %}
+    <a class="fd-cta-link" href="mailto:{{ config.extra.contact_email }}">{{ config.extra.site_cta }}</a>
+    {% else %}
+    <p class="fd-cta-text">{{ config.extra.site_cta }}</p>
+    {% endif %}
+  </div>
+  {% endif %}
 </section>
 
 {% if section.content %}

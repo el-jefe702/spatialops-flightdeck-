@@ -149,6 +149,36 @@ body.fd-zola-body {
   font-size: 1.02rem;
 }
 
+.fd-hero-cta {
+  margin-top: 1rem;
+}
+
+.fd-cta-link {
+  display: inline-block;
+  padding: 0.55rem 1.1rem;
+  background-color: var(--fd-brand-panel, #1E293B);
+  color: var(--fd-brand-link-text, #7DD3FC);
+  border: 1px solid var(--fd-brand-primary, #38BDF8);
+  border-radius: 6px;
+  font-family: var(--fd-font-heading, 'Inter', sans-serif);
+  font-size: 0.92rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.fd-cta-link:hover {
+  background-color: var(--fd-brand-bg, #0F172A);
+  text-decoration: underline;
+}
+
+.fd-cta-text {
+  margin: 0;
+  color: var(--fd-brand-masthead-text, #F8FAFC);
+  font-family: var(--fd-font-heading, 'Inter', sans-serif);
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
 .fd-panel {
   background-color: var(--fd-brand-panel, #1E293B);
   border: 1px solid var(--fd-brand-rule, #38BDF8);
@@ -273,6 +303,17 @@ body.fd-zola-body {
   font-size: 0.85rem;
 }
 
+.fd-footer-contact {
+  color: var(--fd-brand-link-text, #7DD3FC);
+  font-family: var(--fd-font-body, 'Inter', sans-serif);
+  font-size: 0.85rem;
+  text-decoration: none;
+}
+
+.fd-footer-contact:hover {
+  text-decoration: underline;
+}
+
 .fd-zero-js {
   margin: 0;
   color: var(--fd-brand-accent-text, #E2E8F0);
@@ -282,6 +323,8 @@ body.fd-zola-body {
 
 /* Two-color keyboard focus indicator (WCAG 2.2 SC 2.4.7, Techniques C40 & G195). */
 .fd-brand-name:focus-visible,
+.fd-cta-link:focus-visible,
+.fd-footer-contact:focus-visible,
 .fd-card-title a:focus-visible,
 .fd-breadcrumb a:focus-visible,
 .fd-prose a:focus-visible,
