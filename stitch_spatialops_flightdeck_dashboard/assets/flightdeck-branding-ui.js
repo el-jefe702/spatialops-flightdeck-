@@ -515,6 +515,9 @@
     if (publishInfo && Object.prototype.hasOwnProperty.call(publishInfo, 'published_at')) {
       state.publish.published_at = publishInfo.published_at || null;
     }
+    if (publishInfo && Object.prototype.hasOwnProperty.call(publishInfo, 'site_stale')) {
+      state.publish.site_stale = Boolean(publishInfo.site_stale);
+    }
 
     const pill = $('subdomain-publish-pill');
     const pillText = $('subdomain-publish-pill-text');
@@ -828,29 +831,42 @@
     const meta = $('site-build-meta');
     const link = $('site-preview-link');
     if (!box) return;
-    if (!buildInfo) {
+    const isStale = Boolean(
+      (buildInfo && Object.prototype.hasOwnProperty.call(buildInfo, 'site_stale'))
+        ? buildInfo.site_stale
+        : (state.publish && state.publish.site_stale)
+    );
+    if (!buildInfo && !isStale) {
       box.hidden = true;
+      box.dataset.siteStale = 'false';
       return;
     }
     box.hidden = false;
-    const previewUrl = buildInfo.preview_url || ('https://' + (slug || state.slug) + '.fieldit.app/site/');
+    box.dataset.siteStale = isStale ? 'true' : 'false';
+    const info = buildInfo || {};
+    const previewUrl = info.preview_url || ('https://' + (slug || state.slug) + '.fieldit.app/site/');
     if (link) {
       link.href = previewUrl;
       link.textContent = 'Open Live Preview (' + previewUrl + ') →';
     }
     if (summary) {
-      summary.textContent = buildInfo.published
-        ? 'Site compiled & atomically published'
-        : 'Site compiled & persisted';
+      summary.textContent = isStale
+        ? 'STALE — Brand changed since last site build. Rebuild site to sync.'
+        : (info.published ? 'Site compiled & atomically published' : 'Site compiled & persisted');
+      summary.className = isStale ? 'text-[#F59E0B]' : 'text-[#4ADE80]';
     }
     if (meta) {
-      const sha = String(buildInfo.manifest_sha256 || '').slice(0, 16);
-      const pages = Array.isArray(buildInfo.pages) ? buildInfo.pages.join(', ') : '';
-      meta.textContent =
-        'Zola ' + (buildInfo.zola_version || '0.23.6') +
-        ' · ' + (buildInfo.file_count || 0) + ' files' +
-        (sha ? (' · sha256=' + sha + '…') : '') +
-        (pages ? (' · pages: ' + pages) : '');
+      const sha = String(info.manifest_sha256 || '').slice(0, 16);
+      const pages = Array.isArray(info.pages) ? info.pages.join(', ') : '';
+      const baseMeta = (info.zola_version || info.file_count || sha || pages)
+        ? ('Zola ' + (info.zola_version || '0.23.6') +
+          ' · ' + (info.file_count || 0) + ' files' +
+          (sha ? (' · sha256=' + sha + '…') : '') +
+          (pages ? (' · pages: ' + pages) : ''))
+        : '';
+      meta.textContent = isStale
+        ? (baseMeta ? (baseMeta + ' · Rebuild required') : 'Click Build & Publish Site to rebuild with latest brand updates.')
+        : baseMeta;
     }
   }
 
@@ -1795,15 +1811,20 @@
         if (data.site) {
           state.site = Object.assign({}, state.site, data.site);
         }
+        state.publish.site_stale = Boolean(data.published && data.published.site_stale);
         renderSiteBuildResult(
-          (data.site && data.site.last_build) || {
-            zola_version: data.zola_version,
-            manifest_sha256: data.manifest_sha256,
-            file_count: data.file_count,
-            pages: data.pages,
-            published: Boolean(data.published && data.published.site_published),
-            preview_url: data.preview_url
-          },
+          Object.assign(
+            {},
+            (data.site && data.site.last_build) || {
+              zola_version: data.zola_version,
+              manifest_sha256: data.manifest_sha256,
+              file_count: data.file_count,
+              pages: data.pages,
+              published: Boolean(data.published && data.published.site_published),
+              preview_url: data.preview_url
+            },
+            { site_stale: state.publish.site_stale }
+          ),
           payload.slug
         );
         showStatus(
@@ -1972,13 +1993,21 @@
             return Promise.all(removalPromises).then(function () {
               renderLivePreview(kit);
               FB.setActiveTenantSlug(kit.slug);
-              renderPublishStatus((res.data && res.data.publish) || kit, kit.slug);
+              const pub = res.data && res.data.publish;
+              renderPublishStatus(pub || kit, kit.slug);
+              if (pub && pub.site_stale) {
+                renderSiteBuildResult(Object.assign({}, state.site && state.site.last_build, { site_stale: true }), kit.slug);
+              }
               FB.saveLocalDraft(kit, kit.slug);
               FB.hydrateBrandingStudioChrome(kit);
               state.wizardDirty = false;
               syncDirtyUI();
               state.lastSelectedTenant = kit.slug || state.slug;
-              showStatus('Saved white-label brand kit for "' + kit.slug + '".', false);
+              showStatus(
+                'Saved white-label brand kit for "' + kit.slug + '".' +
+                (pub && pub.site_stale ? ' Static site is stale — rebuild in Step 4.' : ''),
+                false
+              );
               loadSavedTenantsList(kit.slug);
               saveTemplateDefaults(true);
               return kit;
@@ -2061,8 +2090,18 @@
             return null;
           }
           renderPublishStatus(res.data, res.data.subdomain_slug || publishSlug);
+          if (res.data.site_stale) {
+            renderSiteBuildResult(
+              Object.assign({}, state.site && state.site.last_build, { site_stale: true }),
+              res.data.subdomain_slug || publishSlug
+            );
+          }
           const shortHash = res.data.sha256 ? (' (SHA-256 ' + String(res.data.sha256).slice(0, 12) + ')') : '';
-          showStatus('Published subdomain ' + (res.data.subdomain_url || buildSubdomainUrl(publishSlug)) + shortHash + '.', false);
+          showStatus(
+            'Published subdomain ' + (res.data.subdomain_url || buildSubdomainUrl(publishSlug)) + shortHash + '.' +
+            (res.data.site_stale ? ' Static site is stale — rebuild in Step 4.' : ''),
+            false
+          );
           return res.data;
         });
       })

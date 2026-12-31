@@ -478,3 +478,124 @@ def test_publish_tenant_brands_cli_workers_flag_and_validation(
 
     with pytest.raises(ValueError, match="positive integer"):
         brand_publisher.publish_all_tenant_brands(output_dir=str(tenants_out), workers=0)
+
+
+def test_brand_publisher_site_brand_hash_and_legacy_bundle_stale_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_out = tmp_path / "tenants_stale"
+
+    db.upsert_tenant_brand(
+        "acme-stale",
+        _sample_tenant_config(display_name="Acme Stale Ops", primary="#38BDF8"),
+        site_enabled=True,
+        site_config={"enabled": True, "title": "Acme Portal", "contact_email": "ops@acme.example"},
+    )
+
+    # Compile a minimal valid static site directory
+    site_src = tmp_path / "compiled_site"
+    site_src.mkdir(parents=True, exist_ok=True)
+    (site_src / "index.html").write_text("<!DOCTYPE html><html><body><h1>Acme Portal</h1></body></html>", encoding="utf-8")
+
+    # 1. Publishing compiled site writes site/.brand-hash and reports site_stale=False
+    res_site = brand_publisher.publish_tenant_site(
+        "acme-stale",
+        str(site_src),
+        output_dir=str(tenants_out),
+    )
+    assert res_site["site_published"] is True
+    assert res_site["site_stale"] is False
+    assert "site/.brand-hash" in res_site["site_files"]
+    brand_hash_path = tenants_out / "acme-stale" / "site" / ".brand-hash"
+    assert brand_hash_path.is_file()
+    stamped_hash = brand_hash_path.read_text(encoding="utf-8").strip()
+    assert len(stamped_hash) == 64
+
+    status_fresh = brand_publisher.get_tenant_publish_status("acme-stale", output_dir=str(tenants_out))
+    assert status_fresh["published"] is True
+    assert status_fresh["site_stale"] is False
+
+    # 2. Republishing unchanged brand keeps site_stale=False
+    res_same = brand_publisher.publish_tenant_brand("acme-stale", output_dir=str(tenants_out))
+    assert res_same["site_published"] is True
+    assert res_same["site_stale"] is False
+
+    # 3. Updating brand color without rebuilding site flags site_stale=True
+    db.upsert_tenant_brand(
+        "acme-stale",
+        _sample_tenant_config(display_name="Acme Stale Ops", primary="#F59E0B"),
+        site_enabled=True,
+        site_config={"enabled": True, "title": "Acme Portal", "contact_email": "ops@acme.example"},
+    )
+    status_before_pub = brand_publisher.get_tenant_publish_status("acme-stale", output_dir=str(tenants_out))
+    assert status_before_pub["site_stale"] is True
+
+    res_stale = brand_publisher.publish_tenant_brand("acme-stale", output_dir=str(tenants_out))
+    assert res_stale["site_published"] is True
+    assert res_stale["site_stale"] is True
+    assert brand_publisher.get_tenant_publish_status("acme-stale", output_dir=str(tenants_out))["site_stale"] is True
+
+    # 4. Legacy /site/ bundle missing .brand-hash is treated as site_stale=True
+    db.upsert_tenant_brand(
+        "acme-stale",
+        _sample_tenant_config(display_name="Acme Stale Ops", primary="#38BDF8"),
+        site_enabled=True,
+        site_config={"enabled": True, "title": "Acme Portal", "contact_email": "ops@acme.example"},
+    )
+    brand_publisher.publish_tenant_site("acme-stale", str(site_src), output_dir=str(tenants_out))
+    live_hash = (tenants_out / "acme-stale").resolve() / "site" / ".brand-hash"
+    live_hash.unlink()
+    assert brand_publisher.get_tenant_publish_status("acme-stale", output_dir=str(tenants_out))["site_stale"] is True
+    res_legacy = brand_publisher.publish_tenant_brand("acme-stale", output_dir=str(tenants_out))
+    assert res_legacy["site_published"] is True
+    assert res_legacy["site_stale"] is True
+
+
+def test_branding_ui_stale_site_status_handling() -> None:
+    import shutil
+    import subprocess
+
+    ui_js_path = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets" / "flightdeck-branding-ui.js"
+    js_src = ui_js_path.read_text(encoding="utf-8")
+
+    # Verify saveBrandKit, publishSubdomain, renderPublishStatus, and renderSiteBuildResult handle site_stale
+    assert "site_stale" in js_src
+    assert "dataset.siteStale" in js_src
+    assert "Static site is stale" in js_src
+    assert "STALE — Brand changed since last site build" in js_src
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        # Execute renderSiteBuildResult behavior in Node to verify stale and fresh DOM transitions
+        script = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const match = src.match(/function renderSiteBuildResult\(buildInfo, slug\) \{[\s\S]*?\n  \}/);
+if (!match) throw new Error('renderSiteBuildResult not found');
+
+const elems = {
+  'site-build-result': { hidden: true, dataset: {} },
+  'site-build-summary': { textContent: '', className: '' },
+  'site-build-meta': { textContent: '' },
+  'site-preview-link': { href: '', textContent: '' },
+};
+const $ = (id) => elems[id] || null;
+const state = { slug: 'acme-ops', publish: { site_stale: false } };
+const fn = new Function('$', 'state', match[0] + '; return renderSiteBuildResult;')($, state);
+
+// Stale state shows warning badge and rebuild prompt
+fn({ published: true, zola_version: '0.23.6', file_count: 5, site_stale: true }, 'acme-ops');
+if (elems['site-build-result'].hidden !== false) throw new Error('box should be visible when stale');
+if (elems['site-build-result'].dataset.siteStale !== 'true') throw new Error('dataset.siteStale should be true');
+if (!elems['site-build-summary'].textContent.includes('STALE')) throw new Error('summary should show STALE');
+if (!elems['site-build-meta'].textContent.includes('Rebuild required')) throw new Error('meta should prompt rebuild');
+
+// Fresh rebuild clears stale badge
+state.publish.site_stale = false;
+fn({ published: true, zola_version: '0.23.6', file_count: 5, site_stale: false }, 'acme-ops');
+if (elems['site-build-result'].dataset.siteStale !== 'false') throw new Error('dataset.siteStale should be false');
+if (!elems['site-build-summary'].textContent.includes('Site compiled & atomically published')) throw new Error('summary should be fresh');
+"""
+        proc = subprocess.run([node_bin, "-e", script, str(ui_js_path)], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Node UI check failed: {proc.stderr}"

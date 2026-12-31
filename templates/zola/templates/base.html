@@ -43,6 +43,9 @@
   <footer class="fd-footer" role="contentinfo">
     <div class="fd-container fd-footer-inner">
       <p class="fd-issuer">{{ config.extra.brand.issuer_line }}</p>
+      {% if config.extra.contact_email %}
+      <a class="fd-footer-contact" href="mailto:{{ config.extra.contact_email }}">{{ config.extra.contact_email }}</a>
+      {% endif %}
       <p class="fd-zero-js font-mono">ZERO-JS · DETERMINISTIC BUILD</p>
     </div>
   </footer>

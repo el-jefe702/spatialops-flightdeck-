@@ -447,3 +447,123 @@ def test_branding_ui_exposes_opt_in_website_toggle_and_fields() -> None:
         "/site/build",
     ):
         assert required_js in js, f"Missing {required_js} in flightdeck-branding-ui.js"
+
+
+def test_build_and_publish_tenant_site_wires_contact_email_and_site_cta(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import tomllib
+
+    _init_temp_env(monkeypatch, tmp_path)
+    captured_stage: dict[str, str] = {}
+    _mock_zola_0236(monkeypatch, captured_stage=captured_stage)
+
+    payload = _sample_brand_payload(slug="meridian-ops", website_enabled=True)
+    payload["website"]["contact_email"] = "dispatch@meridian-ops.example"
+    payload["schemas"] = {"site_cta": "Request Field Survey"}
+    h_save = _DummyHandler("/api/tenants/meridian-ops/brand")
+    routes_branding.handle_post_branding(h_save, "/api/tenants/meridian-ops/brand", payload)
+    assert h_save.status_code == 200
+
+    # 1. Build uses persisted website.contact_email and schemas.site_cta
+    h_b1 = _DummyHandler("/api/tenants/meridian-ops/site/build")
+    routes_branding.handle_post_branding(h_b1, "/api/tenants/meridian-ops/site/build", {})
+    assert h_b1.status_code == 200
+    cfg1 = tomllib.loads(captured_stage["config.toml"])
+    assert cfg1["extra"]["contact_email"] == "dispatch@meridian-ops.example"
+    assert cfg1["extra"]["site_cta"] == "Request Field Survey"
+
+    # 2. Build honors web_override and schemas overrides
+    captured_stage.clear()
+    h_b2 = _DummyHandler("/api/tenants/meridian-ops/site/build")
+    routes_branding.handle_post_branding(
+        h_b2,
+        "/api/tenants/meridian-ops/site/build",
+        {
+            "website": {"contact_email": "noc@meridian-ops.example"},
+            "schemas": {"site_cta": "Schedule Cutover"},
+        },
+    )
+    assert h_b2.status_code == 200
+    cfg2 = tomllib.loads(captured_stage["config.toml"])
+    assert cfg2["extra"]["contact_email"] == "noc@meridian-ops.example"
+    assert cfg2["extra"]["site_cta"] == "Schedule Cutover"
+
+    # 3. Build honors top-level contact_email and site_cta overrides
+    captured_stage.clear()
+    h_b3 = _DummyHandler("/api/tenants/meridian-ops/site/build")
+    routes_branding.handle_post_branding(
+        h_b3,
+        "/api/tenants/meridian-ops/site/build",
+        {"contact_email": "ops@meridian-ops.example", "site_cta": "Dispatch Now"},
+    )
+    assert h_b3.status_code == 200
+    cfg3 = tomllib.loads(captured_stage["config.toml"])
+    assert cfg3["extra"]["contact_email"] == "ops@meridian-ops.example"
+    assert cfg3["extra"]["site_cta"] == "Dispatch Now"
+
+    # 4. Parent brands or <script> in schemas.site_cta fail closed with 422
+    for bad_cta in ("Contact SpatialOps Support", "<script>alert(1)</script>"):
+        h_bad = _DummyHandler("/api/tenants/meridian-ops/site/build")
+        routes_branding.handle_post_branding(
+            h_bad,
+            "/api/tenants/meridian-ops/site/build",
+            {"schemas": {"site_cta": bad_cta}},
+        )
+        assert h_bad.status_code == 422
+
+
+def test_site_stale_transitions_across_brand_and_asset_edits_and_rebuilds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from backend import brand_publisher
+
+    _init_temp_env(monkeypatch, tmp_path)
+    _mock_zola_0236(monkeypatch)
+
+    payload = _sample_brand_payload(slug="meridian-ops", website_enabled=True)
+    h_save = _DummyHandler("/api/tenants/meridian-ops/brand")
+    routes_branding.handle_post_branding(h_save, "/api/tenants/meridian-ops/brand", payload)
+    assert h_save.status_code == 200
+    assert h_save.json_body["publish"]["site_stale"] is False
+
+    # Initial site build -> fresh (site_stale == False)
+    h_build1 = _DummyHandler("/api/tenants/meridian-ops/site/build")
+    routes_branding.handle_post_branding(h_build1, "/api/tenants/meridian-ops/site/build", {})
+    assert h_build1.status_code == 200
+    assert h_build1.json_body["published"]["site_stale"] is False
+    assert brand_publisher.get_tenant_publish_status("meridian-ops")["site_stale"] is False
+
+    # Updating brand palette without rebuilding marks site stale
+    payload_v2 = _sample_brand_payload(slug="meridian-ops", website_enabled=True)
+    payload_v2["theme"]["primary"] = "#10B981"
+    h_save2 = _DummyHandler("/api/tenants/meridian-ops/brand")
+    routes_branding.handle_post_branding(h_save2, "/api/tenants/meridian-ops/brand", payload_v2)
+    assert h_save2.status_code == 200
+    assert h_save2.json_body["publish"]["site_stale"] is True
+    assert brand_publisher.get_tenant_publish_status("meridian-ops")["site_stale"] is True
+
+    # Rebuilding site clears site_stale
+    h_build2 = _DummyHandler("/api/tenants/meridian-ops/site/build")
+    routes_branding.handle_post_branding(h_build2, "/api/tenants/meridian-ops/site/build", {})
+    assert h_build2.status_code == 200
+    assert h_build2.json_body["published"]["site_stale"] is False
+    assert brand_publisher.get_tenant_publish_status("meridian-ops")["site_stale"] is False
+
+    # Uploading a new logo marks site stale until rebuilt
+    logo_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#10B981"/></svg>'
+    h_logo = _DummyHandler("/api/tenants/meridian-ops/assets")
+    routes_branding.handle_post_branding(
+        h_logo,
+        "/api/tenants/meridian-ops/assets",
+        {"slot": "logo", "filename": "meridian.svg", "svg_text": logo_svg},
+    )
+    assert h_logo.status_code == 200
+    assert h_logo.json_body["publish"]["site_stale"] is True
+    assert brand_publisher.get_tenant_publish_status("meridian-ops")["site_stale"] is True
+
+    h_build3 = _DummyHandler("/api/tenants/meridian-ops/site/build")
+    routes_branding.handle_post_branding(h_build3, "/api/tenants/meridian-ops/site/build", {})
+    assert h_build3.status_code == 200
+    assert h_build3.json_body["published"]["site_stale"] is False
+    assert brand_publisher.get_tenant_publish_status("meridian-ops")["site_stale"] is False

@@ -723,3 +723,79 @@ def test_stage_zola_project_allows_whitelabel_logo_under_checkout_root_and_rejec
                 resolved_logo_path=True,
                 project_root=str(checkout_root),
             )
+
+
+def test_stage_zola_project_emits_contact_email_and_site_cta_and_validates_mailto(
+    tmp_path: Path,
+) -> None:
+    import tomllib
+
+    stage_ok = tmp_path / "stage_valid_cta"
+    zola_runner.stage_zola_project(
+        str(stage_ok),
+        "it_whitelabel",
+        white_label=True,
+        contact_email="ops+dispatch@meridian-ops.example",
+        site_cta='Request <Audit> & "Quote"',
+        source_date_epoch=1767225600,
+    )
+    parsed = tomllib.loads((stage_ok / "config.toml").read_text(encoding="utf-8"))
+    assert parsed["extra"]["contact_email"] == "ops+dispatch@meridian-ops.example"
+    assert parsed["extra"]["site_cta"] == 'Request <Audit> & "Quote"'
+
+    malformed_emails = [
+        "ops@acme.example\nBcc:evil@x.com",
+        "ops@acme.example\r\nSubject:injected",
+        "ops@acme.example evil@x.com",
+        "ops@acme.example?subject=hi",
+        'ops@acme.example" onclick="alert(1)',
+        "javascript:alert(1)",
+        "ops@acme.example<script>",
+        "not-an-email",
+        "ops@acme.example\x00",
+        "ops@spatialops.example",
+    ]
+    for idx, bad_email in enumerate(malformed_emails):
+        stage_bad = tmp_path / f"stage_bad_email_{idx}"
+        zola_runner.stage_zola_project(
+            str(stage_bad),
+            "it_whitelabel",
+            white_label=True,
+            contact_email=bad_email,
+            site_cta="Contact SpatialOps Engineering",
+            source_date_epoch=1767225600,
+        )
+        cfg_text = (stage_bad / "config.toml").read_text(encoding="utf-8")
+        cfg = tomllib.loads(cfg_text)
+        assert cfg["extra"]["contact_email"] == "", f"Malformed/parent email was not cleared: {bad_email!r}"
+        assert not branding.contains_parent_brand(cfg_text)
+
+
+def test_zola_templates_render_cta_and_contact_with_auto_escaping_zero_js_and_focus_visible() -> None:
+    tpl_root = Path(zola_runner.DEFAULT_ZOLA_TEMPLATES_DIR)
+    index_html = (tpl_root / "templates" / "index.html").read_text(encoding="utf-8")
+    base_html = (tpl_root / "templates" / "base.html").read_text(encoding="utf-8")
+    site_css = (tpl_root / "static" / "site.css").read_text(encoding="utf-8")
+
+    # index.html hero CTA renders mailto link when contact_email present, plain text fallback when empty, no | safe
+    assert "config.extra.site_cta" in index_html
+    assert 'href="mailto:{{ config.extra.contact_email }}"' in index_html
+    assert "fd-cta-link" in index_html
+    assert "fd-cta-text" in index_html
+    assert "site_cta | safe" not in index_html
+    assert "contact_email | safe" not in index_html
+
+    # base.html footer renders contact_email mailto link inside .fd-footer-inner without | safe
+    assert "fd-footer-contact" in base_html
+    assert 'href="mailto:{{ config.extra.contact_email }}"' in base_html
+    assert "contact_email | safe" not in base_html
+
+    # Zero-JS compliance in both templates
+    for name, src in (("index.html", index_html), ("base.html", base_html)):
+        assert "<script" not in src.lower(), f"Forbidden <script> in {name}"
+        assert "javascript:" not in src.lower(), f"Forbidden javascript: in {name}"
+        assert not zola_runner._EVENT_HANDLER_ATTR_RE.search(src), f"Forbidden inline handler in {name}"
+
+    # Accessible :focus-visible styling in site.css
+    assert ".fd-cta-link:focus-visible" in site_css
+    assert ".fd-footer-contact:focus-visible" in site_css

@@ -47,6 +47,7 @@ _INVALID_URL_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _MD_BLOCKQUOTE_PREFIX_RE = re.compile(r"^([ \t]*(?:>[ \t]*)+)(.*)$")
+_CONTACT_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 _TRUTHY_VALUES = {"1", "true", "yes", "on"}
 _FALSY_VALUES = {"0", "false", "no", "off"}
 _JS_EXTENSIONS = frozenset({".js", ".mjs", ".cjs"})
@@ -414,6 +415,21 @@ def _escape_markdown_html(text: str) -> str:
     return "\n".join(escaped_lines)
 
 
+def _sanitize_contact_email(raw: str | None, *, white_label: bool = False) -> str:
+    """Validate a single contact email address with no whitespace, control, or injection characters."""
+    if not isinstance(raw, str) or not raw:
+        return ""
+    if len(raw) > 254:
+        return ""
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        return ""
+    if not _CONTACT_EMAIL_RE.fullmatch(raw):
+        return ""
+    if white_label and branding.contains_parent_brand(raw):
+        return ""
+    return raw
+
+
 def stage_zola_project(
     stage_dir: str,
     entity: str,
@@ -425,6 +441,8 @@ def stage_zola_project(
     index_body: str = "",
     base_url: str = "https://example.invalid",
     portable_urls: bool = False,
+    contact_email: str | None = None,
+    site_cta: str | None = None,
     extra_pages: list[dict[str, str]] | None = None,
     extra_static_files: dict[str, bytes] | None = None,
     tenant_id: str | None = None,
@@ -502,10 +520,16 @@ def stage_zola_project(
         index_body
         or f"Static deliverable package compiled for {loaded_brand['display_name']}."
     ).strip()
+    clean_contact_email = _sanitize_contact_email(
+        contact_email,
+        white_label=effective_white_label,
+    )
+    raw_cta = str(site_cta or "").strip()
     if effective_white_label:
         raw_title = branding.scrub_parent_brands(raw_title) or "Operations Deliverable"
         raw_desc = branding.scrub_parent_brands(raw_desc) or "Static deliverable bundle"
         raw_body = branding.scrub_parent_brands(raw_body)
+        raw_cta = branding.scrub_parent_brands(raw_cta)
 
     config_lines = [
         f"base_url = {_toml_quote(base_url.rstrip('/'))}",
@@ -518,6 +542,8 @@ def stage_zola_project(
         "",
         "[extra]",
         f"portable_urls = {'true' if portable_urls else 'false'}",
+        f"contact_email = {_toml_quote(clean_contact_email)}",
+        f"site_cta = {_toml_quote(raw_cta)}",
         "",
         "[extra.brand]",
         f"entity = {_toml_quote(loaded_brand['entity'])}",
@@ -728,6 +754,8 @@ def build_zola_site(
     index_body: str = "",
     base_url: str = "https://example.invalid",
     portable_urls: bool = False,
+    contact_email: str | None = None,
+    site_cta: str | None = None,
     extra_pages: list[dict[str, str]] | None = None,
     extra_static_files: dict[str, bytes] | None = None,
     build_log_path: str | None = None,
@@ -812,6 +840,8 @@ def build_zola_site(
                 index_body=index_body,
                 base_url=base_url,
                 portable_urls=bool(portable_urls),
+                contact_email=contact_email,
+                site_cta=site_cta,
                 extra_pages=extra_pages,
                 extra_static_files=extra_static_files,
                 tenant_id=tenant_id,
