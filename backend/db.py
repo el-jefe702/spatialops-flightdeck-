@@ -5075,6 +5075,24 @@ def require_admin(handler: Any, send_body: bool = True) -> bool:
     return False
 
 
+def require_tenant_admin(handler: Any, send_body: bool = True) -> bool:
+    """Enforce role in {internal_admin, tenant_admin}, sending HTTP 403 if denied."""
+    principal = get_handler_principal(handler)
+    if principal.role in {ROLE_INTERNAL_ADMIN, ROLE_TENANT_ADMIN}:
+        return True
+    handler._send_json(
+        403,
+        {
+            "error": "FORBIDDEN_ADMIN_ONLY",
+            "message": "This endpoint requires tenant_admin or internal_admin role.",
+            "role": principal.role,
+            "tenant_id": principal.tenant_id,
+        },
+        send_body=send_body,
+    )
+    return False
+
+
 def require_write(handler: Any) -> bool:
     """Enforce write role (internal_admin or tenant_operator), sending HTTP 403 for viewers."""
     principal = get_handler_principal(handler)

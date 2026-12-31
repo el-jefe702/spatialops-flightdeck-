@@ -1352,8 +1352,8 @@ def test_n8n_billing_proxy_enforces_tenant_ownership_and_customer_isolation(
     api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
     api_thread.start()
 
-    # Seed tenant-a operator API key and tenant-b active subscription with victim customer ID
-    tenant_a_key = db.create_tenant_api_key("tenant-a", role="tenant_operator", label="tenant-a-op")["api_key"]
+    # Seed tenant-a admin API key and tenant-b active subscription with victim customer ID
+    tenant_a_key = db.create_tenant_api_key("tenant-a", role="tenant_admin", label="tenant-a-admin")["api_key"]
     db.upsert_subscription(
         "tenant-b",
         "fieldit_pro",
@@ -2584,3 +2584,262 @@ def test_checkout_and_webhook_resolve_real_stripe_price_env_vars(
             {"items": {"data": [{"price": {"id": expected_price}}]}}
         )
         assert matched_plan == plan_id
+
+
+def test_billing_checkout_and_portal_require_tenant_admin_or_internal_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Verify POST /api/billing/checkout and /api/billing/portal enforce tenant_admin/internal_admin RBAC in both Stripe and n8n modes."""
+    _init_temp_db(monkeypatch, tmp_path)
+    admin_token = "billing-rbac-internal-admin-token"
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", admin_token)
+    monkeypatch.setenv("FLIGHTDECK_BILLING_HMAC_SECRET", "billing-rbac-hmac-secret")
+    monkeypatch.setenv("N8N_INTERNAL_SERVICE_TOKEN", "n8n-rbac-service-token")
+    monkeypatch.setenv("STRIPE_API_BASE", "https://api.stripe.test")
+    monkeypatch.setenv("STRIPE_PRICE_FIELDIT_PRO", "price_1RbacProMonthly")
+
+    real_urlopen = urllib.request.urlopen
+    captured_stripe_calls: List[Tuple[str, Dict[str, List[str]]]] = []
+    captured_n8n_calls: List[Dict[str, Any]] = []
+
+    def _mock_urlopen(req: urllib.request.Request, timeout: float = 15.0) -> Any:
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if url.startswith("https://api.stripe.test/"):
+            form = urllib.parse.parse_qs((req.data or b"").decode("utf-8"))
+            captured_stripe_calls.append((url, form))
+            if "/billing_portal/sessions" in url:
+                return _MockHTTPResponse({"id": "bps_rbac_1", "url": "https://billing.stripe.com/p/session/bps_rbac_1"})
+            return _MockHTTPResponse({"id": "cs_rbac_1", "url": "https://checkout.stripe.com/c/pay/cs_rbac_1"})
+        return real_urlopen(req, timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _mock_urlopen)
+
+    class _N8nCaptureHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8"))
+            captured_n8n_calls.append(payload)
+            resp = json.dumps(
+                {
+                    "url": f"https://billing.n8n.test/{payload.get('action')}/{payload.get('tenant_id')}",
+                    "session_id": f"n8n_{payload.get('action')}_{len(captured_n8n_calls)}",
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    class _QuietAPIHandler(flightdeck_app.FlightDeckAPIHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    n8n_server = ThreadingHTTPServer(("127.0.0.1", 0), _N8nCaptureHandler)
+    n8n_port = n8n_server.server_address[1]
+    n8n_thread = threading.Thread(target=n8n_server.serve_forever, daemon=True)
+    n8n_thread.start()
+
+    api_server = ThreadingHTTPServer(("127.0.0.1", 0), _QuietAPIHandler)
+    api_port = api_server.server_address[1]
+    api_base = f"http://127.0.0.1:{api_port}"
+    api_thread = threading.Thread(target=api_server.serve_forever, daemon=True)
+    api_thread.start()
+
+    role_keys = {
+        "tenant_operator": db.create_tenant_api_key("tenant-rbac", role="tenant_operator", label="rbac-op")["api_key"],
+        "tenant_viewer": db.create_tenant_api_key("tenant-rbac", role="tenant_viewer", label="rbac-viewer")["api_key"],
+        "m2m_worker": db.create_tenant_api_key("tenant-rbac", role="m2m_worker", label="rbac-worker")["api_key"],
+        "tenant_admin": db.create_tenant_api_key("tenant-rbac", role="tenant_admin", label="rbac-admin")["api_key"],
+    }
+
+    def _call_api(
+        method: str,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        token: str,
+    ) -> Tuple[int, Dict[str, Any]]:
+        headers = {"Authorization": f"Bearer {token}"}
+        raw: Optional[bytes] = None
+        if payload is not None:
+            raw = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(f"{api_base}{path}", data=raw, headers=headers, method=method)
+        try:
+            with real_urlopen(req, timeout=10.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    checkout_payload = {
+        "plan_id": "fieldit_pro",
+        "success_url": "https://flightdeck.example.com/?checkout=success",
+        "cancel_url": "https://flightdeck.example.com/?checkout=canceled",
+    }
+    portal_payload = {"return_url": "https://flightdeck.example.com/"}
+
+    try:
+        # --- Mode 1: Direct Stripe billing mode ---
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_test_rbac_direct")
+        monkeypatch.delenv("N8N_BILLING_CHECKOUT_PORTAL_URL", raising=False)
+
+        for denied_role in ("tenant_operator", "tenant_viewer", "m2m_worker"):
+            for route, payload in (
+                ("/api/billing/checkout", checkout_payload),
+                ("/api/billing/portal", portal_payload),
+            ):
+                code, body = _call_api("POST", route, payload, token=role_keys[denied_role])
+                assert code == 403, f"Expected 403 for {denied_role} on {route} (Stripe mode), got {code}: {body}"
+                assert body["error"] == "FORBIDDEN_ADMIN_ONLY"
+                assert body["role"] == denied_role
+                assert body["tenant_id"] == "tenant-rbac"
+        assert len(captured_stripe_calls) == 0
+        assert len(captured_n8n_calls) == 0
+
+        # Non-admin roles retain read access to /api/billing/plans and /api/billing/status
+        for reader_role in ("tenant_operator", "tenant_viewer"):
+            plans_code, plans_body = _call_api("GET", "/api/billing/plans", token=role_keys[reader_role])
+            assert plans_code == 200
+            assert plans_body["ok"] is True
+            status_code, status_body = _call_api("GET", "/api/billing/status", token=role_keys[reader_role])
+            assert status_code == 200
+            assert status_body["tenant_id"] == "tenant-rbac"
+
+        # tenant_admin succeeds on own checkout in direct Stripe mode, and remains tenant-scoped
+        ta_co_code, ta_co_body = _call_api("POST", "/api/billing/checkout", checkout_payload, token=role_keys["tenant_admin"])
+        assert ta_co_code == 200
+        assert ta_co_body["ok"] is True
+        assert ta_co_body["tenant_id"] == "tenant-rbac"
+        assert len(captured_stripe_calls) == 1
+
+        cross_code, cross_body = _call_api(
+            "POST",
+            "/api/billing/checkout",
+            {**checkout_payload, "tenant_id": "tenant-other"},
+            token=role_keys["tenant_admin"],
+        )
+        assert cross_code == 403
+        assert cross_body["error"] == "FORBIDDEN_TENANT_SCOPE"
+        assert len(captured_stripe_calls) == 1
+
+        # Seed active subscription for tenant-rbac so portal succeeds for tenant_admin and internal_admin
+        db.upsert_subscription(
+            "tenant-rbac",
+            "fieldit_pro",
+            stripe_customer_id="cus_rbac_tenant",
+            stripe_subscription_id="sub_rbac_tenant",
+            status="active",
+            provisioned=True,
+        )
+        ta_po_code, ta_po_body = _call_api("POST", "/api/billing/portal", portal_payload, token=role_keys["tenant_admin"])
+        assert ta_po_code == 200
+        assert ta_po_body["ok"] is True
+        assert ta_po_body["tenant_id"] == "tenant-rbac"
+        assert len(captured_stripe_calls) == 2
+
+        # internal_admin succeeds on both checkout (explicit tenant) and portal (cross-tenant) in direct Stripe mode
+        ia_co_code, ia_co_body = _call_api(
+            "POST",
+            "/api/billing/checkout",
+            {**checkout_payload, "tenant_id": "tenant-fresh-direct"},
+            token=admin_token,
+        )
+        assert ia_co_code == 200
+        assert ia_co_body["ok"] is True
+        assert ia_co_body["tenant_id"] == "tenant-fresh-direct"
+        assert len(captured_stripe_calls) == 3
+
+        ia_po_code, ia_po_body = _call_api(
+            "POST",
+            "/api/billing/portal",
+            {**portal_payload, "tenant_id": "tenant-rbac"},
+            token=admin_token,
+        )
+        assert ia_po_code == 200
+        assert ia_po_body["ok"] is True
+        assert ia_po_body["tenant_id"] == "tenant-rbac"
+        assert len(captured_stripe_calls) == 4
+
+        # --- Mode 2: n8n billing proxy mode ---
+        monkeypatch.setenv("N8N_BILLING_CHECKOUT_PORTAL_URL", f"http://127.0.0.1:{n8n_port}/webhook/billing")
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "")
+        stripe_count_before_n8n = len(captured_stripe_calls)
+
+        for denied_role in ("tenant_operator", "tenant_viewer", "m2m_worker"):
+            for route, payload in (
+                ("/api/billing/checkout", {"plan_code": "starter"}),
+                ("/api/billing/portal", portal_payload),
+            ):
+                code, body = _call_api("POST", route, payload, token=role_keys[denied_role])
+                assert code == 403, f"Expected 403 for {denied_role} on {route} (n8n mode), got {code}: {body}"
+                assert body["error"] == "FORBIDDEN_ADMIN_ONLY"
+                assert body["role"] == denied_role
+                assert body["tenant_id"] == "tenant-rbac"
+        assert len(captured_n8n_calls) == 0
+        assert len(captured_stripe_calls) == stripe_count_before_n8n
+
+        # tenant_admin succeeds on own checkout (when no active subscription) and portal (when active) in n8n mode
+        db.upsert_subscription(
+            "tenant-rbac",
+            "fieldit_pro",
+            stripe_customer_id="cus_rbac_tenant",
+            stripe_subscription_id="sub_rbac_tenant",
+            status="canceled",
+            provisioned=False,
+        )
+        n8n_ta_co_code, n8n_ta_co_body = _call_api(
+            "POST", "/api/billing/checkout", {"plan_code": "starter"}, token=role_keys["tenant_admin"]
+        )
+        assert n8n_ta_co_code == 200
+        assert n8n_ta_co_body["ok"] is True
+        assert n8n_ta_co_body["tenant_id"] == "tenant-rbac"
+        assert len(captured_n8n_calls) == 1
+
+        db.upsert_subscription(
+            "tenant-rbac",
+            "fieldit_pro",
+            stripe_customer_id="cus_rbac_tenant",
+            stripe_subscription_id="sub_rbac_tenant",
+            status="active",
+            provisioned=True,
+        )
+        n8n_ta_po_code, n8n_ta_po_body = _call_api(
+            "POST", "/api/billing/portal", portal_payload, token=role_keys["tenant_admin"]
+        )
+        assert n8n_ta_po_code == 200
+        assert n8n_ta_po_body["ok"] is True
+        assert n8n_ta_po_body["tenant_id"] == "tenant-rbac"
+        assert len(captured_n8n_calls) == 2
+
+        # internal_admin succeeds on both checkout and portal in n8n mode
+        n8n_ia_co_code, n8n_ia_co_body = _call_api(
+            "POST",
+            "/api/billing/checkout",
+            {"tenant_id": "tenant-fresh-n8n", "plan_code": "pro"},
+            token=admin_token,
+        )
+        assert n8n_ia_co_code == 200
+        assert n8n_ia_co_body["ok"] is True
+        assert n8n_ia_co_body["tenant_id"] == "tenant-fresh-n8n"
+        assert len(captured_n8n_calls) == 3
+
+        n8n_ia_po_code, n8n_ia_po_body = _call_api(
+            "POST",
+            "/api/billing/portal",
+            {"tenant_id": "tenant-rbac"},
+            token=admin_token,
+        )
+        assert n8n_ia_po_code == 200
+        assert n8n_ia_po_body["ok"] is True
+        assert n8n_ia_po_body["tenant_id"] == "tenant-rbac"
+        assert len(captured_n8n_calls) == 4
+    finally:
+        api_server.shutdown()
+        api_server.server_close()
+        n8n_server.shutdown()
+        n8n_server.server_close()
