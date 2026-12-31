@@ -440,10 +440,11 @@
          <span id="launchpad-showing-text" class="tabular-nums"></span>
          <button type="button" id="launchpad-show-all" class="fd-portfolio-page-btn">Show all</button>
         </div>
-        <details class="fd-filter-disclosure pt-0.5">
+        <details id="launchpad-filter-disclosure" class="fd-filter-disclosure pt-0.5">
          <summary class="font-mono text-[11px] text-[#94A3B8] hover:text-[#00F2FF] select-none">
           <span class="material-symbols-outlined text-xs" aria-hidden="true">tune</span>
           <span>Search &amp; Filter Portfolio</span>
+          <span id="launchpad-active-filters-badge" hidden class="ml-1.5 font-mono text-[10px] uppercase tracking-wider text-[#7DD3FC] tabular-nums"></span>
          </summary>
          <div class="mt-2 flex flex-col gap-2 p-2.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]/80">
           <input
@@ -483,6 +484,7 @@
             <option value="nickname_asc">Nickname (A-Z)</option>
             <option value="stage_asc">Stage (00-05)</option>
            </select>
+           <button type="button" id="launchpad-reset-filters" data-lp-reset-filters="true" hidden class="fd-portfolio-page-btn">Reset Filters</button>
           </div>
          </div>
         </details>
@@ -1460,17 +1462,238 @@
  const paginationEl = document.getElementById('launchpad-pagination');
  const showingTextEl = document.getElementById('launchpad-showing-text');
  const showAllBtn = document.getElementById('launchpad-show-all');
- const lpState = {
+ const filterDisclosureEl = document.getElementById('launchpad-filter-disclosure') || document.querySelector('.fd-filter-disclosure');
+ const activeFiltersBadgeEl = document.getElementById('launchpad-active-filters-badge');
+ const drawerResetBtn = document.getElementById('launchpad-reset-filters');
+ const LP_FILTER_DEFAULTS = {
   q: '',
   entity: '',
   stage: '',
   isolated: 'all',
-  archived: false,
   archivedMode: '0',
   sort: 'updated_desc',
-  limit: 12,
   showAll: false
  };
+ const LP_FILTER_PARAMS = ['lp_q', 'lp_entity', 'lp_stage', 'lp_isolated', 'lp_archived', 'lp_sort', 'lp_all'];
+ const LP_ALLOWED_ENTITIES = ['SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel'];
+ const LP_ALLOWED_STAGES = ['00', '01', '01b', '03-m1', '02', '02b', '02c', '03-m2', '04', '05'];
+ const LP_ALLOWED_ISOLATED = ['all', 'true', 'false'];
+ const LP_ALLOWED_ARCHIVED = ['0', '1', 'all'];
+ const LP_ALLOWED_SORTS = ['updated_desc', 'updated_asc', 'quote_desc', 'nickname_asc', 'stage_asc'];
+ const lpState = {
+  q: LP_FILTER_DEFAULTS.q,
+  entity: LP_FILTER_DEFAULTS.entity,
+  stage: LP_FILTER_DEFAULTS.stage,
+  isolated: LP_FILTER_DEFAULTS.isolated,
+  archived: false,
+  archivedMode: LP_FILTER_DEFAULTS.archivedMode,
+  sort: LP_FILTER_DEFAULTS.sort,
+  limit: 12,
+  showAll: LP_FILTER_DEFAULTS.showAll
+ };
+ function getLaunchpadFilterStorageKey() {
+  const tid = String(getBillingTenantId() || 'internal').trim().toLowerCase() || 'internal';
+  return 'fd_launchpad_filters:' + tid;
+ }
+ function sanitizeLaunchpadFilterState(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const qVal = typeof src.q === 'string' ? src.q.trim().slice(0, 120) : '';
+  const entRaw = typeof src.entity === 'string' ? src.entity.trim() : '';
+  const entityVal = LP_ALLOWED_ENTITIES.indexOf(entRaw) !== -1 ? entRaw : LP_FILTER_DEFAULTS.entity;
+  const stgRaw = typeof src.stage === 'string' ? src.stage.trim().toLowerCase() : '';
+  const stageVal = LP_ALLOWED_STAGES.indexOf(stgRaw) !== -1 ? stgRaw : LP_FILTER_DEFAULTS.stage;
+  const isoRaw = typeof src.isolated === 'string' ? src.isolated.trim().toLowerCase() : '';
+  const isolatedVal = LP_ALLOWED_ISOLATED.indexOf(isoRaw) !== -1 ? isoRaw : LP_FILTER_DEFAULTS.isolated;
+  const archRaw = String(src.archivedMode !== undefined ? src.archivedMode : (src.archived !== undefined ? src.archived : '')).trim().toLowerCase();
+  let archivedModeVal = LP_FILTER_DEFAULTS.archivedMode;
+  if (archRaw === '1' || archRaw === 'true') {
+   archivedModeVal = '1';
+  } else if (archRaw === 'all') {
+   archivedModeVal = 'all';
+  } else if (LP_ALLOWED_ARCHIVED.indexOf(archRaw) !== -1) {
+   archivedModeVal = archRaw;
+  }
+  const sortRaw = typeof src.sort === 'string' ? src.sort.trim() : '';
+  const sortVal = LP_ALLOWED_SORTS.indexOf(sortRaw) !== -1 ? sortRaw : LP_FILTER_DEFAULTS.sort;
+  const showAllVal = src.showAll === true || src.showAll === '1' || src.showAll === 'true';
+  return {
+   q: qVal,
+   entity: entityVal,
+   stage: stageVal,
+   isolated: isolatedVal,
+   archived: archivedModeVal !== '0',
+   archivedMode: archivedModeVal,
+   sort: sortVal,
+   showAll: showAllVal
+  };
+ }
+ function countActiveLaunchpadFilters(state) {
+  const s = state || lpState;
+  let count = 0;
+  if (s.q) count++;
+  if (s.entity) count++;
+  if (s.stage) count++;
+  if (s.isolated !== LP_FILTER_DEFAULTS.isolated) count++;
+  if (s.archivedMode !== LP_FILTER_DEFAULTS.archivedMode) count++;
+  if (s.sort !== LP_FILTER_DEFAULTS.sort) count++;
+  if (s.showAll) count++;
+  return count;
+ }
+ function hasActiveLaunchpadFilters(state) {
+  return countActiveLaunchpadFilters(state) > 0;
+ }
+ function hasActiveDrawerFilters(state) {
+  const s = state || lpState;
+  return Boolean(
+   s.q ||
+   s.entity ||
+   s.stage ||
+   s.isolated !== LP_FILTER_DEFAULTS.isolated ||
+   s.sort !== LP_FILTER_DEFAULTS.sort
+  );
+ }
+ function persistLaunchpadFilters() {
+  const clean = sanitizeLaunchpadFilterState(lpState);
+  try {
+   const params = new URLSearchParams(window.location.search || '');
+   LP_FILTER_PARAMS.forEach(function (key) { params.delete(key); });
+   if (clean.q) params.set('lp_q', clean.q);
+   if (clean.entity) params.set('lp_entity', clean.entity);
+   if (clean.stage) params.set('lp_stage', clean.stage);
+   if (clean.isolated !== LP_FILTER_DEFAULTS.isolated) params.set('lp_isolated', clean.isolated);
+   if (clean.archivedMode !== LP_FILTER_DEFAULTS.archivedMode) params.set('lp_archived', clean.archivedMode);
+   if (clean.sort !== LP_FILTER_DEFAULTS.sort) params.set('lp_sort', clean.sort);
+   if (clean.showAll) params.set('lp_all', '1');
+   const qs = params.toString();
+   const nextUrl = (window.location.pathname || '/') + (qs ? ('?' + qs) : '') + (window.location.hash || '');
+   if (window.history && typeof window.history.replaceState === 'function') {
+    window.history.replaceState(null, '', nextUrl);
+   }
+  } catch (err) {
+   console.warn('[flightdeck] Unable to persist launchpad filters to URL:', err);
+  }
+  try {
+   const storageKey = getLaunchpadFilterStorageKey();
+   if (hasActiveLaunchpadFilters(clean)) {
+    window.sessionStorage.setItem(storageKey, JSON.stringify({
+     q: clean.q,
+     entity: clean.entity,
+     stage: clean.stage,
+     isolated: clean.isolated,
+     archivedMode: clean.archivedMode,
+     sort: clean.sort,
+     showAll: clean.showAll
+    }));
+   } else {
+    window.sessionStorage.removeItem(storageKey);
+   }
+  } catch (err) {
+   console.warn('[flightdeck] Unable to persist launchpad filters to sessionStorage:', err);
+  }
+ }
+ function syncIsoFilterUI(mode) {
+  const nextIso = LP_ALLOWED_ISOLATED.indexOf(mode) !== -1 ? mode : 'all';
+  lpState.isolated = nextIso;
+  if (!isoFilterEl) return;
+  isoFilterEl.classList.remove('is-isolated', 'is-internal');
+  if (nextIso === 'true') {
+   isoFilterEl.textContent = '[CLIENT-ISOLATED]';
+   isoFilterEl.setAttribute('aria-label', 'Filter matters by isolation mode: Client-Isolated');
+   isoFilterEl.classList.add('is-isolated');
+  } else if (nextIso === 'false') {
+   isoFilterEl.textContent = 'INTERNAL';
+   isoFilterEl.setAttribute('aria-label', 'Filter matters by isolation mode: Internal');
+   isoFilterEl.classList.add('is-internal');
+  } else {
+   isoFilterEl.textContent = 'Isolation: All';
+   isoFilterEl.setAttribute('aria-label', 'Filter matters by isolation mode: All');
+  }
+  isoFilterEl.dataset.isoMode = nextIso;
+ }
+ function syncLifecycleFilterUI(mode) {
+  const nextMode = (mode === '1' || mode === 'all') ? mode : '0';
+  lpState.archivedMode = nextMode;
+  lpState.archived = nextMode !== '0';
+  document.querySelectorAll('#launchpad-lifecycle-filters button[data-lp-archived]').forEach(function (btn) {
+   const active = btn.dataset.lpArchived === nextMode;
+   btn.classList.toggle('is-active', active);
+   btn.setAttribute('aria-pressed', String(active));
+  });
+ }
+ function syncLaunchpadFilterControls(autoOpenDrawer) {
+  if (searchEl) searchEl.value = lpState.q;
+  document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (btn) {
+   const isActive = (btn.dataset.lpEntity || '') === lpState.entity;
+   btn.classList.toggle('is-active', isActive);
+   btn.setAttribute('aria-pressed', String(isActive));
+  });
+  if (stageEl) stageEl.value = lpState.stage;
+  syncIsoFilterUI(lpState.isolated);
+  syncLifecycleFilterUI(lpState.archivedMode);
+  if (sortEl) sortEl.value = lpState.sort;
+  const activeCount = countActiveLaunchpadFilters(lpState);
+  if (drawerResetBtn) drawerResetBtn.hidden = activeCount === 0;
+  if (activeFiltersBadgeEl) {
+   activeFiltersBadgeEl.hidden = activeCount === 0;
+   activeFiltersBadgeEl.textContent = activeCount > 0 ? ('FILTERS ACTIVE: ' + activeCount) : '';
+  }
+  if (autoOpenDrawer && filterDisclosureEl && hasActiveDrawerFilters(lpState)) {
+   filterDisclosureEl.open = true;
+  }
+ }
+ function hydrateLaunchpadFilters() {
+  const urlParams = new URLSearchParams(window.location.search || '');
+  const hasUrlFilterParam = LP_FILTER_PARAMS.some(function (key) { return urlParams.has(key); });
+  let candidate = null;
+  if (hasUrlFilterParam) {
+   candidate = {
+    q: urlParams.get('lp_q') || '',
+    entity: urlParams.get('lp_entity') || '',
+    stage: urlParams.get('lp_stage') || '',
+    isolated: urlParams.get('lp_isolated') || 'all',
+    archivedMode: urlParams.get('lp_archived') || '0',
+    sort: urlParams.get('lp_sort') || 'updated_desc',
+    showAll: urlParams.get('lp_all') === '1' || urlParams.get('lp_all') === 'true'
+   };
+  } else {
+   try {
+    const raw = window.sessionStorage.getItem(getLaunchpadFilterStorageKey());
+    if (raw) {
+     const parsed = JSON.parse(raw);
+     if (parsed && typeof parsed === 'object') candidate = parsed;
+    }
+   } catch (err) {
+    console.warn('[flightdeck] Unable to hydrate launchpad filters from sessionStorage:', err);
+   }
+  }
+  const clean = sanitizeLaunchpadFilterState(candidate);
+  lpState.q = clean.q;
+  lpState.entity = clean.entity;
+  lpState.stage = clean.stage;
+  lpState.isolated = clean.isolated;
+  lpState.archived = clean.archived;
+  lpState.archivedMode = clean.archivedMode;
+  lpState.sort = clean.sort;
+  lpState.showAll = clean.showAll;
+  syncLaunchpadFilterControls(true);
+  if (hasUrlFilterParam || hasActiveLaunchpadFilters(lpState)) {
+   persistLaunchpadFilters();
+  }
+ }
+ function resetLaunchpadFilters() {
+  clearTimeout(lpDebounce);
+  lpState.q = LP_FILTER_DEFAULTS.q;
+  lpState.entity = LP_FILTER_DEFAULTS.entity;
+  lpState.stage = LP_FILTER_DEFAULTS.stage;
+  lpState.isolated = LP_FILTER_DEFAULTS.isolated;
+  lpState.archived = false;
+  lpState.archivedMode = LP_FILTER_DEFAULTS.archivedMode;
+  lpState.sort = LP_FILTER_DEFAULTS.sort;
+  lpState.showAll = LP_FILTER_DEFAULTS.showAll;
+  syncLaunchpadFilterControls(false);
+  persistLaunchpadFilters();
+  loadLaunchpadMatters();
+ }
  let lpDebounce = null;
  let lpFetchSeq = 0;
  function fmtQuote(val) {
@@ -1624,10 +1847,25 @@
       descEl.textContent = 'Adjust filters or initialize a new matter on the left.';
      }
      const empty = document.createElement('div');
-     empty.className = 'font-mono text-xs text-[#94A3B8] py-2';
-     empty.textContent = totalCount === 0
-      ? 'Workspace is empty. Use Load Sample Matter, Import CSV/JSON, or pick a template on the left.'
-      : 'No matters match the current filters.';
+     if (totalCount === 0) {
+      empty.className = 'font-mono text-xs text-[#94A3B8] py-2';
+      empty.textContent = 'Workspace is empty. Use Load Sample Matter, Import CSV/JSON, or pick a template on the left.';
+     } else {
+      empty.className = 'flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-[4px] bg-[#0B0A10] border border-[#334155]/80 font-mono text-xs text-[#94A3B8]';
+      const emptyMsg = document.createElement('span');
+      emptyMsg.textContent = 'No matters match the current filters.';
+      const emptyResetBtn = document.createElement('button');
+      emptyResetBtn.type = 'button';
+      emptyResetBtn.id = 'launchpad-empty-reset';
+      emptyResetBtn.dataset.lpResetFilters = 'true';
+      emptyResetBtn.className = 'shrink-0 font-mono text-[11px] px-2.5 py-1 rounded-[4px] border border-[#00F2FF]/80 text-[#00F2FF] bg-transparent hover:bg-[#00F2FF]/10 cursor-pointer transition-colors';
+      emptyResetBtn.textContent = 'Reset Filters';
+      emptyResetBtn.addEventListener('click', function () {
+       resetLaunchpadFilters();
+      });
+      empty.appendChild(emptyMsg);
+      empty.appendChild(emptyResetBtn);
+     }
      listEl.appendChild(empty);
      paginationEl.hidden = true;
      return;
@@ -1777,69 +2015,59 @@
   clearTimeout(lpDebounce);
   lpDebounce = setTimeout(function () {
    lpState.q = searchEl.value.trim();
+   syncLaunchpadFilterControls(false);
+   persistLaunchpadFilters();
    loadLaunchpadMatters();
   }, 180);
  });
  document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (btn) {
   btn.addEventListener('click', function () {
    lpState.entity = btn.dataset.lpEntity || '';
-   document.querySelectorAll('#launchpad-entity-chips button[data-lp-entity]').forEach(function (b) {
-    const isActive = b === btn;
-    b.classList.toggle('is-active', isActive);
-    b.setAttribute('aria-pressed', String(isActive));
-   });
+   syncLaunchpadFilterControls(false);
+   persistLaunchpadFilters();
    loadLaunchpadMatters();
   });
  });
  stageEl.addEventListener('change', function () {
   lpState.stage = stageEl.value;
+  syncLaunchpadFilterControls(false);
+  persistLaunchpadFilters();
   loadLaunchpadMatters();
  });
  isoFilterEl.addEventListener('click', function () {
-  isoFilterEl.classList.remove('is-isolated', 'is-internal');
-  if (lpState.isolated === 'all') {
-   lpState.isolated = 'true';
-   isoFilterEl.textContent = '[CLIENT-ISOLATED]';
-   isoFilterEl.setAttribute('aria-label', 'Filter matters by isolation mode: Client-Isolated');
-   isoFilterEl.classList.add('is-isolated');
-  } else if (lpState.isolated === 'true') {
-   lpState.isolated = 'false';
-   isoFilterEl.textContent = 'INTERNAL';
-   isoFilterEl.setAttribute('aria-label', 'Filter matters by isolation mode: Internal');
-   isoFilterEl.classList.add('is-internal');
-  } else {
-   lpState.isolated = 'all';
-   isoFilterEl.textContent = 'Isolation: All';
-   isoFilterEl.setAttribute('aria-label', 'Filter matters by isolation mode: All');
-  }
-  isoFilterEl.dataset.isoMode = lpState.isolated;
+  const nextIso = lpState.isolated === 'all' ? 'true' : (lpState.isolated === 'true' ? 'false' : 'all');
+  syncIsoFilterUI(nextIso);
+  syncLaunchpadFilterControls(false);
+  persistLaunchpadFilters();
   loadLaunchpadMatters();
  });
- function syncLifecycleFilterUI(mode) {
-  const nextMode = (mode === '1' || mode === 'all') ? mode : '0';
-  lpState.archivedMode = nextMode;
-  lpState.archived = nextMode !== '0';
-  document.querySelectorAll('#launchpad-lifecycle-filters button[data-lp-archived]').forEach(function (btn) {
-   const active = btn.dataset.lpArchived === nextMode;
-   btn.classList.toggle('is-active', active);
-   btn.setAttribute('aria-pressed', String(active));
-  });
- }
  document.querySelectorAll('#launchpad-lifecycle-filters button[data-lp-archived]').forEach(function (btn) {
   btn.addEventListener('click', function () {
    syncLifecycleFilterUI(btn.dataset.lpArchived || '0');
+   syncLaunchpadFilterControls(false);
+   persistLaunchpadFilters();
    loadLaunchpadMatters();
   });
  });
  window.__fdRefreshLaunchpadMatters = loadLaunchpadMatters;
  sortEl.addEventListener('change', function () {
   lpState.sort = sortEl.value;
+  syncLaunchpadFilterControls(false);
+  persistLaunchpadFilters();
   loadLaunchpadMatters();
  });
  showAllBtn.addEventListener('click', function () {
   lpState.showAll = !lpState.showAll;
+  syncLaunchpadFilterControls(false);
+  persistLaunchpadFilters();
   loadLaunchpadMatters();
  });
+ if (drawerResetBtn) {
+  drawerResetBtn.addEventListener('click', function () {
+   resetLaunchpadFilters();
+  });
+ }
+ hydrateLaunchpadFilters();
  loadLaunchpadMatters();
  function setDemoActionError(message, retryFn) {
   if (!demoActionStatusEl || !demoActionStatusTextEl) return;
