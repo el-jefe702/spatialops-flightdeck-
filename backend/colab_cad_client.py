@@ -7,7 +7,6 @@ import json
 import os
 import re
 import socket
-import sys
 import threading
 import time
 import urllib.error
@@ -18,10 +17,12 @@ from email.message import Message
 from typing import Any
 
 try:
+    from backend import circuit_breaker
     from backend import db as flightdeck_db
     from backend import gemini_breaker
     from backend import ollama_helpers
 except ImportError:
+    import circuit_breaker  # type: ignore[no-redef]
     import db as flightdeck_db  # type: ignore[no-redef]
     import gemini_breaker  # type: ignore[no-redef]
     import ollama_helpers  # type: ignore[no-redef]
@@ -84,25 +85,21 @@ class _CadCooldownDict(dict[str, float]):
         super().__setitem__(key, float(value))
 
 
-_OTHER_CAD_MOD = (
-    sys.modules.get("backend.colab_cad_client")
-    if __name__ == "colab_cad_client"
-    else sys.modules.get("colab_cad_client")
+_CAD_COOLDOWN_TRACKER: circuit_breaker.CooldownTracker = circuit_breaker.resolve_shared_attr(
+    __name__,
+    "_CAD_COOLDOWN_TRACKER",
+    lambda: circuit_breaker.CooldownTracker(
+        ("colab",),
+        cooldowns=_CadCooldownDict({"colab": 0.0}),
+    ),
 )
-_CAD_BREAKER_LOCK: threading.Lock = getattr(_OTHER_CAD_MOD, "_CAD_BREAKER_LOCK", None) or threading.Lock()
-_EXISTING_CAD_COOLDOWN = getattr(_OTHER_CAD_MOD, "_CAD_COOLDOWN_UNTIL", None)
-_CAD_COOLDOWN_UNTIL: dict[str, float] = (
-    _EXISTING_CAD_COOLDOWN
-    if isinstance(_EXISTING_CAD_COOLDOWN, _CadCooldownDict)
-    else _CadCooldownDict({"colab": float((_EXISTING_CAD_COOLDOWN or {}).get("colab", 0.0))})
-)
-_CAD_COOLDOWN_UNTIL.setdefault("colab", 0.0)
+_CAD_BREAKER_LOCK: threading.Lock = _CAD_COOLDOWN_TRACKER.lock
+_CAD_COOLDOWN_UNTIL: dict[str, float] = _CAD_COOLDOWN_TRACKER.cooldowns
 
 
 def reset_cad_circuit_breakers() -> None:
     """Reset Colab CAD cooldown and the shared Gemini circuit breaker (used by unit tests)."""
-    with _CAD_BREAKER_LOCK:
-        _CAD_COOLDOWN_UNTIL["colab"] = 0.0
+    _CAD_COOLDOWN_TRACKER.reset(("colab",))
     gemini_breaker.reset_gemini_circuit_breaker()
 
 
@@ -114,9 +111,7 @@ def _clamp_cad_timeout(env_name: str, default: float, max_timeout: float = _CAD_
 def _is_cad_backend_cooling_down(backend: str) -> bool:
     if backend == "gemini":
         return gemini_breaker.is_gemini_circuit_open()
-    now = time.monotonic()
-    with _CAD_BREAKER_LOCK:
-        return now < float(_CAD_COOLDOWN_UNTIL.get(backend, 0.0))
+    return _CAD_COOLDOWN_TRACKER.is_cooling_down(backend, now=time.monotonic())
 
 
 def _trip_cad_backend_cooldown(backend: str, env_name: str) -> float:
@@ -126,17 +121,14 @@ def _trip_cad_backend_cooldown(backend: str, env_name: str) -> float:
             primary_env=env_name,
         )
     cooldown = ollama_helpers.parse_positive_float_env(env_name, _CAD_UPSTREAM_DEFAULT_COOLDOWN)
-    with _CAD_BREAKER_LOCK:
-        _CAD_COOLDOWN_UNTIL[backend] = time.monotonic() + cooldown
-    return cooldown
+    return _CAD_COOLDOWN_TRACKER.trip(backend, cooldown, now=time.monotonic())
 
 
 def _clear_cad_backend_cooldown(backend: str) -> None:
     if backend == "gemini":
         gemini_breaker.record_gemini_breaker_success(is_probe=True)
         return
-    with _CAD_BREAKER_LOCK:
-        _CAD_COOLDOWN_UNTIL[backend] = 0.0
+    _CAD_COOLDOWN_TRACKER.clear(backend)
 
 
 def sanitize_error_text(text: Any, secrets: Iterable[str] | None = None) -> str:
