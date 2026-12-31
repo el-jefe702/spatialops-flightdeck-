@@ -835,9 +835,15 @@ def check_route_preconditions(
                     },
                 )
         if persisted_m1.upper() in APPROVED_QUOTE_VERDICTS:
-            if incoming_pricing_tier is not None:
-                req_tier = str(incoming_pricing_tier).strip().upper()
-                if req_tier != persisted_tier.upper():
+            has_body_pricing_tier = isinstance(incoming_body, dict) and "pricing_tier" in incoming_body
+            if incoming_pricing_tier is not None or has_body_pricing_tier:
+                raw_tier = (
+                    incoming_pricing_tier
+                    if incoming_pricing_tier is not None
+                    else (incoming_body.get("pricing_tier") if isinstance(incoming_body, dict) else None)
+                )
+                if raw_tier is None or str(raw_tier).strip().upper() != persisted_tier.upper():
+                    req_tier = None if raw_tier is None else str(raw_tier).strip().upper()
                     return (
                         False,
                         409,
@@ -851,10 +857,12 @@ def check_route_preconditions(
                             "target_stage": norm_target_stage or "03-m1",
                             "current_03_m1": persisted_m1,
                             "pricing_tier": persisted_tier,
+                            "locked_field": "pricing_tier",
                             "blocking_gate": {
                                 "stage": "03-m1",
                                 "verdict": persisted_m1,
                                 "pricing_tier": persisted_tier,
+                                "locked_field": "pricing_tier",
                                 "requested_pricing_tier": req_tier,
                             },
                             "gates": gates,
@@ -862,8 +870,9 @@ def check_route_preconditions(
                     )
             if isinstance(incoming_body, dict):
                 for quote_field in POST_APPROVAL_LOCKED_QUOTE_FIELDS:
-                    if quote_field in incoming_body and incoming_body.get(quote_field) is not None:
-                        if _quote_field_differs(quote_field, incoming_body.get(quote_field), current_state):
+                    if quote_field in incoming_body:
+                        incoming_val = incoming_body.get(quote_field)
+                        if incoming_val is None or _quote_field_differs(quote_field, incoming_val, current_state):
                             return (
                                 False,
                                 409,

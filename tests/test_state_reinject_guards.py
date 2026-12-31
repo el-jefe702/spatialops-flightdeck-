@@ -631,3 +631,205 @@ def test_handle_reinject_rejects_cross_entity_reassignment_with_409(
     assert after["quote_usd"] == pytest.approx(before["quote_usd"])
     assert after["full_value_usd"] == pytest.approx(before["full_value_usd"])
     assert after["overhead_floor_usd"] == pytest.approx(before["overhead_floor_usd"])
+
+
+def test_post_state_entity_switch_after_approval_preserves_pricing_and_whitelabel_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261230-071"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Approved Entity Switch", intake_summary="Bracket")
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": "APPROVED"}},
+        allow_quote_approval=True,
+    )
+    approved = db.get_state("internal", mid)
+    assert approved["entity"] == "SpatialOps"
+
+    # Switching entity from SpatialOps to SLCreations preserves approved quote values
+    h_switch = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_switch,
+        "/api/state",
+        {"matter_id": mid, "entity": "SLCreations"},
+    )
+    assert h_switch.status_code == 200
+    switched = db.get_state("internal", mid)
+    assert switched["entity"] == "SLCreations"
+    assert switched["gates"]["03-m1"] == "APPROVED"
+    assert switched["quote_usd"] == pytest.approx(approved["quote_usd"])
+    assert switched["full_value_usd"] == pytest.approx(approved["full_value_usd"])
+    assert switched["overhead_floor_usd"] == pytest.approx(approved["overhead_floor_usd"])
+    assert switched["pricing_tier"] == approved["pricing_tier"]
+
+    # White-label isolation lock remains enforced on post-approval entity updates
+    h_wl_bad = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_wl_bad,
+        "/api/state",
+        {"matter_id": mid, "entity": "FieldIT-WhiteLabel", "isolated": False},
+    )
+    assert h_wl_bad.status_code == 409
+    _assert_structured_error(h_wl_bad.json_body, "WHITELABEL_ISOLATION_LOCKED", mid)
+
+    h_wl_ok = _DummyHandler("/api/state")
+    routes_stage01.handle_post_stage01(
+        h_wl_ok,
+        "/api/state",
+        {"matter_id": mid, "entity": "FieldIT-WhiteLabel", "isolated": True},
+    )
+    assert h_wl_ok.status_code == 200
+    wl_state = db.get_state("internal", mid)
+    assert wl_state["entity"] == "FieldIT-WhiteLabel"
+    assert wl_state["isolated"] is True
+    assert wl_state["quote_usd"] == pytest.approx(approved["quote_usd"])
+    assert wl_state["full_value_usd"] == pytest.approx(approved["full_value_usd"])
+    assert wl_state["overhead_floor_usd"] == pytest.approx(approved["overhead_floor_usd"])
+
+
+@pytest.mark.parametrize("approved_verdict", ["APPROVED", "PILOT_ZERO"])
+def test_post_state_rejects_null_quote_fields_after_approval_with_no_db_mutation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, approved_verdict: str
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261230-072"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Null Quote Lock", intake_summary="Chassis")
+    initial_breakdown = {"summary": "Locked breakdown", "full_value_usd": 6400.0}
+    initial_items = [{"title": "Fabrication", "qty": 1.0, "unit": "ea", "unit_price": 1600.0, "amount": 1600.0}]
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "pricing_tier": "PARTNER_25",
+            "quote_usd": 1600.0,
+            "full_value_usd": 6400.0,
+            "overhead_floor_usd": 900.0,
+            "quote_breakdown": initial_breakdown,
+            "quote_line_items": initial_items,
+            "gates": {"03-m1": approved_verdict},
+        },
+        allow_quote_approval=True,
+    )
+
+    for locked_field in (
+        "pricing_tier",
+        "quote_usd",
+        "full_value_usd",
+        "overhead_floor_usd",
+        "quote_breakdown",
+        "quote_line_items",
+    ):
+        h_null = _DummyHandler("/api/state")
+        routes_stage01.handle_post_stage01(h_null, "/api/state", {"matter_id": mid, locked_field: None})
+        assert h_null.status_code == 409, f"Expected 409 for {locked_field}=None, got {h_null.status_code}"
+        _assert_structured_error(h_null.json_body, "QUOTE_BRAKE_ENGAGED", mid)
+        assert h_null.json_body["locked_field"] == locked_field
+        assert h_null.json_body["blocking_gate"]["stage"] == "03-m1"
+        assert h_null.json_body["blocking_gate"]["verdict"] == approved_verdict
+        assert h_null.json_body["gates"]["03-m1"] == approved_verdict
+
+    after = db.get_state("internal", mid)
+    assert after["pricing_tier"] == "PARTNER_25"
+    assert after["quote_usd"] == pytest.approx(1600.0)
+    assert after["full_value_usd"] == pytest.approx(6400.0)
+    assert after["overhead_floor_usd"] == pytest.approx(900.0)
+    assert json.loads(after["quote_breakdown"]) == initial_breakdown
+    assert len(after["quote_line_items"]) == 1
+    assert after["quote_line_items"][0]["title"] == "Fabrication"
+
+
+def test_db_update_state_defense_in_depth_and_unapproved_null_safety(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid_approved = "MAT-20261230-073"
+    db.create_matter("internal", mid_approved, entity="SpatialOps", nickname="Direct Lock", intake_summary="Mount")
+    initial_breakdown = {"summary": "Approved breakdown"}
+    initial_items = [{"title": "Design", "qty": 4.0, "unit": "hr", "unit_price": 150.0, "amount": 600.0}]
+    db.update_state(
+        "internal",
+        {
+            "matter_id": mid_approved,
+            "pricing_tier": "PARTNER_25",
+            "quote_usd": 1800.0,
+            "full_value_usd": 7200.0,
+            "overhead_floor_usd": 1100.0,
+            "quote_breakdown": initial_breakdown,
+            "quote_line_items": initial_items,
+            "gates": {"03-m1": "APPROVED"},
+        },
+        allow_quote_approval=True,
+    )
+
+    # Direct db.update_state with allow_quote_approval=False ignores locked commercial mutations & entity repricing
+    after_direct = db.update_state(
+        "internal",
+        {
+            "matter_id": mid_approved,
+            "entity": "SLCreations",
+            "nickname": "Metadata Updated",
+            "pricing_tier": "FULL",
+            "quote_usd": 1.0,
+            "full_value_usd": 2.0,
+            "overhead_floor_usd": 3.0,
+            "quote_breakdown": {"tampered": True},
+            "quote_line_items": [{"title": "Tampered", "qty": 1.0, "unit": "ea", "unit_price": 1.0, "amount": 1.0}],
+        },
+        allow_quote_approval=False,
+    )
+    assert after_direct["entity"] == "SLCreations"
+    assert after_direct["nickname"] == "Metadata Updated"
+    assert after_direct["pricing_tier"] == "PARTNER_25"
+    assert after_direct["quote_usd"] == pytest.approx(1800.0)
+    assert after_direct["full_value_usd"] == pytest.approx(7200.0)
+    assert after_direct["overhead_floor_usd"] == pytest.approx(1100.0)
+    assert json.loads(after_direct["quote_breakdown"]) == initial_breakdown
+    assert len(after_direct["quote_line_items"]) == 1
+    assert after_direct["quote_line_items"][0]["title"] == "Design"
+
+    # Authorized POST /api/stage03m1/approve (allow_quote_approval=True) still updates pricing
+    h_approve = _DummyHandler("/api/stage03m1/approve")
+    routes_stage01.handle_post_stage01(
+        h_approve,
+        "/api/stage03m1/approve",
+        {
+            "matter_id": mid_approved,
+            "pricing_tier": "FULL",
+            "full_value_usd": 7500.0,
+            "overhead_floor_usd": 1200.0,
+            "quote_usd": 7500.0,
+        },
+    )
+    assert h_approve.status_code == 200
+    reapproved = db.get_state("internal", mid_approved)
+    assert reapproved["pricing_tier"] == "FULL"
+    assert reapproved["quote_usd"] == pytest.approx(7500.0)
+    assert reapproved["full_value_usd"] == pytest.approx(7500.0)
+    assert reapproved["overhead_floor_usd"] == pytest.approx(1200.0)
+
+    # Unapproved matter with None quote fields never persists literal "None" and never raises TypeError
+    mid_unapproved = "MAT-20261230-074"
+    db.create_matter("internal", mid_unapproved, entity="SpatialOps", nickname="Unapproved Nulls", intake_summary="Clip")
+    before_unapproved = db.get_state("internal", mid_unapproved)
+    after_unapproved = db.update_state(
+        "internal",
+        {
+            "matter_id": mid_unapproved,
+            "nickname": "Still Valid",
+            "pricing_tier": None,
+            "full_value_usd": None,
+            "overhead_floor_usd": None,
+            "quote_usd": None,
+            "quote_breakdown": None,
+            "quote_line_items": None,
+        },
+    )
+    assert after_unapproved["nickname"] == "Still Valid"
+    assert after_unapproved["pricing_tier"] == before_unapproved["pricing_tier"]
+    assert after_unapproved["pricing_tier"] != "None"
+    assert after_unapproved["quote_breakdown"] == before_unapproved["quote_breakdown"]
+    assert after_unapproved["quote_breakdown"] != "None"
+    assert after_unapproved["quote_usd"] == pytest.approx(before_unapproved["quote_usd"])
+    assert after_unapproved["full_value_usd"] == pytest.approx(before_unapproved["full_value_usd"])
+    assert after_unapproved["overhead_floor_usd"] == pytest.approx(before_unapproved["overhead_floor_usd"])

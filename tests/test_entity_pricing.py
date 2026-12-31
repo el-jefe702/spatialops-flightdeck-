@@ -329,3 +329,64 @@ def test_stage02_bom_rejects_unknown_entity_fail_closed(
     )
     assert handler.status_code == 422
     assert handler.json_body["error"] == "invalid_brand"
+
+
+@pytest.mark.parametrize("approved_verdict", ["APPROVED", "PILOT_ZERO"])
+def test_entity_switch_preserves_pricing_after_m1_approval_and_recalculates_before(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    approved_verdict: str,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261230-075"
+    db.create_matter("internal", mid, entity="SpatialOps", nickname="Entity Pricing Guard", intake_summary="Mount")
+
+    # Before 03-m1 approval, switching entity adopts the new entity's baseline pricing
+    pre_switch = db.update_state("internal", {"matter_id": mid, "entity": "SLCreations"})
+    slc_defs = db.entity_defaults("SLCreations")
+    assert pre_switch["entity"] == "SLCreations"
+    assert pre_switch["full_value_usd"] == pytest.approx(slc_defs["full"])
+    assert pre_switch["overhead_floor_usd"] == pytest.approx(slc_defs["overhead"])
+    assert pre_switch["quote_usd"] == pytest.approx(slc_defs["partner"])
+
+    # Approve 03-m1, then switch entity back to SpatialOps without allow_quote_approval
+    db.update_state(
+        "internal",
+        {"matter_id": mid, "gates": {"03-m1": approved_verdict}},
+        allow_quote_approval=True,
+    )
+    post_switch = db.update_state("internal", {"matter_id": mid, "entity": "SpatialOps"})
+    assert post_switch["entity"] == "SpatialOps"
+    assert post_switch["gates"]["03-m1"] == approved_verdict
+    assert post_switch["full_value_usd"] == pytest.approx(slc_defs["full"])
+    assert post_switch["overhead_floor_usd"] == pytest.approx(slc_defs["overhead"])
+    assert post_switch["quote_usd"] == pytest.approx(slc_defs["partner"])
+
+
+def test_unapproved_update_state_skips_none_quote_fields(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261230-076"
+    db.create_matter("internal", mid, entity="FieldIT", nickname="Null Field Safety", intake_summary="Rack")
+    before = db.get_state("internal", mid)
+
+    after = db.update_state(
+        "internal",
+        {
+            "matter_id": mid,
+            "pricing_tier": None,
+            "full_value_usd": None,
+            "overhead_floor_usd": None,
+            "quote_usd": None,
+            "quote_breakdown": None,
+        },
+    )
+    assert after["pricing_tier"] == before["pricing_tier"]
+    assert after["pricing_tier"] != "None"
+    assert after["quote_breakdown"] == before["quote_breakdown"]
+    assert after["quote_breakdown"] != "None"
+    assert after["full_value_usd"] == pytest.approx(before["full_value_usd"])
+    assert after["overhead_floor_usd"] == pytest.approx(before["overhead_floor_usd"])
+    assert after["quote_usd"] == pytest.approx(before["quote_usd"])
