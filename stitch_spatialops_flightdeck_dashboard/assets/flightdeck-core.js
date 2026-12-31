@@ -581,9 +581,9 @@ function replayOfflineQueue(tenantId) {
    let stopped = false;
    items.forEach(function (item) {
     chain = chain.then(function () {
-     if (stopped || !item || item.status === 'failed') return undefined;
+     if (stopped || !item) return undefined;
      const itemMatterKey = _extractOfflineMutationMatterId(item, null);
-     if (item.status === 'conflict') {
+     if (item.status === 'conflict' || item.status === 'failed') {
       if (itemMatterKey) haltedMatters[itemMatterKey] = true;
       return undefined;
      }
@@ -644,6 +644,9 @@ function replayOfflineQueue(tenantId) {
        }
        if (status >= 400 && status < 500) {
         failedClientError += 1;
+        const resolvedMid = _extractOfflineMutationMatterId(item, data);
+        if (resolvedMid) haltedMatters[resolvedMid] = true;
+        if (itemMatterKey) haltedMatters[itemMatterKey] = true;
         const errMsg = (res && res.errorMessage) || extractApiErrorMessage(data, status, 'HTTP ' + status);
         return updateOfflineMutation(Object.assign({}, item, {
          status: 'failed',
@@ -2864,9 +2867,9 @@ function writeSyncMetaMap(map, tenantId) {
   console.warn('[flightdeck] failed to persist sync meta:', err);
  }
 }
-function getMatterSyncMeta(matterId) {
+function getMatterSyncMeta(matterId, tenantId) {
  const mid = matterId || activeMatterId();
- const map = readSyncMetaMap();
+ const map = readSyncMetaMap(tenantId);
  const entry = map[mid];
  if (!entry || typeof entry !== 'object') {
   return { updated_at: '', conflict: null, lastSyncedAt: null, lastLocalEditAt: null };
@@ -2899,16 +2902,16 @@ function recordMatterLocalEditAt(matterId, isoTs) {
  });
  writeSyncMetaMap(map);
 }
-function getMatterConflict(matterId) {
- const meta = getMatterSyncMeta(matterId);
+function getMatterConflict(matterId, tenantId) {
+ const meta = getMatterSyncMeta(matterId, tenantId);
  return meta.conflict || null;
 }
-function setMatterConflict(matterId, conflict) {
+function setMatterConflict(matterId, conflict, tenantId) {
  const mid = matterId || activeMatterId();
- const map = readSyncMetaMap();
+ const map = readSyncMetaMap(tenantId);
  const prev = map[mid] && typeof map[mid] === 'object' ? map[mid] : {};
  map[mid] = Object.assign({}, prev, { conflict: conflict || null });
- writeSyncMetaMap(map);
+ writeSyncMetaMap(map, tenantId);
 }
 function getOutboxForMatter(matterId) {
  const mid = matterId || activeMatterId();
@@ -3622,10 +3625,67 @@ function retryAllOfflineQueueItems(tenantId) {
    .reduce((p, it) => p.then(() => updateOfflineMutation(_resetEntryPending(it), tid)), Promise.resolve()))
   .then(() => flushOfflineQueue({ tenantId: tid }));
 }
+function _hasIdbConflictForMatter(items, mid) {
+ return Boolean(mid && Array.isArray(items) && items.some((it) => it && it.status === 'conflict' && _extractOfflineMutationMatterId(it, null) === mid));
+}
 function discardOfflineQueueItem(store, id, matterId, tenantId) {
  const tid = tenantId !== undefined ? normalizeTenantId(tenantId) : getActiveTenantId();
- if (store === 'outbox') { _removeOutboxEntryById(matterId || activeMatterId(), id, tid); emitSyncStatusChange(); return Promise.resolve(true); }
- return deleteOfflineMutation(id, tid).then(() => { emitQueueUpdatedEvent(tid, _getIdbQueueCounts(tid).pending); return true; });
+ if (store === 'outbox') {
+  const mid = String(matterId || activeMatterId() || '').trim();
+  const obMap = readOutboxMap(tid);
+  const list = mid && Array.isArray(obMap[mid]) ? obMap[mid] : [];
+  const idx = list.findIndex((e) => e && String(e.id) === String(id));
+  const target = idx >= 0 ? list[idx] : null;
+  const conflict = mid ? getMatterConflict(mid, tid) : null;
+  const wasConflicted = Boolean(conflict && conflict.source !== 'indexeddb' && (idx === 0 || (target && target.status === 'conflict')));
+  _removeOutboxEntryById(mid, id, tid);
+  if (!mid || !wasConflicted) {
+   emitSyncStatusChange();
+   return Promise.resolve(true);
+  }
+  const remOb = readOutboxMap(tid)[mid];
+  const hasObConflict = Array.isArray(remOb) && remOb.some((e) => e && e.status === 'conflict');
+  return readOfflineMutations(tid).then((items) => {
+   if (!hasObConflict && !_hasIdbConflictForMatter(items, mid)) setMatterConflict(mid, null, tid);
+   emitSyncStatusChange();
+   return true;
+  });
+ }
+ return readOfflineMutations(tid).then((items) => {
+  const target = items.find((it) => it && String(it.id) === String(id)) || null;
+  let mid = String(matterId || '').trim() || (target ? _extractOfflineMutationMatterId(target, null) : '');
+  if (!mid) {
+   const metaMap = readSyncMetaMap(tid);
+   mid = Object.keys(metaMap).find((k) => {
+    const c = metaMap[k] && metaMap[k].conflict;
+    return Boolean(c && c.source === 'indexeddb' && c.offlineMutationId != null && String(c.offlineMutationId) === String(id));
+   }) || '';
+  }
+  const conflict = mid ? getMatterConflict(mid, tid) : null;
+  const targetWasConflict = Boolean(
+   (target && target.status === 'conflict') ||
+   (conflict && conflict.source === 'indexeddb' && conflict.offlineMutationId != null && String(conflict.offlineMutationId) === String(id))
+  );
+  return deleteOfflineMutation(id, tid).then(() => {
+   if (!mid || !targetWasConflict || !conflict) {
+    emitQueueUpdatedEvent(tid, _getIdbQueueCounts(tid).pending);
+    emitSyncStatusChange();
+    return true;
+   }
+   return readOfflineMutations(tid).then((remItems) => {
+    const hasIdbConflict = _hasIdbConflictForMatter(remItems, mid);
+    const obList = readOutboxMap(tid)[mid];
+    const hasObConflict = Array.isArray(obList) && (
+     obList.some((e) => e && e.status === 'conflict') ||
+     (conflict.source !== 'indexeddb' && obList.length > 0)
+    );
+    if (!hasIdbConflict && !hasObConflict) setMatterConflict(mid, null, tid);
+    emitQueueUpdatedEvent(tid, _getIdbQueueCounts(tid).pending);
+    emitSyncStatusChange();
+    return true;
+   });
+  });
+ });
 }
 function openOfflineQueueDrawer(options) {
  const opts = options && typeof options === 'object' ? options : {};
