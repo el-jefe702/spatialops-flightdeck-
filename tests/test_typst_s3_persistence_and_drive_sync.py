@@ -479,9 +479,36 @@ def test_stage02c_stage03m2_and_stage02_batch_uploads_run_concurrently_in_s3_mod
     in_flight_lock = threading.Lock()
     in_flight = 0
     max_in_flight = 0
+    upload_intervals: list[tuple[float, float]] = []
+
+    def _reset_upload_metrics() -> None:
+        nonlocal in_flight, max_in_flight
+        with in_flight_lock:
+            in_flight = 0
+            max_in_flight = 0
+            upload_intervals.clear()
+
+    def _merged_active_duration(intervals: list[tuple[float, float]]) -> float:
+        if not intervals:
+            return 0.0
+        merged: list[list[float]] = []
+        for start, end in sorted(intervals):
+            if not merged or start > merged[-1][1]:
+                merged.append([start, end])
+            elif end > merged[-1][1]:
+                merged[-1][1] = end
+        return sum(end - start for start, end in merged)
+
+    def _upload_timing_summary() -> tuple[float, float, int]:
+        with in_flight_lock:
+            snapshot = list(upload_intervals)
+        serial_s = sum(end - start for start, end in snapshot)
+        active_s = _merged_active_duration(snapshot)
+        return active_s, serial_s, len(snapshot)
 
     def _delayed_put_key_bytes(key: str, data: bytes, content_type: str | None = None) -> dict[str, Any]:
         nonlocal in_flight, max_in_flight
+        t_start = time.perf_counter()
         with in_flight_lock:
             in_flight += 1
             if in_flight > max_in_flight:
@@ -490,8 +517,10 @@ def test_stage02c_stage03m2_and_stage02_batch_uploads_run_concurrently_in_s3_mod
             time.sleep(sleep_s)
             return orig_put_key_bytes(key, data, content_type=content_type)
         finally:
+            t_end = time.perf_counter()
             with in_flight_lock:
                 in_flight -= 1
+                upload_intervals.append((t_start, t_end))
 
     monkeypatch.setattr(doc_helpers, "put_key_bytes", _delayed_put_key_bytes)
 
@@ -526,23 +555,31 @@ def test_stage02c_stage03m2_and_stage02_batch_uploads_run_concurrently_in_s3_mod
     )
 
     # 1. Stage 02 generate (.scad + .svg uploaded concurrently via put_matter_batch)
-    in_flight = 0
-    max_in_flight = 0
+    _reset_upload_metrics()
     h_s02 = _FakeHandler("/api/stage02/generate", tenant_id=tid)
     assert routes_stage02.handle_post_stage02(h_s02, "/api/stage02/generate", {"matter_id": mid}) is True
     assert h_s02.status_code == 200, f"Stage 02 generate failed: {h_s02.status_code} {h_s02.payload}"
     assert max_in_flight >= 2, "Expected .scad and .svg uploads to overlap concurrently"
+    s02_active_s, s02_serial_s, s02_puts = _upload_timing_summary()
+    assert s02_puts >= 2
+    assert s02_active_s < s02_serial_s * 0.85, (
+        f"Stage 02 uploads appear serial (active={s02_active_s:.3f}s vs serial={s02_serial_s:.3f}s)"
+    )
     s02_listed = {item["name"] for item in doc_helpers.list_matter_objects(mid, tenant_id=tid)}
     assert any(name.endswith(".scad") for name in s02_listed)
     assert any(name.endswith(".svg") for name in s02_listed)
 
     # 2. Stage 02c compile (PDF + build_log + .meta.json uploaded concurrently)
-    in_flight = 0
-    max_in_flight = 0
+    _reset_upload_metrics()
     h_02c = _FakeHandler("/api/stage02c/compile", tenant_id=tid)
     assert routes_stage02c_04.handle_post_stage02c_04(h_02c, "/api/stage02c/compile", {"matter_id": mid}) is True
     assert h_02c.status_code == 200, f"Stage 02c compile failed: {h_02c.status_code} {h_02c.payload}"
     assert max_in_flight >= 2, "Expected Stage 02c PDF/log/meta uploads to overlap concurrently"
+    s02c_active_s, s02c_serial_s, s02c_puts = _upload_timing_summary()
+    assert s02c_puts >= 3
+    assert s02c_active_s < s02c_serial_s * 0.80, (
+        f"Stage 02c uploads appear serial (active={s02c_active_s:.3f}s vs serial={s02c_serial_s:.3f}s)"
+    )
     s02c_listed = {item["name"] for item in doc_helpers.list_matter_objects(mid, tenant_id=tid)}
     pdf_02c = h_02c.payload["pdf_file"]
     assert pdf_02c in s02c_listed
@@ -550,16 +587,18 @@ def test_stage02c_stage03m2_and_stage02_batch_uploads_run_concurrently_in_s3_mod
     assert h_02c.payload["build_log"] in s02c_listed
 
     # 3. Stage 03-M2 invoice (pre-compile .typ + 4 concurrent post-compile PUTs + S3 URI passed to Gmail draft)
-    in_flight = 0
-    max_in_flight = 0
-    t0 = time.perf_counter()
+    _reset_upload_metrics()
     h_inv = _FakeHandler("/api/stage03m2/invoice", tenant_id=tid)
     assert routes_stage02c_04.handle_post_stage02c_04(h_inv, "/api/stage03m2/invoice", {"matter_id": mid}) is True
-    inv_elapsed = time.perf_counter() - t0
     assert h_inv.status_code == 200, f"Stage 03-M2 invoice failed: {h_inv.status_code} {h_inv.payload}"
     assert max_in_flight >= 2, "Expected Stage 03-M2 post-compile 4 uploads to overlap concurrently"
-    # 1 pre-compile PUT + 1 parallel batch RTT (~2 RTTs), strictly faster than 5 serial RTTs (5 * 0.06 = 0.30s)
-    assert inv_elapsed < sleep_s * 4.2, f"Stage 03-M2 invoice uploads appear serial ({inv_elapsed:.3f}s)"
+    # Isolate S3 upload wall-clock time (1 pre-compile PUT + 1 parallel batch RTT ~= 2 RTTs vs 5 serial RTTs)
+    # from Typst compilation, DB I/O, and xdist worker CPU contention.
+    inv_active_s, inv_serial_s, inv_puts = _upload_timing_summary()
+    assert inv_puts == 5, f"Expected 5 S3 PUTs for Stage 03-M2 invoice, got {inv_puts}"
+    assert inv_active_s < inv_serial_s * 0.80, (
+        f"Stage 03-M2 invoice uploads appear serial (active={inv_active_s:.3f}s vs serial={inv_serial_s:.3f}s)"
+    )
 
     inv_pdf = h_inv.payload["invoice_pdf"]
     inv_stem = inv_pdf[:-4]
