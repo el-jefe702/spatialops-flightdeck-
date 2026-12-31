@@ -2586,11 +2586,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             "letterhead",
             raw_payload,
             fallback_tenant_id=tenant_id if resolved_slug else None,
-        )
-        raw_payload = doc_helpers.merge_tenant_template_defaults(
-            raw_payload,
-            tenant_id,
-            template_name="letterhead",
+            white_label=white_label,
         )
         lh_errors = template_schemas.validate_template_payload("letterhead", raw_payload)
         if lh_errors:
@@ -2899,6 +2895,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 template_name,
                 raw_payload,
                 fallback_tenant_id=tenant_id if resolved_slug else None,
+                white_label=white_label,
             )
             dyn_errors = template_schemas.validate_template_payload(template_name, raw_payload)
             if dyn_errors:
@@ -2913,17 +2910,27 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 )
                 return True
         elif not body.get("payload_file"):
-            saved_defaults = db.get_tenant_template_default(resolved_slug or tenant_id, template_name)
-            if (
-                saved_defaults is None
-                and resolved_slug
-                and tenant_id
-                and tenant_id != resolved_slug
-                and tenant_id not in (db.DEFAULT_TENANT_ID, "spatialops-internal")
-            ):
-                saved_defaults = db.get_tenant_template_default(tenant_id, template_name)
-            if saved_defaults and saved_defaults.get("enabled", True) and saved_defaults.get("defaults"):
-                raw_payload = saved_defaults["defaults"]
+            merged_defaults = template_schemas.load_merged_tenant_payload(
+                resolved_slug or tenant_id,
+                template_name,
+                None,
+                fallback_tenant_id=tenant_id if resolved_slug else None,
+                white_label=white_label,
+            )
+            if merged_defaults:
+                dyn_errors = template_schemas.validate_template_payload(template_name, merged_defaults)
+                if dyn_errors:
+                    self._send_json(
+                        422,
+                        {
+                            "status": "ERROR",
+                            "error": "schema_validation_failed",
+                            "template": template_name,
+                            "errors": dyn_errors,
+                        },
+                    )
+                    return True
+                raw_payload = merged_defaults
 
         tdir = tenant_dir(tenant_id, create=True)
         mdir = matter_dir(tenant_id, mid)
@@ -3144,11 +3151,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             template_name,
             payload_overrides if isinstance(payload_overrides, dict) else {},
             fallback_tenant_id=tenant_id if resolved_slug else None,
-        )
-        merged_overrides = doc_helpers.merge_tenant_template_defaults(
-            merged_overrides,
-            tenant_id,
-            template_name=template_name,
+            white_label=white_label,
         )
         if template_name == "discovery_brief":
             built_payload = doc_helpers.build_discovery_brief_payload(
