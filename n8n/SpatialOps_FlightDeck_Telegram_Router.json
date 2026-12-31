@@ -345,7 +345,7 @@
         "additionalFields": {
           "parse_mode": "Markdown"
         },
-        "text": "={{ $json.error ? '❌ */intake failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */intake dispatched:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */intake failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */intake dispatched*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '00-intake').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'dispatched')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "resource": "message",
         "operation": "sendMessage"
       },
@@ -446,7 +446,7 @@
     },
     {
       "parameters": {
-        "text": "={{ $json.error ? '❌ *FlightDeck Status: OFFLINE*\\n' + ($json.error.message || 'Unreachable') : '*FlightDeck Status: ONLINE*\\nOllama models loaded via Caddy/Sablier:\\n' + (($json.models || []).map(m => '• `' + m.name + '`').join('\\n') || 'None returned') }}",
+        "text": "={{ $json.error ? '❌ *FlightDeck Status: OFFLINE*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '*FlightDeck Status: ONLINE*\\nOllama models loaded via Caddy/Sablier:\\n' + (($json.models || []).map(m => '• `' + String(m?.name || '').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`').join('\\n') || 'None returned') }}",
         "resource": "message",
         "operation": "sendMessage",
         "additionalFields": {
@@ -513,7 +513,7 @@
       "webhookId": "edc7197f-58c8-45bb-b4e9-cca5fc12e307",
       "typeVersion": 1.2,
       "parameters": {
-        "text": "={{ $json.error ? '❌ */lock failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */lock complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */lock failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */lock complete*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.matter_id || $('Parse Command')?.item?.json?.matterId || '') : '') || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '01-lock-gate').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'complete')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "operation": "sendMessage",
         "resource": "message",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
@@ -570,7 +570,7 @@
       "parameters": {
         "resource": "message",
         "operation": "sendMessage",
-        "text": "={{ $json.error ? '❌ */quote failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */quote complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */quote failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */quote complete*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.matter_id || $('Parse Command')?.item?.json?.matterId || '') : '') || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '03-quote').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'complete')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "additionalFields": {
           "parse_mode": "Markdown"
         },
@@ -639,7 +639,7 @@
           "parse_mode": "Markdown"
         },
         "operation": "sendMessage",
-        "text": "={{ $json.error ? '❌ */docs failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */docs built:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */docs failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */docs built*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.matter_id || $('Parse Command')?.item?.json?.matterId || '') : '') || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '02c-docs').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'built')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "resource": "message"
       }
@@ -695,7 +695,7 @@
         "additionalFields": {
           "parse_mode": "Markdown"
         },
-        "text": "={{ $json.error ? '❌ */reinject failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */reinject synced:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */reinject failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */reinject synced*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.matter_id || $('Parse Command')?.item?.json?.matterId || '') : '') || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '09-reinject').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'synced')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "resource": "message"
       },
       "typeVersion": 1.2,
@@ -758,7 +758,7 @@
       "webhookId": "9528baa4-33e6-4a5a-926e-385dcd859cd3",
       "parameters": {
         "resource": "message",
-        "text": "={{ $json.error ? '❌ */catalog failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */catalog complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */catalog failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */catalog complete*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.matter_id || $('Parse Command')?.item?.json?.matterId || '') : '') || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '04-catalog').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'complete')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "additionalFields": {
           "parse_mode": "Markdown"
@@ -812,7 +812,7 @@
       "parameters": {
         "operation": "sendMessage",
         "resource": "message",
-        "text": "={{ $json.error ? '❌ */audit failed:* ' + ($json.error.message || 'Upstream request failed') : '✅ */audit complete:*\\n```json\\n' + JSON.stringify($json, null, 2).slice(0, 1500) + '\\n```' }}",
+        "text": "={{ $json.error ? '❌ */audit failed*\\n• `status`: `error`\\n• `code`: `' + (/^[A-Za-z0-9_-]{1,32}$/.test(String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode ?? '').trim()) ? String($json.error?.httpCode ?? $json.error?.status ?? $json.error?.code ?? $json.statusCode).trim() : 'UPSTREAM_ERROR') + '`' : '✅ */audit complete*\\n• `matter_id`: `' + String($json.matter_id || $json.matterId || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.matter_id || $('Parse Command')?.item?.json?.matterId || '') : '') || 'pending').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `tenant_id`: `' + String($json.tenant_id || (typeof $ === 'function' ? ($('Parse Command')?.item?.json?.tenant_id || '') : '') || 'unknown').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `stage`: `' + String($json.stage || '05-audit').replace(/[`\\r\\n]/g, '').slice(0, 64) + '`\\n• `status`: `' + String($json.status || ($json.ok === false ? 'failed' : 'complete')).replace(/[`\\r\\n]/g, '').slice(0, 64) + '`' }}",
         "chatId": "={{ $('Parse Command').item.json.chatId }}",
         "additionalFields": {
           "parse_mode": "Markdown"

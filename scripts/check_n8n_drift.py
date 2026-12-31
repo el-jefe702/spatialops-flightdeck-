@@ -1503,33 +1503,128 @@ def check_n8n_directory(
                 }
             )
 
-        reply_wo_node = _node_by_name(telegram_router, "Reply /wo")
-        reply_wo_text = str(((reply_wo_node or {}).get("parameters") or {}).get("text") or "")
-        if reply_wo_node is None or re.search(r"JSON\.stringify\s*\(\s*\$json\b", reply_wo_text):
+        command_reply_nodes = (
+            "Reply /wo",
+            "Reply /intake",
+            "Reply /lock",
+            "Reply /quote",
+            "Reply /docs",
+            "Reply /reinject",
+            "Reply /catalog",
+            "Reply /audit",
+        )
+        allowlisted_reply_fields = ("matter_id", "tenant_id", "stage", "status")
+        error_code_regex_literal = "/^[A-Za-z0-9_-]{1,32}$/"
+
+        telegram_nodes = [
+            n
+            for n in (telegram_router.get("nodes") or [])
+            if isinstance(n, dict) and n.get("type") == "n8n-nodes-base.telegram"
+        ]
+        flagged_unredacted_nodes: set[str] = set()
+        for tg_node in telegram_nodes:
+            tg_node_name = str(tg_node.get("name") or "")
+            tg_text = str((tg_node.get("parameters") or {}).get("text") or "")
+            is_wo = tg_node_name == "Reply /wo"
+            if re.search(r"JSON\.stringify\s*\(\s*\$json\b", tg_text):
+                findings.append(
+                    {
+                        "rule": (
+                            "telegram-router-wo-raw-json-reply"
+                            if is_wo
+                            else "telegram-router-raw-json-reply"
+                        ),
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router '{tg_node_name}' must not serialize raw $json with "
+                            "JSON.stringify($json...); emit only allowlisted summary fields."
+                        ),
+                    }
+                )
+            if re.search(r"\$json\.error\??\.message\b", tg_text):
+                flagged_unredacted_nodes.add(tg_node_name)
+                findings.append(
+                    {
+                        "rule": (
+                            "telegram-router-wo-unredacted-reply"
+                            if is_wo
+                            else "telegram-router-unredacted-reply"
+                        ),
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router '{tg_node_name}' must omit raw $json.error.message "
+                            "and emit only regex-validated error codes with UPSTREAM_ERROR fallback."
+                        ),
+                    }
+                )
+
+        for cmd_reply_name in command_reply_nodes:
+            cmd_reply_node = _node_by_name(telegram_router, cmd_reply_name)
+            is_wo = cmd_reply_name == "Reply /wo"
+            if cmd_reply_node is None:
+                findings.append(
+                    {
+                        "rule": (
+                            "telegram-router-wo-raw-json-reply"
+                            if is_wo
+                            else "telegram-router-unredacted-reply"
+                        ),
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router is missing required redacted reply node "
+                            f"'{cmd_reply_name}'."
+                        ),
+                    }
+                )
+                continue
+            cmd_reply_text = str((cmd_reply_node.get("parameters") or {}).get("text") or "")
+            missing_fields = [f for f in allowlisted_reply_fields if f not in cmd_reply_text]
+            missing_error_redaction = (
+                "UPSTREAM_ERROR" not in cmd_reply_text
+                or error_code_regex_literal not in cmd_reply_text
+            )
+            if (missing_fields or missing_error_redaction) and cmd_reply_name not in flagged_unredacted_nodes:
+                findings.append(
+                    {
+                        "rule": (
+                            "telegram-router-wo-unredacted-reply"
+                            if is_wo
+                            else "telegram-router-unredacted-reply"
+                        ),
+                        "source": tg_src,
+                        "message": (
+                            f"Telegram Router '{cmd_reply_name}' must emit only allowlisted fields "
+                            "(matter_id, tenant_id, stage, status) and regex-validated error codes "
+                            "with UPSTREAM_ERROR fallback."
+                        ),
+                    }
+                )
+
+        reply_status_node = _node_by_name(telegram_router, "Reply /status")
+        if reply_status_node is None:
             findings.append(
                 {
-                    "rule": "telegram-router-wo-raw-json-reply",
+                    "rule": "telegram-router-unredacted-reply",
                     "source": tg_src,
-                    "message": (
-                        "Telegram Router 'Reply /wo' must not serialize raw $json with "
-                        "JSON.stringify($json...); emit only allowlisted summary fields."
-                    ),
+                    "message": "Telegram Router is missing required reply node 'Reply /status'.",
                 }
             )
-        if reply_wo_node is not None and (
-            "$json.error.message" in reply_wo_text
-            or any(field not in reply_wo_text for field in ("matter_id", "tenant_id", "stage", "status"))
-        ):
-            findings.append(
-                {
-                    "rule": "telegram-router-wo-unredacted-reply",
-                    "source": tg_src,
-                    "message": (
-                        "Telegram Router 'Reply /wo' must emit only allowlisted fields "
-                        "(matter_id, tenant_id, stage, status) and omit raw $json.error.message."
-                    ),
-                }
-            )
+        else:
+            reply_status_text = str((reply_status_node.get("parameters") or {}).get("text") or "")
+            if (
+                "UPSTREAM_ERROR" not in reply_status_text
+                or error_code_regex_literal not in reply_status_text
+            ) and "Reply /status" not in flagged_unredacted_nodes:
+                findings.append(
+                    {
+                        "rule": "telegram-router-unredacted-reply",
+                        "source": tg_src,
+                        "message": (
+                            "Telegram Router 'Reply /status' must omit raw $json.error.message "
+                            "and emit only regex-validated error codes with UPSTREAM_ERROR fallback."
+                        ),
+                    }
+                )
 
     # Root-level workflow export drift check
     effective_root = repo_root

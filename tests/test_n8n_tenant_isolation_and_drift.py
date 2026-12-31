@@ -2309,3 +2309,259 @@ def test_n8n_drift_check_catches_telegram_router_wo_tenant_and_redaction_regress
     assert ("telegram-router-wo-raw-json-reply", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
     assert ("telegram-router-wo-unredacted-reply", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
     assert ("telegram-router-wo-missing-tenant-gate", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
+
+
+def test_telegram_router_all_command_replies_redact_payloads_and_errors() -> None:
+    wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    command_reply_specs = (
+        ("Reply /wo", "00b-fieldit-wo", "dispatched", False),
+        ("Reply /intake", "00-intake", "dispatched", False),
+        ("Reply /lock", "01-lock-gate", "complete", True),
+        ("Reply /quote", "03-quote", "complete", True),
+        ("Reply /docs", "02c-docs", "built", True),
+        ("Reply /reinject", "09-reinject", "synced", True),
+        ("Reply /catalog", "04-catalog", "complete", True),
+        ("Reply /audit", "05-audit", "complete", True),
+    )
+
+    for node_name, default_stage, default_status, uses_parse_matter_fallback in command_reply_specs:
+        node = _get_node(wf, node_name)
+        reply_expr = str(node["parameters"]["text"])
+
+        assert "JSON.stringify($json" not in reply_expr, node_name
+        assert "$json.error.message" not in reply_expr, node_name
+
+        # 1. Success response emits only allowlisted fields and omits CLIENT-ISOLATED payload fields
+        upstream_ok = {
+            "ok": True,
+            "matter_id": "MAT-20261230-099",
+            "tenant_id": "acme-fieldit",
+            "stage": default_stage,
+            "status": default_status,
+            "client_name": "Confidential Client Corp",
+            "invoice_total": "$48,500.00",
+            "email": "cfo@secret-client.example",
+            "intake_summary": "Sensitive discovery notes and credentials",
+            "discovery_json": {"wifi_password": "SUPER_SECRET_PASSWORD"},
+            "rawText": "secret site notes 742 Evergreen Terrace",
+        }
+        rendered_ok = _eval_n8n_expression_with_nodes(
+            reply_expr,
+            upstream_ok,
+            named_nodes={
+                "Parse Command": [
+                    {
+                        "chatId": 7935209535,
+                        "tenant_id": "acme-fieldit",
+                        "matter_id": "MAT-20261230-099",
+                    }
+                ]
+            },
+        )
+        assert "MAT-20261230-099" in rendered_ok, node_name
+        assert "acme-fieldit" in rendered_ok, node_name
+        assert default_stage in rendered_ok, node_name
+        assert default_status in rendered_ok, node_name
+        for forbidden in (
+            "Confidential Client Corp",
+            "$48,500.00",
+            "cfo@secret-client.example",
+            "Sensitive discovery notes",
+            "SUPER_SECRET_PASSWORD",
+            "742 Evergreen Terrace",
+        ):
+            assert forbidden not in rendered_ok, f"{node_name} leaked {forbidden}"
+
+        # 2. Missing optional fields fall back to Parse Command values or safe literal defaults
+        rendered_fallback_from_parse = _eval_n8n_expression_with_nodes(
+            reply_expr,
+            {"ok": True},
+            named_nodes={
+                "Parse Command": [
+                    {
+                        "chatId": 7935209535,
+                        "tenant_id": "client-beta",
+                        "matter_id": "MAT-20261230-123",
+                    }
+                ]
+            },
+        )
+        expected_matter_id = "MAT-20261230-123" if uses_parse_matter_fallback else "pending"
+        assert f"`matter_id`: `{expected_matter_id}`" in rendered_fallback_from_parse, node_name
+        assert "`tenant_id`: `client-beta`" in rendered_fallback_from_parse, node_name
+        assert f"`stage`: `{default_stage}`" in rendered_fallback_from_parse, node_name
+        assert f"`status`: `{default_status}`" in rendered_fallback_from_parse, node_name
+
+        rendered_literal_defaults = _eval_n8n_expression_with_nodes(
+            reply_expr,
+            {"ok": True},
+            named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "", "matter_id": ""}]},
+        )
+        assert "`matter_id`: `pending`" in rendered_literal_defaults, node_name
+        assert "`tenant_id`: `unknown`" in rendered_literal_defaults, node_name
+        assert f"`stage`: `{default_stage}`" in rendered_literal_defaults, node_name
+        assert f"`status`: `{default_status}`" in rendered_literal_defaults, node_name
+
+        # 3. Markdown backticks and newlines are stripped from allowlisted values
+        rendered_sanitized = _eval_n8n_expression_with_nodes(
+            reply_expr,
+            {
+                "ok": True,
+                "matter_id": "MAT-20261230-001`\nINJECTED",
+                "tenant_id": "acme`\r\ntenant",
+                "stage": f"{default_stage}`\nnext",
+                "status": "ok`\nline2",
+            },
+            named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "acme"}]},
+        )
+        assert "`matter_id`: `MAT-20261230-001INJECTED`" in rendered_sanitized, node_name
+        assert "`tenant_id`: `acmetenant`" in rendered_sanitized, node_name
+        assert f"`stage`: `{default_stage}next`" in rendered_sanitized, node_name
+        assert "`status`: `okline2`" in rendered_sanitized, node_name
+
+        # 4. Upstream error emits regex-validated code only, omitting raw message and stack
+        rendered_err = _eval_n8n_expression_with_nodes(
+            reply_expr,
+            {
+                "error": {
+                    "httpCode": "502",
+                    "message": "RAW_UPSTREAM_BODY_LEAK_TOKEN_999",
+                    "stack": "Error: internal stack trace",
+                }
+            },
+            named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "acme-fieldit"}]},
+        )
+        assert "`status`: `error`" in rendered_err, node_name
+        assert "`code`: `502`" in rendered_err, node_name
+        assert "RAW_UPSTREAM_BODY_LEAK_TOKEN_999" not in rendered_err, node_name
+        assert "internal stack trace" not in rendered_err, node_name
+
+        # 5. Missing, whitespace, or special-character error codes fall back to UPSTREAM_ERROR
+        for bad_error in (
+            {"error": {"message": "SECRET_WITHOUT_CODE"}},
+            {"error": {"code": "   ", "message": "SECRET_WHITESPACE_CODE"}},
+            {"error": {"code": "bad code / secret", "message": "SECRET_SPECIAL_CODE"}},
+        ):
+            rendered_bad = _eval_n8n_expression_with_nodes(
+                reply_expr,
+                bad_error,
+                named_nodes={"Parse Command": [{"chatId": 7935209535, "tenant_id": "acme-fieldit"}]},
+            )
+            assert "`code`: `UPSTREAM_ERROR`" in rendered_bad, node_name
+            assert "SECRET_" not in rendered_bad, node_name
+            assert "bad code" not in rendered_bad, node_name
+
+
+def test_telegram_router_reply_status_redacts_errors_and_preserves_models() -> None:
+    wf = _load_wf("SpatialOps_FlightDeck_Telegram_Router.json")
+    reply_status = _get_node(wf, "Reply /status")
+    reply_expr = str(reply_status["parameters"]["text"])
+
+    assert "JSON.stringify($json" not in reply_expr
+    assert "$json.error.message" not in reply_expr
+
+    # 1. Online response preserves allowlisted models list and omits extra fields
+    rendered_online = _eval_n8n_expression_with_nodes(
+        reply_expr,
+        {
+            "models": [{"name": "qwen2.5:7b"}, {"name": "nomic-embed-text"}],
+            "internal_secret": "SHOULD_NOT_APPEAR",
+        },
+        named_nodes={"Parse Command": [{"chatId": 7935209535}]},
+    )
+    assert "ONLINE" in rendered_online
+    assert "`qwen2.5:7b`" in rendered_online
+    assert "`nomic-embed-text`" in rendered_online
+    assert "SHOULD_NOT_APPEAR" not in rendered_online
+
+    # 2. Offline error emits validated code only and omits raw $json.error.message
+    rendered_offline = _eval_n8n_expression_with_nodes(
+        reply_expr,
+        {"error": {"httpCode": "503", "message": "RAW_OLLAMA_INTERNAL_ERROR_LEAK"}},
+        named_nodes={"Parse Command": [{"chatId": 7935209535}]},
+    )
+    assert "OFFLINE" in rendered_offline
+    assert "`code`: `503`" in rendered_offline
+    assert "RAW_OLLAMA_INTERNAL_ERROR_LEAK" not in rendered_offline
+
+    # 3. Invalid error code falls back to UPSTREAM_ERROR
+    rendered_invalid = _eval_n8n_expression_with_nodes(
+        reply_expr,
+        {"error": {"code": "invalid code / details", "message": "RAW_LEAK"}},
+        named_nodes={"Parse Command": [{"chatId": 7935209535}]},
+    )
+    assert "`code`: `UPSTREAM_ERROR`" in rendered_invalid
+    assert "RAW_LEAK" not in rendered_invalid
+    assert "invalid code" not in rendered_invalid
+
+
+def test_n8n_drift_check_catches_all_telegram_router_reply_redaction_regressions(
+    tmp_path: Path,
+) -> None:
+    def _make_n8n_copy(subdir: str) -> tuple[Path, Path]:
+        n8n_copy = tmp_path / subdir / "n8n"
+        n8n_copy.mkdir(parents=True)
+        for src in N8N_DIR.glob("*.json"):
+            (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+        return n8n_copy, n8n_copy / "SpatialOps_FlightDeck_Telegram_Router.json"
+
+    other_command_replies = (
+        "Reply /intake",
+        "Reply /lock",
+        "Reply /quote",
+        "Reply /docs",
+        "Reply /reinject",
+        "Reply /catalog",
+        "Reply /audit",
+    )
+
+    # 1. Reintroducing JSON.stringify($json and $json.error.message on any command reply node is flagged
+    n8n_raw, router_raw_path = _make_n8n_copy("raw_json")
+    router_raw = json.loads(router_raw_path.read_text(encoding="utf-8"))
+    for node_name in other_command_replies:
+        node = _get_node(router_raw, node_name)
+        node["parameters"]["text"] = (
+            "={{ $json.error ? '❌ failed: ' + ($json.error.message || 'err') "
+            ": JSON.stringify($json, null, 2).slice(0, 1500) }}"
+        )
+    reply_status = _get_node(router_raw, "Reply /status")
+    reply_status["parameters"]["text"] = (
+        "={{ $json.error ? '❌ OFFLINE ' + ($json.error.message || 'Unreachable') : 'ONLINE' }}"
+    )
+    reply_fallback = _get_node(router_raw, "Reply Fallback")
+    reply_fallback["parameters"]["text"] = "={{ JSON.stringify($json) }}"
+    router_raw_path.write_text(json.dumps(router_raw, indent=2) + "\n", encoding="utf-8")
+
+    findings_raw = check_n8n_drift.check_n8n_directory(n8n_raw, repo_root=n8n_raw.parent)
+    raw_json_messages = [
+        f["message"] for f in findings_raw if f["rule"] == "telegram-router-raw-json-reply"
+    ]
+    unredacted_messages = [
+        f["message"] for f in findings_raw if f["rule"] == "telegram-router-unredacted-reply"
+    ]
+    for node_name in other_command_replies:
+        assert any(node_name in msg for msg in raw_json_messages), f"missing raw-json finding for {node_name}"
+        assert any(node_name in msg for msg in unredacted_messages), f"missing unredacted finding for {node_name}"
+    assert any("Reply /status" in msg for msg in unredacted_messages)
+    assert any("Reply Fallback" in msg for msg in raw_json_messages)
+
+    # 2. Dropping an allowlisted field or error-code redaction without JSON.stringify is still caught
+    n8n_allowlist, router_allowlist_path = _make_n8n_copy("dropped_allowlist")
+    router_allowlist = json.loads(router_allowlist_path.read_text(encoding="utf-8"))
+    for node_name in other_command_replies:
+        node = _get_node(router_allowlist, node_name)
+        node["parameters"]["text"] = str(node["parameters"]["text"]).replace("tenant_id", "omitted_field")
+    reply_status_allowlist = _get_node(router_allowlist, "Reply /status")
+    reply_status_allowlist["parameters"]["text"] = str(
+        reply_status_allowlist["parameters"]["text"]
+    ).replace("UPSTREAM_ERROR", "GENERIC")
+    router_allowlist_path.write_text(json.dumps(router_allowlist, indent=2) + "\n", encoding="utf-8")
+
+    findings_allowlist = check_n8n_drift.check_n8n_directory(
+        n8n_allowlist, repo_root=n8n_allowlist.parent
+    )
+    allowlist_messages = [
+        f["message"] for f in findings_allowlist if f["rule"] == "telegram-router-unredacted-reply"
+    ]
+    for node_name in (*other_command_replies, "Reply /status"):
+        assert any(node_name in msg for msg in allowlist_messages), f"missing allowlist finding for {node_name}"
