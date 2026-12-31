@@ -18,7 +18,6 @@ import re
 import socket
 import ssl
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -28,6 +27,7 @@ from typing import Any
 try:
     import branding
     import colab_cad_client
+    import gemini_breaker
     import integrations
     import ollama_helpers
     from whitelabel import asset_generator as ag
@@ -35,6 +35,7 @@ try:
 except ImportError:
     from backend import branding  # type: ignore[no-redef]
     from backend import colab_cad_client  # type: ignore[no-redef]
+    from backend import gemini_breaker  # type: ignore[no-redef]
     from backend import integrations  # type: ignore[no-redef]
     from backend import ollama_helpers  # type: ignore[no-redef]
     from backend.whitelabel import asset_generator as ag  # type: ignore[no-redef]
@@ -614,7 +615,8 @@ def _call_gemini_json(
             "model": model,
             "content": "",
         }
-    if colab_cad_client._is_cad_backend_cooling_down("gemini") or integrations.is_gemini_embed_circuit_open():
+    allowed, is_probe = gemini_breaker.acquire_gemini_breaker_slot()
+    if not allowed:
         return {
             "ok": False,
             "error": "gemini_circuit_open",
@@ -623,43 +625,45 @@ def _call_gemini_json(
             "content": "",
         }
 
-    effective_timeout = ollama_helpers.clamp_timeout_value(
-        timeout,
-        GEMINI_TIMEOUT_SECONDS,
-        min_value=0.5,
-        max_value=GEMINI_TIMEOUT_SECONDS,
-    )
-    scrubbed_system = ag.strip_pii(system_prompt)
-    contents: list[dict[str, Any]] = []
-    for msg in messages:
-        role = "model" if msg.get("role") == "assistant" else "user"
-        text = ag.strip_pii(str(msg.get("content") or "")).strip()
-        if text:
-            contents.append({"role": role, "parts": [{"text": text}]})
-
-    if not contents:
-        contents.append({"role": "user", "parts": [{"text": "Propose onboarding brand fields."}]})
-
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
-    payload = {
-        "systemInstruction": {"parts": [{"text": scrubbed_system}]},
-        "contents": contents,
-        "generationConfig": {
-            "temperature": 0.2,
-            "maxOutputTokens": 1024,
-            "responseMimeType": "application/json",
-        },
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
+    succeeded = False
+    tripped = False
     try:
+        effective_timeout = ollama_helpers.clamp_timeout_value(
+            timeout,
+            GEMINI_TIMEOUT_SECONDS,
+            min_value=0.5,
+            max_value=GEMINI_TIMEOUT_SECONDS,
+        )
+        scrubbed_system = ag.strip_pii(system_prompt)
+        contents: list[dict[str, Any]] = []
+        for msg in messages:
+            role = "model" if msg.get("role") == "assistant" else "user"
+            text = ag.strip_pii(str(msg.get("content") or "")).strip()
+            if text:
+                contents.append({"role": role, "parts": [{"text": text}]})
+
+        if not contents:
+            contents.append({"role": "user", "parts": [{"text": "Propose onboarding brand fields."}]})
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(model, safe='')}:generateContent"
+        payload = {
+            "systemInstruction": {"parts": [{"text": scrubbed_system}]},
+            "contents": contents,
+            "generationConfig": {
+                "temperature": 0.2,
+                "maxOutputTokens": 1024,
+                "responseMimeType": "application/json",
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
         with colab_cad_client.open_no_redirects(req, timeout=effective_timeout) as resp:
             raw_bytes = _read_bounded_response(resp, MAX_GEMINI_RESPONSE_BYTES)
         data = json.loads(raw_bytes.decode("utf-8"))
@@ -682,18 +686,21 @@ def _call_gemini_json(
             if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"].strip():
                 text = part["text"]
                 break
-        colab_cad_client._clear_cad_backend_cooldown("gemini")
+        gemini_breaker.record_gemini_breaker_success(is_probe)
+        succeeded = True
         return {
             "ok": True,
             "model": model,
             "content": str(text or "").strip(),
         }
     except Exception as exc:
-        if (
-            isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException))
-            and "redirect (" not in str(exc).lower()
-        ):
-            colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
+        if gemini_breaker.is_transient_gemini_error(exc):
+            gemini_breaker.trip_gemini_circuit_breaker(
+                exc,
+                source="onboarding_assist gemini",
+                primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+            )
+            tripped = True
         safe_err = colab_cad_client.sanitize_error_text(exc, secrets=[api_key])
         logger.warning("Gemini onboarding assist request failed: %s", safe_err)
         return {
@@ -703,6 +710,13 @@ def _call_gemini_json(
             "model": model,
             "content": "",
         }
+    finally:
+        if is_probe and not succeeded and not tripped:
+            gemini_breaker.release_gemini_probe_slot(
+                reopen=True,
+                primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+                reason="onboarding_assist gemini probe did not complete",
+            )
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
