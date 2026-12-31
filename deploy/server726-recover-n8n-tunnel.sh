@@ -4,6 +4,7 @@
 set -euo pipefail
 
 CHECK_ONLY="false"
+VERIFY_N8N_WEBHOOK_URL="${VERIFY_N8N_WEBHOOK_URL:-false}"
 APP_DIR="/opt/spatialops-flightdeck"
 
 while (( $# > 0 )); do
@@ -12,9 +13,13 @@ while (( $# > 0 )); do
       CHECK_ONLY="true"
       shift
       ;;
+    --check-webhook-url)
+      VERIFY_N8N_WEBHOOK_URL="true"
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
-Usage: deploy/server726-recover-n8n-tunnel.sh [--check-only] [APP_DIR]
+Usage: deploy/server726-recover-n8n-tunnel.sh [--check-only] [--check-webhook-url] [APP_DIR]
 
 Checks local n8n health (/healthz) and cloudflared tunnel status on server726,
 restarting unhealthy services unless --check-only is specified.
@@ -30,6 +35,8 @@ Environment overrides:
   CLOUDFLARED_COMPOSE_SERVICE  Compose service name for cloudflared (default: flightdeck-tunnel)
   CLOUDFLARED_SYSTEMD_SERVICE  Systemd unit name for cloudflared (default: cloudflared)
   N8N_PUBLIC_URL               Public n8n URL for pre-flight probe (default: https://n8n.spatialops.llc)
+  EXPECTED_N8N_WEBHOOK_URL     Expected n8n WEBHOOK_URL origin (default: N8N_PUBLIC_URL)
+  VERIFY_N8N_WEBHOOK_URL       Set to "true" (or pass --check-webhook-url) to require container WEBHOOK_URL verification
   HEALTH_TIMEOUT_SECONDS       Readiness wait timeout in seconds (default: 60)
   HEALTH_INTERVAL_SECONDS      Polling interval in seconds (default: 2)
   SKIP_EXTERNAL_PREFLIGHT      Set to "true" to skip public --check-origin verification
@@ -60,6 +67,7 @@ CLOUDFLARED_CONTAINER_NAME="${CLOUDFLARED_CONTAINER_NAME:-spatialops-flightdeck-
 CLOUDFLARED_COMPOSE_SERVICE="${CLOUDFLARED_COMPOSE_SERVICE:-flightdeck-tunnel}"
 CLOUDFLARED_SYSTEMD_SERVICE="${CLOUDFLARED_SYSTEMD_SERVICE:-cloudflared}"
 N8N_PUBLIC_URL="${N8N_PUBLIC_URL:-https://n8n.spatialops.llc}"
+EXPECTED_N8N_WEBHOOK_URL="${EXPECTED_N8N_WEBHOOK_URL:-${N8N_PUBLIC_URL}}"
 HEALTH_TIMEOUT_SECONDS="${HEALTH_TIMEOUT_SECONDS:-60}"
 HEALTH_INTERVAL_SECONDS="${HEALTH_INTERVAL_SECONDS:-2}"
 SKIP_EXTERNAL_PREFLIGHT="${SKIP_EXTERNAL_PREFLIGHT:-false}"
@@ -310,6 +318,56 @@ wait_for_cloudflared() {
   done
 }
 
+docker_container_env_var() {
+  local name="$1"
+  local key="$2"
+  local line=""
+  local val=""
+
+  if ! docker_container_exists "${name}"; then
+    return 0
+  fi
+
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    if [[ "${line}" == "${key}="* ]]; then
+      val="${line#*=}"
+      printf '%s' "$(trim_ws "${val}")"
+      return 0
+    fi
+  done < <(docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' "${name}" 2>/dev/null || true)
+}
+
+check_n8n_webhook_url() {
+  local expected="${EXPECTED_N8N_WEBHOOK_URL%/}"
+  local actual=""
+  local actual_lower=""
+
+  actual="$(docker_container_env_var "${N8N_CONTAINER_NAME}" "WEBHOOK_URL")"
+  actual="${actual%/}"
+
+  if [[ -z "${actual}" ]]; then
+    if [[ "${VERIFY_N8N_WEBHOOK_URL}" == "true" ]]; then
+      err "Unable to verify WEBHOOK_URL on n8n container '${N8N_CONTAINER_NAME}' (expected '${expected}'). See docs/N8N_TUNNEL_ACCESS_RUNBOOK.md for WEBHOOK_URL cutover steps."
+      return 1
+    fi
+    return 0
+  fi
+
+  actual_lower="$(printf '%s' "${actual}" | tr '[:upper:]' '[:lower:]')"
+  if [[ "${actual_lower}" == *"n8n.defiantfungi.com"* ]]; then
+    err "Running n8n container '${N8N_CONTAINER_NAME}' advertises legacy WEBHOOK_URL domain 'n8n.defiantfungi.com' (expected '${expected}'). Follow the WEBHOOK_URL cutover steps in docs/N8N_TUNNEL_ACCESS_RUNBOOK.md."
+    return 1
+  fi
+
+  if [[ "${actual_lower}" != "$(printf '%s' "${expected}" | tr '[:upper:]' '[:lower:]')" ]]; then
+    err "Running n8n container '${N8N_CONTAINER_NAME}' WEBHOOK_URL does not match expected '${expected}'. Follow the WEBHOOK_URL cutover steps in docs/N8N_TUNNEL_ACCESS_RUNBOOK.md."
+    return 1
+  fi
+
+  log "Running n8n container '${N8N_CONTAINER_NAME}' WEBHOOK_URL matches ${expected}."
+  return 0
+}
+
 run_external_preflight() {
   local smoke_script=""
   local env_file="${APP_DIR}/.env"
@@ -381,6 +439,7 @@ main() {
       err "Check-only mode detected unhealthy service(s): n8n_healthy=${n8n_healthy}, tunnel_healthy=${tunnel_healthy}."
       exit 1
     fi
+    check_n8n_webhook_url
     run_external_preflight
     log "Check-only verification passed."
     return 0
@@ -396,6 +455,7 @@ main() {
     wait_for_cloudflared "${HEALTH_TIMEOUT_SECONDS}" "${HEALTH_INTERVAL_SECONDS}"
   fi
 
+  check_n8n_webhook_url
   run_external_preflight
   log "Recovery and verification completed cleanly."
 }

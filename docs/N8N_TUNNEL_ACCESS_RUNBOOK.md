@@ -43,6 +43,7 @@ N8N_LOCAL_URL=http://127.0.0.1:5678 \
 ```
 
 - Set `SKIP_EXTERNAL_PREFLIGHT=true` to verify only local `n8n` and `cloudflared` status without probing `https://n8n.spatialops.llc`.
+- Pass `--check-webhook-url` (or set `VERIFY_N8N_WEBHOOK_URL=true`) to strictly require the running `n8n` container environment to set `WEBHOOK_URL=https://n8n.spatialops.llc` and fail if it is missing or still advertises legacy `n8n.defiantfungi.com`.
 - The script reads `.env` safely without sourcing it and never prints secret values.
 
 ### Manual Fallback Inspection
@@ -121,7 +122,7 @@ Stripe's hosted webhook delivery servers **cannot** send custom `CF-Access-Clien
 1. Mint a **second** service token in Cloudflare Zero Trust (do not revoke the active token yet).
 2. Add the new service token to the `Include` list of all three Service Auth policies (`/webhook/*`, `/healthz`, `/mcp-server/http`) alongside the current token.
 3. Update `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` on `server726` and in CI/automation environments.
-4. Verify with the pre-flight and 12-endpoint smoke test commands below using the new token.
+4. Verify with the pre-flight and 15-endpoint smoke test commands below using the new token.
 5. Remove the old token from the Service Auth policies, then **Revoke** and **Delete** the old service token in Cloudflare Zero Trust.
 
 ---
@@ -144,7 +145,7 @@ Expected: exits `0` with `[PASS]` for `/mcp-server/http`, `/healthz`, and `/webh
 - If HTTP 302 occurs without `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` exported locally, the diagnostic reports the missing local environment variable(s).
 - If HTTP 302 occurs while both variables are exported, the diagnostic reports that the credentials were sent but rejected by the Cloudflare Access policy.
 
-### 2. Full 12-Endpoint Webhook Smoke Suite
+### 2. Full 15-Endpoint Webhook Smoke Suite
 
 ```bash
 export N8N_WEBHOOK_AUTH_TOKEN="<header-auth-value>"
@@ -153,7 +154,7 @@ python3 scripts/n8n_webhook_smoke_test.py \
   --base-url https://n8n.spatialops.llc
 ```
 
-Expected: exits `0` and reports `12/12 endpoints passed` with zero HTTP `302`, `406`, or `502` errors.
+Expected: exits `0` and reports `15/15 endpoints passed` with zero HTTP `302`, `406`, or `502` errors. This exercises all 15 active webhook endpoints non-destructively (including `POST /webhook/spatialops-flightdeck-assistant`, `POST /webhook/flightdeck-colab-url`, and `GET /webhook/flightdeck-colab-url-get`, without triggering paid LLM calls or mutating stored Colab URLs).
 
 ### 3. Fail-Closed Negative Checks
 
@@ -168,3 +169,93 @@ curl -i -X POST https://n8n.spatialops.llc/webhook/wf-00-intake \
   -H "Content-Type: application/json" \
   -d '{}'
 ```
+
+---
+
+## 7. Live `WEBHOOK_URL` Cutover (`https://n8n.spatialops.llc`)
+
+All 13 live n8n webhook workflows (15 endpoints) must advertise `https://n8n.spatialops.llc` in live trigger metadata—never legacy `https://n8n.defiantfungi.com`.
+
+### Cutover Procedure on `server726`
+
+1. **Update the n8n container environment** (in the n8n Compose `.env` or `docker-compose.yml` environment block on `server726`; never commit secrets to Git):
+   ```dotenv
+   WEBHOOK_URL=https://n8n.spatialops.llc
+   N8N_HOST=n8n.spatialops.llc
+   N8N_PROTOCOL=https
+   ```
+2. **Recreate and restart the n8n container** so n8n picks up the updated `WEBHOOK_URL`:
+   ```bash
+   # If managed by Docker Compose (replace /opt/n8n with your n8n Compose directory)
+   docker compose --project-directory /opt/n8n -f /opt/n8n/docker-compose.yml up -d --force-recreate n8n
+
+   # Or if managed as a standalone container / systemd unit
+   docker restart n8n
+   ```
+3. **Verify `WEBHOOK_URL`, tunnel health, and 15-endpoint webhook parity:**
+   ```bash
+   ./deploy/server726-recover-n8n-tunnel.sh --check-only --check-webhook-url /opt/spatialops-flightdeck
+
+   python3 scripts/n8n_webhook_smoke_test.py \
+     --base-url https://n8n.spatialops.llc
+
+   python3 scripts/check_n8n_drift.py n8n \
+     --repo-root . \
+     --live-url https://n8n.spatialops.llc
+   ```
+   Expected:
+   - `server726-recover-n8n-tunnel.sh --check-only --check-webhook-url` exits `0` confirming `WEBHOOK_URL` matches `https://n8n.spatialops.llc`.
+   - `n8n_webhook_smoke_test.py` reports `15/15 endpoints passed`.
+   - `check_n8n_drift.py --live-url` reports `0 issue(s)` and zero `live-webhook-legacy-domain` findings.
+
+### Rollback Procedure
+
+If an external webhook caller temporarily still depends on the previous origin while migrating:
+
+1. Restore the previous `WEBHOOK_URL` entry in the n8n Compose `.env` or container environment on `server726`.
+2. Recreate/restart the n8n container (`docker compose up -d --force-recreate n8n` or `docker restart n8n`).
+3. Confirm local health and tunnel routing with `./deploy/server726-recover-n8n-tunnel.sh --check-only /opt/spatialops-flightdeck` before completing the caller migration and re-applying `WEBHOOK_URL=https://n8n.spatialops.llc`.
+
+---
+
+## 8. Live-Sync & Post-Merge Parity Verification
+
+Use the credential-preserving sync tool (`scripts/sync_n8n_workflows.py`) and opt-in live drift gate (`scripts/check_n8n_drift.py --live-url`) after merging changes under `n8n/` to keep all 24 live workflows aligned with Git `HEAD` without exposing secrets or overwriting live node credentials.
+
+> **Never commit `N8N_API_KEY`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, or live n8n `credentials` blocks to Git, and never print secret values in terminal logs.**
+
+1. **Dry-run inventory and credential-binding check:**
+   ```bash
+   export N8N_API_URL="https://n8n.spatialops.llc"
+   export N8N_API_KEY="<n8n-api-key>"
+   export CF_ACCESS_CLIENT_ID="<client-id>"
+   export CF_ACCESS_CLIENT_SECRET="<client-secret>"
+
+   python3 scripts/sync_n8n_workflows.py n8n --dry-run --json
+   ```
+   Inspect the JSON report for any `drifted`, `missing`, `duplicate_name`, `id_mismatch`, `invalid_reference`, or `invalid_credentials` entries.
+
+2. **Bind missing live credentials before applying:**
+   - If `cPxWZBdZHekJDIgL` (`Tier3 - Redis Concurrency Lock`) reports `invalid_credentials` on `Call Tier 3 Worker`, open `Tier3 - Redis Concurrency Lock` in the live n8n editor UI and bind the live `httpHeaderAuth` credential on the `Call Tier 3 Worker` HTTP Request node (do not weaken authentication or commit credentials to Git).
+   - Re-run `python3 scripts/sync_n8n_workflows.py n8n --dry-run --json` to confirm `invalid_credentials == 0`.
+
+3. **Apply credential-preserving sync:**
+   ```bash
+   python3 scripts/sync_n8n_workflows.py n8n --apply
+   ```
+   This updates drifted workflows from `n8n/*.json` while preserving existing live node `credentials` blocks and stripping orphaned HTTP credentials.
+
+4. **Post-merge / post-deploy zero-drift verification:**
+   ```bash
+   python3 scripts/check_n8n_drift.py n8n \
+     --repo-root . \
+     --live-url https://n8n.spatialops.llc
+
+   python3 scripts/n8n_webhook_smoke_test.py \
+     --base-url https://n8n.spatialops.llc
+   ```
+   Expected:
+   - `sync_n8n_workflows.py n8n --dry-run` exits `0` with `total=24`, `in_sync=24`, `drifted=0`, `missing=0`, and `errors=0`.
+   - `check_n8n_drift.py n8n --repo-root . --live-url https://n8n.spatialops.llc` exits `0` with `0 issue(s)` across all 24 tracked workflows and zero legacy-domain findings.
+   - `n8n_webhook_smoke_test.py` exits `0` with `15/15 endpoints passed`.
+   - Optionally run `check_n8n_drift.py n8n --repo-root . --live-url https://n8n.spatialops.llc` on a read-only daily schedule or post-deploy verification hook to flag future Git-to-live drift immediately.

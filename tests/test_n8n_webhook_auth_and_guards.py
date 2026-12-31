@@ -477,11 +477,16 @@ def test_webhook_smoke_test_covers_all_five_stage_webhooks() -> None:
         "/webhook/wf-05-audit",
         "/webhook/billing-checkout-portal",
         "/webhook/stripe-billing-webhook",
+        "/webhook/spatialops-flightdeck-assistant",
+        "/webhook/flightdeck-colab-url",
+        "/webhook/flightdeck-colab-url-get",
     ):
         assert path in content, f"Missing smoke-test coverage for {path}"
+    mod = _load_smoke_module()
+    assert len(mod.SMOKE_TEST_WEBHOOK_PATHS) == 15
 
 
-def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
+def test_webhook_smoke_suite_executes_all_15_endpoints_including_billing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import sys
@@ -494,6 +499,8 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
     import n8n_webhook_smoke_test as smoke  # noqa: E402
 
     seen_cf_headers: list[str] = []
+    colab_mutations: list[dict[str, Any]] = []
+    assistant_llm_calls: list[dict[str, Any]] = []
 
     class _MockN8nHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -506,6 +513,20 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_GET(self) -> None:
+            auth = self.headers.get("Authorization")
+            if self.headers.get("Cf-Access-Jwt-Assertion"):
+                seen_cf_headers.append(self.headers["Cf-Access-Jwt-Assertion"])
+
+            if self.path == "/webhook/flightdeck-colab-url-get":
+                if not auth:
+                    self._send(401, {"ok": False, "error": "unauthorized"})
+                    return
+                self._send(200, {"url": "https://demo-colab.trycloudflare.com"})
+                return
+
+            self._send(404, {"ok": False})
 
         def do_POST(self) -> None:
             length = int(self.headers.get("Content-Length") or 0)
@@ -526,8 +547,30 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
                 self._send(401, {"ok": False, "error": "invalid_billing_signature"})
                 return
 
+            if self.path == "/webhook/flightdeck-colab-url":
+                if body.get("service") != "flightdeck-cad":
+                    self._send(400, {"error": "service must be flightdeck-cad"})
+                    return
+                url_val = str(body.get("url") or "").strip().rstrip("/")
+                if not url_val.startswith("https://") or not url_val.endswith(".trycloudflare.com"):
+                    self._send(400, {"error": "A valid https://*.trycloudflare.com url is required"})
+                    return
+                colab_mutations.append(body)
+                self._send(200, {"status": "stored", "url": url_val})
+                return
+
             if not body.get("tenant_id"):
                 self._send(400, {"ok": False, "rejected": True, "error": "missing_tenant_id"})
+                return
+
+            if self.path == "/webhook/spatialops-flightdeck-assistant":
+                matter_id = str(body.get("matter_id") or "").strip()
+                session_id = str(body.get("sessionId") or "").strip()
+                if not matter_id and not session_id:
+                    self._send(400, {"ok": False, "error": "missing_identifier"})
+                    return
+                assistant_llm_calls.append(body)
+                self._send(200, {"ok": True})
                 return
 
             if self.path == "/webhook/wf-00-intake":
@@ -638,9 +681,11 @@ def test_webhook_smoke_suite_executes_all_12_endpoints_including_billing(
             timeout=5.0,
         )
         assert failures == []
-        assert passed_endpoints == 12
-        assert total_checks >= 31
+        assert passed_endpoints == 15
+        assert total_checks >= 39
         assert len(seen_cf_headers) == total_checks
+        assert colab_mutations == []
+        assert assistant_llm_calls == []
     finally:
         server.shutdown()
         server.server_close()
@@ -1135,6 +1180,11 @@ def test_server726_recover_n8n_tunnel_script_and_runbook(tmp_path: Path) -> None
         "CF_ACCESS_CLIENT_SECRET",
         "/webhook/stripe-billing-webhook",
         "Service Auth",
+        "WEBHOOK_URL=https://n8n.spatialops.llc",
+        "15/15 endpoints passed",
+        "sync_n8n_workflows.py",
+        "cPxWZBdZHekJDIgL",
+        "--live-url",
     ):
         assert required_token in runbook_text, f"Runbook missing required topic: {required_token}"
 
@@ -1272,7 +1322,7 @@ def test_full_suite_aborts_on_preflight_failure_unless_skipped(
     def _fake_run_smoke_suite(**kwargs: Any) -> tuple[int, int, list[str]]:
         nonlocal suite_called
         suite_called = True
-        return 31, 12, []
+        return 39, 15, []
 
     monkeypatch.setattr(mod, "run_smoke_suite", _fake_run_smoke_suite)
     monkeypatch.setattr(
@@ -1285,13 +1335,155 @@ def test_full_suite_aborts_on_preflight_failure_unless_skipped(
     out_abort = capsys.readouterr().out
     assert rc_abort == 1
     assert suite_called is False
-    assert "aborting 12-endpoint smoke suite" in out_abort
+    assert "aborting 15-endpoint smoke suite" in out_abort
 
     rc_skip = mod.main(["--skip-preflight", "--base-url", "https://n8n.spatialops.llc"])
     out_skip = capsys.readouterr().out
     assert rc_skip == 0
     assert suite_called is True
-    assert "N8N WEBHOOK SMOKE TEST PASSED" in out_skip
+    assert "N8N WEBHOOK SMOKE TEST PASSED: 15/15 endpoints passed" in out_skip
+
+
+def test_check_origin_flags_legacy_defiantfungi_domain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mod = _load_smoke_module()
+
+    monkeypatch.setattr(
+        mod,
+        "send_probe",
+        lambda base_url, path, **kwargs: mod.ProbeResult(200, '{"status":"ok"}', {"status": "ok"}, None),
+    )
+    ok_legacy_url, failures_legacy_url = mod.check_origin("https://n8n.defiantfungi.com")
+    assert ok_legacy_url is False
+    assert any("n8n.defiantfungi.com" in f and "n8n.spatialops.llc" in f for f in failures_legacy_url)
+
+    monkeypatch.setattr(
+        mod,
+        "send_probe",
+        lambda base_url, path, **kwargs: mod.ProbeResult(
+            200,
+            '{"webhookUrl":"https://n8n.defiantfungi.com/webhook/wf-00-intake"}',
+            {"webhookUrl": "https://n8n.defiantfungi.com/webhook/wf-00-intake"},
+            None,
+        ),
+    )
+    ok_legacy_body, failures_legacy_body = mod.check_origin("https://n8n.spatialops.llc")
+    assert ok_legacy_body is False
+    assert any("n8n.defiantfungi.com" in f for f in failures_legacy_body)
+
+
+def test_server726_recover_n8n_tunnel_webhook_url_verification(tmp_path: Path) -> None:
+    import os
+    import stat
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    recover_script = REPO_ROOT / "deploy" / "server726-recover-n8n-tunnel.sh"
+    webhook_env_file = tmp_path / "n8n_container_env"
+
+    class _HealthyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:
+            body = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HealthyHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        fake_docker = bin_dir / "docker"
+        fake_docker.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "$1" == "inspect" ]]; then\n'
+            '  if [[ "$*" == *"{{.State.Running}}"* ]]; then\n'
+            '    echo "true"\n'
+            '    exit 0\n'
+            '  fi\n'
+            '  if [[ "$*" == *"{{range .Config.Env}}"* ]]; then\n'
+            f'    [[ -f "{webhook_env_file}" ]] && cat "{webhook_env_file}"\n'
+            '    exit 0\n'
+            '  fi\n'
+            '  exit 0\n'
+            'fi\n'
+            'if [[ "$1" == "logs" ]]; then\n'
+            '  echo "INF Registered tunnel connection connIndex=0"\n'
+            '  exit 0\n'
+            'fi\n'
+            'exit 0\n',
+            encoding="utf-8",
+        )
+        fake_docker.chmod(fake_docker.stat().st_mode | stat.S_IXUSR)
+
+        app_dir = tmp_path / "app"
+        app_dir.mkdir()
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        env["N8N_LOCAL_URL"] = f"http://127.0.0.1:{port}"
+        env["SKIP_EXTERNAL_PREFLIGHT"] = "true"
+
+        # 1. Legacy n8n.defiantfungi.com WEBHOOK_URL fails and never prints secrets
+        webhook_env_file.write_text(
+            "N8N_ENCRYPTION_KEY=super-secret-n8n-key-999\n"
+            "WEBHOOK_URL=https://n8n.defiantfungi.com\n",
+            encoding="utf-8",
+        )
+        res_legacy = subprocess.run(
+            ["bash", str(recover_script), "--check-only", str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_legacy.returncode != 0
+        combined_legacy = res_legacy.stdout + res_legacy.stderr
+        assert "n8n.defiantfungi.com" in combined_legacy
+        assert "N8N_TUNNEL_ACCESS_RUNBOOK.md" in combined_legacy
+        assert "super-secret-n8n-key-999" not in combined_legacy
+
+        # 2. Missing WEBHOOK_URL fails when --check-webhook-url is explicitly requested
+        webhook_env_file.write_text("N8N_ENCRYPTION_KEY=super-secret-n8n-key-999\n", encoding="utf-8")
+        res_missing = subprocess.run(
+            ["bash", str(recover_script), "--check-only", "--check-webhook-url", str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_missing.returncode != 0
+        assert "super-secret-n8n-key-999" not in res_missing.stdout + res_missing.stderr
+
+        # 3. Canonical https://n8n.spatialops.llc passes with --check-webhook-url and leaks no secrets
+        webhook_env_file.write_text(
+            "N8N_ENCRYPTION_KEY=super-secret-n8n-key-999\n"
+            "WEBHOOK_URL=https://n8n.spatialops.llc/\n",
+            encoding="utf-8",
+        )
+        res_ok = subprocess.run(
+            ["bash", str(recover_script), "--check-only", "--check-webhook-url", str(app_dir)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_ok.returncode == 0, res_ok.stderr
+        combined_ok = res_ok.stdout + res_ok.stderr
+        assert "https://n8n.spatialops.llc" in combined_ok
+        assert "super-secret-n8n-key-999" not in combined_ok
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_autodraft_workflow_aligns_with_stage02_contract_and_preserves_output() -> None:

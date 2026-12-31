@@ -28,10 +28,12 @@ Verifies:
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import pathlib
 import re
 import sys
+import urllib.parse
 from typing import Any
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -97,6 +99,9 @@ HTTP_NODE_TYPES: frozenset[str] = frozenset(
 )
 
 GOOGLE_DRIVE_NODE_TYPE = "n8n-nodes-base.googleDrive"
+WEBHOOK_NODE_TYPE = "n8n-nodes-base.webhook"
+CANONICAL_N8N_WEBHOOK_URL = "https://n8n.spatialops.llc"
+LEGACY_N8N_HOST = "n8n.defiantfungi.com"
 
 ALLOWED_ON_ERROR_MODES: frozenset[str] = frozenset(
     {
@@ -407,10 +412,67 @@ def _is_root_workflow_export(parsed: Any, filename: str) -> bool:
     return lower.startswith(("n8n-", "n8n_", "wf_"))
 
 
+def _normalize_webhook_path(raw_path: str) -> str:
+    cleaned = raw_path.strip().lstrip("/")
+    if not cleaned:
+        return ""
+    if cleaned.startswith("webhook/"):
+        return f"/{cleaned}"
+    return f"/webhook/{cleaned}"
+
+
+def _load_smoke_test_webhook_paths(smoke_test_path: pathlib.Path) -> set[str] | None:
+    """Statically extract SMOKE_TEST_WEBHOOK_PATHS from scripts/n8n_webhook_smoke_test.py."""
+    if not smoke_test_path.is_file():
+        return None
+    try:
+        tree = ast.parse(smoke_test_path.read_text(encoding="utf-8"), filename=str(smoke_test_path))
+    except (OSError, SyntaxError):
+        return None
+
+    for stmt in tree.body:
+        value_node: ast.expr | None = None
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            if stmt.target.id == "SMOKE_TEST_WEBHOOK_PATHS":
+                value_node = stmt.value
+        elif isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name) and target.id == "SMOKE_TEST_WEBHOOK_PATHS":
+                    value_node = stmt.value
+                    break
+        if value_node is None:
+            continue
+        try:
+            evaluated = ast.literal_eval(value_node)
+        except (ValueError, SyntaxError):
+            return None
+        if not isinstance(evaluated, (tuple, list, set, frozenset)):
+            return None
+        paths = {
+            _normalize_webhook_path(item)
+            for item in evaluated
+            if isinstance(item, str) and item.strip()
+        }
+        return {p for p in paths if p}
+    return None
+
+
+def _contains_legacy_n8n_host(obj: Any) -> bool:
+    """Return True if any nested string in live workflow metadata references LEGACY_N8N_HOST."""
+    if isinstance(obj, str):
+        return LEGACY_N8N_HOST in obj.lower()
+    if isinstance(obj, dict):
+        return any(_contains_legacy_n8n_host(v) for v in obj.values())
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_legacy_n8n_host(item) for item in obj)
+    return False
+
+
 def check_n8n_directory(
     n8n_dir: pathlib.Path,
     *,
     repo_root: pathlib.Path | None = None,
+    smoke_test_path: pathlib.Path | None = None,
 ) -> list[dict[str, str]]:
     """Run drift, schema, secret-hygiene, HTTP resilience, timeout, lint, and guard checks against n8n_dir."""
     findings: list[dict[str, str]] = []
@@ -1742,6 +1804,61 @@ def check_n8n_directory(
     effective_root = repo_root
     if effective_root is None and n8n_dir.resolve().name == "n8n":
         effective_root = n8n_dir.resolve().parent
+
+    # Static webhook-to-smoke-test coverage parity check
+    resolved_smoke_path = smoke_test_path
+    if resolved_smoke_path is None:
+        candidate_from_root = (
+            effective_root / "scripts" / "n8n_webhook_smoke_test.py"
+            if effective_root is not None
+            else None
+        )
+        if candidate_from_root is not None and candidate_from_root.is_file():
+            resolved_smoke_path = candidate_from_root
+        else:
+            resolved_smoke_path = SCRIPT_DIR / "n8n_webhook_smoke_test.py"
+
+    tracked_webhooks: list[tuple[str, str, str]] = []
+    for wf_id, wf in sorted(by_id.items()):
+        src_name = seen_ids[wf_id].name if wf_id in seen_ids else wf_id
+        for node in wf.get("nodes") or []:
+            if not isinstance(node, dict) or node.get("type") != WEBHOOK_NODE_TYPE:
+                continue
+            params = node.get("parameters")
+            if not isinstance(params, dict):
+                continue
+            norm_path = _normalize_webhook_path(str(params.get("path") or ""))
+            if norm_path:
+                node_name = str(node.get("name") or node.get("id") or "<unnamed-webhook>")
+                tracked_webhooks.append((src_name, node_name, norm_path))
+
+    if tracked_webhooks:
+        smoke_paths = _load_smoke_test_webhook_paths(resolved_smoke_path)
+        if smoke_paths is None or not smoke_paths:
+            findings.append(
+                {
+                    "rule": "smoke-test-inventory-missing",
+                    "source": str(resolved_smoke_path),
+                    "message": (
+                        "Could not extract SMOKE_TEST_WEBHOOK_PATHS from "
+                        f"{resolved_smoke_path}; smoke-test webhook parity cannot be verified."
+                    ),
+                }
+            )
+        else:
+            for src_name, node_name, norm_path in tracked_webhooks:
+                if norm_path not in smoke_paths:
+                    findings.append(
+                        {
+                            "rule": "webhook-missing-smoke-coverage",
+                            "source": src_name,
+                            "message": (
+                                f"Active webhook path '{norm_path}' (node '{node_name}') is missing from "
+                                "SMOKE_TEST_WEBHOOK_PATHS in scripts/n8n_webhook_smoke_test.py."
+                            ),
+                        }
+                    )
+
     if effective_root is not None and effective_root.is_dir():
         for root_path in sorted(p for p in effective_root.glob("*.json") if p.is_file()):
             root_raw = root_path.read_text(encoding="utf-8")
@@ -1801,6 +1918,45 @@ def check_live_n8n_parity(
     """Compare tracked ``n8n/*.json`` workflows against a live n8n instance (opt-in)."""
     import sync_n8n_workflows  # noqa: PLC0415
 
+    findings: list[dict[str, str]] = []
+    parsed_live = urllib.parse.urlparse(base_url)
+    live_host = (parsed_live.hostname or "").lower()
+    if live_host == LEGACY_N8N_HOST or LEGACY_N8N_HOST in base_url.lower():
+        findings.append(
+            {
+                "rule": "live-webhook-legacy-domain",
+                "source": base_url,
+                "message": (
+                    f"Live n8n URL advertises legacy domain '{LEGACY_N8N_HOST}' instead of "
+                    f"'{CANONICAL_N8N_WEBHOOK_URL}'. Follow the WEBHOOK_URL cutover steps in "
+                    "docs/N8N_TUNNEL_ACCESS_RUNBOOK.md."
+                ),
+            }
+        )
+
+    inner_request = request_fn if request_fn is not None else sync_n8n_workflows._n8n_request
+    observed_live_workflows: dict[str, dict[str, Any]] = {}
+
+    def _record_live_payload(resp: Any) -> None:
+        if not isinstance(resp, dict):
+            return
+        data = resp.get("data")
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict):
+                    item_id = str(item.get("id") or "").strip()
+                    if item_id:
+                        observed_live_workflows[item_id] = item
+            return
+        wf_id = str(resp.get("id") or "").strip()
+        if wf_id and isinstance(resp.get("nodes"), list):
+            observed_live_workflows[wf_id] = resp
+
+    def _capturing_request(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        resp: dict[str, Any] = inner_request(*args, **kwargs)
+        _record_live_payload(resp)
+        return resp
+
     report = sync_n8n_workflows.sync_workflows(
         n8n_dir,
         base_url=base_url,
@@ -1809,9 +1965,8 @@ def check_live_n8n_parity(
         timeout=timeout,
         cf_access_client_id=cf_access_client_id,
         cf_access_client_secret=cf_access_client_secret,
-        request_fn=request_fn,
+        request_fn=_capturing_request,
     )
-    findings: list[dict[str, str]] = []
     for wf in report["workflows"]:
         status = str(wf.get("status") or "")
         if status == "in_sync":
@@ -1840,6 +1995,23 @@ def check_live_n8n_parity(
                 "message": f"Live n8n parity check failed ({status}): {reasons}",
             }
         )
+
+    for wf_id in sorted(observed_live_workflows.keys()):
+        live_wf = observed_live_workflows[wf_id]
+        if _contains_legacy_n8n_host(live_wf):
+            wf_name = str(live_wf.get("name") or wf_id)
+            findings.append(
+                {
+                    "rule": "live-webhook-legacy-domain",
+                    "source": f"{wf_id} ({wf_name})",
+                    "message": (
+                        f"Live n8n workflow metadata advertises legacy domain '{LEGACY_N8N_HOST}' "
+                        f"instead of '{CANONICAL_N8N_WEBHOOK_URL}'. Follow the WEBHOOK_URL cutover "
+                        "steps in docs/N8N_TUNNEL_ACCESS_RUNBOOK.md to update the n8n container "
+                        "environment and restart n8n."
+                    ),
+                }
+            )
     return findings
 
 
