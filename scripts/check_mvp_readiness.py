@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
 """Read-only MVP readiness audit helper for the Deliver Live MVP loop.
 
-Performs three non-destructive checks against a SpatialOps FlightDeck checkout:
+Performs four non-destructive checks against a SpatialOps FlightDeck checkout:
 1. Static guardrails audit (runs the 4 canonical static guardrail scripts).
-2. Docker Compose MVP environment variable wiring audit (31 canonical env vars
+2. Docker Compose MVP environment variable wiring audit (canonical env vars
    under services.spatialops-flightdeck.environment, parsed with stdlib only;
    never reads, stores, or outputs secret values).
 3. Service Worker precache budget audit (extracts PRECACHE_URLS from
    stitch_spatialops_flightdeck_dashboard/sw.js and verifies file existence
    plus raw <= 780,000 B and gzip-1 <= 230,000 B budgets).
+4. n8n webhook domain alignment audit (verifies configured n8n webhook URL
+   hosts match the effective exact-host SSRF allowlist using hostnames only;
+   never reads, stores, or outputs secrets, tokens, credentials, or queries).
 """
 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import gzip
 import ipaddress
 import json
+import os
 import pathlib
 import re
+import socket
 import subprocess
 import sys
 import urllib.parse
@@ -75,6 +81,29 @@ STRIPE_INVOICE_REDIRECT_ENV_VARS: tuple[str, ...] = (
     "STRIPE_INVOICE_SUCCESS_URL",
     "STRIPE_INVOICE_CANCEL_URL",
 )
+DEFAULT_N8N_ALLOWED_HOSTS: tuple[str, ...] = ("n8n.spatialops.llc",)
+N8N_WEBHOOK_URL_ENV_VARS: tuple[str, ...] = (
+    "N8N_BASE_URL",
+    "N8N_PUSH_WEBHOOK_URL",
+    "N8N_BILLING_CHECKOUT_PORTAL_URL",
+)
+N8N_WEBHOOK_ALLOWED_HOSTS_ENV_VAR = "N8N_WEBHOOK_ALLOWED_HOSTS"
+LIVE_N8N_WEBHOOK_URL_ENV_VARS: tuple[str, ...] = (
+    "N8N_WEBHOOK_URL",
+    "WEBHOOK_URL",
+)
+_DISALLOWED_N8N_HOSTNAMES: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata",
+        "metadata.google.internal",
+        "instance-data",
+        "host.docker.internal",
+    }
+)
+_DISALLOWED_N8N_SUFFIXES: tuple[str, ...] = (".localhost", ".local", ".internal")
+_VALID_EXACT_HOST_RE = re.compile(r"^[a-z0-9.-]+$")
 SW_RELATIVE_PATH = pathlib.Path("stitch_spatialops_flightdeck_dashboard") / "sw.js"
 SW_DASHBOARD_DIR = pathlib.Path("stitch_spatialops_flightdeck_dashboard")
 SW_PRECACHE_EXPECTED_COUNT = 11
@@ -404,17 +433,12 @@ def _is_disallowed_redirect_host(hostname: str) -> bool:
     return False
 
 
-def _audit_compose_redirect_defaults(
+def _extract_compose_service_env_exprs(
     compose_text: str,
-    service_name: str = COMPOSE_TARGET_SERVICE,
-    redirect_vars: tuple[str, ...] = STRIPE_INVOICE_REDIRECT_ENV_VARS,
-) -> list[dict[str, str]]:
-    """Audit non-secret Stripe invoice redirect default URLs in docker-compose.yml.
-
-    Only inspects entries whose key is in `redirect_vars`; secret values are never
-    stored or returned.
-    """
-    redirect_set = set(redirect_vars)
+    service_name: str,
+    target_keys: set[str] | frozenset[str],
+) -> dict[str, str]:
+    """Extract raw Compose expressions only for the specified non-secret env keys."""
     lines = compose_text.splitlines()
     in_services = False
     services_indent = -1
@@ -423,7 +447,7 @@ def _audit_compose_redirect_defaults(
     in_env = False
     env_indent = -1
     env_item_indent: int | None = None
-    redirect_exprs: dict[str, str] = {}
+    matched_exprs: dict[str, str] = {}
 
     service_header_re = re.compile(
         rf"""^["']?{re.escape(service_name)}["']?\s*:\s*(?:#.*)?$"""
@@ -450,8 +474,8 @@ def _audit_compose_redirect_defaults(
                 key, raw_val = _extract_list_env_entry(stripped[2:])
             else:
                 key, raw_val = _extract_mapping_env_entry(stripped)
-            if key is not None and key in redirect_set:
-                redirect_exprs[key] = raw_val
+            if key is not None and key in target_keys:
+                matched_exprs[key] = raw_val
             continue
 
         if not in_services:
@@ -477,6 +501,25 @@ def _audit_compose_redirect_defaults(
             in_env = True
             env_indent = indent
 
+    return matched_exprs
+
+
+def _audit_compose_redirect_defaults(
+    compose_text: str,
+    service_name: str = COMPOSE_TARGET_SERVICE,
+    redirect_vars: tuple[str, ...] = STRIPE_INVOICE_REDIRECT_ENV_VARS,
+) -> list[dict[str, str]]:
+    """Audit non-secret Stripe invoice redirect default URLs in docker-compose.yml.
+
+    Only inspects entries whose key is in `redirect_vars`; secret values are never
+    stored or returned.
+    """
+    redirect_exprs = _extract_compose_service_env_exprs(
+        compose_text,
+        service_name=service_name,
+        target_keys=set(redirect_vars),
+    )
+
     disallowed: list[dict[str, str]] = []
     for key in redirect_vars:
         if key not in redirect_exprs:
@@ -489,6 +532,202 @@ def _audit_compose_redirect_defaults(
         if parsed.scheme.lower() not in ("http", "https") or _is_disallowed_redirect_host(host):
             disallowed.append({"key": key, "host": host or "<invalid>"})
     return disallowed
+
+
+def _parse_n8n_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(hostname))
+    except OSError:
+        return None
+
+
+def _is_disallowed_n8n_host(hostname: str) -> bool:
+    """Reject wildcards, internal hostnames, and private/loopback/non-global IP literals."""
+    host = hostname.strip().lower().rstrip(".")
+    if not host or "*" in host:
+        return True
+    if host in _DISALLOWED_N8N_HOSTNAMES or any(host.endswith(suf) for suf in _DISALLOWED_N8N_SUFFIXES):
+        return True
+    ip_obj = _parse_n8n_ip_literal(host)
+    if ip_obj is not None:
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        return (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+            or not ip_obj.is_global
+        )
+    return _VALID_EXACT_HOST_RE.fullmatch(host) is None
+
+
+def _parse_n8n_allowed_hosts(raw_allowlist: str) -> tuple[list[str], list[str], str]:
+    """Parse exact-host SSRF allowlist; fall back to DEFAULT_N8N_ALLOWED_HOSTS when blank."""
+    cleaned = raw_allowlist.strip()
+    if not cleaned:
+        return list(DEFAULT_N8N_ALLOWED_HOSTS), [], "default"
+
+    valid_hosts: list[str] = []
+    invalid_hosts: list[str] = []
+    for raw_item in cleaned.split(","):
+        token = raw_item.strip().lower().rstrip(".")
+        if not token:
+            continue
+        if any(bad in token for bad in ("://", "@", "?", "#", "/", " ", "\t", "\r", "\n", "\x00")):
+            invalid_hosts.append("<invalid>")
+            continue
+        if _is_disallowed_n8n_host(token):
+            invalid_hosts.append(token)
+            continue
+        if token not in valid_hosts:
+            valid_hosts.append(token)
+
+    if not valid_hosts and not invalid_hosts:
+        invalid_hosts.append("<invalid>")
+    return valid_hosts, invalid_hosts, "configured"
+
+
+def _validate_n8n_webhook_url_host(
+    key: str,
+    raw_url: str,
+    allowed_hosts: set[str],
+) -> tuple[dict[str, str], dict[str, str] | None]:
+    """Validate a single n8n URL against HTTPS and exact-host SSRF rules (hostnames only)."""
+    cleaned = raw_url.strip()
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00", " ", "\t")):
+        entry = {"key": key, "host": "<invalid>", "status": "FAIL", "reason": "invalid_url"}
+        return entry, {"key": key, "host": "<invalid>", "reason": "invalid_url"}
+
+    parsed = urllib.parse.urlsplit(cleaned)
+    try:
+        _ = parsed.port
+    except ValueError:
+        entry = {"key": key, "host": "<invalid>", "status": "FAIL", "reason": "invalid_url"}
+        return entry, {"key": key, "host": "<invalid>", "reason": "invalid_url"}
+
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    safe_host = host if (host and not any(ch in host for ch in ("@", "?", "#", "/", " ", "\t"))) else "<invalid>"
+
+    reason = ""
+    if parsed.username is not None or parsed.password is not None:
+        reason = "embedded_credentials"
+    elif not host:
+        reason = "invalid_url"
+    elif scheme != "https":
+        reason = "non_https_scheme"
+    elif _is_disallowed_n8n_host(host):
+        reason = "disallowed_host"
+    elif host not in allowed_hosts:
+        reason = "host_not_allowlisted"
+
+    if reason:
+        entry = {"key": key, "host": safe_host, "status": "FAIL", "reason": reason}
+        return entry, {"key": key, "host": safe_host, "reason": reason}
+    return {"key": key, "host": safe_host, "status": "PASS", "reason": ""}, None
+
+
+def audit_n8n_webhook_domains(
+    repo_root: pathlib.Path,
+    *,
+    service_name: str = COMPOSE_TARGET_SERVICE,
+    n8n_webhook_url: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Audit configured n8n webhook URL hosts against the effective exact-host SSRF allowlist.
+
+    Only inspects non-secret n8n URL and allowlist variables; never reads, stores,
+    or emits secrets, tokens, embedded credentials, paths, or query strings.
+    """
+    runtime_env: Mapping[str, str] = os.environ if env is None else env
+    compose_defaults: dict[str, str] = {}
+    compose_path = repo_root / "docker-compose.yml"
+    if compose_path.is_file():
+        try:
+            compose_text = compose_path.read_text(encoding="utf-8")
+        except OSError:
+            compose_text = ""
+        if compose_text:
+            target_keys = set(N8N_WEBHOOK_URL_ENV_VARS) | {N8N_WEBHOOK_ALLOWED_HOSTS_ENV_VAR}
+            raw_exprs = _extract_compose_service_env_exprs(
+                compose_text,
+                service_name=service_name,
+                target_keys=target_keys,
+            )
+            for key, raw_expr in raw_exprs.items():
+                compose_defaults[key] = _resolve_compose_default_value(key, raw_expr)
+
+    raw_allowlist = str(runtime_env.get(N8N_WEBHOOK_ALLOWED_HOSTS_ENV_VAR, "") or "").strip()
+    if not raw_allowlist:
+        raw_allowlist = compose_defaults.get(N8N_WEBHOOK_ALLOWED_HOSTS_ENV_VAR, "").strip()
+
+    effective_allowed, invalid_allowlist, allowlist_source = _parse_n8n_allowed_hosts(raw_allowlist)
+    allowed_set = set(effective_allowed)
+
+    checked_urls: list[dict[str, str]] = []
+    mismatches: list[dict[str, str]] = []
+
+    for key in N8N_WEBHOOK_URL_ENV_VARS:
+        raw_val = str(runtime_env.get(key, "") or "").strip()
+        if not raw_val:
+            raw_val = compose_defaults.get(key, "").strip()
+        if not raw_val:
+            continue
+        entry, mismatch = _validate_n8n_webhook_url_host(key, raw_val, allowed_set)
+        checked_urls.append(entry)
+        if mismatch is not None:
+            mismatches.append(mismatch)
+
+    live_key = ""
+    live_url = str(n8n_webhook_url or "").strip()
+    if live_url:
+        live_key = "WEBHOOK_URL"
+    else:
+        for env_key in LIVE_N8N_WEBHOOK_URL_ENV_VARS:
+            candidate = str(runtime_env.get(env_key, "") or "").strip()
+            if candidate:
+                live_key = env_key
+                live_url = candidate
+                break
+
+    if live_url:
+        entry, mismatch = _validate_n8n_webhook_url_host(live_key, live_url, allowed_set)
+        checked_urls.append(entry)
+        if mismatch is not None:
+            mismatches.append(mismatch)
+
+    diagnostics: list[str] = []
+    if invalid_allowlist:
+        diagnostics.append(
+            "Invalid N8N_WEBHOOK_ALLOWED_HOSTS entry (exact public hostnames only): "
+            + ", ".join(invalid_allowlist)
+        )
+    if mismatches:
+        allowlist_label = ", ".join(effective_allowed) if effective_allowed else "<none>"
+        mismatch_summary = ", ".join(
+            f"{item['key']} ({item['host']}: {item['reason']})" for item in mismatches
+        )
+        diagnostics.append(
+            f"n8n webhook host mismatch against allowlist [{allowlist_label}]: {mismatch_summary}"
+        )
+
+    passed = len(invalid_allowlist) == 0 and len(mismatches) == 0
+    return {
+        "passed": passed,
+        "allowlist_source": allowlist_source,
+        "effective_allowed_hosts": effective_allowed,
+        "invalid_allowlist_hosts": invalid_allowlist,
+        "checked_urls": checked_urls,
+        "mismatches": mismatches,
+        "diagnostic": "; ".join(diagnostics),
+    }
 
 
 def audit_compose_env(
@@ -722,16 +961,24 @@ def build_report(
     repo_root: pathlib.Path,
     *,
     skip_static: bool = False,
+    n8n_webhook_url: str | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Run all readiness checks and assemble a structured report."""
     static_result = run_static_guardrails(repo_root, skip=skip_static)
     compose_result = audit_compose_env(repo_root)
     sw_result = audit_sw_precache(repo_root)
+    n8n_result = audit_n8n_webhook_domains(
+        repo_root,
+        n8n_webhook_url=n8n_webhook_url,
+        env=env,
+    )
 
     overall_passed = bool(
         static_result["passed"]
         and compose_result["passed"]
         and sw_result["passed"]
+        and n8n_result["passed"]
     )
 
     return {
@@ -740,6 +987,7 @@ def build_report(
         "static_guardrails": static_result,
         "compose_env": compose_result,
         "sw_precache": sw_result,
+        "n8n_webhook_domains": n8n_result,
     }
 
 
@@ -804,6 +1052,24 @@ def format_text_report(report: dict[str, Any]) -> str:
     if sw["diagnostic"]:
         lines.append(f"   - Diagnostic: {sw['diagnostic']}")
 
+    # 4. n8n webhook domain alignment
+    n8n = report.get("n8n_webhook_domains")
+    if isinstance(n8n, dict):
+        lines.append("")
+        n8n_status = "PASS" if n8n["passed"] else "FAIL"
+        allowlist_str = ", ".join(n8n["effective_allowed_hosts"]) or "<none>"
+        lines.append(
+            f"4. n8n Webhook Domain Alignment: {n8n_status} "
+            f"(allowlist [{n8n['allowlist_source']}]: {allowlist_str})"
+        )
+        for item in n8n["checked_urls"]:
+            entry = f"   - [{item['status']}] {item['key']} -> {item['host']}"
+            if item.get("reason"):
+                entry += f" ({item['reason']})"
+            lines.append(entry)
+        if n8n["diagnostic"]:
+            lines.append(f"   - Diagnostic: {n8n['diagnostic']}")
+
     return "\n".join(lines)
 
 
@@ -833,6 +1099,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional path to the repository root (defaults to parent of scripts/).",
     )
+    parser.add_argument(
+        "--n8n-webhook-url",
+        type=str,
+        default=None,
+        help="Optional live n8n WEBHOOK_URL to validate against the effective SSRF allowlist.",
+    )
     return parser
 
 
@@ -841,7 +1113,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve() if args.repo_root is not None else _default_repo_root()
 
-    report = build_report(repo_root, skip_static=args.skip_static)
+    report = build_report(
+        repo_root,
+        skip_static=args.skip_static,
+        n8n_webhook_url=args.n8n_webhook_url,
+    )
 
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=False))
