@@ -86,8 +86,8 @@ _BILLABLE_STAGE_ROUTES: dict[str, tuple[str, str, str]] = {
 ALLOWED_SUBSCRIPTION_STATUSES = frozenset(
     {"active", "trialing", "past_due", "canceled", "unpaid", "incomplete", "inactive"}
 )
-DEFAULT_BILLING_TENANT_ID = "fieldit-default"
-DEFAULT_STALE_SYNC_GRACE_HOURS = 72.0
+DEFAULT_BILLING_TENANT_ID = billing.DEFAULT_BILLING_TENANT_ID
+DEFAULT_STALE_SYNC_GRACE_HOURS = billing.DEFAULT_STALE_SYNC_GRACE_HOURS
 DEFAULT_HMAC_MAX_SKEW_SECONDS = 300.0
 DEFAULT_HTTP_IDLE_TIMEOUT_SECONDS = 30.0
 DEFAULT_HTTP_WORKERS = 64
@@ -131,32 +131,9 @@ def _now_utc(now: float | None = None) -> dt.datetime:
     return dt.datetime.fromtimestamp(float(now), tz=dt.UTC)
 
 
-def is_billing_exempt_entity(entity: Any) -> bool:
-    """Return True for internal avenues (SpatialOps, SLCreations, Defiant Fungi)."""
-    raw = str(entity or "").strip()
-    if not raw:
-        return True
-    try:
-        key = branding.resolve_entity_key(raw)
-        return key != "it_whitelabel"
-    except ValueError:
-        norm = raw.lower().replace("-", " ").replace("_", " ")
-        return not any(tok in norm for tok in ("fieldit", "it field", "it whitelabel"))
-
-
-def is_strict_billing_enforcement_enabled() -> bool:
-    raw_flag = os.environ.get("FLIGHTDECK_BILLING_ENFORCE")
-    if raw_flag is not None and raw_flag.strip() != "":
-        return raw_flag.strip().lower() in {"1", "true", "yes", "on"}
-    return bool(os.environ.get("FLIGHTDECK_BILLING_HMAC_SECRET", "").strip())
-
-
-def stale_sync_grace_hours() -> float:
-    raw = os.environ.get("FLIGHTDECK_BILLING_STALE_GRACE_HOURS", str(DEFAULT_STALE_SYNC_GRACE_HOURS))
-    try:
-        return max(0.0, float(raw))
-    except (TypeError, ValueError):
-        return DEFAULT_STALE_SYNC_GRACE_HOURS
+is_billing_exempt_entity = billing.is_billing_exempt_entity
+is_strict_billing_enforcement_enabled = billing.is_strict_billing_enforcement_enabled
+stale_sync_grace_hours = billing.stale_sync_grace_hours
 
 
 def build_billing_hmac_header(secret: str, raw_body: bytes, timestamp: int | None = None) -> str:
@@ -451,7 +428,7 @@ def handle_internal_billing_sync(
     )
 
 
-_UNSET: Any = object()
+_UNSET: Any = billing._UNSET
 
 
 def evaluate_billing_entitlement(
@@ -465,150 +442,17 @@ def evaluate_billing_entitlement(
     usage: Any = _UNSET,
     plans: Any = _UNSET,
 ) -> dict[str, Any]:
-    """Evaluate local SQLite subscription status, grace windows, and usage quotas."""
-    ent_str = str(entity or "SpatialOps").strip() or "SpatialOps"
-    if is_billing_exempt_entity(ent_str):
-        return {
-            "allowed": True,
-            "exempt": True,
-            "reason": "internal_exempt",
-            "entity": ent_str,
-            "tenant_id": tenant_id,
-        }
-
-    tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
-    now_dt = _now_utc(now)
-    stale_hours = stale_sync_grace_hours()
-
-    if subscription is _UNSET or plan is _UNSET or usage is _UNSET:
-        with STATE_LOCK:
-            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
-            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
-            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
-    else:
-        sub = subscription
-        resolved_plan = plan
-        resolved_usage = usage
-
-    if not sub:
-        if is_strict_billing_enforcement_enabled():
-            return {
-                "allowed": False,
-                "exempt": False,
-                "reason": "subscription_required",
-                "message": "An active FieldIT subscription is required before running billable pipeline stages.",
-                "entity": ent_str,
-                "tenant_id": tid,
-                "usage": resolved_usage,
-            }
-        return {
-            "allowed": True,
-            "exempt": False,
-            "reason": "unconfigured_local_mode",
-            "entity": ent_str,
-            "tenant_id": tid,
-            "usage": resolved_usage,
-        }
-
-    status = str(sub.get("status") or "inactive").lower()
-    last_synced_dt = db.parse_iso_utc(sub.get("last_synced_at") or "")
-    sync_age_hours = (
-        (now_dt - last_synced_dt).total_seconds() / 3600.0
-        if last_synced_dt is not None
-        else 0.0
+    """Thin wrapper delegating strict-sync entitlement evaluation to backend/billing.py."""
+    return billing.evaluate_billing_entitlement(
+        entity,
+        tenant_id=tenant_id,
+        action=action,
+        now=now,
+        subscription=subscription,
+        plan=plan,
+        usage=usage,
+        plans=plans,
     )
-    stale_sync = sync_age_hours > stale_hours
-
-    if status in ("active", "trialing"):
-        if stale_sync:
-            return {
-                "allowed": False,
-                "exempt": False,
-                "reason": "billing_sync_stale",
-                "message": (
-                    f"Local billing entitlement cache is stale ({sync_age_hours:.1f}h > {stale_hours:.1f}h grace). "
-                    "Reconnect n8n billing sync to refresh subscription state."
-                ),
-                "entity": ent_str,
-                "tenant_id": tid,
-                "subscription": sub,
-                "plan": resolved_plan,
-                "usage": resolved_usage,
-                "stale_sync": True,
-            }
-    elif status == "past_due":
-        grace_dt = db.parse_iso_utc(sub.get("grace_until") or "")
-        if grace_dt is None or now_dt > grace_dt:
-            return {
-                "allowed": False,
-                "exempt": False,
-                "reason": "billing_grace_expired",
-                "message": "Payment failed and the dunning grace period has expired. Update your payment method in the Stripe Customer Portal.",
-                "entity": ent_str,
-                "tenant_id": tid,
-                "subscription": sub,
-                "plan": resolved_plan,
-                "usage": resolved_usage,
-            }
-    else:
-        return {
-            "allowed": False,
-            "exempt": False,
-            "reason": f"subscription_{status}",
-            "message": f"FieldIT subscription status is '{status}'. Select or renew a plan to continue.",
-            "entity": ent_str,
-            "tenant_id": tid,
-            "subscription": sub,
-            "plan": resolved_plan,
-            "usage": resolved_usage,
-        }
-
-    if resolved_plan:
-        max_matters = int(resolved_plan.get("max_matters") or 0)
-        max_compiles = int(resolved_plan.get("max_compiles_per_month") or 0)
-        if action == "matter_create" and max_matters > 0 and resolved_usage["active_fieldit_matters"] >= max_matters:
-            return {
-                "allowed": False,
-                "exempt": False,
-                "reason": "quota_max_matters_exceeded",
-                "message": (
-                    f"Plan '{resolved_plan['display_name']}' limit reached ({resolved_usage['active_fieldit_matters']}/{max_matters} active FieldIT matters). "
-                    "Upgrade your plan or archive completed matters."
-                ),
-                "entity": ent_str,
-                "tenant_id": tid,
-                "subscription": sub,
-                "plan": resolved_plan,
-                "usage": resolved_usage,
-            }
-        if action == "compile" and max_compiles > 0 and resolved_usage["compiles_this_month"] >= max_compiles:
-            return {
-                "allowed": False,
-                "exempt": False,
-                "reason": "quota_max_compiles_exceeded",
-                "message": (
-                    f"Plan '{resolved_plan['display_name']}' monthly compile quota reached "
-                    f"({resolved_usage['compiles_this_month']}/{max_compiles} compiles this month)."
-                ),
-                "entity": ent_str,
-                "tenant_id": tid,
-                "subscription": sub,
-                "plan": resolved_plan,
-                "usage": resolved_usage,
-            }
-
-    reason = "past_due_within_grace" if status == "past_due" else status
-    return {
-        "allowed": True,
-        "exempt": False,
-        "reason": reason,
-        "entity": ent_str,
-        "tenant_id": tid,
-        "subscription": sub,
-        "plan": resolved_plan,
-        "usage": resolved_usage,
-        "stale_sync": False,
-    }
 
 
 def get_billing_status(
@@ -621,73 +465,17 @@ def get_billing_status(
     usage: Any = _UNSET,
     plans: Any = _UNSET,
 ) -> dict[str, Any]:
-    """Build local SQLite billing status payload for GET /api/billing/status."""
-    tid = str(tenant_id or DEFAULT_BILLING_TENANT_ID).strip() or DEFAULT_BILLING_TENANT_ID
-    ent = str(entity or "FieldIT").strip() or "FieldIT"
-    if plans is _UNSET or subscription is _UNSET or plan is _UNSET or usage is _UNSET:
-        with STATE_LOCK:
-            resolved_plans = db.list_plans(active_only=True) if plans is _UNSET else plans
-            sub = db.get_subscription(tid) if subscription is _UNSET else subscription
-            resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
-            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
-    else:
-        resolved_plans = plans
-        sub = subscription
-        resolved_plan = plan
-        resolved_usage = usage
-
-    decision = evaluate_billing_entitlement(
-        ent,
-        tenant_id=tid,
-        action="mutation",
+    """Thin wrapper delegating strict-sync billing status assembly to backend/billing.py."""
+    return billing.get_billing_status(
+        tenant_id=tenant_id,
+        entity=entity,
         now=now,
-        subscription=sub,
-        plan=resolved_plan,
-        usage=resolved_usage,
-        plans=resolved_plans,
+        mode="strict_sync",
+        subscription=subscription,
+        plan=plan,
+        usage_summary=usage,
+        plans=plans,
     )
-    stale_hours = stale_sync_grace_hours()
-    now_dt = _now_utc(now)
-    last_synced_at = sub["last_synced_at"] if sub else ""
-    last_synced_dt = db.parse_iso_utc(last_synced_at)
-    sync_age_hours = (
-        round((now_dt - last_synced_dt).total_seconds() / 3600.0, 2)
-        if last_synced_dt is not None
-        else None
-    )
-
-    return {
-        "ok": True,
-        "tenant_id": tid,
-        "entity": ent,
-        "exempt": bool(decision.get("exempt", False)),
-        "entitled": bool(decision.get("allowed", False)),
-        "reason": decision.get("reason", "unsubscribed"),
-        "status": sub["status"] if sub else "unsubscribed",
-        "subscription": sub,
-        "plan": resolved_plan,
-        "plans": resolved_plans,
-        "usage": {
-            "active_fieldit_matters": resolved_usage["active_fieldit_matters"],
-            "compiles_this_month": resolved_usage["compiles_this_month"],
-            "events_this_month": resolved_usage["events_this_month"],
-            "max_matters": int(resolved_plan["max_matters"]) if resolved_plan else 0,
-            "max_compiles_per_month": int(resolved_plan["max_compiles_per_month"]) if resolved_plan else 0,
-        },
-        "sync": {
-            "source": db.storage_backend_name(),
-            "last_synced_at": last_synced_at,
-            "age_hours": sync_age_hours,
-            "stale_grace_hours": stale_hours,
-            "stale": bool(sync_age_hours is not None and sync_age_hours > stale_hours),
-        },
-        "billing_enforcement_enabled": is_strict_billing_enforcement_enabled(),
-        "workflows": {
-            "checkout_portal": "WF_Billing_Checkout_Portal",
-            "stripe_webhook": "WF_Billing_Stripe_Webhook",
-            "dunning": "WF_Billing_Dunning",
-        },
-    }
 
 
 def request_n8n_billing_session(
@@ -762,6 +550,21 @@ def request_n8n_billing_session(
             },
         )
 
+    success_url = str(payload.get("success_url") or "").strip()
+    cancel_url = str(payload.get("cancel_url") or "").strip()
+    return_url = str(payload.get("return_url") or "").strip()
+    redirect_checks = (
+        (("success_url", success_url), ("cancel_url", cancel_url))
+        if act == "checkout"
+        else (("return_url", return_url),)
+    )
+    for field_name, raw_url in redirect_checks:
+        if raw_url:
+            try:
+                billing._validate_redirect_url(raw_url, field_name)
+            except ValueError as exc:
+                return 400, {"ok": False, "error": f"invalid_{field_name}", "message": f"Invalid parameter: {exc}"}
+
     webhook_url = os.environ.get("N8N_BILLING_CHECKOUT_PORTAL_URL", "").strip()
     if not webhook_url:
         return (
@@ -785,9 +588,9 @@ def request_n8n_billing_session(
         "stripe_subscription_id": str(sub.get("stripe_subscription_id") or "").strip() if sub else "",
         "flow_type": str(payload.get("flow_type") or "").strip(),
         "customer_email": str(payload.get("customer_email") or "").strip(),
-        "success_url": str(payload.get("success_url") or "").strip(),
-        "cancel_url": str(payload.get("cancel_url") or "").strip(),
-        "return_url": str(payload.get("return_url") or "").strip(),
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "return_url": return_url,
     }
     raw_bytes = json.dumps(req_body, separators=(",", ":"), sort_keys=True).encode("utf-8")
     headers: dict[str, str] = {
@@ -2417,33 +2220,14 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                 billing_period = db.current_billing_period(now_ts)
                 with STATE_LOCK:
                     snapshot = db.get_billing_status_snapshot(tenant_id, billing_period=billing_period)
-                is_internal_admin = principal.is_admin()
-                stdlib_status = billing.get_billing_status(
-                    tenant_id=tenant_id,
-                    now=now_ts,
-                    subscription=snapshot["subscription"],
-                    plan=snapshot["plan"],
-                    usage=snapshot["monthly_usage"],
-                    plans=snapshot["plans"],
-                    include_internal_avenues=is_internal_admin,
-                )
-                sync_status = get_billing_status(
+                status_payload = billing.get_billing_status(
                     tenant_id=tenant_id,
                     entity=entity,
                     now=now_ts,
-                    subscription=snapshot["subscription"],
-                    plan=snapshot["plan"],
-                    usage=snapshot["usage_summary"],
-                    plans=snapshot["plans"],
+                    snapshot=snapshot,
+                    include_internal_avenues=principal.is_admin(),
                 )
-                merged_usage = dict(stdlib_status.get("usage") or {})
-                merged_usage.update(sync_status.get("usage") or {})
-                merged_status = dict(sync_status)
-                merged_status.update(stdlib_status)
-                merged_status["usage"] = merged_usage
-                if not is_internal_admin:
-                    merged_status.pop("internal_avenues_exempt", None)
-                self._send_json(200, merged_status, send_body=send_body)
+                self._send_json(200, status_payload, send_body=send_body)
                 return
             if parsed.path == "/api/ollama/tags":
                 if not db.require_admin(self, send_body=send_body):
@@ -2905,7 +2689,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             entitlement_result: dict[str, Any] | None = None
             usage_ctx: tuple[str, str, str, str] | None = None
 
-            use_n8n_sync_gate = bool(is_strict_billing_enforcement_enabled())
+            use_n8n_sync_gate = bool(billing.is_strict_billing_enforcement_enabled())
 
             if (use_n8n_sync_gate and billable_route is not None) or billable_action is not None:
                 if not db.require_write(self):
@@ -2929,7 +2713,12 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                     )
                     return
                 entity_val, resolved_mid = self._resolve_entity_and_matter(path, body, tenant_id=sync_tid)
-                decision = evaluate_billing_entitlement(entity_val, tenant_id=sync_tid, action=action_kind)
+                decision = billing.check_entitlement(
+                    entity_val,
+                    tenant_id=sync_tid,
+                    action=action_kind,
+                    mode="strict_sync",
+                )
                 if not decision.get("allowed", False):
                     self._send_json(
                         402,
@@ -2960,6 +2749,7 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
                         effective_entity,
                         tenant_id=billable_tenant_id,
                         action=billable_action,
+                        mode="offline_grace",
                     )
                 if not entitlement_result.get("allowed"):
                     self._send_json(int(entitlement_result.get("http_status", 402)), entitlement_result)
