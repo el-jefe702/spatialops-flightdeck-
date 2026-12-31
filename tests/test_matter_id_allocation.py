@@ -394,3 +394,130 @@ def test_create_matter_postgres_delegates_to_generate_next_matter_id(
     assert "FOR UPDATE" in fake_conn.queries[0][0]
     assert fake_conn.queries[0][1] == ("tenant-pg", "20261228")
     assert fake_conn.queries[1][1] == ("tenant-pg", "MAT-20261228-%")
+
+
+def test_allocate_matter_id_batch_zero_or_negative_returns_empty_without_queries() -> None:
+    class _ForbiddenConn:
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
+            raise AssertionError(f"Unexpected SQL execution for non-positive count: {sql}")
+
+    conn = _ForbiddenConn()
+    assert db.allocate_matter_id_batch(conn, "internal", 0, date_str="2026-12-28") == []
+    assert db.allocate_matter_id_batch(conn, "internal", -5, date_str="2026-12-28") == []
+
+
+def test_allocate_matter_id_batch_sqlite_reserved_ids_and_tenant_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-28T10:00:00Z")
+
+    # Seed existing matter for tenant-a and a higher-numbered matter for tenant-b
+    db.create_matter("tenant-a", "MAT-20261228-004", entity="SpatialOps", nickname="A4")
+    db.create_matter("tenant-b", "MAT-20261228-050", entity="SpatialOps", nickname="B50")
+
+    with db.get_write_conn() as conn:
+        # Same-day reserved ID (-007) advances start_seq to 008; other-day reserved ID (-900) is ignored.
+        batch_a = db.allocate_matter_id_batch(
+            conn,
+            "tenant-a",
+            3,
+            date_str="2026-12-28",
+            reserved_ids=["MAT-20261228-007", "MAT-20261227-900", "not-a-matter-id"],
+        )
+        assert batch_a == ["MAT-20261228-008", "MAT-20261228-009", "MAT-20261228-010"]
+
+        seq_a = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+            ("tenant-a", "20261228"),
+        ).fetchone()
+        assert seq_a is not None and seq_a["last_seq"] == 10
+
+        # Tenant B remains unaffected by Tenant A's allocation and starts after its own -050
+        batch_b = db.allocate_matter_id_batch(conn, "tenant-b", 2, date_str="2026-12-28")
+        assert batch_b == ["MAT-20261228-051", "MAT-20261228-052"]
+
+        # Tenant C (no prior rows) starts at -001
+        batch_c = db.allocate_matter_id_batch(conn, "tenant-c", 2, date_str="2026-12-28")
+        assert batch_c == ["MAT-20261228-001", "MAT-20261228-002"]
+
+
+def test_allocate_matter_id_batch_postgres_for_update_and_single_upsert() -> None:
+    class _FakeCursor:
+        def __init__(self, one: dict[str, Any] | None = None, many: list[dict[str, Any]] | None = None) -> None:
+            self._one = one
+            self._many = many if many is not None else []
+
+        def fetchone(self) -> dict[str, Any] | None:
+            return self._one
+
+        def fetchall(self) -> list[dict[str, Any]]:
+            return list(self._many)
+
+    class _FakePgConn:
+        def __init__(self) -> None:
+            self.queries: list[tuple[str, tuple[Any, ...]]] = []
+
+        def execute(self, sql: str, params: tuple[Any, ...] = ()) -> _FakeCursor:
+            self.queries.append((sql, params))
+            if "FROM matter_sequences" in sql:
+                return _FakeCursor(one={"last_seq": 10})
+            if "FROM matters" in sql:
+                return _FakeCursor(many=[{"matter_id": "MAT-20261228-012"}])
+            return _FakeCursor()
+
+    fake_conn = _FakePgConn()
+    allocated = db.allocate_matter_id_batch(
+        fake_conn,
+        "tenant-pg",
+        3,
+        date_str="2026-12-28",
+        reserved_ids=["MAT-20261228-015", "MAT-20261227-999"],
+    )
+
+    assert allocated == ["MAT-20261228-016", "MAT-20261228-017", "MAT-20261228-018"]
+    assert len(fake_conn.queries) == 3
+    assert "FOR UPDATE" in fake_conn.queries[0][0]
+    assert fake_conn.queries[0][1] == ("tenant-pg", "20261228")
+    assert "FROM matters" in fake_conn.queries[1][0]
+    assert fake_conn.queries[1][1] == ("tenant-pg", "MAT-20261228-%")
+    assert "INSERT INTO matter_sequences" in fake_conn.queries[2][0]
+    assert "GREATEST" in fake_conn.queries[2][0]
+    assert fake_conn.queries[2][1] == ("tenant-pg", "20261228", 18)
+
+
+def test_allocate_matter_id_batch_overflow_and_mid_transaction_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-28T10:00:00Z")
+
+    db.create_matter("internal", "MAT-20261228-997", entity="SpatialOps", nickname="NearLimit")
+
+    # Requesting 3 IDs (998, 999, 1000) overflows without modifying matter_sequences
+    with pytest.raises(OverflowError, match="matter_sequence_exhausted"):
+        with db.get_write_conn() as conn:
+            db.allocate_matter_id_batch(conn, "internal", 3, date_str="2026-12-28")
+
+    with db.get_conn() as conn:
+        row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+            ("internal", "20261228"),
+        ).fetchone()
+        assert row is not None and row["last_seq"] == 997
+
+    # Mid-transaction failure after allocate_matter_id_batch rolls back the matter_sequences upsert
+    with pytest.raises(RuntimeError, match="simulated_mid_batch_failure"):
+        with db.get_write_conn() as conn:
+            ids = db.allocate_matter_id_batch(conn, "internal", 2, date_str="2026-12-28")
+            assert ids == ["MAT-20261228-998", "MAT-20261228-999"]
+            raise RuntimeError("simulated_mid_batch_failure")
+
+    with db.get_conn() as conn:
+        row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+            ("internal", "20261228"),
+        ).fetchone()
+        assert row is not None and row["last_seq"] == 997

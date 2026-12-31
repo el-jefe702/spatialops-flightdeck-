@@ -2496,6 +2496,86 @@ def generate_next_matter_id(
     return f"MAT-{date_ymd}-{next_seq:03d}"
 
 
+def allocate_matter_id_batch(
+    conn: Any,
+    tenant_id: str | None,
+    count: int,
+    date_str: str | None = None,
+    reserved_ids: Iterable[str] | None = None,
+) -> list[str]:
+    """Pre-allocate a contiguous batch of monotonic MAT-YYYYMMDD-NNN matter IDs within an active transaction."""
+    if count <= 0:
+        return []
+    tid = _resolve_tenant(tenant_id)
+    date_ymd = (date_str or utc_now()[:10]).replace("-", "")
+    is_pg = not _is_sqlite_conn(conn)
+    if is_pg:
+        seq_row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = %s AND date_ymd = %s FOR UPDATE",
+            (tid, date_ymd),
+        ).fetchone()
+    else:
+        seq_row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+            (tid, date_ymd),
+        ).fetchone()
+    last_seq = int(seq_row["last_seq"]) if seq_row else 0
+    max_existing = 0
+    prefix = f"MAT-{date_ymd}-"
+    if is_pg:
+        existing_rows = conn.execute(
+            "SELECT matter_id FROM matters WHERE tenant_id = %s AND matter_id LIKE %s",
+            (tid, f"{prefix}%"),
+        ).fetchall()
+    else:
+        existing_rows = conn.execute(
+            "SELECT matter_id FROM matters WHERE tenant_id = ? AND matter_id LIKE ?",
+            (tid, f"{prefix}%"),
+        ).fetchall()
+    for row in existing_rows:
+        existing_id = row["matter_id"]
+        if CANONICAL_MATTER_ID_RE.fullmatch(existing_id):
+            suffix = int(existing_id[13:16])
+            if suffix > max_existing:
+                max_existing = suffix
+    max_reserved = 0
+    if reserved_ids:
+        for reserved_id in reserved_ids:
+            if (
+                isinstance(reserved_id, str)
+                and reserved_id.startswith(prefix)
+                and CANONICAL_MATTER_ID_RE.fullmatch(reserved_id)
+            ):
+                suffix = int(reserved_id[13:16])
+                if suffix > max_reserved:
+                    max_reserved = suffix
+    start_seq = max(last_seq, max_existing, max_reserved) + 1
+    end_seq = start_seq + count - 1
+    if end_seq > 999:
+        raise OverflowError("matter_sequence_exhausted")
+    if is_pg:
+        conn.execute(
+            """
+            INSERT INTO matter_sequences (tenant_id, date_ymd, last_seq)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (tenant_id, date_ymd) DO UPDATE SET
+                last_seq = GREATEST(matter_sequences.last_seq, EXCLUDED.last_seq)
+            """,
+            (tid, date_ymd, end_seq),
+        )
+    else:
+        conn.execute(
+            """
+            INSERT INTO matter_sequences (tenant_id, date_ymd, last_seq)
+            VALUES (?, ?, ?)
+            ON CONFLICT(tenant_id, date_ymd) DO UPDATE SET
+                last_seq = MAX(matter_sequences.last_seq, excluded.last_seq)
+            """,
+            (tid, date_ymd, end_seq),
+        )
+    return [f"{prefix}{seq:03d}" for seq in range(start_seq, end_seq + 1)]
+
+
 def ensure_tenant(
     tenant_id: str,
     name: str = "",

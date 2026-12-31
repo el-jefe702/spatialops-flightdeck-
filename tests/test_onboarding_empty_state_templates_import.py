@@ -568,3 +568,289 @@ def test_import_enforces_avenue_authorization_and_scoped_default_entity(
         server.shutdown()
         server.server_close()
         thread.join(timeout=2.0)
+
+
+class _ImportFakeHandler:
+    def __init__(self, tenant_id: str = "internal") -> None:
+        self.status_code: int | None = None
+        self.payload: Dict[str, Any] | None = None
+        self.headers: Dict[str, str] = {"X-Tenant-Id": tenant_id}
+
+    def _send_json(self, status_code: int, payload: Dict[str, Any]) -> None:
+        self.status_code = status_code
+        self.payload = payload
+
+
+def test_import_100_row_auto_id_batch_has_bounded_id_allocation_queries(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_fresh_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-28T12:00:00Z")
+
+    # Pre-seed 10 existing same-day matters so the scan is non-trivial
+    for i in range(1, 11):
+        db.create_matter("internal", f"MAT-20261228-{i:03d}", entity="SpatialOps", nickname=f"Seed {i}")
+
+    traced_sql: list[str] = []
+    orig_get_write_conn = db.get_write_conn
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _traced_get_write_conn() -> Any:
+        with orig_get_write_conn() as conn:
+            conn.set_trace_callback(traced_sql.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(db, "get_write_conn", _traced_get_write_conn)
+
+    rows = [{"nickname": f"Bulk Auto {i}", "entity": "SpatialOps"} for i in range(100)]
+    handler = _ImportFakeHandler("internal")
+    routes_stage01.handle_post_stage01(handler, "/api/matters/import", {"format": "json", "rows": rows})
+
+    assert handler.status_code == 201
+    assert handler.payload is not None
+    assert handler.payload["imported_count"] == 100
+    assert handler.payload["error_count"] == 0
+    allocated_ids = [item["matter_id"] for item in handler.payload["created"]]
+    assert allocated_ids == [f"MAT-20261228-{i:03d}" for i in range(11, 111)]
+
+    # Verify O(1) ID-allocation queries (1 sequence SELECT + 1 same-day LIKE scan) and 0 IN(...) duplicate checks
+    seq_selects = [q for q in traced_sql if "FROM matter_sequences" in q]
+    like_scans = [q for q in traced_sql if "FROM matters" in q and "LIKE" in q]
+    in_checks = [q for q in traced_sql if "FROM matters" in q and "IN (" in q]
+    assert len(seq_selects) == 1
+    assert len(like_scans) == 1
+    assert len(in_checks) == 0
+
+
+def test_import_mixed_explicit_and_auto_ids_avoids_collisions_and_batches_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_fresh_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-28T14:00:00Z")
+
+    db.create_matter("internal", "MAT-20261228-003", entity="SpatialOps", nickname="Existing 3")
+
+    traced_sql: list[str] = []
+    orig_get_write_conn = db.get_write_conn
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _traced_get_write_conn() -> Any:
+        with orig_get_write_conn() as conn:
+            conn.set_trace_callback(traced_sql.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(db, "get_write_conn", _traced_get_write_conn)
+
+    rows = [
+        {"nickname": "Auto First", "entity": "SpatialOps"},
+        {"matter_id": "MAT-20261228-005", "nickname": "Explicit Same Day", "entity": "FieldIT"},
+        {"matter_id": "MAT-20261228-003", "nickname": "Dup Existing", "entity": "SpatialOps"},
+        {"matter_id": "MAT-20261228-005", "nickname": "Dup In Batch", "entity": "SpatialOps"},
+        {"matter_id": "MAT-20261220-500", "nickname": "Explicit Prior Day", "entity": "SLCreations"},
+        {"nickname": "Auto Second", "entity": "Defiant Fungi"},
+    ]
+    handler = _ImportFakeHandler("internal")
+    routes_stage01.handle_post_stage01(handler, "/api/matters/import", {"format": "json", "rows": rows})
+
+    assert handler.status_code == 201
+    assert handler.payload is not None
+    assert handler.payload["imported_count"] == 4
+    assert handler.payload["error_count"] == 2
+    assert [(c["row"], c["matter_id"]) for c in handler.payload["created"]] == [
+        (1, "MAT-20261228-006"),
+        (2, "MAT-20261228-005"),
+        (5, "MAT-20261220-500"),
+        (6, "MAT-20261228-007"),
+    ]
+    assert {e["row"]: e["error"] for e in handler.payload["errors"]} == {
+        3: "duplicate_matter_id",
+        4: "duplicate_matter_id",
+    }
+
+    # Exactly one batched IN (...) duplicate query and one O(1) batch ID allocation
+    in_checks = [q for q in traced_sql if "FROM matters" in q and "IN (" in q]
+    seq_selects = [q for q in traced_sql if "FROM matter_sequences" in q]
+    like_scans = [q for q in traced_sql if "FROM matters" in q and "LIKE" in q]
+    assert len(in_checks) == 1
+    assert len(seq_selects) == 1
+    assert len(like_scans) == 1
+
+
+def test_import_tenant_isolation_and_sequence_overflow_rollback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _setup_fresh_db(monkeypatch, tmp_path)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-28T16:00:00Z")
+
+    # Tenant A is near daily exhaustion (998)
+    db.create_matter("tenant-a", "MAT-20261228-998", entity="SpatialOps", nickname="A998")
+
+    # Tenant B is completely isolated and imports cleanly starting at -001
+    handler_b = _ImportFakeHandler("tenant-b")
+    routes_stage01.handle_post_stage01(
+        handler_b,
+        "/api/matters/import",
+        {
+            "format": "json",
+            "rows": [
+                {"nickname": "B1", "entity": "SpatialOps"},
+                {"nickname": "B2", "entity": "FieldIT"},
+            ],
+        },
+    )
+    assert handler_b.status_code == 201
+    assert handler_b.payload is not None
+    assert [c["matter_id"] for c in handler_b.payload["created"]] == [
+        "MAT-20261228-001",
+        "MAT-20261228-002",
+    ]
+
+    # Tenant A attempts a batch that overflows (1 explicit -999 + 1 auto -> 1000) -> OverflowError & full rollback
+    handler_a = _ImportFakeHandler("tenant-a")
+    with pytest.raises(OverflowError, match="matter_sequence_exhausted"):
+        routes_stage01.handle_post_stage01(
+            handler_a,
+            "/api/matters/import",
+            {
+                "format": "json",
+                "rows": [
+                    {"matter_id": "MAT-20261228-999", "nickname": "A999", "entity": "SpatialOps"},
+                    {"nickname": "AOverflow", "entity": "SpatialOps"},
+                ],
+            },
+        )
+
+    # Verify rollback: MAT-20261228-999 was NOT committed and last_seq remains 998
+    tenant_a_ids = [m["matter_id"] for m in db.list_matters("tenant-a", archived="all")]
+    assert tenant_a_ids == ["MAT-20261228-998"]
+    with db.get_conn() as conn:
+        seq_row = conn.execute(
+            "SELECT last_seq FROM matter_sequences WHERE tenant_id = ? AND date_ymd = ?",
+            ("tenant-a", "20261228"),
+        ).fetchone()
+        assert seq_row is not None and seq_row["last_seq"] == 998
+
+
+def test_import_postgres_branch_batches_duplicate_checks_and_id_allocation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "utc_now", lambda: "2026-12-28T18:00:00Z")
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+
+    class _FakeCursor:
+        def __init__(self, one: Dict[str, Any] | None = None, many: list[Dict[str, Any]] | None = None) -> None:
+            self._one = one
+            self._many = many if many is not None else []
+
+        def fetchone(self) -> Dict[str, Any] | None:
+            return self._one
+
+        def fetchall(self) -> list[Dict[str, Any]]:
+            return list(self._many)
+
+    class _FakePgConn:
+        def __init__(self) -> None:
+            self.queries: list[Tuple[str, Tuple[Any, ...]]] = []
+
+        def execute(self, sql: str, params: Tuple[Any, ...] = ()) -> _FakeCursor:
+            self.queries.append((sql, params))
+            if "IN (" in sql:
+                return _FakeCursor(many=[{"matter_id": "MAT-20261228-002"}])
+            if "FROM matter_sequences" in sql:
+                return _FakeCursor(one={"last_seq": 3})
+            if "FROM matters" in sql and "LIKE" in sql:
+                return _FakeCursor(many=[{"matter_id": "MAT-20261228-002"}])
+            return _FakeCursor()
+
+    fake_conn = _FakePgConn()
+    seeded_ids: list[str] = []
+
+    @contextmanager
+    def _fake_pg_transaction(tenant_id: str) -> Any:
+        assert tenant_id == "tenant-pg"
+        yield fake_conn
+
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+    monkeypatch.setattr(db, "_ensure_tenant_pg", lambda conn, tid, now=None: None)
+    monkeypatch.setattr(
+        db,
+        "_seed_matter_pg",
+        lambda conn, tid, mid, *args, **kwargs: seeded_ids.append(mid),
+    )
+
+    # 1. Mixed batch: 1 batched IN (...) query, 1 batch ID allocation respecting non-duplicate reserved_ids
+    handler = _ImportFakeHandler("tenant-pg")
+    routes_stage01.handle_post_stage01(
+        handler,
+        "/api/matters/import",
+        {
+            "format": "json",
+            "rows": [
+                {"nickname": "PG Auto 1", "entity": "SpatialOps"},
+                {"matter_id": "MAT-20261228-002", "nickname": "PG Dup", "entity": "SpatialOps"},
+                {"matter_id": "MAT-20261228-006", "nickname": "PG Explicit", "entity": "FieldIT"},
+                {"nickname": "PG Auto 2", "entity": "SLCreations"},
+            ],
+        },
+    )
+    assert handler.status_code == 201
+    assert handler.payload is not None
+    assert [c["matter_id"] for c in handler.payload["created"]] == [
+        "MAT-20261228-007",
+        "MAT-20261228-006",
+        "MAT-20261228-008",
+    ]
+    assert seeded_ids == ["MAT-20261228-007", "MAT-20261228-006", "MAT-20261228-008"]
+    assert handler.payload["errors"] == [
+        {
+            "row": 2,
+            "matter_id": "MAT-20261228-002",
+            "error": "duplicate_matter_id",
+            "message": "Matter 'MAT-20261228-002' already exists.",
+        }
+    ]
+    in_queries = [q for q in fake_conn.queries if "IN (" in q[0]]
+    seq_queries = [q for q in fake_conn.queries if "FROM matter_sequences" in q[0]]
+    assert len(in_queries) == 1
+    assert in_queries[0][1] == ("tenant-pg", "MAT-20261228-002", "MAT-20261228-006")
+    assert len(seq_queries) == 1
+    assert "FOR UPDATE" in seq_queries[0][0]
+
+    # 2. Auto-only batch skips the IN (...) query completely
+    fake_conn.queries.clear()
+    seeded_ids.clear()
+    handler_auto = _ImportFakeHandler("tenant-pg")
+    routes_stage01.handle_post_stage01(
+        handler_auto,
+        "/api/matters/import",
+        {
+            "format": "json",
+            "rows": [
+                {"nickname": "PG Auto Only 1", "entity": "SpatialOps"},
+                {"nickname": "PG Auto Only 2", "entity": "FieldIT"},
+            ],
+        },
+    )
+    assert handler_auto.status_code == 201
+    assert [q for q in fake_conn.queries if "IN (" in q[0]] == []
+    assert len([q for q in fake_conn.queries if "FROM matter_sequences" in q[0]]) == 1
+    assert seeded_ids == ["MAT-20261228-004", "MAT-20261228-005"]
