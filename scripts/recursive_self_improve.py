@@ -1603,7 +1603,99 @@ def _copy_sqlite_snapshot(src_path: str, dst_path: str) -> None:
         src_conn.close()
 
 
-def snapshot_targets(backup_dir: str) -> None:
+_PG_SNAPSHOT_FILENAME = "pg_snapshot.json"
+_NGINX_SNIPPET_META_FILENAME = "nginx_security_headers_meta.json"
+
+
+def _snapshot_postgres_targets(backup_dir: str, tenant_id: str | None = None) -> None:
+    """Capture a tenant-scoped PostgreSQL rollback snapshot (fails closed on error)."""
+    db_mod = _get_db_module()
+    if not db_mod.is_postgres_enabled():
+        return
+    tid = _resolve_rsi_tenant_id(tenant_id)
+    with db_mod.pg_transaction(tid) as conn:
+        matter_rows = conn.execute(
+            "SELECT matter_id, idempotency_locked, updated_at FROM matters WHERE tenant_id = %s",
+            (tid,),
+        ).fetchall()
+        triage_rows = conn.execute(
+            "SELECT id, status, resolved_at FROM triage_items WHERE tenant_id = %s",
+            (tid,),
+        ).fetchall()
+        event_row = conn.execute(
+            "SELECT COALESCE(MAX(id), 0) AS max_id FROM events WHERE tenant_id = %s",
+            (tid,),
+        ).fetchone()
+    max_event_id = (
+        int(event_row["max_id"])
+        if event_row is not None and event_row["max_id"] is not None
+        else 0
+    )
+    payload = {
+        "tenant_id": tid,
+        "matters": [
+            {
+                "matter_id": str(row["matter_id"]),
+                "idempotency_locked": int(row["idempotency_locked"]),
+                "updated_at": row["updated_at"],
+            }
+            for row in matter_rows
+        ],
+        "triage_items": [
+            {
+                "id": str(row["id"]),
+                "status": str(row["status"]),
+                "resolved_at": row["resolved_at"],
+            }
+            for row in triage_rows
+        ],
+        "max_event_id": max_event_id,
+    }
+    save_json_atomic(os.path.join(backup_dir, _PG_SNAPSHOT_FILENAME), payload)
+
+
+def _rollback_postgres_targets(backup_dir: str) -> None:
+    """Restore tenant-scoped PostgreSQL rows and prune post-snapshot RSI events."""
+    pg_snap_path = os.path.join(backup_dir, _PG_SNAPSHOT_FILENAME)
+    if not os.path.isfile(pg_snap_path):
+        return
+    db_mod = _get_db_module()
+    if not db_mod.is_postgres_enabled():
+        return
+    with open(pg_snap_path, "r", encoding="utf-8") as f:
+        snapshot = json.load(f)
+    tid = str(snapshot["tenant_id"])
+    matters = snapshot.get("matters") or []
+    triage_items = snapshot.get("triage_items") or []
+    max_event_id = int(snapshot.get("max_event_id", 0))
+    with db_mod.pg_transaction(tid) as conn:
+        for matter in matters:
+            conn.execute(
+                "UPDATE matters SET idempotency_locked = %s, updated_at = %s WHERE tenant_id = %s AND matter_id = %s",
+                (
+                    int(matter["idempotency_locked"]),
+                    matter["updated_at"],
+                    tid,
+                    str(matter["matter_id"]),
+                ),
+            )
+        for item in triage_items:
+            conn.execute(
+                "UPDATE triage_items SET status = %s, resolved_at = %s WHERE tenant_id = %s AND id = %s",
+                (
+                    str(item["status"]),
+                    item["resolved_at"],
+                    tid,
+                    str(item["id"]),
+                ),
+            )
+        conn.execute(
+            "DELETE FROM events WHERE tenant_id = %s AND id > %s AND actor = 'rsi-engine'",
+            (tid, max_event_id),
+        )
+
+
+def snapshot_targets(backup_dir: str, tenant_id: str | None = None) -> None:
     for p in html_files():
         rel = os.path.relpath(p, PROJECT_DIR)
         dst = os.path.join(backup_dir, rel)
@@ -1612,7 +1704,12 @@ def snapshot_targets(backup_dir: str) -> None:
     if os.path.exists(NGINX_CONF):
         shutil.copy2(NGINX_CONF, os.path.join(backup_dir, "nginx.conf"))
     sec_path = _resolve_nginx_security_headers_path()
-    if os.path.exists(sec_path):
+    sec_existed = os.path.exists(sec_path)
+    save_json_atomic(
+        os.path.join(backup_dir, _NGINX_SNIPPET_META_FILENAME),
+        {"path": sec_path, "existed": sec_existed},
+    )
+    if sec_existed:
         shutil.copy2(sec_path, os.path.join(backup_dir, "nginx-security-headers.conf"))
     if os.path.exists(STATE_PATH):
         shutil.copy2(STATE_PATH, os.path.join(backup_dir, "pipeline_state.json"))
@@ -1622,6 +1719,7 @@ def snapshot_targets(backup_dir: str) -> None:
             _copy_sqlite_snapshot(db_path, os.path.join(backup_dir, "flightdeck.db"))
         except (sqlite3.Error, OSError) as exc:
             print(f"[flightdeck-rsi] Failed to snapshot SQLite {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    _snapshot_postgres_targets(backup_dir, tenant_id=tenant_id)
 
 
 def rollback_targets(backup_dir: str) -> None:
@@ -1634,7 +1732,19 @@ def rollback_targets(backup_dir: str) -> None:
     if os.path.exists(b_ng):
         shutil.copy2(b_ng, NGINX_CONF)
     b_sec = os.path.join(backup_dir, "nginx-security-headers.conf")
-    if os.path.exists(b_sec):
+    b_sec_meta = os.path.join(backup_dir, _NGINX_SNIPPET_META_FILENAME)
+    if os.path.isfile(b_sec_meta):
+        sec_meta = load_json(b_sec_meta, {})
+        recorded_sec_path = str(sec_meta.get("path") or _resolve_nginx_security_headers_path())
+        if sec_meta.get("existed"):
+            if os.path.exists(b_sec):
+                shutil.copy2(b_sec, recorded_sec_path)
+        else:
+            try:
+                os.remove(recorded_sec_path)
+            except FileNotFoundError:
+                pass
+    elif os.path.exists(b_sec):
         shutil.copy2(b_sec, _resolve_nginx_security_headers_path())
     b_st = os.path.join(backup_dir, "pipeline_state.json")
     if os.path.exists(b_st):
@@ -1646,6 +1756,7 @@ def rollback_targets(backup_dir: str) -> None:
             _copy_sqlite_snapshot(b_db, db_path)
         except (sqlite3.Error, OSError) as exc:
             print(f"[flightdeck-rsi] Failed to roll back SQLite {db_path}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    _rollback_postgres_targets(backup_dir)
 
 
 def _default_ledger() -> dict[str, Any]:
@@ -1737,7 +1848,7 @@ def run_single_generation(
                 else:
                     mode = "approved_mutate"
                 with tempfile.TemporaryDirectory(prefix="flightdeck_rsi_") as backup_dir:
-                    snapshot_targets(backup_dir)
+                    snapshot_targets(backup_dir, tenant_id=tenant_id)
                     for mut_id, fn in MUTATION_PIPELINE:
                         if len(applied) >= max_mutations_per_gen:
                             break
