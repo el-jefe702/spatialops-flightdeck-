@@ -425,6 +425,7 @@ def load_merged_tenant_payload(
     *,
     base_payload: dict[str, Any] | None = None,
     fallback_tenant_id: str | None = None,
+    white_label: bool = False,
 ) -> dict[str, Any]:
     """Merge base_payload < __shared__ < per-template defaults < explicit_payload."""
     canonical = resolve_canonical_template_name(template_name)
@@ -434,6 +435,7 @@ def load_merged_tenant_payload(
         explicit_payload,
         base_payload=base_payload,
         fallback_tenant_id=fallback_tenant_id,
+        white_label=white_label,
     )
 
 
@@ -758,12 +760,18 @@ def compile_template_preview(
 
     # Merge example payload < __shared__ < per-template defaults < draft overrides
     base_example = load_example_payload(canonical)
+    effective_slug = brand.get("tenant_slug") or clean_slug
     merged = load_merged_tenant_payload(
-        effective_tenant_id,
+        effective_slug or effective_tenant_id,
         canonical,
         payload_overrides,
         base_payload=base_example,
-        fallback_tenant_id=clean_slug if effective_tenant_id != clean_slug else None,
+        fallback_tenant_id=(
+            effective_tenant_id
+            if effective_slug and effective_tenant_id != effective_slug
+            else None
+        ),
+        white_label=effective_wl,
     )
 
     # Validate merged payload against Draft-07 JSON Schema

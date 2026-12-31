@@ -1654,10 +1654,11 @@ def compile_dynamic_template(
 
     if tenant_id or effective_slug:
         unified_payload = _doc_helpers.resolve_unified_template_payload(
-            tenant_id or effective_slug,
+            effective_slug or tenant_id,
             template_name,
             raw_loaded,
-            fallback_tenant_id=effective_slug if tenant_id else None,
+            fallback_tenant_id=tenant_id if effective_slug else None,
+            white_label=effective_white_label,
         )
         if unified_payload or raw_loaded is not None:
             raw_loaded = unified_payload

@@ -810,3 +810,422 @@ vm.runInNewContext(src, sandbox, { filename: 'flightdeck-branding-ui.js' });
     # Slug switch reloads both shared and per-template defaults for apex-field
     assert any(u.startswith("/api/tenant/template-defaults?tenant_id=apex-field") for u in result["afterSlugSwitch"])
     assert any(u.startswith("/api/templates/defaults?tenant_slug=apex-field") for u in result["afterSlugSwitch"])
+
+
+# ---------------------------------------------------------------------------
+# 6. White-label tenant-default isolation & slug-first precedence regressions
+# ---------------------------------------------------------------------------
+
+
+INTERNAL_LEAK_SENTINELS = (
+    "INTERNAL-LEAK-ISSUER",
+    "Internal Leak Signer",
+    "Internal Leak Officer",
+    "Net 99 INTERNAL-LEAK",
+    "INTERNAL-LEAK-CLASS",
+    "INTERNAL-LEAK-SITE",
+    "INTERNAL-LEAK-VALID",
+    "INTERNAL-LEAK-ROLE",
+)
+
+
+def _seed_internal_leak_defaults() -> None:
+    """Seed spatialops-internal and DEFAULT_TENANT_ID with distinctive defaults to detect any leak."""
+    for internal_tid in {db.DEFAULT_TENANT_ID, "spatialops-internal"}:
+        db.upsert_tenant_template_defaults(
+            internal_tid,
+            ["letterhead", "quote_sow", "field_runsheet", "qa_audit_certificate", "print_pack_cards"],
+            {
+                "issuer_line": "INTERNAL-LEAK-ISSUER LLC",
+                "signatory_name": "Internal Leak Signer",
+                "signatory_title": "Internal Leak Officer",
+                "payment_terms": "Net 99 INTERNAL-LEAK",
+                "default_classification": "RESTRICTED",
+            },
+        )
+        db.upsert_tenant_template_default(
+            internal_tid,
+            "field_runsheet",
+            {
+                "site_name": "INTERNAL-LEAK-SITE",
+                "classification": "RESTRICTED",
+            },
+            enabled=True,
+        )
+        db.upsert_tenant_template_default(
+            internal_tid,
+            "quote_sow",
+            {
+                "payment_terms": "Net 99 INTERNAL-LEAK",
+                "valid_until": "INTERNAL-LEAK-VALID",
+            },
+            enabled=True,
+        )
+        db.upsert_tenant_template_default(
+            internal_tid,
+            "print_pack_cards",
+            {
+                "person_name": "Internal Leak Signer",
+                "person_title": "Internal Leak Officer",
+                "classification": "RESTRICTED",
+            },
+            enabled=True,
+        )
+        db.upsert_tenant_template_default(
+            internal_tid,
+            "qa_audit_certificate",
+            {
+                "classification": "RESTRICTED",
+                "auditor": {"name": "Internal Leak Signer", "role": "INTERNAL-LEAK-ROLE"},
+            },
+            enabled=True,
+        )
+        db.upsert_tenant_template_default(
+            internal_tid,
+            "letterhead",
+            {
+                "classification": "RESTRICTED",
+                "sender": {
+                    "name": "Internal Leak Signer",
+                    "title": "Internal Leak Officer",
+                    "organization": "INTERNAL-LEAK-ISSUER LLC",
+                },
+            },
+            enabled=True,
+        )
+
+
+def _assert_no_internal_leak(payload: dict[str, Any], *, context: str) -> None:
+    dumped = json.dumps(payload, sort_keys=True)
+    for sentinel in INTERNAL_LEAK_SENTINELS:
+        assert sentinel not in dumped, f"Leaked {sentinel!r} in {context}: {dumped}"
+
+
+def test_candidate_tenant_default_ids_whitelabel_blocks_internal_defaults() -> None:
+    assert doc_helpers._candidate_tenant_default_ids(
+        "spatialops-internal", "acme", white_label=True
+    ) == ["tenant-fieldit-acme", "acme"]
+    assert doc_helpers._candidate_tenant_default_ids(
+        "spatialops-internal", None, white_label=True
+    ) == []
+    assert doc_helpers._candidate_tenant_default_ids(
+        db.DEFAULT_TENANT_ID, None, white_label=True
+    ) == []
+    # Non-white-label preserves internal default resolution
+    assert doc_helpers._candidate_tenant_default_ids(
+        "spatialops-internal", None, white_label=False
+    ) == ["spatialops-internal"]
+    assert doc_helpers._candidate_tenant_default_ids(
+        "acme", "spatialops-internal", white_label=False
+    ) == ["tenant-fieldit-acme", "acme"]
+
+
+def test_four_compile_entrypoints_zero_internal_leak_under_admin_session(
+    isolated_env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _install_fake_typst(monkeypatch)
+    _seed_internal_leak_defaults()
+
+    db.ensure_tenant(APEX_TENANT_ID, "Apex Field Systems")
+    db.upsert_subscription(APEX_TENANT_ID, plan_id="fieldit_pro", status="active", provisioned=True)
+    db.upsert_tenant_brand(APEX_SLUG, {**APEX_BRAND, "tenant_id": APEX_TENANT_ID})
+
+    # Seed ONLY partial shared defaults for Apex (leaving signatory_name/title & payment_terms blank)
+    db.upsert_tenant_template_defaults(
+        APEX_TENANT_ID,
+        ["quote_sow", "field_runsheet", "print_pack_cards", "qa_audit_certificate"],
+        {
+            "issuer_line": "Apex Partial Issuer LLC",
+            "default_classification": "CLIENT-ISOLATED",
+        },
+    )
+    db.upsert_tenant_template_default(
+        APEX_TENANT_ID,
+        "field_runsheet",
+        {"site_name": "Apex Isolated Site"},
+        enabled=True,
+    )
+
+    # 1. compile_dynamic_template with tenant_id="spatialops-internal", tenant_slug=APEX_SLUG, white_label=True
+    calls.clear()
+    dyn_pdf_1 = str(tmp_path / "wl_dynamic_1.pdf")
+    dyn_pdf_2 = str(tmp_path / "wl_dynamic_2.pdf")
+    dyn_res_1 = branding.compile_dynamic_template(
+        "field_runsheet",
+        dyn_pdf_1,
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_id="spatialops-internal",
+        tenant_slug=APEX_SLUG,
+        creation_timestamp=1700000000,
+        payload={"dispatch_title": "Apex Cutover"},
+    )
+    dyn_res_2 = branding.compile_dynamic_template(
+        "field_runsheet",
+        dyn_pdf_2,
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_id="spatialops-internal",
+        tenant_slug=APEX_SLUG,
+        creation_timestamp=1700000000,
+        payload={"dispatch_title": "Apex Cutover"},
+    )
+    assert dyn_res_1["status"] == "PASS"
+    assert dyn_res_1["pdf_sha256"] == dyn_res_2["pdf_sha256"]
+    p_dyn = calls[0]["payload"]
+    assert p_dyn["issuer_line"] == "Apex Partial Issuer LLC"
+    assert p_dyn["site_name"] == "Apex Isolated Site"
+    assert "signatory_name" not in p_dyn
+    assert "payment_terms" not in p_dyn
+    _assert_no_internal_leak(p_dyn, context="compile_dynamic_template")
+
+    # 2. compile_lifecycle_template with tenant_id="spatialops-internal", tenant_slug=APEX_SLUG, white_label=True
+    calls.clear()
+    lc_pdf = str(tmp_path / "wl_lifecycle_quote.pdf")
+    lc_res = doc_helpers.compile_lifecycle_template(
+        "quote_sow",
+        lc_pdf,
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_id="spatialops-internal",
+        tenant_slug=APEX_SLUG,
+        creation_timestamp_override=1700000000,
+        payload={"title": "Apex Quote"},
+    )
+    assert lc_res["status"] == "PASS"
+    p_lc = calls[0]["payload"]
+    assert p_lc["issuer_line"] == "Apex Partial Issuer LLC"
+    assert p_lc["classification"] == "CLIENT-ISOLATED"
+    assert "provider_rep" not in p_lc
+    assert "payment_terms" not in p_lc
+    _assert_no_internal_leak(p_lc, context="compile_lifecycle_template")
+
+    # 3. compile_print_pack with tenant_id="spatialops-internal", tenant_slug=APEX_SLUG, white_label=True
+    calls.clear()
+    pp_pdf = str(tmp_path / "wl_cards.pdf")
+    pp_res = print_pack.compile_print_pack(
+        "cards",
+        {"tagline": "Apex Field Cards"},
+        pp_pdf,
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_id="spatialops-internal",
+        tenant_slug=APEX_SLUG,
+        creation_timestamp=1700000000,
+    )
+    assert pp_res["status"] == "PASS"
+    p_pp = calls[0]["payload"]
+    assert p_pp["issuer_line"] == "Apex Partial Issuer LLC"
+    assert p_pp["classification"] == "CLIENT-ISOLATED"
+    assert "person_name" not in p_pp
+    _assert_no_internal_leak(p_pp, context="compile_print_pack")
+
+    # 4. compile_template_preview with tenant_id="spatialops-internal", tenant_slug=APEX_SLUG, white_label=True
+    calls.clear()
+    prev_res = template_schemas.compile_template_preview(
+        "quote_sow",
+        payload_overrides={},
+        entity="it_whitelabel",
+        white_label=True,
+        tenant_id="spatialops-internal",
+        tenant_slug=APEX_SLUG,
+        creation_timestamp=1700000000,
+    )
+    assert prev_res["status"] == "PASS"
+    p_prev = calls[0]["payload"]
+    assert p_prev["issuer_line"] == "Apex Partial Issuer LLC"
+    assert p_prev["classification"] == "CLIENT-ISOLATED"
+    _assert_no_internal_leak(p_prev, context="compile_template_preview")
+
+    # 5. Non-white-label (white_label=False) internal run STILL loads spatialops-internal defaults
+    calls.clear()
+    int_pdf = str(tmp_path / "internal_quote.pdf")
+    int_res = doc_helpers.compile_lifecycle_template(
+        "quote_sow",
+        int_pdf,
+        entity="SpatialOps",
+        white_label=False,
+        tenant_id="spatialops-internal",
+        tenant_slug=None,
+        creation_timestamp_override=1700000000,
+        payload={"title": "Internal Quote"},
+    )
+    assert int_res["status"] == "PASS"
+    p_int = calls[0]["payload"]
+    assert p_int["issuer_line"] == "INTERNAL-LEAK-ISSUER LLC"
+    assert p_int["payment_terms"] == "Net 99 INTERNAL-LEAK"
+    assert p_int["valid_until"] == "INTERNAL-LEAK-VALID"
+
+
+def test_http_routes_letterhead_quotesow_and_omitted_payload_compile_isolation(
+    isolated_env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base_url, _ = isolated_env
+    calls = _install_fake_typst(monkeypatch)
+    monkeypatch.setenv("FLIGHTDECK_API_TOKEN", "admin-secret-token")
+    admin_tid = "spatialops-internal"
+    admin_hdr = {
+        "Authorization": "Bearer admin-secret-token",
+        "X-Tenant-Id": admin_tid,
+    }
+
+    _seed_internal_leak_defaults()
+
+    db.ensure_tenant(admin_tid, "SpatialOps Internal")
+    db.upsert_subscription(admin_tid, plan_id="fieldit_pro", status="active", provisioned=True)
+    db.ensure_tenant(APEX_TENANT_ID, "Apex Field Systems")
+    db.upsert_subscription(APEX_TENANT_ID, plan_id="fieldit_pro", status="active", provisioned=True)
+    db.upsert_tenant_brand(APEX_SLUG, {**APEX_BRAND, "tenant_id": APEX_TENANT_ID})
+
+    # Seed partial shared defaults for Apex (intentionally leaving signatory_name/title & payment_terms blank)
+    db.upsert_tenant_template_defaults(
+        APEX_TENANT_ID,
+        ["letterhead", "quote_sow", "field_runsheet"],
+        {
+            "issuer_line": "Apex Route Issuer LLC",
+            "default_classification": "CLIENT-ISOLATED",
+        },
+    )
+
+    # Create a matter in admin's session tenant (spatialops-internal) for route testing
+    mid = "MAT-20261230-901"
+    db.create_matter(
+        admin_tid,
+        mid,
+        entity="it_whitelabel",
+        isolated=True,
+        nickname="Apex Route Client",
+    )
+
+    # A. POST /api/templates/letterhead/compile as admin for white-label tenant with partial defaults
+    calls.clear()
+    code, lh_resp = _http_json(
+        base_url,
+        "POST",
+        "/api/templates/letterhead/compile",
+        headers=admin_hdr,
+        payload={
+            "entity": "it_whitelabel",
+            "tenant_slug": APEX_SLUG,
+            "white_label": True,
+            "subject": "Apex Isolated Letter",
+            "body_paragraphs": ["Zero internal defaults should appear here."],
+            "recipient": {"name": "Alex Rivera", "organization": "Client Corp"},
+            "sender": {"name": "Jordan Apex"},
+        },
+    )
+    assert code == 200, lh_resp
+    assert len(calls) == 1
+    p_lh = calls[0]["payload"]
+    assert p_lh["sender"]["organization"] == "Apex Route Issuer LLC"
+    assert p_lh["sender"]["name"] == "Jordan Apex"
+    assert not p_lh["sender"].get("title")
+    _assert_no_internal_leak(p_lh, context="POST /api/templates/letterhead/compile")
+
+    # B. POST /api/stage03m1/quote_sow as admin for white-label tenant with partial defaults
+    calls.clear()
+    code, qs_resp = _http_json(
+        base_url,
+        "POST",
+        "/api/stage03m1/quote_sow",
+        headers=admin_hdr,
+        payload={
+            "matter_id": mid,
+            "entity": "it_whitelabel",
+            "tenant_slug": APEX_SLUG,
+            "white_label": True,
+            "title": "Apex Isolated Quote",
+        },
+    )
+    assert code == 200, qs_resp
+    assert len(calls) == 1
+    p_qs = calls[0]["payload"]
+    assert p_qs["issuer_line"] == "Apex Route Issuer LLC"
+    assert p_qs["classification"] == "CLIENT-ISOLATED"
+    _assert_no_internal_leak(p_qs, context="POST /api/stage03m1/quote_sow")
+
+    # C. POST /api/templates/compile with omitted payload & payload_file:
+    # C1. Valid canonical tenant-fieldit-<slug> defaults load cleanly with zero internal leak
+    valid_runsheet = json.loads(
+        (REPO_ROOT / "templates" / "examples" / "field_runsheet.json").read_text(encoding="utf-8")
+    )
+    valid_runsheet["site_name"] = "Apex Canonical Omitted-Payload Site"
+    db.upsert_tenant_template_default(
+        APEX_TENANT_ID,
+        "field_runsheet",
+        valid_runsheet,
+        enabled=True,
+    )
+    calls.clear()
+    code, dyn_valid_resp = _http_json(
+        base_url,
+        "POST",
+        "/api/templates/compile",
+        headers=admin_hdr,
+        payload={
+            "matter_id": mid,
+            "template": "field_runsheet",
+            "entity": "it_whitelabel",
+            "tenant_slug": APEX_SLUG,
+            "white_label": True,
+        },
+    )
+    assert code == 200, dyn_valid_resp
+    assert len(calls) == 1
+    p_dyn_valid = calls[0]["payload"]
+    assert p_dyn_valid["site_name"] == "Apex Canonical Omitted-Payload Site"
+    assert p_dyn_valid["issuer_line"] == "Apex Route Issuer LLC"
+    _assert_no_internal_leak(p_dyn_valid, context="POST /api/templates/compile (omitted valid)")
+
+    # C2. Invalid canonical tenant-fieldit-<slug> defaults return HTTP 422 schema_validation_failed
+    db.upsert_tenant_template_default(
+        APEX_TENANT_ID,
+        "field_runsheet",
+        {"contacts": "not-an-array-violates-draft07-schema"},
+        enabled=True,
+    )
+    calls.clear()
+    code, dyn_invalid_resp = _http_json(
+        base_url,
+        "POST",
+        "/api/templates/compile",
+        headers=admin_hdr,
+        payload={
+            "matter_id": mid,
+            "template": "field_runsheet",
+            "entity": "it_whitelabel",
+            "tenant_slug": APEX_SLUG,
+            "white_label": True,
+        },
+    )
+    assert code == 422, dyn_invalid_resp
+    assert dyn_invalid_resp["error"] == "schema_validation_failed"
+    assert dyn_invalid_resp["template"] == "field_runsheet"
+    assert dyn_invalid_resp.get("errors")
+    assert len(calls) == 0
+
+    # C3. White-label tenant with NO saved defaults falls back to built-in default-data (no internal leak)
+    empty_slug = "nova-empty"
+    empty_tid = f"{db.FIELDIT_TENANT_ID_PREFIX}{empty_slug}"
+    db.ensure_tenant(empty_tid, "Nova Empty Systems")
+    db.upsert_subscription(empty_tid, plan_id="fieldit_pro", status="active", provisioned=True)
+    db.upsert_tenant_brand(empty_slug, {**APEX_BRAND, "display_name": "Nova Empty Systems", "tenant_id": empty_tid})
+    calls.clear()
+    code, dyn_empty_resp = _http_json(
+        base_url,
+        "POST",
+        "/api/templates/compile",
+        headers=admin_hdr,
+        payload={
+            "matter_id": mid,
+            "template": "field_runsheet",
+            "entity": "it_whitelabel",
+            "tenant_slug": empty_slug,
+            "white_label": True,
+        },
+    )
+    assert code == 200, dyn_empty_resp
+    assert len(calls) == 1
+    assert "payload" not in calls[0]["inputs"]
+    assert "payload_file" not in calls[0]["inputs"]
+    assert calls[0]["payload"] == {}

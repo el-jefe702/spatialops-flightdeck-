@@ -200,10 +200,11 @@ def compile_print_pack(
     effective_slug = brand.get("tenant_slug") or tenant_slug
 
     merged_payload = doc_helpers.resolve_unified_template_payload(
-        tenant_id or effective_slug,
+        effective_slug or tenant_id,
         f"print_pack_{entry['key']}",
         raw_payload,
-        fallback_tenant_id=effective_slug if tenant_id else None,
+        fallback_tenant_id=tenant_id if effective_slug else None,
+        white_label=effective_wl,
     )
     sanitized = sanitize_print_pack_payload(merged_payload, white_label=effective_wl, escape_typst=False)
 
@@ -610,6 +611,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 canonical_name,
                 payload,
                 fallback_tenant_id=tenant_id if tenant_slug else None,
+                white_label=white_label,
             )
             schema_errors = template_schemas.validate_template_payload(canonical_name, merged_payload)
             if schema_errors:
@@ -757,11 +759,24 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             try:
                 item_entry = resolve_template_entry(item_t_key)
                 item_canonical_name = f"print_pack_{item_entry['key']}"
+                item_white_label = resolve_effective_white_label(
+                    handler,
+                    tenant_id=tenant_id,
+                    tenant_slug=item_effective_slug,
+                    entity=item_resolved_entity,
+                    requested_white_label=(
+                        item_copy.get("white_label")
+                        if item_copy.get("white_label") is not None
+                        else item_raw_payload.get("white_label")
+                    ),
+                    default_white_label=white_label,
+                )
                 item_merged_payload = template_schemas.load_merged_tenant_payload(
                     item_effective_slug or tenant_id,
                     item_canonical_name,
                     item_raw_payload,
                     fallback_tenant_id=tenant_id if item_effective_slug else None,
+                    white_label=item_white_label,
                 )
             except LookupError as exc:
                 handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
