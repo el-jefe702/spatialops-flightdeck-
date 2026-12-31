@@ -1427,8 +1427,6 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         classification = "CLIENT-ISOLATED" if isolated else "INTERNAL"
         tier = str(body.get("pricing_tier") or state.get("pricing_tier", "PARTNER_25"))
         line_items: list[dict[str, Any]] = list(state.get("quote_line_items") or [])
-        if isinstance(body.get("line_items"), list):
-            line_items = [db.normalize_line_item(it, idx) for idx, it in enumerate(body["line_items"]) if isinstance(it, dict)]
 
         ts_override = body.get("creation_timestamp")
         if ts_override is None or (isinstance(ts_override, str) and not ts_override.strip()):
@@ -1438,6 +1436,12 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
         )
 
         try:
+            if isinstance(body.get("line_items"), list):
+                line_items = [
+                    db.normalize_line_item(it, idx)
+                    for idx, it in enumerate(body["line_items"])
+                    if isinstance(it, dict)
+                ]
             tax_rate_pct = (
                 parse_float_field(body["tax_rate_pct"], field="tax_rate_pct")
                 if "tax_rate_pct" in body
@@ -1463,7 +1467,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if "quote_usd" in body
                 else None
             )
-        except ValueError as exc:
+        except (ValueError, TypeError) as exc:
             self._send_json(400, {"error": "invalid_parameter", "message": str(exc)})
             return True
 
