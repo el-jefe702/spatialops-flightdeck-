@@ -1264,4 +1264,3 @@ def test_stage01_discovery_notes_replaces_voice_interview_chrome() -> None:
         "/api/stage01/voice",
     ):
         assert expected_js in actions_js, f"flightdeck-actions.js missing expected hook/copy: {expected_js}"
-
