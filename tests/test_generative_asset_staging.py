@@ -426,6 +426,7 @@ def test_provider_errors_redact_api_key(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
     ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
     secret_key = "AIzaSuperSecretKey9876543210ABC"
     monkeypatch.setenv("GEMINI_API_KEY", secret_key)
@@ -1045,3 +1046,171 @@ def test_approve_returns_200_with_publish_failed_when_publish_raises_oserror(
     # Frozen asset is preserved even when publish fails
     assert (assets_dir / "apex-field" / "mark.png").is_file()
     assert h_app.json_body["provenance"]["status"] == "approved"
+
+
+def _seed_isolated_tenant(slug: str = "vault-ops") -> dict[str, Any]:
+    return tb.save_tenant_brand(
+        slug,
+        {
+            "slug": slug,
+            "isolated": True,
+            "isolation_mode": "CLIENT-ISOLATED",
+            "identity": {
+                "brand_name": "Vault Ops Systems",
+                "workspace_title": "ISOLATED COMMAND",
+                "tagline": "Zero-Egress Partner Workspace",
+            },
+        },
+    )
+
+
+def test_isolated_tenant_consent_enable_rejected_with_403_and_revoke_allowed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    _seed_isolated_tenant("vault-ops")
+
+    h_enable = _DummyHandler("/api/tenants/vault-ops/generative/consent")
+    assert routes_branding.handle_post_branding(
+        h_enable,
+        "/api/tenants/vault-ops/generative/consent",
+        {"cloud_egress_consent": True},
+    ) is True
+    assert h_enable.status_code == 403
+    assert h_enable.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+    assert h_enable.json_body["isolated"] is True
+    assert h_enable.json_body["isolation_mode"] == "CLIENT-ISOLATED"
+    assert ag.get_tenant_egress_consent("vault-ops")["cloud_egress_consent"] is False
+
+    # Revoking consent (enabled=False) must still succeed for isolated tenants
+    h_revoke = _DummyHandler("/api/tenants/vault-ops/generative/consent")
+    assert routes_branding.handle_post_branding(
+        h_revoke,
+        "/api/tenants/vault-ops/generative/consent",
+        {"cloud_egress_consent": False},
+    ) is True
+    assert h_revoke.status_code == 200
+    assert h_revoke.json_body["consent"]["cloud_egress_consent"] is False
+
+
+def test_isolated_tenant_draft_blocked_even_with_preseeded_consent_on_disk(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _data_dir, assets_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_isolated_tenant("vault-ops")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    # Pre-seed a stale consent.json directly on disk with cloud_egress_consent=True
+    consent_path = assets_dir / "vault-ops" / "staging" / "consent.json"
+    consent_path.parent.mkdir(parents=True, exist_ok=True)
+    consent_path.write_text(
+        json.dumps(
+            {
+                "slug": "vault-ops",
+                "cloud_egress_consent": True,
+                "updated_at": "2026-01-01T00:00:00Z",
+                "updated_by": "legacy-admin",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    called = False
+
+    def _forbid_urlopen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("urllib.request.urlopen must not be called for CLIENT-ISOLATED tenants")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    h_draft = _DummyHandler("/api/tenants/vault-ops/generative/draft")
+    assert routes_branding.handle_post_branding(
+        h_draft,
+        "/api/tenants/vault-ops/generative/draft",
+        {"slot": "mark", "prompt": "minimalist geometric emblem"},
+    ) is True
+    assert h_draft.status_code == 403
+    assert h_draft.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+    assert h_draft.json_body["isolated"] is True
+    assert h_draft.json_body["isolation_mode"] == "CLIENT-ISOLATED"
+    assert called is False
+
+
+def test_brand_upgrade_to_client_isolated_revokes_persisted_consent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    ag.set_tenant_egress_consent("apex-field", True, updated_by="ops-admin")
+    assert ag.get_tenant_egress_consent("apex-field")["cloud_egress_consent"] is True
+
+    h_brand = _DummyHandler("/api/tenants/apex-field/brand")
+    assert routes_branding.handle_post_branding(
+        h_brand,
+        "/api/tenants/apex-field/brand",
+        {
+            "slug": "apex-field",
+            "isolated": True,
+            "isolation_mode": "CLIENT-ISOLATED",
+            "identity": {
+                "brand_name": "Apex Field Systems",
+                "workspace_title": "OPERATIONS COMMAND",
+                "tagline": "Zero-Egress Partner Dispatch",
+            },
+        },
+    ) is True
+    assert h_brand.status_code == 200
+    assert h_brand.json_body["ok"] is True
+
+    # Persisted staging/consent.json must be revoked on disk
+    consent_after = ag.get_tenant_egress_consent("apex-field")
+    assert consent_after["cloud_egress_consent"] is False
+
+
+def test_isolated_tenant_staging_status_reports_isolation_and_forces_consent_false(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _data_dir, assets_dir = _init_temp_data(monkeypatch, tmp_path)
+    _seed_tenant("apex-field")
+    _seed_isolated_tenant("vault-ops")
+
+    # Pre-seed stale consent.json on disk for isolated tenant
+    consent_path = assets_dir / "vault-ops" / "staging" / "consent.json"
+    consent_path.parent.mkdir(parents=True, exist_ok=True)
+    consent_path.write_text(
+        json.dumps(
+            {
+                "slug": "vault-ops",
+                "cloud_egress_consent": True,
+                "updated_at": "2026-01-01T00:00:00Z",
+                "updated_by": "legacy-admin",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    h_iso = _DummyHandler("/api/tenants/vault-ops/generative/status")
+    assert routes_branding.handle_get_branding(
+        h_iso,
+        "/api/tenants/vault-ops/generative/status",
+        {},
+        send_body=True,
+    ) is True
+    assert h_iso.status_code == 200
+    assert h_iso.json_body["isolated"] is True
+    assert h_iso.json_body["isolation_mode"] == "CLIENT-ISOLATED"
+    assert h_iso.json_body["cloud_egress_consent"] is False
+    assert h_iso.json_body["consent"]["cloud_egress_consent"] is False
+
+    h_std = _DummyHandler("/api/tenants/apex-field/generative/status")
+    assert routes_branding.handle_get_branding(
+        h_std,
+        "/api/tenants/apex-field/generative/status",
+        {},
+        send_body=True,
+    ) is True
+    assert h_std.status_code == 200
+    assert h_std.json_body["isolated"] is False
+    assert h_std.json_body["isolation_mode"] == "STANDARD"
+    assert h_std.json_body["cloud_egress_consent"] is False
