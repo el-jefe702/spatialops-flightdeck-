@@ -909,6 +909,182 @@ global.fetch = async (url, opts) => {{
     assert out["drawerExists"] is True
 
 
+def test_frontend_health_pill_wires_via_data_attribute_when_label_is_scrubbed() -> None:
+    core_js = (ASSETS_DIR / "flightdeck-core.js").read_text(encoding="utf-8")
+    shell_js = (ASSETS_DIR / "flightdeck-shell.js").read_text(encoding="utf-8")
+
+    script = f"""
+function makeEl(tag, id) {{
+  const el = {{
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: id || '',
+    className: '',
+    textContent: '',
+    innerHTML: '',
+    disabled: false,
+    hidden: false,
+    dataset: {{}},
+    attrs: {{}},
+    children: [],
+    parentElement: null,
+    listeners: {{}},
+    classList: {{
+      _set: new Set(),
+      add(...cls) {{ cls.forEach(c => this._set.add(c)); el.className = Array.from(this._set).join(' '); }},
+      remove(...cls) {{ cls.forEach(c => this._set.delete(c)); el.className = Array.from(this._set).join(' '); }},
+      contains(c) {{ return this._set.has(c); }},
+      toggle(c, f) {{ if (f === undefined ? !this._set.has(c) : f) this._set.add(c); else this._set.delete(c); el.className = Array.from(this._set).join(' '); }}
+    }},
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }},
+    hasAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k); }},
+    removeAttribute(k) {{ delete this.attrs[k]; }},
+    addEventListener(ev, fn) {{ (this.listeners[ev] = this.listeners[ev] || []).push(fn); }},
+    click() {{ (this.listeners.click || []).forEach(fn => fn({{ target: this, preventDefault() {{}}, stopPropagation() {{}} }})); }},
+    focus() {{}},
+    remove() {{}},
+    appendChild(child) {{ child.parentElement = this; this.children.push(child); return child; }},
+    insertBefore(newChild, refChild) {{
+      newChild.parentElement = this;
+      const idx = this.children.indexOf(refChild);
+      if (idx === -1) this.children.push(newChild);
+      else this.children.splice(idx, 0, newChild);
+      return newChild;
+    }},
+    querySelector(sel) {{
+      if (sel.startsWith('#')) {{
+        return findById(this, sel.slice(1));
+      }}
+      if (sel === '.fd-live-dot') {{
+        return findAll(this, n => (n.className || '').split(/\\s+/).includes('fd-live-dot'))[0] || null;
+      }}
+      return null;
+    }},
+    querySelectorAll(sel) {{
+      if (sel === 'span') return findAll(this, n => n.tagName === 'SPAN');
+      return [];
+    }},
+    closest(sel) {{
+      let cur = this;
+      while (cur) {{
+        if (sel === 'button#fd-health-pill-btn' && cur.tagName === 'BUTTON' && cur.id === 'fd-health-pill-btn') return cur;
+        cur = cur.parentElement;
+      }}
+      return null;
+    }}
+  }};
+  return el;
+}}
+
+function findById(root, id) {{
+  if (root.id === id) return root;
+  for (const c of (root.children || [])) {{
+    const f = findById(c, id);
+    if (f) return f;
+  }}
+  return null;
+}}
+
+function findAll(root, pred, out = []) {{
+  for (const c of (root.children || [])) {{
+    if (pred(c)) out.push(c);
+    findAll(c, pred, out);
+  }}
+  return out;
+}}
+
+const bodyEl = makeEl('body', '');
+const headerEl = makeEl('header', '');
+const pillBtn = makeEl('button', 'fd-health-pill-btn');
+pillBtn.setAttribute('type', 'button');
+pillBtn.setAttribute('aria-haspopup', 'dialog');
+const innerWrap = makeEl('span', '');
+const labelSpan = makeEl('span', '');
+labelSpan.setAttribute('data-fd-health-label', 'true');
+labelSpan.textContent = 'Automation / n8n';
+const queueSpan = makeEl('span', '');
+queueSpan.textContent = '0 QUEUED';
+innerWrap.appendChild(labelSpan);
+innerWrap.appendChild(queueSpan);
+pillBtn.appendChild(innerWrap);
+headerEl.appendChild(pillBtn);
+bodyEl.appendChild(headerEl);
+
+const store = new Map();
+global.window = {{
+  location: {{ pathname: '/pipeline.html', hash: '' }},
+  localStorage: {{
+    getItem: k => store.has(k) ? store.get(k) : null,
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k)
+  }},
+  addEventListener() {{}},
+  setTimeout,
+  clearTimeout
+}};
+global.document = {{
+  body: bodyEl,
+  hidden: false,
+  activeElement: pillBtn,
+  createElement: tag => makeEl(tag, ''),
+  getElementById: id => findById(bodyEl, id),
+  querySelector: sel => sel === 'header' ? headerEl : (sel.startsWith('#') ? findById(bodyEl, sel.slice(1)) : null),
+  querySelectorAll: sel => sel === 'span' ? findAll(bodyEl, n => n.tagName === 'SPAN') : [],
+  addEventListener() {{}}
+}};
+global.fetch = async (url) => {{
+  if (url.startsWith('/api/health')) {{
+    return {{
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({{
+        status: 'ok',
+        dependencies_status: 'healthy',
+        dependencies: {{ n8n: {{ status: 'ok' }}, colab: {{ status: 'ok' }} }},
+        pending_queues: {{ total_pending: 0 }}
+      }})
+    }};
+  }}
+  return {{ ok: true, status: 200, text: async () => '{{}}' }};
+}};
+
+{core_js}
+{shell_js}
+
+(async () => {{
+  hydrateDynamicMatterDOM({{ matter_id: 'MAT-20261231-001', webhookQueueCount: 2, isolated: true }});
+  const wiredBeforeClick = pillBtn.dataset.fdHealthWired || '';
+  const ariaDescribedBy = pillBtn.getAttribute('aria-describedby');
+  const ariaLabel = pillBtn.getAttribute('aria-label');
+  const beaconDot = document.getElementById('fd-health-beacon-dot');
+  const beaconBeforeLabel = Boolean(beaconDot && innerWrap.children[0] === beaconDot && innerWrap.children[1] === labelSpan);
+  pillBtn.click();
+  await new Promise(r => setTimeout(r, 20));
+  const drawerOpened = Boolean(document.getElementById('fd-diagnostics-backdrop'));
+
+  console.log(JSON.stringify({{
+    labelText: labelSpan.textContent,
+    queueText: queueSpan.textContent,
+    wiredBeforeClick,
+    ariaDescribedBy,
+    ariaLabel,
+    beaconExists: Boolean(beaconDot),
+    beaconBeforeLabel,
+    drawerOpened
+  }}));
+}})();
+"""
+    out = _run_node_json(script)
+    assert out["labelText"] == "Automation / n8n"
+    assert out["queueText"] == "2 QUEUED"
+    assert out["wiredBeforeClick"] == "true"
+    assert out["ariaDescribedBy"] == "fd-health-pill-desc"
+    assert out["ariaLabel"] is None
+    assert out["beaconExists"] is True
+    assert out["beaconBeforeLabel"] is True
+    assert out["drawerOpened"] is True
+
+
 # ---------------------------------------------------------------------------
 # 5. Zero Trust Gates: Diagnostics Admin Gate, Tenant-Scoped Jobs, Replay Hardening
 # ---------------------------------------------------------------------------

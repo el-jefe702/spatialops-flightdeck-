@@ -187,9 +187,32 @@ def test_publish_tenant_brand_writes_all_11_scrubbed_html_pages_and_pwa_icons(
         html_text = page_path.read_text(encoding="utf-8")
         assert 'data-tenant-slug="apex-ops"' in html_text, f"{rel_page} missing data-tenant-slug"
         assert 'data-tenant-id="apex-ops"' in html_text, f"{rel_page} missing data-tenant-id"
-        # No SpatialOps/SLCreations/Defiant Fungi anywhere, and no FlightDeck/FieldIT in visible HTML
+        # No SpatialOps/SLCreations/Defiant Fungi/server726 anywhere, and no FlightDeck/FieldIT in visible HTML
         brand_publisher._assert_clean_output(html_text, f"apex-ops/{rel_page}", html_mode=True)
         assert "/assets/brand/spatialops-" not in html_text.lower()
+        assert "server726" not in html_text.lower(), f"Leaked server726 token in published {rel_page}"
+
+    # Health-pill pages retain data-fd-health-label="true" with neutral Automation / n8n label
+    health_pill_pages = (
+        "pipeline.html",
+        "stage_00_intake_router_canonical_json/code.html",
+        "stage_01_build_solution_planner_01b/code.html",
+        "stage_02_build_doc_executor_02b/code.html",
+        "stage_02c_pre_compile_qa_colab_status/code.html",
+        "stage_03_rev_invoicer_mode_1_mode_2/code.html",
+        "stage_04_drive_catalog_architect/code.html",
+        "stage_05_self_improvement_architect/code.html",
+    )
+    for rel_page in health_pill_pages:
+        page_html = (bundle_dir / rel_page).read_text(encoding="utf-8")
+        assert 'data-fd-health-label="true">Automation / n8n<' in page_html, (
+            f"Published {rel_page} missing scrubbed data-fd-health-label health pill span"
+        )
+
+    stage00_html = (bundle_dir / "stage_00_intake_router_canonical_json" / "code.html").read_text(encoding="utf-8")
+    assert "/webhook/intake" in stage00_html
+    assert "portal-automation-worker" in stage00_html
+    assert "server726" not in stage00_html.lower()
 
     # Tenant PWA icons exist and are valid PNGs with expected dimensions
     for icon_name, expected_size in brand_publisher.TENANT_PWA_ICON_SIZES.items():
@@ -221,6 +244,34 @@ def test_publish_tenant_brand_writes_all_11_scrubbed_html_pages_and_pwa_icons(
         )
     # Previous live symlink must remain untouched on failed publish
     assert bundle_dir.resolve() == prev_target
+
+    # Poisoned HTML containing server726 inside an inline <script> fails closed before symlink swap
+    (poisoned_dash / "pipeline.html").write_text(
+        "<!DOCTYPE html><html><body><script>const host = 'api.SERVER726.internal';</script></body></html>",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="server726"):
+        brand_publisher.publish_tenant_brand(
+            "apex-ops",
+            output_dir=str(tenants_out),
+            dashboard_dir=str(poisoned_dash),
+        )
+    assert bundle_dir.resolve() == prev_target
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "<html><body><span>server726</span></body></html>",
+        "<html><body><!-- internal SERVER726 node --></body></html>",
+        "<html><body><script>const url = 'https://ops.Server726.local/hook';</script></body></html>",
+    ],
+)
+def test_assert_clean_output_rejects_server726_in_html_and_non_html_modes(payload: str) -> None:
+    with pytest.raises(ValueError, match="server726"):
+        brand_publisher._assert_clean_output(payload, "acme/test.html", html_mode=True)
+    with pytest.raises(ValueError, match="server726"):
+        brand_publisher._assert_clean_output(payload, "acme/brand.json", html_mode=False)
 
 
 def test_flightdeck_branding_js_expanded_regex_and_fail_closed_curtain() -> None:
