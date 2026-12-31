@@ -183,6 +183,8 @@ def compile_print_pack(
     strict_warnings: bool | None = None,
     meta_path: str | None = None,
     persist_to_storage: bool = False,
+    resolved_brand: tuple[dict[str, str], bool] | None = None,
+    payload_already_merged: bool = False,
 ) -> dict[str, Any]:
     """Deterministically compile a Commercial Print Pack template to PDF + .meta.json sidecar."""
     entry = resolve_template_entry(template_key)
@@ -194,22 +196,29 @@ def compile_print_pack(
     raw_payload = dict(payload) if isinstance(payload, dict) else {}
     raw_payload.pop("brand", None)
     req_white_label = bool(white_label) or bool(raw_payload.get("white_label", False))
-    brand, effective_wl = branding.resolve_matter_brand(
-        entity,
-        brand_override=brand_override,
-        white_label=req_white_label,
-        tenant_id=tenant_id,
-        tenant_slug=tenant_slug,
-    )
+    if resolved_brand is not None:
+        brand, resolved_wl = resolved_brand
+        effective_wl = bool(resolved_wl) or req_white_label
+    else:
+        brand, effective_wl = branding.resolve_matter_brand(
+            entity,
+            brand_override=brand_override,
+            white_label=req_white_label,
+            tenant_id=tenant_id,
+            tenant_slug=tenant_slug,
+        )
     effective_slug = brand.get("tenant_slug") or tenant_slug
 
-    merged_payload = doc_helpers.resolve_unified_template_payload(
-        effective_slug or tenant_id,
-        f"print_pack_{entry['key']}",
-        raw_payload,
-        fallback_tenant_id=tenant_id if effective_slug else None,
-        white_label=effective_wl,
-    )
+    if payload_already_merged:
+        merged_payload = raw_payload
+    else:
+        merged_payload = doc_helpers.resolve_unified_template_payload(
+            effective_slug or tenant_id,
+            f"print_pack_{entry['key']}",
+            raw_payload,
+            fallback_tenant_id=tenant_id if effective_slug else None,
+            white_label=effective_wl,
+        )
     sanitized = sanitize_print_pack_payload(merged_payload, white_label=effective_wl, escape_typst=False)
 
     eff_mode = str(output_mode or sanitized.get("output_mode") or "digital").strip().lower()
@@ -344,6 +353,9 @@ def compile_print_pack(
     }
 
 
+_ORIG_COMPILE_PRINT_PACK = compile_print_pack
+
+
 def compile_print_pack_batch(
     items: list[dict[str, Any]],
     output_dir: str,
@@ -360,6 +372,8 @@ def compile_print_pack_batch(
     project_root: str | None = None,
     strict_warnings: bool | None = None,
     persist_to_storage: bool = False,
+    resolved_brands: list[tuple[dict[str, str], bool] | None] | None = None,
+    payload_already_merged: bool = False,
 ) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
     if not isinstance(items, list) or not items:
@@ -396,6 +410,11 @@ def compile_print_pack_batch(
         out_pdf = safe_join(item_out_dir, f"{slug}.pdf")
 
         item_created_at = item.get("created_at") if item.get("created_at") is not None else created_at
+        item_resolved_brand = (
+            resolved_brands[idx]
+            if resolved_brands is not None and idx < len(resolved_brands)
+            else None
+        )
 
         res = compile_print_pack(
             entry["key"],
@@ -415,6 +434,8 @@ def compile_print_pack_batch(
             matter_id=effective_mid,
             strict_warnings=item.get("strict_warnings", strict_warnings),
             persist_to_storage=persist_to_storage,
+            resolved_brand=item_resolved_brand,
+            payload_already_merged=payload_already_merged,
         )
         results.append(res)
 
@@ -467,6 +488,8 @@ class _PrintPackOutputTarget(tuple):
     """5-tuple (output_dir, entity, created_at, tenant_id, tenant_slug) carrying resolved matter_id."""
 
     matter_id: str | None
+    matter_state: dict[str, Any] | None
+    item_brand_scopes: dict[int, str | None] | None
 
     def __new__(
         cls,
@@ -477,9 +500,13 @@ class _PrintPackOutputTarget(tuple):
         tenant_slug: str | None,
         *,
         matter_id: str | None = None,
+        matter_state: dict[str, Any] | None = None,
+        item_brand_scopes: dict[int, str | None] | None = None,
     ) -> _PrintPackOutputTarget:
         obj = super().__new__(cls, (output_dir, entity, created_at, tenant_id, tenant_slug))
         obj.matter_id = matter_id
+        obj.matter_state = matter_state
+        obj.item_brand_scopes = item_brand_scopes
         return obj
 
 
@@ -512,21 +539,21 @@ def _resolve_output_target(
         if not ok_access:
             return None
         resolved_mid = scoped_mid or mid
+        guard_result: tuple[bool, int, dict[str, Any] | None] | None = None
         with db.STATE_LOCK:
             state = db.get_state(tenant_id, resolved_mid)
+            if route_key:
+                guard_result = stage_guards.check_route_preconditions(
+                    route_key, state, matter_id=resolved_mid
+                )
         entity = str(body.get("entity") or state.get("entity") or default_entity)
         if not db.require_avenue_access(handler, entity):
             return None
-        if route_key:
-            with db.STATE_LOCK:
-                fresh_state = db.get_state(tenant_id, resolved_mid)
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    route_key, fresh_state, matter_id=resolved_mid
-                )
-                if not ok_guard:
-                    handler._send_json(guard_code, guard_err)
-                    return None
-                state = fresh_state
+        if guard_result is not None:
+            ok_guard, guard_code, guard_err = guard_result
+            if not ok_guard:
+                handler._send_json(guard_code, guard_err)
+                return None
         out_dir = (
             safe_join(tenant_dir(tenant_id, create=False), safe_slug(resolved_mid))
             if _is_s3_enabled()
@@ -539,17 +566,21 @@ def _resolve_output_target(
             tenant_id,
             tenant_slug,
             matter_id=resolved_mid,
+            matter_state=state,
         )
 
     entity = str(body.get("entity") or default_entity)
     if not db.require_avenue_access(handler, entity):
         return None
+    item_brand_scopes: dict[int, str | None] | None = None
     if route_key == "POST /api/print-pack/batch" and isinstance(body.get("items"), list):
-        for item in body["items"]:
+        item_brand_scopes = {}
+        for item_idx, item in enumerate(body["items"]):
             if isinstance(item, dict):
-                ok_item_scope, _, _ = resolve_brand_tenant_scope(handler, item)
+                ok_item_scope, item_slug, _ = resolve_brand_tenant_scope(handler, item)
                 if not ok_item_scope:
                     return None
+                item_brand_scopes[item_idx] = item_slug
     tdir = tenant_dir(tenant_id, create=True)
     out_dir = ensure_within_data_dir(safe_join(tdir, "print_pack"), base_dir=tdir)
     os.makedirs(out_dir, exist_ok=True)
@@ -560,6 +591,7 @@ def _resolve_output_target(
         tenant_id,
         tenant_slug,
         matter_id=None,
+        item_brand_scopes=item_brand_scopes,
     )
 
 
@@ -610,12 +642,26 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         try:
             entry = resolve_template_entry(t_key)
             canonical_name = f"print_pack_{entry['key']}"
+            req_white_label = bool(white_label) or bool(payload.get("white_label", False))
+            resolved_brand: tuple[dict[str, str], bool] | None = None
+            effective_slug = tenant_slug
+            effective_wl = req_white_label
+            if compile_print_pack is _ORIG_COMPILE_PRINT_PACK:
+                resolved_brand = branding.resolve_matter_brand(
+                    entity,
+                    brand_override=brand_override,
+                    white_label=req_white_label,
+                    tenant_id=tenant_id,
+                    tenant_slug=tenant_slug,
+                )
+                effective_slug = resolved_brand[0].get("tenant_slug") or tenant_slug
+                effective_wl = resolved_brand[1]
             merged_payload = template_schemas.load_merged_tenant_payload(
-                tenant_slug or tenant_id,
+                effective_slug or tenant_id,
                 canonical_name,
                 payload,
-                fallback_tenant_id=tenant_id if tenant_slug else None,
-                white_label=white_label,
+                fallback_tenant_id=tenant_id if effective_slug else None,
+                white_label=effective_wl,
             )
             schema_errors = template_schemas.validate_template_payload(canonical_name, merged_payload)
             if schema_errors:
@@ -644,9 +690,9 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                     out_pdf,
                     entity=entity,
                     brand_override=brand_override,
-                    white_label=white_label,
+                    white_label=effective_wl,
                     tenant_id=tenant_id,
-                    tenant_slug=tenant_slug,
+                    tenant_slug=effective_slug,
                     matter_id=resolved_matter_id,
                     output_mode=output_mode,
                     page_size=page_size,
@@ -654,6 +700,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                     created_at=created_at,
                     strict_warnings=strict_warnings_opt,
                     persist_to_storage=True,
+                    resolved_brand=resolved_brand,
+                    payload_already_merged=True,
                 )
         except LookupError as exc:
             handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
@@ -676,6 +724,7 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
 
     items = body.get("items")
     sanitized_items: list[Any] = []
+    resolved_brands: list[tuple[dict[str, str], bool] | None] = []
     if isinstance(items, list):
         wl_locked = is_white_label_locked(
             handler,
@@ -683,6 +732,17 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             tenant_slug=tenant_slug,
             entity=entity,
         )
+        cached_item_scopes = getattr(target, "item_brand_scopes", None)
+        matter_cache: dict[tuple[str | None, str], tuple[str, dict[str, Any]]] = {}
+        target_matter_state = getattr(target, "matter_state", None)
+        if resolved_matter_id and isinstance(target_matter_state, dict):
+            matter_cache[(tenant_id, resolved_matter_id)] = (resolved_matter_id, target_matter_state)
+        brand_cache: dict[
+            tuple[str, str | None, bool, str | None, str | None], tuple[dict[str, str], bool]
+        ] = {}
+        defaults_cache: dict[tuple[str | None, str, str | None, bool], dict[str, Any]] = {}
+        can_preresolve_brand = compile_print_pack is _ORIG_COMPILE_PRINT_PACK
+
         for item_index, item in enumerate(items):
             if not isinstance(item, dict):
                 handler._send_json(
@@ -690,9 +750,12 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                     {"status": "ERROR", "error": f"Batch item {item_index} must be a JSON object"},
                 )
                 return True
-            ok_item_scope, item_slug, _ = resolve_brand_tenant_scope(handler, item)
-            if not ok_item_scope:
-                return True
+            if cached_item_scopes is not None and item_index in cached_item_scopes:
+                item_slug = cached_item_scopes[item_index]
+            else:
+                ok_item_scope, item_slug, _ = resolve_brand_tenant_scope(handler, item)
+                if not ok_item_scope:
+                    return True
             item_entity = item.get("entity")
             if item_entity is not None and str(item_entity).strip() != "":
                 if not db.require_avenue_access(handler, str(item_entity)):
@@ -708,46 +771,50 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 except ValueError as exc:
                     handler._send_json(400, {"status": "ERROR", "error": str(exc)})
                     return True
-                ok_matter_access, scoped_mid = db.check_matter_access(handler, item_mid)
-                if not ok_matter_access:
-                    return True
-                item_resolved_mid = scoped_mid or item_mid
-                try:
-                    with db.STATE_LOCK:
-                        item_state = db.get_state(tenant_id, item_resolved_mid)
-                except LookupError:
-                    handler._send_json(
-                        404,
-                        {
-                            "status": "ERROR",
-                            "error": "matter_not_found",
-                            "matter_id": item_resolved_mid,
-                        },
-                    )
-                    return True
-                item_matter_entity = str(item_entity or item_state.get("entity") or entity)
-                if not db.require_avenue_access(handler, item_matter_entity):
-                    return True
-                try:
-                    with db.STATE_LOCK:
-                        fresh_item_state = db.get_state(tenant_id, item_resolved_mid)
-                        ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                            "POST /api/print-pack/batch", fresh_item_state, matter_id=item_resolved_mid
-                        )
+                cached_matter = matter_cache.get((tenant_id, item_mid))
+                if cached_matter is not None:
+                    item_resolved_mid, item_state = cached_matter
+                    item_matter_entity = str(item_entity or item_state.get("entity") or entity)
+                    if not db.require_avenue_access(handler, item_matter_entity):
+                        return True
+                else:
+                    ok_matter_access, scoped_mid = db.check_matter_access(handler, item_mid)
+                    if not ok_matter_access:
+                        return True
+                    item_resolved_mid = scoped_mid or item_mid
+                    cached_scoped = matter_cache.get((tenant_id, item_resolved_mid))
+                    if cached_scoped is not None:
+                        item_resolved_mid, item_state = cached_scoped
+                        matter_cache[(tenant_id, item_mid)] = cached_scoped
+                        item_matter_entity = str(item_entity or item_state.get("entity") or entity)
+                        if not db.require_avenue_access(handler, item_matter_entity):
+                            return True
+                    else:
+                        try:
+                            with db.STATE_LOCK:
+                                item_state = db.get_state(tenant_id, item_resolved_mid)
+                                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                                    "POST /api/print-pack/batch", item_state, matter_id=item_resolved_mid
+                                )
+                        except LookupError:
+                            handler._send_json(
+                                404,
+                                {
+                                    "status": "ERROR",
+                                    "error": "matter_not_found",
+                                    "matter_id": item_resolved_mid,
+                                },
+                            )
+                            return True
+                        item_matter_entity = str(item_entity or item_state.get("entity") or entity)
+                        if not db.require_avenue_access(handler, item_matter_entity):
+                            return True
                         if not ok_guard:
                             handler._send_json(guard_code, guard_err)
                             return True
-                        item_state = fresh_item_state
-                except LookupError:
-                    handler._send_json(
-                        404,
-                        {
-                            "status": "ERROR",
-                            "error": "matter_not_found",
-                            "matter_id": item_resolved_mid,
-                        },
-                    )
-                    return True
+                        entry_cached = (item_resolved_mid, item_state)
+                        matter_cache[(tenant_id, item_resolved_mid)] = entry_cached
+                        matter_cache[(tenant_id, item_mid)] = entry_cached
                 item_resolved_entity = item_matter_entity
                 item_copy["matter_id"] = item_resolved_mid
                 if item_entity is None or str(item_entity).strip() == "":
@@ -760,27 +827,80 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             item_t_key = str(item_copy.get("template") or item_copy.get("template_key") or "").strip()
             item_raw_payload = item_copy.get("payload") if isinstance(item_copy.get("payload"), dict) else {}
             item_effective_slug = item_slug or tenant_slug
+            item_wl_locked = wl_locked or is_white_label_locked(
+                handler,
+                tenant_id=tenant_id,
+                tenant_slug=item_effective_slug,
+                entity=item_resolved_entity,
+            )
             try:
                 item_entry = resolve_template_entry(item_t_key)
                 item_canonical_name = f"print_pack_{item_entry['key']}"
-                item_white_label = resolve_effective_white_label(
-                    handler,
-                    tenant_id=tenant_id,
-                    tenant_slug=item_effective_slug,
-                    entity=item_resolved_entity,
-                    requested_white_label=(
-                        item_copy.get("white_label")
-                        if item_copy.get("white_label") is not None
-                        else item_raw_payload.get("white_label")
-                    ),
-                    default_white_label=white_label,
-                )
-                item_merged_payload = template_schemas.load_merged_tenant_payload(
-                    item_effective_slug or tenant_id,
-                    item_canonical_name,
-                    item_raw_payload,
-                    fallback_tenant_id=tenant_id if item_effective_slug else None,
-                    white_label=item_white_label,
+                if item_wl_locked:
+                    item_white_label = True
+                else:
+                    item_white_label = resolve_effective_white_label(
+                        handler,
+                        tenant_id=tenant_id,
+                        tenant_slug=item_effective_slug,
+                        entity=item_resolved_entity,
+                        requested_white_label=(
+                            item_copy.get("white_label")
+                            if item_copy.get("white_label") is not None
+                            else item_raw_payload.get("white_label")
+                        ),
+                        default_white_label=white_label,
+                    )
+                item_req_wl = bool(item_white_label) or bool(item_raw_payload.get("white_label", False))
+                item_brand_override = item_copy.get("brand_override", brand_override)
+                item_resolved_brand: tuple[dict[str, str], bool] | None = None
+                item_brand_slug = item_effective_slug
+                item_effective_wl = item_req_wl
+                if can_preresolve_brand:
+                    if isinstance(item_brand_override, (str, type(None))):
+                        bkey = (
+                            item_resolved_entity,
+                            item_brand_override,
+                            item_req_wl,
+                            tenant_id,
+                            item_effective_slug,
+                        )
+                        if bkey not in brand_cache:
+                            brand_cache[bkey] = branding.resolve_matter_brand(
+                                item_resolved_entity,
+                                brand_override=item_brand_override,
+                                white_label=item_req_wl,
+                                tenant_id=tenant_id,
+                                tenant_slug=item_effective_slug,
+                            )
+                        item_resolved_brand = brand_cache[bkey]
+                    else:
+                        item_resolved_brand = branding.resolve_matter_brand(
+                            item_resolved_entity,
+                            brand_override=item_brand_override,
+                            white_label=item_req_wl,
+                            tenant_id=tenant_id,
+                            tenant_slug=item_effective_slug,
+                        )
+                    item_brand_slug = item_resolved_brand[0].get("tenant_slug") or item_effective_slug
+                    item_effective_wl = item_resolved_brand[1]
+
+                primary_tid = item_brand_slug or tenant_id
+                fallback_tid = tenant_id if item_brand_slug else None
+                dkey = (primary_tid, item_canonical_name, fallback_tid, item_effective_wl)
+                if dkey not in defaults_cache:
+                    defaults_cache[dkey] = template_schemas.load_merged_tenant_payload(
+                        primary_tid,
+                        item_canonical_name,
+                        {},
+                        fallback_tenant_id=fallback_tid,
+                        white_label=item_effective_wl,
+                    )
+                item_base_defaults = defaults_cache[dkey]
+                item_merged_payload = (
+                    template_schemas.deep_merge_payload(item_base_defaults, item_raw_payload)
+                    if item_raw_payload
+                    else copy.deepcopy(item_base_defaults)
                 )
             except LookupError as exc:
                 handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})
@@ -809,14 +929,10 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
             item_copy["payload"] = item_merged_payload
             if item_slug is not None:
                 item_copy["tenant_slug"] = item_slug
-            if wl_locked or is_white_label_locked(
-                handler,
-                tenant_id=tenant_id,
-                tenant_slug=item_effective_slug,
-                entity=item_resolved_entity,
-            ):
+            if item_wl_locked:
                 item_copy["white_label"] = True
             sanitized_items.append(item_copy)
+            resolved_brands.append(item_resolved_brand)
     try:
         with contextlib.ExitStack() as stack:
             batch_out_dir = (
@@ -837,6 +953,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 created_at=created_at,
                 strict_warnings=strict_warnings_opt,
                 persist_to_storage=True,
+                resolved_brands=resolved_brands,
+                payload_already_merged=True,
             )
     except LookupError as exc:
         handler._send_json(404, {"status": "ERROR", "error": "tenant_not_found", "detail": str(exc)})

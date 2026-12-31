@@ -1,6 +1,7 @@
 """Tests for the Commercial Print Pack Typst 0.15.1 templates and backend wiring."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -1321,3 +1322,322 @@ def test_print_pack_standalone_without_matter_id_unchanged_and_merges_batch_defa
     assert persist_calls == []
     assert captured_payloads and captured_payloads[0]["card_mode"] == "rack_card"
     assert captured_payloads[0]["person_name"] == "Default Operator"
+
+
+# ----------------------------------------------------------------------------
+# Lookup Deduplication & SQLite / STATE_LOCK Regression Tests
+# ----------------------------------------------------------------------------
+
+
+class _CountingLock:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+        self.acquisitions = 0
+
+    def __enter__(self) -> Any:
+        self.acquisitions += 1
+        return self._inner.__enter__()
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        return self._inner.__exit__(exc_type, exc, tb)
+
+
+def _install_db_and_lookup_counters(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    counts: dict[str, Any] = {
+        "selects": 0,
+        "state_locks": 0,
+        "get_state": 0,
+        "check_matter_access": 0,
+        "resolve_matter_brand": 0,
+        "resolve_brand_tenant_scope": 0,
+        "resolve_unified_template_payload": 0,
+    }
+
+    real_get_conn = db.get_conn
+
+    @contextlib.contextmanager
+    def _traced_get_conn(*args: Any, **kwargs: Any) -> Any:
+        with real_get_conn(*args, **kwargs) as conn:
+            def _trace(sql: str) -> None:
+                if sql.lstrip().upper().startswith("SELECT"):
+                    counts["selects"] += 1
+
+            conn.set_trace_callback(_trace)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(db, "get_conn", _traced_get_conn)
+
+    counting_lock = _CountingLock(db.STATE_LOCK)
+    monkeypatch.setattr(db, "STATE_LOCK", counting_lock)
+    counts["_lock"] = counting_lock
+
+    real_get_state = db.get_state
+
+    def _counted_get_state(*args: Any, **kwargs: Any) -> Any:
+        counts["get_state"] += 1
+        return real_get_state(*args, **kwargs)
+
+    monkeypatch.setattr(db, "get_state", _counted_get_state)
+
+    real_check_access = db.check_matter_access
+
+    def _counted_check_access(*args: Any, **kwargs: Any) -> Any:
+        counts["check_matter_access"] += 1
+        return real_check_access(*args, **kwargs)
+
+    monkeypatch.setattr(db, "check_matter_access", _counted_check_access)
+
+    real_resolve_brand = print_pack.branding.resolve_matter_brand
+
+    def _counted_resolve_brand(*args: Any, **kwargs: Any) -> Any:
+        counts["resolve_matter_brand"] += 1
+        return real_resolve_brand(*args, **kwargs)
+
+    monkeypatch.setattr(print_pack.branding, "resolve_matter_brand", _counted_resolve_brand)
+
+    real_scope = print_pack.resolve_brand_tenant_scope
+
+    def _counted_scope(*args: Any, **kwargs: Any) -> Any:
+        counts["resolve_brand_tenant_scope"] += 1
+        return real_scope(*args, **kwargs)
+
+    monkeypatch.setattr(print_pack, "resolve_brand_tenant_scope", _counted_scope)
+
+    real_unified = doc_helpers.resolve_unified_template_payload
+
+    def _counted_unified(*args: Any, **kwargs: Any) -> Any:
+        counts["resolve_unified_template_payload"] += 1
+        return real_unified(*args, **kwargs)
+
+    monkeypatch.setattr(doc_helpers, "resolve_unified_template_payload", _counted_unified)
+    return counts
+
+
+def _reset_counts(counts: dict[str, Any]) -> None:
+    for key in (
+        "selects",
+        "get_state",
+        "check_matter_access",
+        "resolve_matter_brand",
+        "resolve_brand_tenant_scope",
+        "resolve_unified_template_payload",
+    ):
+        counts[key] = 0
+    counts["_lock"].acquisitions = 0
+
+
+def test_print_pack_deduplicates_single_and_batch_matter_brand_and_payload_lookups(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_rbac_db(monkeypatch, tmp_path)
+    _stub_typst_compile(monkeypatch)
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: False)
+
+    tenant_id = "alpha"
+    shared_mid = "MAT-20261231-100"
+    distinct_mids = [f"MAT-20261231-20{i}" for i in range(10)]
+    db.create_matter(tenant_id, shared_mid, entity="FieldIT", nickname="Shared Matter")
+    for idx, mid in enumerate(distinct_mids):
+        db.create_matter(tenant_id, mid, entity="FieldIT", nickname=f"Distinct Matter {idx}")
+    db.upsert_tenant_template_default(
+        tenant_id,
+        "print_pack_datasheet",
+        {"subtitle": "Merged Tenant Subtitle"},
+        enabled=True,
+    )
+
+    fieldit_op = db.AuthPrincipal(
+        user_id="op-alpha-dedup",
+        tenant_id=tenant_id,
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    counts = _install_db_and_lookup_counters(monkeypatch)
+
+    # 1. Single compile with matter_id: 1 STATE_LOCK, 1 get_state, 1 brand, 1 unified merge
+    _reset_counts(counts)
+    h_single = _FakeHandler(tenant_id=tenant_id, principal=fieldit_op)
+    assert print_pack.handle_post_print_pack(
+        h_single,
+        "/api/print-pack/compile",
+        {
+            "matter_id": shared_mid,
+            "template": "datasheet",
+            "entity": "FieldIT",
+            "white_label": True,
+            "filename_prefix": f"{shared_mid}_single_dedup",
+            "payload": {"title": "Single Dedup"},
+        },
+    ) is True
+    assert h_single.status_code == 200
+    assert counts["_lock"].acquisitions == 1
+    assert counts["get_state"] == 1
+    assert counts["check_matter_access"] == 1
+    assert counts["resolve_matter_brand"] == 1
+    assert counts["resolve_unified_template_payload"] == 1
+    assert counts["selects"] <= 18
+    assert (data_dir / "tenants" / tenant_id / shared_mid / f"{shared_mid}_single_dedup.pdf").is_file()
+
+    # 2. 10-item batch sharing one matter_id: 1 STATE_LOCK, 1 get_state, 1 brand, 11 scope checks
+    _reset_counts(counts)
+    shared_items = [
+        {
+            "template": "datasheet",
+            "matter_id": shared_mid,
+            "filename_prefix": f"{shared_mid}_shared_{i}",
+            "payload": {"title": f"Shared Item {i}"},
+        }
+        for i in range(10)
+    ]
+    h_shared = _FakeHandler(tenant_id=tenant_id, principal=fieldit_op)
+    assert print_pack.handle_post_print_pack(
+        h_shared,
+        "/api/print-pack/batch",
+        {"entity": "FieldIT", "white_label": True, "items": shared_items},
+    ) is True
+    assert h_shared.status_code == 200
+    assert h_shared.payload["count"] == 10
+    assert counts["_lock"].acquisitions == 1
+    assert counts["get_state"] == 1
+    assert counts["check_matter_access"] == 1
+    assert counts["resolve_matter_brand"] == 1
+    assert counts["resolve_brand_tenant_scope"] == 11
+    assert counts["resolve_unified_template_payload"] == 1
+    assert counts["selects"] <= 55
+    for i in range(10):
+        assert (data_dir / "tenants" / tenant_id / shared_mid / f"{shared_mid}_shared_{i}.pdf").is_file()
+
+    # 3. 10-item batch across 10 distinct matter_ids: 10 STATE_LOCKs (not 20), 1 brand
+    _reset_counts(counts)
+    distinct_items = [
+        {
+            "template": "datasheet",
+            "matter_id": mid,
+            "filename_prefix": f"{mid}_distinct_{i}",
+            "payload": {"title": f"Distinct Item {i}"},
+        }
+        for i, mid in enumerate(distinct_mids)
+    ]
+    h_distinct = _FakeHandler(tenant_id=tenant_id, principal=fieldit_op)
+    assert print_pack.handle_post_print_pack(
+        h_distinct,
+        "/api/print-pack/batch",
+        {"entity": "FieldIT", "white_label": True, "items": distinct_items},
+    ) is True
+    assert h_distinct.status_code == 200
+    assert h_distinct.payload["count"] == 10
+    assert counts["_lock"].acquisitions == 10
+    assert counts["get_state"] == 10
+    assert counts["check_matter_access"] == 10
+    assert counts["resolve_matter_brand"] == 1
+    assert counts["resolve_brand_tenant_scope"] == 11
+    assert counts["resolve_unified_template_payload"] == 1
+    assert counts["selects"] <= 110
+    for i, mid in enumerate(distinct_mids):
+        assert (data_dir / "tenants" / tenant_id / mid / f"{mid}_distinct_{i}.pdf").is_file()
+
+
+def test_print_pack_dedup_preserves_per_item_avenue_wl_lock_and_direct_compile_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_rbac_db(monkeypatch, tmp_path)
+    calls: list[list[str]] = []
+    _stub_typst_compile(monkeypatch, calls)
+    monkeypatch.setattr(doc_helpers, "is_s3_enabled", lambda: False)
+
+    tenant_id = "alpha"
+    mid = "MAT-20261231-300"
+    db.create_matter(tenant_id, mid, entity="FieldIT", nickname="Shared Avenue Matter")
+    db.upsert_tenant_template_default(
+        tenant_id,
+        "print_pack_cards",
+        {"card_mode": "rack_card", "person_name": "Direct Default Person"},
+        enabled=True,
+    )
+
+    fieldit_op = db.AuthPrincipal(
+        user_id="op-alpha-wl",
+        tenant_id=tenant_id,
+        role=db.ROLE_TENANT_OPERATOR,
+        allowed_avenues=("FieldIT",),
+        auth_method="tenant_api_key",
+    )
+
+    # 1. Shared matter_id with per-item entity override still fails closed with 403 FORBIDDEN_AVENUE
+    h_avenue = _FakeHandler(tenant_id=tenant_id, principal=fieldit_op)
+    assert print_pack.handle_post_print_pack(
+        h_avenue,
+        "/api/print-pack/batch",
+        {
+            "entity": "FieldIT",
+            "items": [
+                {"template": "datasheet", "matter_id": mid, "payload": {"title": "OK Item"}},
+                {
+                    "template": "datasheet",
+                    "matter_id": mid,
+                    "entity": "SpatialOps",
+                    "payload": {"title": "Denied Override"},
+                },
+            ],
+        },
+    ) is True
+    assert h_avenue.status_code == 403
+    assert h_avenue.payload["error"] == "FORBIDDEN_AVENUE"
+    assert calls == []
+
+    # 2. White-label lock forces white_label=True before brand and default resolution in batch
+    h_wl = _FakeHandler(tenant_id=tenant_id, principal=fieldit_op)
+    assert print_pack.handle_post_print_pack(
+        h_wl,
+        "/api/print-pack/batch",
+        {
+            "entity": "FieldIT",
+            "white_label": False,
+            "items": [
+                {
+                    "template": "datasheet",
+                    "matter_id": mid,
+                    "white_label": False,
+                    "filename_prefix": f"{mid}_wl_locked",
+                    "payload": {"title": "SpatialOps Scrub Check"},
+                }
+            ],
+        },
+    ) is True
+    assert h_wl.status_code == 200
+    assert h_wl.payload["items"][0]["white_label"] is True
+    assert h_wl.payload["items"][0]["brand"] == "it_whitelabel"
+
+    # 3. Direct compile_print_pack call without new kwargs still resolves brand and merges tenant defaults
+    captured_payloads: list[dict[str, Any]] = []
+    real_sanitize = print_pack.sanitize_print_pack_payload
+
+    def _spy_sanitize(payload: dict[str, Any] | None, **kwargs: Any) -> dict[str, Any]:
+        captured_payloads.append(dict(payload or {}))
+        return real_sanitize(payload, **kwargs)
+
+    monkeypatch.setattr(print_pack, "sanitize_print_pack_payload", _spy_sanitize)
+
+    direct_pdf = tmp_path / "direct_defaults.pdf"
+    res = print_pack.compile_print_pack(
+        "cards",
+        {},
+        str(direct_pdf),
+        entity="FieldIT",
+        white_label=True,
+        tenant_id=tenant_id,
+        creation_timestamp=0,
+    )
+    assert res["status"] == "PASS"
+    assert res["white_label"] is True
+    assert res["brand"] == "it_whitelabel"
+    assert captured_payloads
+    assert captured_payloads[0]["card_mode"] == "rack_card"
+    assert captured_payloads[0]["person_name"] == "Direct Default Person"
