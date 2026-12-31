@@ -194,6 +194,10 @@ def test_html_versioned_asset_references_match_sw_precache_urls() -> None:
         refs = re.findall(r'(?:href|src)=["\'](/[^"\'#]+)["\']', page.read_text(encoding="utf-8"))
         for ref in refs:
             path_only = urllib.parse.urlsplit(ref).path
+            if path_only == "/" or path_only.endswith(".html"):
+                # HTML navigation links (e.g. '/?desktop=1') carry route query params and
+                # are resolved by pathname (ignoreSearch: true) in sw.js, not ?v=* asset queries.
+                continue
             expected = precache_by_path.get(path_only)
             if expected is None:
                 continue
