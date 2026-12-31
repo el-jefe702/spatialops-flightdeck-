@@ -899,8 +899,157 @@ def test_multiprocess_concurrent_publishes_never_prune_active_release_or_dangle_
     assert (bundle_link / "brand.css").is_file()
     assert (bundle_link / "brand.json").is_file()
 
-    releases_root = tenants_dir / ".releases"
-    remaining = sorted(os.listdir(releases_root))
+    tenant_releases = tenants_dir / ".releases" / slug
+    remaining = sorted(os.listdir(tenant_releases))
     assert remaining == [final_target.name], (
-        f"Expected only active release {final_target.name!r} in .releases, found {remaining!r}"
+        f"Expected only active release {final_target.name!r} in .releases/{slug}, found {remaining!r}"
+    )
+
+
+def test_prune_old_releases_cleans_legacy_flat_dirs_without_touching_siblings_or_live_targets(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Legacy flat releases for slug are cleaned without deleting sibling slugs, live symlink targets, or .staging-* dirs."""
+    _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_dir = tmp_path / "tenants"
+
+    with db.STATE_LOCK:
+        db.upsert_tenant_brand("acme", _sample_tenant_config("Acme Field Networks"))
+        db.upsert_tenant_brand("acme-west", _sample_tenant_config("Acme West Operations"))
+
+    releases_root = tenants_dir / ".releases"
+    releases_root.mkdir(parents=True, exist_ok=True)
+
+    # Legacy flat release for acme (not pointed to by any symlink) -> should be cleaned.
+    stale_acme_legacy = releases_root / "acme-0123456789ab-12345-deadbeef"
+    stale_acme_legacy.mkdir()
+    (stale_acme_legacy / "brand.css").write_text("/* old */", encoding="utf-8")
+
+    # Legacy flat release for acme-west pointed to by live symlink -> must NEVER be deleted.
+    live_west_legacy = releases_root / "acme-west-abcdef012345-54321-cafebabe"
+    live_west_legacy.mkdir()
+    (live_west_legacy / "brand.css").write_text("/* west live */", encoding="utf-8")
+    os.symlink(
+        os.path.relpath(live_west_legacy, tenants_dir),
+        tenants_dir / "acme-west",
+    )
+
+    # Non-live legacy flat release for acme-west -> must NOT be deleted when publishing acme.
+    other_west_legacy = releases_root / "acme-west-fedcba987654-11111-00112233"
+    other_west_legacy.mkdir()
+
+    # Active staging dir inside .releases/acme/ -> must NOT be deleted by pruning.
+    acme_staging = releases_root / "acme" / ".staging-acme-inprogress"
+    acme_staging.mkdir(parents=True)
+
+    res = brand_publisher.publish_tenant_brand("acme", output_dir=str(tenants_dir))
+    assert res["status"] == "published"
+    acme_link = tenants_dir / "acme"
+    assert acme_link.is_symlink()
+    acme_target = acme_link.resolve()
+    assert acme_target.is_dir()
+    assert acme_target.parent == (releases_root / "acme").resolve()
+
+    # Stale legacy flat dir for acme is pruned; sibling & staging dirs remain untouched.
+    assert not stale_acme_legacy.exists()
+    assert live_west_legacy.is_dir()
+    assert (tenants_dir / "acme-west").resolve() == live_west_legacy.resolve()
+    assert other_west_legacy.is_dir()
+    assert acme_staging.is_dir()
+
+    # Direct check: a legacy flat dir matching acme's regex that IS a live symlink target is never deleted.
+    live_acme_legacy = releases_root / "acme-aaaaaaaaaaaa-99999-bbbbbbbb"
+    live_acme_legacy.mkdir()
+    os.symlink(
+        os.path.relpath(live_acme_legacy, tenants_dir),
+        tenants_dir / "acme-live-alias",
+    )
+    brand_publisher._prune_old_releases(
+        str(releases_root),
+        "acme",
+        acme_target.name,
+        tenants_root=str(tenants_dir),
+    )
+    assert live_acme_legacy.is_dir(), "Live symlink target matching legacy regex must never be pruned"
+
+
+def test_post_swap_prune_oserror_logs_warning_and_keeps_publish_intact(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An OSError during post-swap _prune_old_releases logs a warning to stderr and completes the publish."""
+    _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_dir = tmp_path / "tenants"
+    with db.STATE_LOCK:
+        db.upsert_tenant_brand("prune-warn", _sample_tenant_config("Prune Warn Co"))
+
+    def _boom_prune(*args: Any, **kwargs: Any) -> None:
+        raise OSError("simulated prune permission denied")
+
+    monkeypatch.setattr(brand_publisher, "_prune_old_releases", _boom_prune)
+
+    res = brand_publisher.publish_tenant_brand("prune-warn", output_dir=str(tenants_dir))
+    assert res["status"] == "published"
+    assert res["published"] is True
+
+    captured = capsys.readouterr()
+    assert "failed to prune old releases" in captured.err
+    assert "simulated prune permission denied" in captured.err
+
+    link = tenants_dir / "prune-warn"
+    assert link.is_symlink()
+    assert link.resolve().is_dir()
+    assert (link / "brand.css").is_file()
+
+
+def test_post_swap_format_mtime_exception_preserves_live_release_and_symlink(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A post-swap exception in _format_utc_mtime surfaces to caller without deleting the live release_dir."""
+    _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_dir = tmp_path / "tenants"
+    with db.STATE_LOCK:
+        db.upsert_tenant_brand("post-swap-err", _sample_tenant_config("Post Swap Err Co"))
+
+    def _boom_mtime(_path: str) -> str:
+        raise RuntimeError("simulated post-swap stat failure")
+
+    monkeypatch.setattr(brand_publisher, "_format_utc_mtime", _boom_mtime)
+
+    with pytest.raises(RuntimeError, match="simulated post-swap stat failure"):
+        brand_publisher.publish_tenant_brand("post-swap-err", output_dir=str(tenants_dir))
+
+    link = tenants_dir / "post-swap-err"
+    assert link.is_symlink(), "Live symlink must remain after post-swap exception"
+    target = link.resolve()
+    assert target.is_dir(), f"Live release_dir was deleted after post-swap exception -> {target}"
+    assert (link / "brand.css").is_file()
+    assert (link / "brand.json").is_file()
+
+
+def test_pre_swap_exception_still_cleans_up_unswapped_release_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A pre-swap exception (before symlink swap succeeds) still cleans up the unswapped release_dir."""
+    _setup_isolated_env(monkeypatch, tmp_path)
+    tenants_dir = tmp_path / "tenants"
+    with db.STATE_LOCK:
+        db.upsert_tenant_brand("pre-swap-err", _sample_tenant_config("Pre Swap Err Co"))
+
+    def _boom_swap(_target: str, _release: str) -> None:
+        raise OSError("simulated atomic swap failure")
+
+    monkeypatch.setattr(brand_publisher, "_atomic_swap_symlink", _boom_swap)
+
+    with pytest.raises(OSError, match="simulated atomic swap failure"):
+        brand_publisher.publish_tenant_brand("pre-swap-err", output_dir=str(tenants_dir))
+
+    tenant_releases = tenants_dir / ".releases" / "pre-swap-err"
+    assert tenant_releases.is_dir()
+    assert list(tenant_releases.iterdir()) == [], (
+        "Unswapped release_dir should be cleaned up when _atomic_swap_symlink fails"
     )
