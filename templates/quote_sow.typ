@@ -217,43 +217,13 @@
 
 #section_bar("04", "Commercial Acceptance & Authorization")
 
-#block(
-  width: 100%,
-  fill: surface_light,
-  stroke: 0.6pt + border_subtle,
-  radius: 4pt,
-  inset: 10pt,
-  breakable: false,
-)[
-  #text(font: body_stack, size: 8.4pt, fill: text_secondary)[#acceptance_statement]
-  #v(10pt)
-  #grid(
-    columns: (1fr, 1fr),
-    gutter: 18pt,
-    [
-      #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_panel)[ACCEPTED BY CLIENT · #client_name]
-      #v(18pt)
-      #line(length: 100%, stroke: 0.6pt + brand_panel)
-      #v(2pt)
-      #grid(
-        columns: (1fr, auto),
-        text(font: body_stack, size: 7.5pt, fill: text_secondary)[#client_contact],
-        text(font: mono_stack, size: 7pt, fill: text_secondary)[Date: \_\_\_\_\_\_\_\_\_\_\_\_],
-      )
-    ],
-    [
-      #text(font: mono_stack, size: 6.8pt, weight: "bold", fill: brand_panel)[AUTHORIZED BY PROVIDER · #brand_name]
-      #v(18pt)
-      #line(length: 100%, stroke: 0.6pt + brand_panel)
-      #v(2pt)
-      #grid(
-        columns: (1fr, auto),
-        text(font: body_stack, size: 7.5pt, fill: text_secondary)[#provider_rep],
-        text(font: mono_stack, size: 7pt, fill: text_secondary)[Date: \_\_\_\_\_\_\_\_\_\_\_\_],
-      )
-    ],
-  )
-]
+#dual_signoff_block(
+  statement: acceptance_statement,
+  left_heading: [ACCEPTED BY CLIENT · #client_name],
+  right_heading: [AUTHORIZED BY PROVIDER · #brand_name],
+  left_caption: client_contact,
+  right_caption: provider_rep,
+)
 
 #if is_stamped {
   place(bottom + right, dx: -0.05in, dy: -0.05in)[

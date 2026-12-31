@@ -389,3 +389,57 @@
     text(font: mono_stack, size: 6.5pt, weight: "bold", fill: text_col)[#label],
   )
 }
+
+#let dual_signoff_block(
+  statement: "",
+  left_heading: "",
+  right_heading: "",
+  left_caption: "",
+  right_caption: "",
+  show_date: true,
+  compact: false,
+) = {
+  let block_inset = if compact { 9pt } else { 10pt }
+  let col_gutter = if compact { 16pt } else { 18pt }
+  let heading_size = if compact { 6.6pt } else { 6.8pt }
+  let heading_fill = if compact { text_secondary } else { brand_panel }
+  let sig_gap = if compact { 14pt } else { 18pt }
+  let caption_font = if compact { mono_stack } else { body_stack }
+  let caption_size = if compact { 6.6pt } else { 7.5pt }
+
+  let render_party(heading_text, caption_text) = [
+    #text(font: mono_stack, size: heading_size, weight: "bold", fill: heading_fill)[#heading_text]
+    #v(sig_gap)
+    #line(length: 100%, stroke: 0.6pt + brand_panel)
+    #v(2pt)
+    #if show_date [
+      #grid(
+        columns: (1fr, auto),
+        text(font: caption_font, size: caption_size, fill: text_secondary)[#caption_text],
+        text(font: mono_stack, size: 7pt, fill: text_secondary)[Date: \_\_\_\_\_\_\_\_\_\_\_\_],
+      )
+    ] else [
+      #text(font: caption_font, size: caption_size, fill: text_secondary)[#caption_text]
+    ]
+  ]
+
+  block(
+    width: 100%,
+    fill: surface_light,
+    stroke: 0.6pt + border_subtle,
+    radius: 4pt,
+    inset: block_inset,
+    breakable: false,
+  )[
+    #if statement != none and statement != "" [
+      #text(font: body_stack, size: 8.4pt, fill: text_secondary)[#statement]
+      #v(10pt)
+    ]
+    #grid(
+      columns: (1fr, 1fr),
+      gutter: col_gutter,
+      render_party(left_heading, left_caption),
+      render_party(right_heading, right_caption),
+    )
+  ]
+}
