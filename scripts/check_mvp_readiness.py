@@ -77,7 +77,7 @@ STRIPE_INVOICE_REDIRECT_ENV_VARS: tuple[str, ...] = (
 )
 SW_RELATIVE_PATH = pathlib.Path("stitch_spatialops_flightdeck_dashboard") / "sw.js"
 SW_DASHBOARD_DIR = pathlib.Path("stitch_spatialops_flightdeck_dashboard")
-SW_PRECACHE_EXPECTED_COUNT = 12
+SW_PRECACHE_EXPECTED_COUNT = 11
 SW_PRECACHE_RAW_LIMIT_BYTES = 780_000
 SW_PRECACHE_GZIP1_LIMIT_BYTES = 230_000
 
