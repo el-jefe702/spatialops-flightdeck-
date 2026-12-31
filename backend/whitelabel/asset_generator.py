@@ -16,7 +16,6 @@ import base64
 import binascii
 import datetime as dt
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -26,16 +25,16 @@ from typing import Any
 
 try:
     import brand_publisher
-    import colab_cad_client
-    import integrations
+    import colab_cad_client as colab_cad_client
+    import gemini_breaker
     import ollama_helpers
     from colab_cad_client import open_no_redirects, sanitize_error_text
     from doc_helpers import safe_join
     from whitelabel import engine as tb
 except ImportError:  # pragma: no cover - package-style import fallback
     from backend import brand_publisher  # type: ignore[no-redef]
-    from backend import colab_cad_client  # type: ignore[no-redef]
-    from backend import integrations  # type: ignore[no-redef]
+    from backend import colab_cad_client as colab_cad_client  # type: ignore[no-redef]
+    from backend import gemini_breaker  # type: ignore[no-redef]
     from backend import ollama_helpers  # type: ignore[no-redef]
     from backend.colab_cad_client import open_no_redirects, sanitize_error_text  # type: ignore[no-redef]
     from backend.doc_helpers import safe_join  # type: ignore[no-redef]
@@ -324,74 +323,92 @@ def _call_gemini_image_api(
     timeout: float = DEFAULT_GEMINI_IMAGE_TIMEOUT,
 ) -> tuple[bytes, str]:
     """Invoke Gemini :generateContent over stdlib urllib.request with x-goog-api-key."""
-    if colab_cad_client._is_cad_backend_cooling_down("gemini") or integrations.is_gemini_embed_circuit_open():
+    allowed, is_probe = gemini_breaker.acquire_gemini_breaker_slot()
+    if not allowed:
         raise GenerativeProviderError("Gemini circuit breaker open (cooldown active).")
 
-    effective_timeout = ollama_helpers.clamp_timeout_value(
-        timeout,
-        DEFAULT_GEMINI_IMAGE_TIMEOUT,
-        min_value=0.5,
-        max_value=DEFAULT_GEMINI_IMAGE_TIMEOUT,
-    )
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    payload = {
-        "contents": [{"role": "user", "parts": [{"text": scrubbed_prompt}]}],
-        "generationConfig": {
-            "responseModalities": ["IMAGE", "TEXT"],
-        },
-    }
-    body_bytes = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body_bytes,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
+    succeeded = False
+    tripped = False
     try:
-        with open_no_redirects(req, timeout=effective_timeout) as resp:
-            raw_bytes = _read_bounded_image_response(resp, MAX_GEMINI_IMAGE_RESPONSE_BYTES)
-            raw_text = raw_bytes.decode("utf-8", errors="replace")
-    except GenerativeProviderError:
-        raise
-    except urllib.error.HTTPError as exc:
-        status_code = getattr(exc, "code", None)
-        if isinstance(status_code, int) and (status_code == 429 or status_code >= 500):
-            colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
-        err_body = ""
+        effective_timeout = ollama_helpers.clamp_timeout_value(
+            timeout,
+            DEFAULT_GEMINI_IMAGE_TIMEOUT,
+            min_value=0.5,
+            max_value=DEFAULT_GEMINI_IMAGE_TIMEOUT,
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": scrubbed_prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE", "TEXT"],
+            },
+        }
+        body_bytes = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
         try:
-            try:
-                err_raw = exc.read(1024)
-            except TypeError:
-                err_raw = exc.read()
-            err_body = err_raw.decode("utf-8", errors="replace")[:300]
-        except OSError:
+            with open_no_redirects(req, timeout=effective_timeout) as resp:
+                raw_bytes = _read_bounded_image_response(resp, MAX_GEMINI_IMAGE_RESPONSE_BYTES)
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+        except GenerativeProviderError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if gemini_breaker.is_transient_gemini_error(exc):
+                gemini_breaker.trip_gemini_circuit_breaker(
+                    exc,
+                    source="asset_generator gemini",
+                    primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+                )
+                tripped = True
             err_body = ""
-        safe_msg = sanitize_error_text(f"HTTP {exc.code}: {err_body or exc.reason}", secrets=[api_key])
-        raise GenerativeProviderError(f"Gemini image generation failed ({safe_msg}).") from None
-    except Exception as exc:
-        if (
-            isinstance(exc, (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException))
-            and "redirect (" not in str(exc).lower()
-        ):
-            colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
-        safe_msg = sanitize_error_text(exc, secrets=[api_key])
-        raise GenerativeProviderError(f"Gemini image generation unreachable ({safe_msg}).") from None
+            try:
+                try:
+                    err_raw = exc.read(1024)
+                except TypeError:
+                    err_raw = exc.read()
+                err_body = err_raw.decode("utf-8", errors="replace")[:300]
+            except OSError:
+                err_body = ""
+            safe_msg = sanitize_error_text(f"HTTP {exc.code}: {err_body or exc.reason}", secrets=[api_key])
+            raise GenerativeProviderError(f"Gemini image generation failed ({safe_msg}).") from None
+        except Exception as exc:
+            if gemini_breaker.is_transient_gemini_error(exc):
+                gemini_breaker.trip_gemini_circuit_breaker(
+                    exc,
+                    source="asset_generator gemini",
+                    primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+                )
+                tripped = True
+            safe_msg = sanitize_error_text(exc, secrets=[api_key])
+            raise GenerativeProviderError(f"Gemini image generation unreachable ({safe_msg}).") from None
 
-    try:
-        parsed = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        safe_msg = sanitize_error_text(exc, secrets=[api_key])
-        raise GenerativeProviderError(f"Gemini returned invalid JSON ({safe_msg}).") from None
+        try:
+            parsed = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            safe_msg = sanitize_error_text(exc, secrets=[api_key])
+            raise GenerativeProviderError(f"Gemini returned invalid JSON ({safe_msg}).") from None
 
-    if not isinstance(parsed, dict):
-        raise GenerativeProviderError("Gemini returned non-object JSON payload.")
+        if not isinstance(parsed, dict):
+            raise GenerativeProviderError("Gemini returned non-object JSON payload.")
 
-    image_bytes, mime_type = _extract_image_from_gemini_response(parsed)
-    colab_cad_client._clear_cad_backend_cooldown("gemini")
-    return image_bytes, mime_type
+        image_bytes, mime_type = _extract_image_from_gemini_response(parsed)
+        gemini_breaker.record_gemini_breaker_success(is_probe)
+        succeeded = True
+        return image_bytes, mime_type
+    finally:
+        if is_probe and not succeeded and not tripped:
+            gemini_breaker.release_gemini_probe_slot(
+                reopen=True,
+                primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+                reason="asset_generator gemini probe did not complete",
+            )
 
 
 def generate_staged_draft(

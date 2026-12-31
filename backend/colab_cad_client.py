@@ -19,9 +19,11 @@ from typing import Any
 
 try:
     from backend import db as flightdeck_db
+    from backend import gemini_breaker
     from backend import ollama_helpers
 except ImportError:
     import db as flightdeck_db  # type: ignore[no-redef]
+    import gemini_breaker  # type: ignore[no-redef]
     import ollama_helpers  # type: ignore[no-redef]
 
 CAD_SYSTEM_PROMPT = (
@@ -55,25 +57,53 @@ _COLAB_CAD_DEFAULT_TIMEOUT = 15.0
 _GEMINI_CAD_DEFAULT_TIMEOUT = 15.0
 _CAD_UPSTREAM_DEFAULT_COOLDOWN = 15.0
 
+class _CadCooldownDict(dict[str, float]):
+    """Keep Colab CAD cooldown local while proxying 'gemini' to shared gemini_breaker state."""
+
+    def __getitem__(self, key: str) -> float:
+        if key == "gemini":
+            return float(gemini_breaker._BREAKER_STATE.get("trip_until", 0.0))
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if key == "gemini":
+            return float(gemini_breaker._BREAKER_STATE.get("trip_until", 0.0))
+        return super().get(key, default)
+
+    def __setitem__(self, key: str, value: float) -> None:
+        if key == "gemini":
+            val = float(value)
+            gemini_breaker._BREAKER_STATE["trip_until"] = val
+            if val <= 0.0:
+                gemini_breaker._BREAKER_STATE["state"] = "closed"
+                gemini_breaker._BREAKER_STATE["probe_in_flight"] = False
+            else:
+                gemini_breaker._BREAKER_STATE["state"] = "open"
+                gemini_breaker._BREAKER_STATE["probe_in_flight"] = False
+            return
+        super().__setitem__(key, float(value))
+
+
 _OTHER_CAD_MOD = (
     sys.modules.get("backend.colab_cad_client")
     if __name__ == "colab_cad_client"
     else sys.modules.get("colab_cad_client")
 )
 _CAD_BREAKER_LOCK: threading.Lock = getattr(_OTHER_CAD_MOD, "_CAD_BREAKER_LOCK", None) or threading.Lock()
-_CAD_COOLDOWN_UNTIL: dict[str, float] = getattr(_OTHER_CAD_MOD, "_CAD_COOLDOWN_UNTIL", None) or {
-    "colab": 0.0,
-    "gemini": 0.0,
-}
+_EXISTING_CAD_COOLDOWN = getattr(_OTHER_CAD_MOD, "_CAD_COOLDOWN_UNTIL", None)
+_CAD_COOLDOWN_UNTIL: dict[str, float] = (
+    _EXISTING_CAD_COOLDOWN
+    if isinstance(_EXISTING_CAD_COOLDOWN, _CadCooldownDict)
+    else _CadCooldownDict({"colab": float((_EXISTING_CAD_COOLDOWN or {}).get("colab", 0.0))})
+)
 _CAD_COOLDOWN_UNTIL.setdefault("colab", 0.0)
-_CAD_COOLDOWN_UNTIL.setdefault("gemini", 0.0)
 
 
 def reset_cad_circuit_breakers() -> None:
-    """Reset Colab and Gemini CAD cooldown timestamps (used by unit tests)."""
+    """Reset Colab CAD cooldown and the shared Gemini circuit breaker (used by unit tests)."""
     with _CAD_BREAKER_LOCK:
         _CAD_COOLDOWN_UNTIL["colab"] = 0.0
-        _CAD_COOLDOWN_UNTIL["gemini"] = 0.0
+    gemini_breaker.reset_gemini_circuit_breaker()
 
 
 def _clamp_cad_timeout(env_name: str, default: float, max_timeout: float = _CAD_UPSTREAM_MAX_TIMEOUT) -> float:
@@ -82,12 +112,19 @@ def _clamp_cad_timeout(env_name: str, default: float, max_timeout: float = _CAD_
 
 
 def _is_cad_backend_cooling_down(backend: str) -> bool:
+    if backend == "gemini":
+        return gemini_breaker.is_gemini_circuit_open()
     now = time.monotonic()
     with _CAD_BREAKER_LOCK:
         return now < float(_CAD_COOLDOWN_UNTIL.get(backend, 0.0))
 
 
 def _trip_cad_backend_cooldown(backend: str, env_name: str) -> float:
+    if backend == "gemini":
+        return gemini_breaker.trip_gemini_circuit_breaker(
+            source="colab_cad_client gemini",
+            primary_env=env_name,
+        )
     cooldown = ollama_helpers.parse_positive_float_env(env_name, _CAD_UPSTREAM_DEFAULT_COOLDOWN)
     with _CAD_BREAKER_LOCK:
         _CAD_COOLDOWN_UNTIL[backend] = time.monotonic() + cooldown
@@ -95,6 +132,9 @@ def _trip_cad_backend_cooldown(backend: str, env_name: str) -> float:
 
 
 def _clear_cad_backend_cooldown(backend: str) -> None:
+    if backend == "gemini":
+        gemini_breaker.record_gemini_breaker_success(is_probe=True)
+        return
     with _CAD_BREAKER_LOCK:
         _CAD_COOLDOWN_UNTIL[backend] = 0.0
 
@@ -505,45 +545,68 @@ def generate_cad(
                         print(f"[FlightDeck-CAD] Colab unreachable ({safe_msg}); trying Gemini/Ollama.", flush=True)
 
         # 2. Primary cloud path: Gemini API (only when verified INTERNAL)
-        if gemini_key and not _is_cad_backend_cooling_down("gemini"):
+        if gemini_key:
             remaining = deadline - time.monotonic()
             if remaining >= min_stage_budget:
-                try:
-                    gemini_timeout = min(
-                        _clamp_cad_timeout("GEMINI_CAD_TIMEOUT", _GEMINI_CAD_DEFAULT_TIMEOUT),
-                        remaining,
-                    )
-                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
-                    resp = _post_json(
-                        url,
-                        payload={
-                            "systemInstruction": {"parts": [{"text": system_prompt}]},
-                            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-                            "generationConfig": {
-                                "temperature": temperature,
-                                "maxOutputTokens": max_tokens,
+                allowed, is_probe = gemini_breaker.acquire_gemini_breaker_slot()
+                if allowed:
+                    succeeded = False
+                    tripped = False
+                    try:
+                        gemini_timeout = min(
+                            _clamp_cad_timeout("GEMINI_CAD_TIMEOUT", _GEMINI_CAD_DEFAULT_TIMEOUT),
+                            remaining,
+                        )
+                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{gemini_model}:generateContent"
+                        resp = _post_json(
+                            url,
+                            payload={
+                                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                                "generationConfig": {
+                                    "temperature": temperature,
+                                    "maxOutputTokens": max_tokens,
+                                },
                             },
-                        },
-                        headers={"x-goog-api-key": gemini_key},
-                        timeout=gemini_timeout,
-                    )
-                    text = resp["candidates"][0]["content"]["parts"][0]["text"]
-                    _clear_cad_backend_cooldown("gemini")
-                    return {
-                        "backend": "gemini",
-                        "model": gemini_model,
-                        "content": str(text),
-                        "isolated": False,
-                        "isolation_mode": isolation_mode,
-                        "matter_id": resolved_matter_id,
-                    }
-                except Exception as exc:
-                    cooldown = _trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
-                    safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
-                    print(
-                        f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); cooldown {cooldown:.0f}s, falling back to local Ollama.",
-                        flush=True,
-                    )
+                            headers={"x-goog-api-key": gemini_key},
+                            timeout=gemini_timeout,
+                        )
+                        text = resp["candidates"][0]["content"]["parts"][0]["text"]
+                        gemini_breaker.record_gemini_breaker_success(is_probe)
+                        succeeded = True
+                        return {
+                            "backend": "gemini",
+                            "model": gemini_model,
+                            "content": str(text),
+                            "isolated": False,
+                            "isolation_mode": isolation_mode,
+                            "matter_id": resolved_matter_id,
+                        }
+                    except Exception as exc:
+                        safe_msg = sanitize_error_text(exc, secrets=[gemini_key])
+                        if gemini_breaker.is_transient_gemini_error(exc):
+                            cooldown = gemini_breaker.trip_gemini_circuit_breaker(
+                                exc,
+                                source="colab_cad_client gemini",
+                                primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+                            )
+                            tripped = True
+                            print(
+                                f"[FlightDeck-CAD] Gemini unavailable ({safe_msg}); cooldown {cooldown:.0f}s, falling back to local Ollama.",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"[FlightDeck-CAD] Gemini request rejected ({safe_msg}); falling back to local Ollama.",
+                                flush=True,
+                            )
+                    finally:
+                        if is_probe and not succeeded and not tripped:
+                            gemini_breaker.release_gemini_probe_slot(
+                                reopen=True,
+                                primary_env="GEMINI_CAD_CIRCUIT_COOLDOWN",
+                                reason="colab_cad_client gemini probe did not complete",
+                            )
 
     # 3. Local Ollama (mandatory for CLIENT-ISOLATED/unknown matters; fallback for INTERNAL)
     # Routed through shared ollama_helpers.ollama_chat (model resolution + timeout clamp + 15s circuit breaker)

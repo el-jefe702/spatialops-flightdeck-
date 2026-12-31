@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import sys
@@ -22,6 +23,7 @@ for _p in (REPO_ROOT, REPO_ROOT / "backend", REPO_ROOT / "scripts"):
 
 from backend import colab_cad_client  # noqa: E402
 from backend import db  # noqa: E402
+from backend import gemini_breaker  # noqa: E402
 from backend import integrations  # noqa: E402
 from backend import ollama_helpers  # noqa: E402
 from backend.whitelabel import asset_generator  # noqa: E402
@@ -67,6 +69,7 @@ class _ClockProxy:
 
 
 def _reset_all() -> None:
+    gemini_breaker.reset_gemini_circuit_breaker()
     ollama_helpers.reset_ollama_circuit_breaker()
     integrations.reset_embed_circuit_breaker()
     colab_cad_client.reset_cad_circuit_breakers()
@@ -516,3 +519,342 @@ def test_run_onboarding_assist_degrades_to_deterministic_scrape_proposals_when_b
         assert any(item["field"] == "brand_name" for item in payload2["proposed_diff"])
     finally:
         _reset_all()
+
+
+# ---------------------------------------------------------------------------
+# 5. Shared backend/gemini_breaker.py cross-module parity tests
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_breaker_dual_import_shares_lock_and_state() -> None:
+    import gemini_breaker as bare_gb
+
+    assert bare_gb._BREAKER_LOCK is gemini_breaker._BREAKER_LOCK
+    assert bare_gb._BREAKER_STATE is gemini_breaker._BREAKER_STATE
+
+    bare_gb.trip_gemini_circuit_breaker(TimeoutError("dual-import timeout"), cooldown=25.0)
+    assert gemini_breaker.is_gemini_circuit_open() is True
+    assert integrations.is_gemini_embed_circuit_open() is True
+    assert colab_cad_client._is_cad_backend_cooling_down("gemini") is True
+
+    gemini_breaker.reset_gemini_circuit_breaker()
+    assert bare_gb.is_gemini_circuit_open() is False
+
+
+def test_resolve_gemini_cooldown_precedence_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_CIRCUIT_COOLDOWN", raising=False)
+    monkeypatch.delenv("GEMINI_CAD_CIRCUIT_COOLDOWN", raising=False)
+    assert gemini_breaker.resolve_gemini_cooldown() == 15.0
+
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "27.5")
+    assert gemini_breaker.resolve_gemini_cooldown() == 27.5
+    assert gemini_breaker.resolve_gemini_cooldown("GEMINI_CIRCUIT_COOLDOWN") == 27.5
+
+    monkeypatch.setenv("GEMINI_CIRCUIT_COOLDOWN", "19.0")
+    assert gemini_breaker.resolve_gemini_cooldown() == 19.0
+    assert gemini_breaker.resolve_gemini_cooldown("GEMINI_CAD_CIRCUIT_COOLDOWN") == 27.5
+
+    monkeypatch.setenv("GEMINI_CIRCUIT_COOLDOWN", "nan")
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "-5")
+    assert gemini_breaker.resolve_gemini_cooldown() == 15.0
+
+
+@pytest.mark.parametrize(
+    "trip_source",
+    [
+        "cad",
+        "embed_single",
+        "embed_batch",
+        "onboarding",
+        "asset",
+    ],
+)
+def test_tripping_gemini_from_any_caller_fast_fails_all_other_callers_and_updates_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    trip_source: str,
+) -> None:
+    _reset_all()
+    _seed_cad_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_CIRCUIT_COOLDOWN", "30")
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "30")
+    monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+
+    def raise_503(req_or_url: Any, *args: Any, **kwargs: Any) -> Any:
+        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+        if "generativelanguage.googleapis.com" in url:
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", Message(), io.BytesIO(b"upstream 503"))
+        return {"model": "qwen2.5:3b-instruct", "message": {"content": "cube([1,1,1]);"}}
+
+    if trip_source == "cad":
+        monkeypatch.setattr(colab_cad_client, "_post_json", raise_503)
+        out = colab_cad_client.generate_cad("bracket", matter_id="MAT-20261229-001")
+        assert out["backend"] == "ollama-fallback"
+    elif trip_source == "embed_single":
+        monkeypatch.setattr(urllib.request, "urlopen", raise_503)
+        vec, src = integrations.embed_gemini_768("hello")
+        assert vec == [] and src == "gemini_error"
+    elif trip_source == "embed_batch":
+        monkeypatch.setattr(urllib.request, "urlopen", raise_503)
+        res = integrations.embed_gemini_batch(["hello"])
+        assert res == [([], "gemini_error")]
+    elif trip_source == "onboarding":
+        monkeypatch.setattr(onboarding_assist.colab_cad_client, "open_no_redirects", raise_503)
+        res_onb = onboarding_assist._call_gemini_json("sys", [{"role": "user", "content": "hi"}])
+        assert res_onb["ok"] is False and res_onb["error"] == "gemini_request_failed"
+    elif trip_source == "asset":
+        monkeypatch.setattr(asset_generator, "open_no_redirects", raise_503)
+        with pytest.raises(asset_generator.GenerativeProviderError):
+            asset_generator._call_gemini_image_api("logo", model="gemini-2.5-flash-image", api_key="test-gemini-key")
+
+    # Telemetry and open checks must reflect the open shared Gemini breaker
+    assert gemini_breaker.is_gemini_circuit_open() is True
+    assert integrations.is_gemini_embed_circuit_open() is True
+    assert colab_cad_client._is_cad_backend_cooling_down("gemini") is True
+    telemetry = integrations.get_embed_breaker_state()
+    assert telemetry["gemini_embed"]["circuit_open"] is True
+    assert telemetry["gemini_embed"]["cooldown_remaining_s"] > 0.0
+
+    # Now forbid any outbound Gemini network call and verify ALL 5 callers fail fast
+    def forbid_gemini_post(url: str, payload: dict[str, Any], headers: Any = None, timeout: float = 0.0) -> dict[str, Any]:
+        if "generativelanguage.googleapis.com" in url:
+            raise AssertionError("Gemini HTTP request must not be made while shared breaker is open")
+        return {"model": "qwen2.5:3b-instruct", "message": {"content": "cube([2,2,2]);"}}
+
+    def forbid_gemini_open(req: urllib.request.Request, timeout: float = 0.0) -> Any:
+        raise AssertionError("Gemini HTTP request must not be made while shared breaker is open")
+
+    monkeypatch.setattr(colab_cad_client, "_post_json", forbid_gemini_post)
+    monkeypatch.setattr(urllib.request, "urlopen", forbid_gemini_open)
+    monkeypatch.setattr(onboarding_assist.colab_cad_client, "open_no_redirects", forbid_gemini_open)
+    monkeypatch.setattr(asset_generator, "open_no_redirects", forbid_gemini_open)
+
+    # 1. CAD skips Gemini and goes straight to Ollama
+    cad_res = colab_cad_client.generate_cad("bracket", matter_id="MAT-20261229-001")
+    assert cad_res["backend"] == "ollama-fallback"
+    # 2. Single embed fails fast
+    assert integrations.embed_gemini_768("hello") == ([], "gemini_circuit_open")
+    # 3. Batch embed fails fast
+    assert integrations.embed_gemini_batch(["hello", "world"]) == [
+        ([], "gemini_circuit_open"),
+        ([], "gemini_circuit_open"),
+    ]
+    # 4. Onboarding assist fails fast
+    onb_res = onboarding_assist._call_gemini_json("sys", [{"role": "user", "content": "hi"}])
+    assert onb_res["ok"] is False and onb_res["error"] == "gemini_circuit_open"
+    # 5. Asset generator fails fast
+    with pytest.raises(asset_generator.GenerativeProviderError, match="circuit breaker open"):
+        asset_generator._call_gemini_image_api("logo", model="gemini-2.5-flash-image", api_key="test-gemini-key")
+
+
+def test_cross_module_single_flight_half_open_probe_from_cad_blocks_other_callers(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _reset_all()
+    _seed_cad_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
+
+    # Put shared Gemini breaker into expired open state so next caller acquires half-open probe
+    with gemini_breaker._BREAKER_LOCK:
+        gemini_breaker._BREAKER_STATE["trip_until"] = time.monotonic() - 1.0
+        gemini_breaker._BREAKER_STATE["state"] = "open"
+        gemini_breaker._BREAKER_STATE["probe_in_flight"] = False
+
+    entered = threading.Event()
+    release = threading.Event()
+    gemini_calls = {"n": 0}
+    call_lock = threading.Lock()
+
+    def fake_cad_post(url: str, payload: dict[str, Any], headers: Any = None, timeout: float = 0.0) -> dict[str, Any]:
+        if "generativelanguage.googleapis.com" in url:
+            with call_lock:
+                gemini_calls["n"] += 1
+            entered.set()
+            release.wait(timeout=5.0)
+            return {"candidates": [{"content": {"parts": [{"text": "cube([10,10,10]);"}]}}]}
+        raise AssertionError(f"Unexpected fallback call to {url}")
+
+    def forbid_other_open(req: urllib.request.Request, timeout: float = 0.0) -> Any:
+        raise AssertionError("Concurrent caller must fail fast while half-open probe is in flight")
+
+    monkeypatch.setattr(colab_cad_client, "_post_json", fake_cad_post)
+    monkeypatch.setattr(urllib.request, "urlopen", forbid_other_open)
+    monkeypatch.setattr(onboarding_assist.colab_cad_client, "open_no_redirects", forbid_other_open)
+    monkeypatch.setattr(asset_generator, "open_no_redirects", forbid_other_open)
+
+    cad_results: list[dict[str, Any]] = []
+    t1 = threading.Thread(
+        target=lambda: cad_results.append(colab_cad_client.generate_cad("bracket", matter_id="MAT-20261229-001"))
+    )
+    try:
+        t1.start()
+        assert entered.wait(timeout=2.0), "CAD caller did not enter half-open probe"
+
+        # While CAD holds the half-open probe, telemetry reports open and all other modules fail fast
+        assert integrations.get_embed_breaker_state()["gemini_embed"]["circuit_open"] is True
+        assert integrations.embed_gemini_768("probe-blocked") == ([], "gemini_circuit_open")
+        assert integrations.embed_gemini_batch(["probe-blocked"]) == [([], "gemini_circuit_open")]
+        onb = onboarding_assist._call_gemini_json("sys", [{"role": "user", "content": "hi"}])
+        assert onb["ok"] is False and onb["error"] == "gemini_circuit_open"
+        with pytest.raises(asset_generator.GenerativeProviderError, match="circuit breaker open"):
+            asset_generator._call_gemini_image_api("logo", model="gemini-2.5-flash-image", api_key="test-gemini-key")
+        assert gemini_calls["n"] == 1
+
+        # Release probe -> CAD succeeds and closes shared Gemini breaker
+        release.set()
+        t1.join(timeout=5.0)
+        assert len(cad_results) == 1 and cad_results[0]["backend"] == "gemini"
+        assert gemini_breaker.is_gemini_circuit_open() is False
+        assert integrations.get_embed_breaker_state()["gemini_embed"]["circuit_open"] is False
+    finally:
+        release.set()
+        t1.join(timeout=2.0)
+
+
+@pytest.mark.parametrize("status_code", [400, 404])
+def test_non_429_4xx_never_trips_shared_gemini_breaker_in_any_caller(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    status_code: int,
+) -> None:
+    _reset_all()
+    _seed_cad_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_CIRCUIT_COOLDOWN", "30")
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "30")
+    monkeypatch.delenv("FLIGHTDECK_COLAB_URL", raising=False)
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+
+    def raise_4xx(req_or_url: Any, *args: Any, **kwargs: Any) -> Any:
+        url = req_or_url.full_url if hasattr(req_or_url, "full_url") else str(req_or_url)
+        if "generativelanguage.googleapis.com" in url:
+            raise urllib.error.HTTPError(url, status_code, "Client Error", Message(), io.BytesIO(b"bad request"))
+        return {"model": "qwen2.5:3b-instruct", "message": {"content": "cube([3,3,3]);"}}
+
+    monkeypatch.setattr(colab_cad_client, "_post_json", raise_4xx)
+    monkeypatch.setattr(urllib.request, "urlopen", raise_4xx)
+    monkeypatch.setattr(onboarding_assist.colab_cad_client, "open_no_redirects", raise_4xx)
+    monkeypatch.setattr(asset_generator, "open_no_redirects", raise_4xx)
+
+    # 1. CAD
+    cad_res = colab_cad_client.generate_cad("bracket", matter_id="MAT-20261229-001")
+    assert cad_res["backend"] == "ollama-fallback"
+    assert gemini_breaker.is_gemini_circuit_open() is False
+
+    # 2. Single embed
+    assert integrations.embed_gemini_768("hello") == ([], "gemini_error")
+    assert gemini_breaker.is_gemini_circuit_open() is False
+
+    # 3. Batch embed
+    assert integrations.embed_gemini_batch(["hello"]) == [([], "gemini_error")]
+    assert gemini_breaker.is_gemini_circuit_open() is False
+
+    # 4. Onboarding assist
+    onb_res = onboarding_assist._call_gemini_json("sys", [{"role": "user", "content": "bad prompt"}])
+    assert onb_res["ok"] is False and onb_res["error"] == "gemini_request_failed"
+    assert gemini_breaker.is_gemini_circuit_open() is False
+
+    # 5. Asset generator
+    with pytest.raises(asset_generator.GenerativeProviderError):
+        asset_generator._call_gemini_image_api("logo", model="gemini-2.5-flash-image", api_key="test-gemini-key")
+    assert gemini_breaker.is_gemini_circuit_open() is False
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda url: urllib.error.HTTPError(url, 429, "Too Many Requests", Message(), io.BytesIO(b"rate limit")),
+        lambda url: urllib.error.HTTPError(url, 500, "Internal Server Error", Message(), io.BytesIO(b"server err")),
+        lambda url: urllib.error.HTTPError(url, 503, "Service Unavailable", Message(), io.BytesIO(b"unavailable")),
+        lambda url: TimeoutError("request timed out"),
+        lambda url: ConnectionResetError("connection reset"),
+        lambda url: http.client.RemoteDisconnected("remote closed"),
+    ],
+)
+def test_transient_error_classifier_and_onboarding_tripping(
+    monkeypatch: pytest.MonkeyPatch,
+    exc_factory: Any,
+) -> None:
+    _reset_all()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "25")
+
+    sample_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    assert gemini_breaker.is_transient_gemini_error(exc_factory(sample_url)) is True
+    assert gemini_breaker.is_transient_gemini_error(
+        urllib.error.HTTPError(sample_url, 400, "Bad Request", Message(), io.BytesIO(b"bad"))
+    ) is False
+    assert gemini_breaker.is_transient_gemini_error(
+        urllib.error.HTTPError(sample_url, 404, "Not Found", Message(), io.BytesIO(b"missing"))
+    ) is False
+    assert gemini_breaker.is_transient_gemini_error(
+        urllib.error.HTTPError(sample_url, 302, "HTTP redirect (302) blocked", Message(), io.BytesIO(b""))
+    ) is False
+
+    def raise_transient(req: urllib.request.Request, timeout: float = 0.0) -> Any:
+        raise exc_factory(req.full_url)
+
+    monkeypatch.setattr(onboarding_assist.colab_cad_client, "open_no_redirects", raise_transient)
+    res = onboarding_assist._call_gemini_json("sys", [{"role": "user", "content": "hi"}])
+    assert res["ok"] is False and res["error"] == "gemini_request_failed"
+    assert gemini_breaker.is_gemini_circuit_open() is True
+    assert integrations.get_embed_breaker_state()["gemini_embed"]["circuit_open"] is True
+
+
+def test_half_open_probe_released_in_finally_when_exit_without_success_or_trip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _reset_all()
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    monkeypatch.setenv("GEMINI_CAD_CIRCUIT_COOLDOWN", "20")
+
+    # Expire open breaker -> onboarding_assist acquires probe, then returns empty candidates (no success, no exception)
+    with gemini_breaker._BREAKER_LOCK:
+        gemini_breaker._BREAKER_STATE["trip_until"] = time.monotonic() - 1.0
+        gemini_breaker._BREAKER_STATE["state"] = "open"
+        gemini_breaker._BREAKER_STATE["probe_in_flight"] = False
+
+    monkeypatch.setattr(
+        onboarding_assist.colab_cad_client,
+        "open_no_redirects",
+        lambda req, timeout=0.0: _FakeHTTPResponse({"candidates": []}),
+    )
+    res = onboarding_assist._call_gemini_json("sys", [{"role": "user", "content": "hi"}])
+    assert res["ok"] is False and res["error"] == "gemini_empty_response"
+    assert gemini_breaker._BREAKER_STATE["probe_in_flight"] is False
+    assert gemini_breaker._BREAKER_STATE["state"] == "open"
+    assert gemini_breaker.is_gemini_circuit_open() is True
+
+
+def test_reset_wrappers_and_colab_cooldown_independence(monkeypatch: pytest.MonkeyPatch) -> None:
+    _reset_all()
+    monkeypatch.setenv("COLAB_CAD_CIRCUIT_COOLDOWN", "30")
+    monkeypatch.setenv("GEMINI_CIRCUIT_COOLDOWN", "30")
+
+    # Tripping Colab CAD cooldown does NOT open the shared Gemini breaker
+    colab_cad_client._trip_cad_backend_cooldown("colab", "COLAB_CAD_CIRCUIT_COOLDOWN")
+    assert colab_cad_client._is_cad_backend_cooling_down("colab") is True
+    assert gemini_breaker.is_gemini_circuit_open() is False
+    assert integrations.is_gemini_embed_circuit_open() is False
+
+    # Tripping Gemini opens shared breaker; reset_embed_circuit_breaker resets Gemini but keeps Colab cooldown independent
+    colab_cad_client._trip_cad_backend_cooldown("gemini", "GEMINI_CAD_CIRCUIT_COOLDOWN")
+    assert gemini_breaker.is_gemini_circuit_open() is True
+    assert integrations.get_embed_breaker_state()["gemini_embed"]["circuit_open"] is True
+
+    integrations.reset_embed_circuit_breaker()
+    assert gemini_breaker.is_gemini_circuit_open() is False
+    assert colab_cad_client._is_cad_backend_cooling_down("gemini") is False
+    assert colab_cad_client._is_cad_backend_cooling_down("colab") is True
+
+    # Tripping Gemini via integrations -> reset_cad_circuit_breakers resets both shared Gemini and Colab cooldown
+    integrations._trip_gemini_embed_circuit_breaker(30.0)
+    assert gemini_breaker.is_gemini_circuit_open() is True
+    colab_cad_client.reset_cad_circuit_breakers()
+    assert gemini_breaker.is_gemini_circuit_open() is False
+    assert integrations.is_gemini_embed_circuit_open() is False
+    assert colab_cad_client._is_cad_backend_cooling_down("colab") is False
