@@ -182,7 +182,7 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
 
     mid = "MAT-20261225-211"
     rev = "v1.1"
-    created = _seed_matter(tmp_path, mid, "FieldIT-WhiteLabel", rev=rev, isolated=False)
+    created = _seed_matter(tmp_path, mid, "SpatialOps", rev=rev, isolated=False)
     expected_iso, expected_epoch = branding.resolve_build_timestamp(created["created_at"])
 
     current_ts = {"value": "2026-12-25T11:00:00Z"}
@@ -212,7 +212,7 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
     monkeypatch.setattr(integrations, "create_gmail_draft", fake_create_gmail_draft)
 
     h1 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h1, "/api/stage03m2/invoice", {"matter_id": mid})
+    routes_stage02c_04.handle_post_stage02c_04(h1, "/api/stage03m2/invoice", {"matter_id": mid, "white_label": True})
     assert h1.status_code == 200
     assert h1.payload["status"] == "DRAFT_STAGED"
     assert h1.payload["compiled_at"] == "2026-12-25T11:00:00Z"
@@ -238,7 +238,7 @@ def test_stage03m2_preserves_created_at_writes_sidecar_and_excludes_meta_from_gm
 
     current_ts["value"] = "2026-12-25T11:00:05Z"
     h2 = FakeHandler()
-    routes_stage02c_04.handle_post_stage02c_04(h2, "/api/stage03m2/invoice", {"matter_id": mid})
+    routes_stage02c_04.handle_post_stage02c_04(h2, "/api/stage03m2/invoice", {"matter_id": mid, "white_label": True})
     assert h2.status_code == 200
     assert h2.payload["compiled_at"] == "2026-12-25T11:00:05Z"
     assert h2.payload["draft"]["staged_at"] == "2026-12-25T11:00:05Z"

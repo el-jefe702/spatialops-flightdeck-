@@ -391,7 +391,7 @@ def test_stage03m2_invoice_whitelabel_brand_and_stripe_credential_isolation(
     monkeypatch.setattr(billing.urllib.request, "urlopen", fake_urlopen)
 
     mid_wl = "MAT-20261227-040"
-    _seed_stage03m2_ready_matter("acme-it", mid_wl, entity="FieldIT", isolated=False)
+    _seed_stage03m2_ready_matter("acme-it", mid_wl, entity="SpatialOps", isolated=False)
     db.update_state("acme-it", {"matter_id": mid_wl, "nickname": "SpatialOps Field Audit"})
 
     # Without tenant-scoped key -> parent key MUST be blocked
@@ -660,7 +660,7 @@ def test_stage03m2_invoice_whitelabel_json_map_key_resolution_precedence_and_fai
     monkeypatch.setattr(billing.urllib.request, "urlopen", fake_urlopen)
 
     mid = "MAT-20261229-070"
-    _seed_stage03m2_ready_matter("acme-it", mid, entity="FieldIT", isolated=False)
+    _seed_stage03m2_ready_matter("acme-it", mid, entity="SpatialOps", isolated=False)
 
     # 1. Malformed JSON, non-object JSON, non-string values, and missing entry all fail closed with BLOCKED_WHITE_LABEL
     for bad_payload in (

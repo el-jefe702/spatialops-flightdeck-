@@ -525,14 +525,18 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 continue
             if row_canonical_cls is not None and parsed_iso is None:
                 parsed_iso = row_canonical_cls == integrations.IsolationClassification.CLIENT_ISOLATED.value
-            if entity == "FieldIT-WhiteLabel":
+            try:
+                entity_key = branding.resolve_entity_key(entity)
+            except ValueError:
+                entity_key = ""
+            if entity_key == "it_whitelabel":
                 if parsed_iso is False or row_canonical_cls == integrations.IsolationClassification.INTERNAL.value:
                     errors.append(
                         {
                             "row": idx,
                             "matter_id": mid,
                             "error": "whitelabel_requires_isolation",
-                            "message": "FieldIT-WhiteLabel matters must remain [CLIENT-ISOLATED] (isolated=true).",
+                            "message": f"{entity} matters must remain [CLIENT-ISOLATED] (isolated=true).",
                         }
                     )
                     continue
@@ -1437,7 +1441,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
         if "entity" in body and body.get("entity") is not None:
             raw_ent = body.get("entity")
             try:
-                branding.resolve_entity_key(raw_ent)
+                ent_key = branding.resolve_entity_key(raw_ent)
             except ValueError:
                 self._send_json(400, {"error": "invalid_entity", "entity": str(raw_ent)})
                 return True
@@ -1446,6 +1450,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 return True
         else:
             ent = str(cur.get("entity") or "SpatialOps")
+            try:
+                ent_key = branding.resolve_entity_key(ent)
+            except ValueError:
+                ent_key = ""
         content = str(body.get("content") or cur.get("intake_summary") or cur.get("nickname") or "").strip()
         est = self._estimate_entity_quote(ent, content)
         tier = str(body.get("pricing_tier") or cur.get("pricing_tier") or "PARTNER_25")
@@ -1459,14 +1467,14 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 if not ok_guard:
                     self._send_json(guard_code, guard_err)
                     return True
-                db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "entity": ent,
-                        "quote_breakdown": est["inputs"],
-                    },
-                )
+                state_patch: dict[str, Any] = {
+                    "matter_id": mid,
+                    "entity": ent,
+                    "quote_breakdown": est["inputs"],
+                }
+                if ent_key == "it_whitelabel":
+                    state_patch["isolated"] = True
+                db.update_state(tenant_id, state_patch)
                 state = db.save_quote_bundle(
                     tenant_id,
                     mid,

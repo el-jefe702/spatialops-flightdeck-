@@ -2600,6 +2600,42 @@ def _advance_matter_sequence_sqlite(conn: sqlite3.Connection, tenant_id: str, ma
     )
 
 
+def _is_whitelabel_entity(entity: Any) -> bool:
+    """Return True when entity resolves to canonical key 'it_whitelabel' (lazy import avoids circularity)."""
+    if entity is None:
+        return False
+    raw = str(entity).strip()
+    if not raw:
+        return False
+    branding_mod = sys.modules.get("branding") or sys.modules.get("backend.branding")
+    if branding_mod is None:
+        try:
+            import branding as branding_mod
+        except ImportError:
+            try:
+                from backend import branding as branding_mod
+            except ImportError:
+                branding_mod = None
+    if branding_mod is not None:
+        try:
+            return bool(branding_mod.resolve_entity_key(raw, white_label=False) == "it_whitelabel")
+        except ValueError:
+            return False
+    norm = re.sub(r"[-_\s]+", " ", raw.lower())
+    return norm in {
+        "fieldit",
+        "it whitelabel",
+        "it white label",
+        "it field services",
+        "fieldit whitelabel",
+        "fieldit white label",
+        "fieldit (white label)",
+        "fieldit (whitelabel)",
+        "whitelabel",
+        "white label",
+    }
+
+
 def _seed_matter_pg(
     conn: Any,
     tenant_id: str,
@@ -2614,6 +2650,7 @@ def _seed_matter_pg(
     ignore_conflict: bool = False,
 ) -> None:
     mid = validate_matter_id(matter_id)
+    effective_isolated = True if _is_whitelabel_entity(entity) else bool(isolated)
     defs = entity_defaults(entity)
     _ensure_tenant_pg(conn, tenant_id, now=now)
     conflict_clause = "ON CONFLICT (tenant_id, matter_id) DO NOTHING" if ignore_conflict else ""
@@ -2631,7 +2668,7 @@ def _seed_matter_pg(
             tenant_id,
             mid,
             entity,
-            1 if isolated else 0,
+            1 if effective_isolated else 0,
             selected_stage,
             defs["full"],
             defs["overhead"],
@@ -2683,13 +2720,14 @@ def seed_matter(
     ignore_conflict: bool = False,
 ) -> None:
     tid = validate_tenant_id(tenant_id)
+    effective_isolated = True if _is_whitelabel_entity(entity) else bool(isolated)
     if not _is_sqlite_conn(conn):
         _seed_matter_pg(
             conn,
             tid,
             matter_id,
             entity,
-            isolated,
+            effective_isolated,
             now,
             selected_stage=selected_stage,
             nickname=nickname,
@@ -2718,7 +2756,7 @@ def seed_matter(
             tid,
             matter_id,
             entity,
-            1 if isolated else 0,
+            1 if effective_isolated else 0,
             selected_stage,
             defs["full"],
             defs["overhead"],
@@ -3018,6 +3056,7 @@ def create_matter(
 ) -> dict[str, Any]:
     tid = validate_tenant_id(tenant_id)
     validated_mid = validate_matter_id(matter_id) if matter_id is not None else None
+    effective_isolated = True if _is_whitelabel_entity(entity) else bool(isolated)
     _ensure_initialized()
     now = utc_now()
     if is_postgres_enabled():
@@ -3033,7 +3072,7 @@ def create_matter(
                     tid,
                     allocated_mid,
                     entity,
-                    isolated,
+                    effective_isolated,
                     now,
                     selected_stage=selected_stage,
                     nickname=nickname,
@@ -3058,7 +3097,7 @@ def create_matter(
                 tid,
                 allocated_mid,
                 entity,
-                isolated,
+                effective_isolated,
                 now,
                 selected_stage=selected_stage,
                 nickname=nickname,
@@ -4131,7 +4170,7 @@ def update_state(
             conn.execute("BEGIN IMMEDIATE")
         if mid:
             m = conn.execute(
-                f"SELECT matter_id, updated_at FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+                f"SELECT matter_id, updated_at, entity FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
                 (tid, mid),
             ).fetchone()
             if not m:
@@ -4147,7 +4186,7 @@ def update_state(
                 )
         else:
             m = conn.execute(
-                f"SELECT matter_id, updated_at FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+                f"SELECT matter_id, updated_at, entity FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
                 (tid,),
             ).fetchone()
             if not m:
@@ -4240,10 +4279,20 @@ def update_state(
             "deposit_paid_at": ("deposit_paid_at", lambda v: str(v or "").strip()[:40]),
             "paid_at": ("paid_at", lambda v: str(v or "").strip()[:40]),
         }
+        stored_entity = m["entity"] if m is not None else body.get("entity", "SpatialOps")
+        effective_entity = body["entity"] if "entity" in body else stored_entity
+        force_isolated = _is_whitelabel_entity(effective_entity)
+
         for key, (col, cast) in mapping.items():
             if key in body:
                 updates.append(f"{col} = {ph}")
-                params.append(cast(body[key]))
+                if key == "isolated" and force_isolated:
+                    params.append(1)
+                else:
+                    params.append(cast(body[key]))
+        if force_isolated and "isolated" not in body:
+            updates.append(f"isolated = {ph}")
+            params.append(1)
         updates.append(f"updated_at = {ph}")
         params.append(now)
         params.extend([tid, mid])
