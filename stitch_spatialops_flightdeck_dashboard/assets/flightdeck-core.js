@@ -4477,7 +4477,9 @@ function hydrateDynamicMatterDOM(state) {
    if (/^v\d+\.\d+$/i.test(txt) && state.revision) {
     sp.textContent = state.revision;
    }
-   if (txt === 'server726 / n8n') {
+   const isHealthLabel = (typeof sp.hasAttribute === 'function' && sp.hasAttribute('data-fd-health-label'))
+    || txt === 'server726 / n8n';
+   if (isHealthLabel) {
     const pill = (typeof sp.closest === 'function' ? sp.closest('button#fd-health-pill-btn') : null)
      || (sp.parentElement && sp.parentElement.parentElement ? sp.parentElement.parentElement : sp.parentElement);
     if (pill && !pill.dataset.fdHealthWired) {

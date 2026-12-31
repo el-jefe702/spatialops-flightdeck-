@@ -254,6 +254,7 @@ _HARD_PARENT_BRAND_RE = re.compile(
     r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi",
     re.IGNORECASE,
 )
+_INTERNAL_HOST_RE = re.compile(r"server726", re.IGNORECASE)
 _SHARED_ASSET_PATH_RE = re.compile(
     r"/assets/flightdeck-[a-z0-9._-]+\.(?:js|css)(?:\?[^\"'\s>]*)?",
     re.IGNORECASE,
@@ -280,6 +281,10 @@ _css_string_escape = css_string_escape
 
 
 def _assert_clean_output(content: str, label: str, *, html_mode: bool = False) -> None:
+    if _INTERNAL_HOST_RE.search(content):
+        raise ValueError(
+            f"Refusing to publish {label}: detected forbidden internal hostname (server726) in rendered output"
+        )
     if html_mode:
         if _HARD_PARENT_BRAND_RE.search(content):
             raise ValueError(
@@ -876,6 +881,22 @@ def render_tenant_html(
     out = out.replace("&#34;SpatialOps, LLC&#34;", f"&#34;{esc_name}&#34;")
     out = out.replace("&#34;SpatialOps&#34;", f"&#34;{esc_name}&#34;")
     out = out.replace("mcp://spatialops-router/ingest", "mcp://portal-router/ingest")
+
+    # Scrub internal server726 hostnames across HTML text, comments, and inline scripts
+    out = re.sub(
+        r"https?://n8n\.server726\.local/webhook/intake",
+        "/webhook/intake",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(
+        r"n8n\.server726\.local/webhook/intake",
+        "/webhook/intake",
+        out,
+        flags=re.IGNORECASE,
+    )
+    out = re.sub(r"server726-n8n-worker", "portal-automation-worker", out, flags=re.IGNORECASE)
+    out = re.sub(r"server726\s*/\s*n8n", "Automation / n8n", out, flags=re.IGNORECASE)
 
     # Scrub visible parent/sibling/product brand strings across all 11 pages
     out = re.sub(
