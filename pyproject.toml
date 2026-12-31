@@ -30,7 +30,7 @@ testpaths = ["tests"]
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["F"]
+select = ["F", "W", "B"]
 
 [tool.mypy]
 python_version = "3.12"

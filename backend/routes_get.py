@@ -820,7 +820,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
             ]
 
         validated_site_plans: list[tuple[str, list[tuple[str, str, int]]]] = []
-        for site_rev, raw_site_manifest in zip(all_site_revs, fetched_manifests):
+        for site_rev, raw_site_manifest in zip(all_site_revs, fetched_manifests, strict=True):
             manifest_fname = manifest_names_by_rev[site_rev]
             if raw_site_manifest is None:
                 _fail_site_integrity(f"Missing site manifest: {manifest_fname}", site_rev)

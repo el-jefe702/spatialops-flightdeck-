@@ -160,8 +160,8 @@ def _init_env(
         if "botocore" not in sys.modules:
             botocore_mod = types.ModuleType("botocore")
             botocore_exc_mod = types.ModuleType("botocore.exceptions")
-            setattr(botocore_exc_mod, "ClientError", _FakeClientError)
-            setattr(botocore_mod, "exceptions", botocore_exc_mod)
+            botocore_exc_mod.ClientError = _FakeClientError
+            botocore_mod.exceptions = botocore_exc_mod
             monkeypatch.setitem(sys.modules, "botocore", botocore_mod)
             monkeypatch.setitem(sys.modules, "botocore.exceptions", botocore_exc_mod)
         fake_s3 = _FakeS3Client()

@@ -1563,7 +1563,7 @@ def push_two_tier(
             gemini_results = [([], "")] * len(chunk_records)
 
         for (doc_id, c_idx, ch, clean), (vector, src), (shared_vec, shared_src) in zip(
-            chunk_records, ollama_results, gemini_results
+            chunk_records, ollama_results, gemini_results, strict=True
         ):
             # Tier 1: zero-egress private vault (nomic-embed-text only; stage on failure)
             embed_srcs.add(src)

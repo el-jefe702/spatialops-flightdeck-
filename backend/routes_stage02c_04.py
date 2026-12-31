@@ -510,7 +510,7 @@ def _run_stage02c_zola_site_build(
             )
             if not ok_guard:
                 ctx.data["error_result"] = guard_err
-                raise stage_guards.PreconditionConflictError(guard_code, guard_err)
+                raise stage_guards.PreconditionConflictError(guard_code, guard_err) from exc
             updated_state = db.update_state(
                 tenant_id,
                 {
