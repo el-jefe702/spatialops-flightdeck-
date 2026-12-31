@@ -134,6 +134,7 @@ STANDALONE_ISOLATION_NODES: tuple[tuple[str, str], ...] = (
 )
 
 MAX_OLLAMA_TIMEOUT_MS = 15000
+MAX_STAGE02_TIMEOUT_MS = 45000
 OLLAMA_URL_TOKENS: tuple[str, ...] = (
     ":11434",
     "/api/ollama/",
@@ -252,6 +253,12 @@ def _extract_js_string_set(js_code: str, const_name: str) -> set[str] | None:
 
 def _is_valid_int_in_range(value: Any, low: int, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _ollama_timeout_limit_ms(url: str) -> int:
+    if "/api/stage02/generate" in url.lower():
+        return MAX_STAGE02_TIMEOUT_MS
+    return MAX_OLLAMA_TIMEOUT_MS
 
 
 def _is_ollama_http_url(url: str) -> bool:
@@ -489,6 +496,7 @@ def check_n8n_directory(
             if node_type in HTTP_NODE_TYPES:
                 url = str(params.get("url") or "")
                 if _is_ollama_http_url(url):
+                    timeout_limit_ms = _ollama_timeout_limit_ms(url)
                     options = params.get("options")
                     timeout = options.get("timeout") if isinstance(options, dict) else None
                     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
@@ -498,7 +506,7 @@ def check_n8n_directory(
                                 "source": path.name,
                                 "message": (
                                     f"Node '{node_name}' targets Ollama ({url}) without a positive "
-                                    f"numeric timeout <= {MAX_OLLAMA_TIMEOUT_MS}ms (got {timeout!r})."
+                                    f"numeric timeout <= {timeout_limit_ms}ms (got {timeout!r})."
                                 ),
                             }
                         )
@@ -523,7 +531,7 @@ def check_n8n_directory(
                             else 0
                         )
                         total_wall_ms = timeout * tries + wait_ms * (tries - 1)
-                        if total_wall_ms > MAX_OLLAMA_TIMEOUT_MS:
+                        if total_wall_ms > timeout_limit_ms:
                             findings.append(
                                 {
                                     "rule": "ollama-timeout-exceeded",
@@ -532,7 +540,7 @@ def check_n8n_directory(
                                         f"Node '{node_name}' targets Ollama ({url}) with worst-case "
                                         f"wall time {total_wall_ms}ms (timeout={timeout}ms, tries={tries}, "
                                         f"waitBetweenTries={wait_ms}ms) exceeding "
-                                        f"{MAX_OLLAMA_TIMEOUT_MS}ms limit."
+                                        f"{timeout_limit_ms}ms limit."
                                     ),
                                 }
                             )

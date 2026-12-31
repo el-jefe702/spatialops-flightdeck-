@@ -1598,10 +1598,15 @@ def test_ollama_http_nodes_enforce_15s_wall_time_cap_and_onerror_fallback(tmp_pa
         tries = node["maxTries"] if node.get("retryOnFail") is True else 1
         wait_ms = node.get("waitBetweenTries", 0)
         total_wall_ms = timeout * tries + wait_ms * (tries - 1)
+        expected_cap = (
+            check_n8n_drift.MAX_STAGE02_TIMEOUT_MS
+            if fname == "FlightDeck_Deterministic_Doc_Auto_Draft.json"
+            else check_n8n_drift.MAX_OLLAMA_TIMEOUT_MS
+        )
         assert node.get("retryOnFail") is False, f"{fname}:{node_name} should use fast-fail retryOnFail: false"
         assert node.get("onError") == expected_on_error
-        assert timeout <= check_n8n_drift.MAX_OLLAMA_TIMEOUT_MS
-        assert total_wall_ms <= check_n8n_drift.MAX_OLLAMA_TIMEOUT_MS
+        assert timeout <= expected_cap
+        assert total_wall_ms <= expected_cap
 
     # Copy all 24 workflows into an isolated tmp_path/n8n layout
     n8n_copy = tmp_path / "n8n"

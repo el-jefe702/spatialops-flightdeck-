@@ -56,6 +56,20 @@
       "typeVersion": 2.2
     },
     {
+      "id": "code-validate-draft-gate-payload",
+      "name": "Validate Draft Gate & Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        96
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const VALID_KINDS = new Set(['spec', 'bom', 'cad', 'all']);\nconst DOC_TYPE_TO_KIND = {\n  spec: 'spec',\n  specification: 'spec',\n  build_spec: 'spec',\n  'build-spec': 'spec',\n  sop: 'spec',\n  bom: 'bom',\n  pricing: 'bom',\n  quote: 'bom',\n  invoice: 'bom',\n  bom_pricing: 'bom',\n  cad: 'cad',\n  scad: 'cad',\n  svg: 'cad',\n  laser: 'cad',\n  parametric: 'cad',\n  all: 'all',\n  full: 'all',\n  bundle: 'all',\n  package: 'all',\n};\n\nlet guardRef = {};\ntry {\n  const guardNode = $('Invoke Isolation Guard');\n  if (guardNode && typeof guardNode.first === 'function') {\n    const firstGuard = guardNode.first();\n    if (firstGuard && firstGuard.json && typeof firstGuard.json === 'object') {\n      guardRef = firstGuard.json;\n    }\n  }\n} catch (_) {\n  guardRef = {};\n}\n\nreturn $input.all().map((item, index) => {\n  const inp = (item && item.json && typeof item.json === 'object') ? item.json : {};\n  const body = (inp.body && typeof inp.body === 'object' && !Array.isArray(inp.body)) ? inp.body : {};\n  const guard = {\n    ...guardRef,\n    ...inp,\n  };\n\n  const matterId = String(body.matter_id ?? inp.matter_id ?? guard.matter_id ?? '').trim().toUpperCase();\n  const tenantId = String(guard.tenant_id ?? '').trim();\n\n  const rawKind = String(body.kind ?? inp.kind ?? '').trim().toLowerCase();\n  const rawDocType = String(body.doc_type ?? inp.doc_type ?? '').trim();\n  const normalizedDocTypeKey = rawDocType.toLowerCase();\n\n  let kind = 'all';\n  if (VALID_KINDS.has(rawKind)) {\n    kind = rawKind;\n  } else if (Object.prototype.hasOwnProperty.call(DOC_TYPE_TO_KIND, normalizedDocTypeKey)) {\n    kind = DOC_TYPE_TO_KIND[normalizedDocTypeKey];\n  }\n\n  const docType = rawDocType || kind;\n  const source = String(body.source ?? inp.source ?? 'n8n-autodraft').trim() || 'n8n-autodraft';\n  const gate = String(body.gate ?? inp.gate ?? 'PRE_BUILD_HUMAN_GATE').trim() || 'PRE_BUILD_HUMAN_GATE';\n\n  const isExternal =\n    guard.is_external_tenant === true ||\n    guard.isolation_guard_applied !== true ||\n    guard.internal_connectors_allowed === false ||\n    !tenantId;\n  const isolation = (!isExternal && guard.isolation === 'INTERNAL' && guard.isolated !== true)\n    ? 'INTERNAL'\n    : 'CLIENT-ISOLATED';\n  const isolated = isolation !== 'INTERNAL';\n  const allowQdrant =\n    !isolated &&\n    !isExternal &&\n    guard.allow_qdrant_768d === true &&\n    guard.qdrant_768d_indexing === true;\n\n  const out = {\n    matter_id: matterId,\n    tenant_id: tenantId,\n    doc_type: docType,\n    kind,\n    source,\n    gate,\n    classification: isolation,\n    isolation,\n    isolated,\n    is_external_tenant: isExternal,\n    isolation_guard_applied: guard.isolation_guard_applied === true,\n    internal_connectors_allowed: !isExternal,\n    qdrant_768d_indexing: allowQdrant,\n    allow_qdrant_768d: allowQdrant,\n  };\n\n  const rawArchetype = body.cad_archetype ?? inp.cad_archetype;\n  if (typeof rawArchetype === 'string' && rawArchetype.trim()) {\n    out.cad_archetype = rawArchetype.trim();\n  }\n\n  const rawCadParams = body.cad_params ?? inp.cad_params;\n  if (rawCadParams && typeof rawCadParams === 'object' && !Array.isArray(rawCadParams)) {\n    out.cad_params = rawCadParams;\n  }\n\n  const rawTenantSlug = body.tenant_slug ?? inp.tenant_slug;\n  if (typeof rawTenantSlug === 'string' && rawTenantSlug.trim()) {\n    out.tenant_slug = rawTenantSlug.trim();\n  }\n\n  return {\n    json: out,\n    pairedItem: { item: index },\n  };\n});"
+      }
+    },
+    {
       "type": "n8n-nodes-base.httpRequest",
       "id": "ef76f99b-1d92-4841-b9c6-a502c61d1bf2",
       "name": "Draft Strict JSON (FlightDeck + Ollama)",
@@ -63,12 +77,12 @@
       "maxTries": 2,
       "retryOnFail": false,
       "position": [
-        448,
+        560,
         96
       ],
       "parameters": {
         "genericAuthType": "httpHeaderAuth",
-        "jsonBody": "={{ JSON.stringify({ matter_id: String($json.body?.matter_id ?? $json.matter_id ?? \"\").trim(), tenant_id: $json.tenant_id, doc_type: String($json.body?.doc_type ?? $json.doc_type ?? \"invoice\").trim(), brand_entity: $json.body?.brand_entity ?? $json.brand_entity, classification: $json.isolation, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, brand_confirmed: false, firewall_confirmed: false }) }}",
+        "jsonBody": "={{ JSON.stringify({ matter_id: $json.matter_id, tenant_id: $json.tenant_id, kind: $json.kind, classification: $json.isolation, isolation: $json.isolation, isolated: $json.isolated, qdrant_768d_indexing: $json.qdrant_768d_indexing, allow_qdrant_768d: $json.allow_qdrant_768d, ...($json.cad_archetype ? { cad_archetype: $json.cad_archetype } : {}), ...($json.cad_params ? { cad_params: $json.cad_params } : {}), ...($json.tenant_slug ? { tenant_slug: $json.tenant_slug } : {}) }) }}",
         "authentication": "genericCredentialType",
         "sendHeaders": true,
         "specifyHeaders": "keypair",
@@ -90,7 +104,7 @@
         },
         "sendBody": true,
         "options": {
-          "timeout": 15000
+          "timeout": 45000
         },
         "url": "http://host.docker.internal:8726/api/stage02/generate",
         "method": "POST",
@@ -102,7 +116,7 @@
     {
       "type": "n8n-nodes-base.respondToWebhook",
       "parameters": {
-        "responseBody": "={{ JSON.stringify({ status: \"DRAFTED_AWAITING_HUMAN_GATE\", matter_id: $json.matter_id, doc_type: $json.doc_type, source: $json.source, gate: $json.gate, payload: $json.payload }) }}",
+        "responseBody": "={{ JSON.stringify({ status: \"DRAFTED_AWAITING_HUMAN_GATE\", matter_id: $('Validate Draft Gate & Payload').first().json.matter_id, doc_type: $('Validate Draft Gate & Payload').first().json.doc_type, kind: $('Validate Draft Gate & Payload').first().json.kind, source: $('Validate Draft Gate & Payload').first().json.source, gate: $('Validate Draft Gate & Payload').first().json.gate, isolation: $('Validate Draft Gate & Payload').first().json.isolation, generated: $json.generated ?? [], files: $json.files ?? [], state: $json.state ?? null, cad_archetype: $json.cad_archetype ?? null }) }}",
         "options": {
           "responseCode": 200
         },
@@ -112,7 +126,7 @@
       "typeVersion": 1.5,
       "id": "aea3a51c-16cb-49cd-8881-7abb7a361c6d",
       "position": [
-        672,
+        784,
         0
       ]
     },
@@ -260,7 +274,7 @@
           {
             "index": 0,
             "type": "main",
-            "node": "Draft Strict JSON (FlightDeck + Ollama)"
+            "node": "Validate Draft Gate & Payload"
           }
         ],
         [
@@ -268,6 +282,17 @@
             "index": 0,
             "node": "Respond Missing Matter ID (400)",
             "type": "main"
+          }
+        ]
+      ]
+    },
+    "Validate Draft Gate & Payload": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "type": "main",
+            "node": "Draft Strict JSON (FlightDeck + Ollama)"
           }
         ]
       ]

@@ -644,6 +644,48 @@ def run_smoke_suite(
         f"status={code}",
         diag,
     )
+
+    code, raw, parsed, diag = send_probe(
+        base_url,
+        path4,
+        body_bytes=_json_bytes(
+            {
+                "tenant_id": "spatialops",
+                "matter_id": "MAT-20261225-004",
+                "doc_type": "spec",
+                "kind": "spec",
+            }
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    if code == 200:
+        required_keys = ("status", "matter_id", "doc_type", "kind", "generated", "files", "state")
+        missing_keys = [k for k in required_keys if k not in data]
+        ep4_valid_ok = (
+            not _is_unexpected_html(diag)
+            and not missing_keys
+            and data.get("status") == "DRAFTED_AWAITING_HUMAN_GATE"
+            and data.get("matter_id") == "MAT-20261225-004"
+            and data.get("kind") in ("spec", "bom", "cad", "all")
+            and isinstance(data.get("generated"), list)
+            and isinstance(data.get("files"), list)
+        )
+        detail4e = (
+            f"status={code}, body_status={data.get('status')}, kind={data.get('kind')}, "
+            f"missing_keys={missing_keys}"
+        )
+    else:
+        ep4_valid_ok = code == 502 and not _is_unexpected_html(diag)
+        detail4e = f"status={code}, body_status={data.get('status')}"
+    ep4_ok &= record(
+        ep4_valid_ok,
+        f"4e. POST {path4} returns Stage 02 contract on HTTP 200 (or clean HTTP 502 if host backend unreachable)",
+        detail4e,
+        diag,
+    )
     if ep4_ok:
         passed_endpoints += 1
 
