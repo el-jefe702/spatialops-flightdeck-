@@ -1229,4 +1229,3 @@ def test_http_routes_letterhead_quotesow_and_omitted_payload_compile_isolation(
     assert "payload" not in calls[0]["inputs"]
     assert "payload_file" not in calls[0]["inputs"]
     assert calls[0]["payload"] == {}
-
