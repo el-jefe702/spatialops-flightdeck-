@@ -21,6 +21,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Verify live n8n workflow parity
+        shell: bash
+        env:
+          N8N_API_URL: ${{ secrets.N8N_API_URL }}
+          N8N_API_KEY: ${{ secrets.N8N_API_KEY }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${N8N_API_URL//[[:space:]]/}" ] || [ -z "${N8N_API_KEY//[[:space:]]/}" ]; then
+            echo "::notice::Skipping live n8n parity check: N8N_API_URL or N8N_API_KEY secret is not configured."
+            exit 0
+          fi
+          python3 scripts/check_n8n_drift.py n8n --repo-root . --live-url "${N8N_API_URL}"
+
       - name: Package deterministic release tarball and SHA256SUMS
         shell: bash
         run: |
