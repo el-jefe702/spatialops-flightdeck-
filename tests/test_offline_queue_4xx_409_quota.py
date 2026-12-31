@@ -1040,4 +1040,3 @@ def test_idb_4xx_fifo_halt_across_one_and_two_replay_passes() -> None:
         {"seq": 1, "status": "failed", "errorStatus": 422},
         {"seq": 2, "status": "pending", "errorStatus": None},
     ]
-
