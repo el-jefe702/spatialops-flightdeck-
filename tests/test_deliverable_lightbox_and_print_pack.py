@@ -1685,3 +1685,339 @@ function snapshotState() {{
     assert after_re["downloadHidden"] is False
     assert after_re["entityLabel"] == "IT Field Services (White-Label)"
     assert "fd-lightbox-badge-wl" in after_re["entityClass"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_lightbox_print_pack_invalidation_all_17_controls_in_vm() -> None:
+    lb_src = LIGHTBOX_JS.read_text(encoding="utf-8")
+    script = f"""
+const vm = require('vm');
+
+class FakeClassList {{
+  constructor(el) {{ this.el = el; }}
+  _parts() {{ return (this.el.className || '').split(/\\s+/).filter(Boolean); }}
+  add(...names) {{ const s = new Set(this._parts()); names.forEach((n) => s.add(n)); this.el.className = Array.from(s).join(' '); }}
+  remove(...names) {{ const d = new Set(names); this.el.className = this._parts().filter((n) => !d.has(n)).join(' '); }}
+  toggle(name, force) {{ const next = force !== undefined ? Boolean(force) : !this._parts().includes(name); if (next) this.add(name); else this.remove(name); return next; }}
+  contains(name) {{ return this._parts().includes(name); }}
+}}
+
+class FakeEl {{
+  constructor(tag) {{
+    this.tagName = String(tag || 'DIV').toUpperCase();
+    this.id = ''; this.className = ''; this.hidden = false; this.disabled = false;
+    this.checked = false; this.open = false; this.value = ''; this.href = ''; this.src = ''; this.title = '';
+    this.dataset = {{}}; this.attributes = {{}}; this.children = []; this.parentElement = null;
+    this.listeners = {{}}; this._textContent = ''; this._innerHTML = '';
+    this.textSetCount = 0;
+    this.classList = new FakeClassList(this);
+  }}
+  get textContent() {{ return this._textContent; }}
+  set textContent(v) {{ this._textContent = String(v == null ? '' : v); this.children = []; this.textSetCount += 1; }}
+  get innerHTML() {{ return this._innerHTML; }}
+  set innerHTML(v) {{
+    this._innerHTML = String(v == null ? '' : v);
+    this.children = [];
+    for (const m of this._innerHTML.matchAll(/<([a-z0-9-]+)([^>]*)>/gi)) {{
+      const tag = m[1], attrs = m[2] || '';
+      const idMatch = attrs.match(/\\bid="([^"]+)"/);
+      if (idMatch) {{
+        const child = new FakeEl(tag);
+        child.id = idMatch[1];
+        const clsMatch = attrs.match(/\\bclass="([^"]+)"/);
+        if (clsMatch) child.className = clsMatch[1];
+        if (/\\bhidden\\b/.test(attrs)) child.hidden = true;
+        child.parentElement = this;
+        this.children.push(child);
+      }}
+    }}
+  }}
+  appendChild(c) {{ c.parentElement = this; this.children.push(c); return c; }}
+  setAttribute(k, v) {{ this.attributes[k] = String(v); }}
+  getAttribute(k) {{ return this.attributes[k] || null; }}
+  addEventListener(t, fn) {{ (this.listeners[t] = this.listeners[t] || []).push(fn); }}
+  dispatchEvent(evt) {{ (this.listeners[evt.type] || []).forEach((fn) => fn(evt)); }}
+  click() {{ this.dispatchEvent({{ type: 'click', currentTarget: this, target: this, preventDefault() {{}} }}); }}
+  focus() {{}}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = (node) => {{
+      for (const ch of node.children) {{
+        if (sel === '.fd-lightbox-tpl-card' && ch.classList.contains('fd-lightbox-tpl-card')) out.push(ch);
+        walk(ch);
+      }}
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+
+const doc = {{
+  body: new FakeEl('BODY'),
+  documentElement: {{ dataset: {{}} }},
+  createElement: (t) => new FakeEl(t),
+  getElementById(id) {{
+    let found = null;
+    const walk = (n) => {{ if (found) return; if (n.id === id) {{ found = n; return; }} for (const c of n.children) walk(c); }};
+    walk(this.body);
+    return found;
+  }},
+  addEventListener() {{}}
+}};
+
+let compileSeq = 0;
+const sandbox = {{
+  console: {{ warn: () => {{}}, log: () => {{}}, error: () => {{}} }},
+  document: doc,
+  window: {{}},
+  Date,
+  encodeURIComponent,
+  loadState: () => ({{ matter_id: 'MAT-20261230-001', entity: 'SpatialOps', isolated: true, revision: 'v1.1' }}),
+  activeMatterId: () => 'MAT-20261230-001',
+  withTenantUrl: (u) => u,
+  fmtBytes: (b) => b + ' B',
+  escapeHtml: (s) => String(s),
+  showToast: () => {{}},
+  apiFetch: (url, opts) => {{
+    if (url === '/api/print-pack/templates') {{
+      return Promise.resolve({{
+        ok: true,
+        status: 200,
+        data: {{
+          templates: [
+            {{ key: 'cards', title: 'Business Cards', description: 'Imposed business cards' }},
+            {{ key: 'datasheet', title: '2-Page Datasheet', description: 'Spec sheet' }}
+          ]
+        }}
+      }});
+    }}
+    compileSeq += 1;
+    const body = opts && opts.body ? JSON.parse(opts.body) : {{}};
+    const pdfName = 'compiled_' + compileSeq + '.pdf';
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      data: {{
+        status: 'PASS',
+        pdf_file: pdfName,
+        pdf_url: '/api/stage02/file?matter_id=MAT-20261230-001&name=' + pdfName,
+        pdf_bytes: 4096 + compileSeq,
+        pdf_sha256: 'deadbeef000' + compileSeq,
+        brand: body.brand_override || 'SpatialOps',
+        white_label: Boolean(body.white_label)
+      }}
+    }});
+  }}
+}};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext({json.dumps(lb_src)}, sandbox);
+
+function collectText(node) {{
+  let out = node.textContent || '';
+  for (const ch of node.children || []) {{
+    out += ' ' + collectText(ch);
+  }}
+  return out.trim();
+}}
+
+function snapshotState() {{
+  const previewWrap = doc.getElementById('fd-lb-pp-preview-wrap');
+  const openTab = doc.getElementById('fd-lightbox-open-tab');
+  const download = doc.getElementById('fd-lightbox-download');
+  const sizeEl = doc.getElementById('fd-lightbox-size');
+  return {{
+    sizeHidden: sizeEl.hidden,
+    openTabHidden: openTab.hidden,
+    openTabHref: openTab.href,
+    downloadHidden: download.hidden,
+    downloadHref: download.href,
+    statusText: doc.getElementById('fd-lb-pp-status').textContent,
+    iframeCount: previewWrap.children.filter((c) => c.tagName === 'IFRAME').length,
+    previewText: collectText(previewWrap),
+    previewTextSetCount: previewWrap.textSetCount,
+    hasRecompileBtn: Boolean(doc.getElementById('fd-lb-pp-recompile-btn'))
+  }};
+}}
+
+(async () => {{
+  sandbox.openDeliverableLightbox({{ matterId: 'MAT-20261230-001', tab: 'print-pack', files: [] }});
+  await new Promise((r) => setTimeout(r, 15));
+
+  const cards = doc.getElementById('fd-lb-pp-templates').children;
+  const findCard = (k) => cards.find((c) => c.dataset.tplKey === k);
+  const compileBtn = doc.getElementById('fd-lb-pp-compile-btn');
+
+  // 0. Editing a text input and select before any compile leaves initial placeholder intact
+  findCard('cards').click();
+  const titleEl = doc.getElementById('fd-lb-pp-title');
+  titleEl.value = 'Draft Title Before Compile';
+  titleEl.dispatchEvent({{ type: 'input', target: titleEl }});
+  titleEl.dispatchEvent({{ type: 'change', target: titleEl }});
+  const modeEl = doc.getElementById('fd-lb-pp-mode');
+  modeEl.value = 'print';
+  modeEl.dispatchEvent({{ type: 'change', target: modeEl }});
+  const beforeCompileSnap = snapshotState();
+
+  const results = {{}};
+
+  async function compileAndVerify(label, triggerFn) {{
+    compileBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    const compiled = snapshotState();
+    triggerFn();
+    const invalidated = snapshotState();
+    results[label] = {{ compiled, invalidated }};
+  }}
+
+  // 1-3. Existing 3 controls on cards template: template switch, brand select, white-label toggle
+  await compileAndVerify('template_switch', () => {{
+    findCard('datasheet').click();
+  }});
+  findCard('cards').click();
+
+  await compileAndVerify('fd-lb-pp-brand:change', () => {{
+    const el = doc.getElementById('fd-lb-pp-brand');
+    el.value = 'SLCreations';
+    el.dispatchEvent({{ type: 'change', target: el }});
+  }});
+
+  await compileAndVerify('fd-lb-pp-whitelabel:change', () => {{
+    const el = doc.getElementById('fd-lb-pp-whitelabel');
+    el.checked = !el.checked;
+    el.dispatchEvent({{ type: 'change', target: el }});
+  }});
+
+  // 4-6. 3 select controls on cards template (change)
+  const selectCases = [
+    ['fd-lb-pp-mode', 'digital'],
+    ['fd-lb-pp-size', 'a4'],
+    ['fd-lb-pp-cardmode', 'imposed']
+  ];
+  for (const [id, nextVal] of selectCases) {{
+    await compileAndVerify(id + ':change', () => {{
+      const el = doc.getElementById(id);
+      el.value = nextVal;
+      el.dispatchEvent({{ type: 'change', target: el }});
+    }});
+  }}
+
+  // 7-13. 6 Print Pack content inputs + JSON override on cards template (input and change)
+  const cardsInputCases = [
+    ['fd-lb-pp-title', 'Updated Card Title (input)', 'Updated Card Title (change)'],
+    ['fd-lb-pp-subtitle', 'Updated Subtitle (input)', 'Updated Subtitle (change)'],
+    ['fd-lb-pp-person-name', 'Jane Doe (input)', 'Jane Doe (change)'],
+    ['fd-lb-pp-person-title', 'Principal Engineer (input)', 'Principal Engineer (change)'],
+    ['fd-lb-pp-email', 'jane.input@example.com', 'jane.change@example.com'],
+    ['fd-lb-pp-phone', '555-0101', '555-0102'],
+    ['fd-lb-pp-json-override', '{{"tagline":"Custom Input"}}', '{{"tagline":"Custom Change"}}']
+  ];
+  for (const [id, inputVal, changeVal] of cardsInputCases) {{
+    for (const [evtType, nextVal] of [['input', inputVal], ['change', changeVal]]) {{
+      await compileAndVerify(id + ':' + evtType, () => {{
+        const el = doc.getElementById(id);
+        el.value = nextVal;
+        el.dispatchEvent({{ type: evtType, target: el }});
+      }});
+    }}
+  }}
+
+  // Repeated keystrokes after invalidation must not rebuild #fd-lb-pp-preview-wrap
+  const beforeRepeat = snapshotState();
+  titleEl.value = 'Another keystroke';
+  titleEl.dispatchEvent({{ type: 'input', target: titleEl }});
+  titleEl.value = 'Yet another keystroke';
+  titleEl.dispatchEvent({{ type: 'input', target: titleEl }});
+  const afterRepeat = snapshotState();
+
+  // 14-17. Switch to letterhead template and verify all 4 Letterhead inputs (+ JSON override)
+  findCard('letterhead').click();
+  const letterheadInputCases = [
+    ['fd-lb-lh-recipient-name', 'John Smith (input)', 'John Smith (change)'],
+    ['fd-lb-lh-recipient-org', 'Acme Corp (input)', 'Acme Corp (change)'],
+    ['fd-lb-lh-subject', 'Project Notice (input)', 'Project Notice (change)'],
+    ['fd-lb-lh-body', 'Paragraph one.\\n\\nParagraph two.', 'Paragraph three.\\n\\nParagraph four.'],
+    ['fd-lb-pp-json-override', '{{"salutation":"Hello Input"}}', '{{"salutation":"Hello Change"}}']
+  ];
+  for (const [id, inputVal, changeVal] of letterheadInputCases) {{
+    for (const [evtType, nextVal] of [['input', inputVal], ['change', changeVal]]) {{
+      await compileAndVerify('letterhead:' + id + ':' + evtType, () => {{
+        const el = doc.getElementById(id);
+        el.value = nextVal;
+        el.dispatchEvent({{ type: evtType, target: el }});
+      }});
+    }}
+  }}
+
+  console.log(JSON.stringify({{
+    beforeCompileSnap,
+    beforeRepeatCount: beforeRepeat.previewTextSetCount,
+    afterRepeatCount: afterRepeat.previewTextSetCount,
+    results
+  }}));
+}})();
+"""
+    res = _run_node(script)
+
+    # Editing before first compile preserves initial placeholder and does not flash stale banner
+    pre = res["beforeCompileSnap"]
+    assert pre["iframeCount"] == 0
+    assert pre["openTabHidden"] is True
+    assert pre["downloadHidden"] is True
+    assert "Select a template and brand profile above" in pre["previewText"]
+    assert "Configuration changed" not in pre["previewText"]
+    assert pre["hasRecompileBtn"] is False
+
+    # Repeated keystrokes once invalidated do not rebuild #fd-lb-pp-preview-wrap
+    assert res["afterRepeatCount"] == res["beforeRepeatCount"]
+
+    # Every one of the 17 controls (across cards and letterhead, input and change) invalidates
+    expected_keys = [
+        "template_switch",
+        "fd-lb-pp-brand:change",
+        "fd-lb-pp-whitelabel:change",
+        "fd-lb-pp-mode:change",
+        "fd-lb-pp-size:change",
+        "fd-lb-pp-cardmode:change",
+        "fd-lb-pp-title:input",
+        "fd-lb-pp-title:change",
+        "fd-lb-pp-subtitle:input",
+        "fd-lb-pp-subtitle:change",
+        "fd-lb-pp-person-name:input",
+        "fd-lb-pp-person-name:change",
+        "fd-lb-pp-person-title:input",
+        "fd-lb-pp-person-title:change",
+        "fd-lb-pp-email:input",
+        "fd-lb-pp-email:change",
+        "fd-lb-pp-phone:input",
+        "fd-lb-pp-phone:change",
+        "fd-lb-pp-json-override:input",
+        "fd-lb-pp-json-override:change",
+        "letterhead:fd-lb-lh-recipient-name:input",
+        "letterhead:fd-lb-lh-recipient-name:change",
+        "letterhead:fd-lb-lh-recipient-org:input",
+        "letterhead:fd-lb-lh-recipient-org:change",
+        "letterhead:fd-lb-lh-subject:input",
+        "letterhead:fd-lb-lh-subject:change",
+        "letterhead:fd-lb-lh-body:input",
+        "letterhead:fd-lb-lh-body:change",
+        "letterhead:fd-lb-pp-json-override:input",
+        "letterhead:fd-lb-pp-json-override:change",
+    ]
+    for key in expected_keys:
+        entry = res["results"][key]
+        assert entry["compiled"]["iframeCount"] == 1, f"{key}: expected compiled iframe"
+        assert entry["compiled"]["openTabHidden"] is False, f"{key}: expected compiled openTab visible"
+        assert entry["compiled"]["downloadHidden"] is False, f"{key}: expected compiled download visible"
+
+        inv = entry["invalidated"]
+        assert inv["iframeCount"] == 0, f"{key}: expected iframe cleared"
+        assert inv["openTabHidden"] is True, f"{key}: expected openTab hidden"
+        assert inv["openTabHref"] == "#", f"{key}: expected openTab href reset"
+        assert inv["downloadHidden"] is True, f"{key}: expected download hidden"
+        assert inv["downloadHref"] == "#", f"{key}: expected download href reset"
+        assert inv["sizeHidden"] is True, f"{key}: expected size hidden"
+        assert "Configuration changed. Click Compile & Preview to render updated PDF." in inv["previewText"], (
+            f"{key}: expected configuration-changed banner"
+        )
+        assert inv["hasRecompileBtn"] is True, f"{key}: expected inline recompile button"
