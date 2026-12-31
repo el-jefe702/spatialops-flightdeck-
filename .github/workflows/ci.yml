@@ -123,6 +123,59 @@ jobs:
       - name: Run unit tests
         run: pytest -n auto --dist worksteal -v
 
+      - name: Build and verify Python wheel packaging
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/dist
+          python -m pip wheel --no-deps --wheel-dir /tmp/dist .
+          python - <<'PY'
+          import pathlib
+          import subprocess
+          import zipfile
+
+          wheels = sorted(pathlib.Path("/tmp/dist").glob("*.whl"))
+          assert len(wheels) == 1, f"Expected exactly 1 wheel in /tmp/dist, found: {wheels}"
+          wheel_path = wheels[0]
+
+          tracked_backend_py = sorted(
+              path
+              for path in subprocess.check_output(
+                  ["git", "ls-files", "backend"], text=True
+              ).splitlines()
+              if path.endswith(".py")
+          )
+          assert tracked_backend_py, "Expected tracked Python files under backend/"
+
+          with zipfile.ZipFile(wheel_path) as zf:
+              members = set(zf.namelist())
+
+          missing = [path for path in tracked_backend_py if path not in members]
+          assert not missing, f"Wheel {wheel_path.name} is missing backend Python files: {missing}"
+
+          required_subpackages = (
+              "backend/auth/",
+              "backend/print_pack/",
+              "backend/template_schemas/",
+              "backend/whitelabel/",
+          )
+          for prefix in required_subpackages:
+              assert any(m.startswith(prefix) for m in members), (
+                  f"Wheel {wheel_path.name} is missing expected subpackage prefix: {prefix}"
+              )
+
+          top_level_dirs = {m.split("/", 1)[0] for m in members}
+          unexpected_top_level = sorted(
+              d for d in top_level_dirs if d != "backend" and not d.endswith(".dist-info")
+          )
+          assert not unexpected_top_level, (
+              f"Wheel {wheel_path.name} includes unexpected non-package top-level directories: {unexpected_top_level}"
+          )
+          print(
+              f"Verified {wheel_path.name}: {len(tracked_backend_py)} backend Python files present, "
+              f"top-level entries={sorted(top_level_dirs)}"
+          )
+          PY
+
       - name: Verify Material Symbols WOFF2 ligatures
         run: python scripts/subset_material_symbols.py --check
 

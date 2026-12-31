@@ -41,6 +41,9 @@ python3 scripts/check_encoding.py
 
 # 5. Pre-commit hooks and YAML validation across all tracked files (enforced by .github/workflows/ci.yml lint job)
 pre-commit run --all-files --show-diff-on-failure
+
+# 6. Build Python wheel and verify all backend/* subpackages are packaged (enforced by .github/workflows/ci.yml test job)
+rm -rf /tmp/dist && python -m pip wheel --no-deps --wheel-dir /tmp/dist .
 ```
 
 ## Guardrails & Conventions
@@ -76,10 +79,12 @@ Run these commands from the repository root to match the parallel GitHub Actions
 ```bash
 typst --version # must report 0.15.1 (matching Dockerfile TYPST_SHA256)
 pytest -n auto --dist worksteal -v
+rm -rf /tmp/dist && python -m pip wheel --no-deps --wheel-dir /tmp/dist .
 python scripts/verify_typst_parity.py
 ```
 
 - Runs all test modules in `tests/` in strict mode, including all Typst live-compilation, determinism, and white-label brand tests (zero Typst skips).
+- Builds a wheel via `python -m pip wheel --no-deps --wheel-dir /tmp/dist .` and inspects the resulting `.whl` with `zipfile` to verify every tracked `backend/` Python file (including `backend.auth`, `backend.print_pack`, `backend.template_schemas`, and `backend.whitelabel`) is included and non-package top-level directories (`tests/`, `scripts/`, `mcp/`, `colab/`) are excluded.
 - Runs `python scripts/verify_typst_parity.py` to confirm deterministic PDF compilation (`"status": "PASS"`) across all five brand entities (`SpatialOps`, `SLCreations`, `Defiant Fungi`, `FieldIT`, `FieldIT-WhiteLabel`).
 - Do not skip or ignore `tests/test_colab_webhook.py` or mask test failures.
 - Requires Python 3.12+, pinned CI dev dependencies (`python -m pip install -r requirements-dev.txt`), and the pinned `typst` `0.15.1` binary on `PATH` (SHA-256 `a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c` for `typst-x86_64-unknown-linux-musl.tar.xz`, matching `Dockerfile` and `REQUIRED_TYPST_VERSION` in `backend/typst_runner.py`), plus the pinned brand fonts (`Inter`, `JetBrains Mono`, `Space Grotesk`, `UnifrakturMaguntia`, `UnifrakturCook`, `Barlow`, `Lora` — installed locally or via `TYPST_FONT_PATHS`, matching `Dockerfile`) so zero-warning template tests pass; no external secrets (`QDRANT_API_KEY`, `GEMINI_API_KEY`, etc.) are needed.
