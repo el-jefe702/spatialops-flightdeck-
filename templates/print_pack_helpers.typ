@@ -191,6 +191,83 @@
 
 // ---- Ink-Safe Surface & Component Helpers ----------------------------------
 
+#let pp_page_setup(
+  brand,
+  cfg,
+  header_left: none,
+  header_right: "",
+  footer_left: none,
+  classification: "",
+  show_footer_on_first_page: true,
+  body,
+) = {
+  let resolved_header_left = if header_left == none { brand.name } else { header_left }
+  let resolved_footer_left = if footer_left == none { brand.issuer } else { footer_left }
+  let has_classification = classification != none and classification != ""
+
+  set page(
+    width: cfg.page_w,
+    height: cfg.page_h,
+    margin: (top: cfg.margin_top, bottom: cfg.margin_bottom, left: cfg.margin_x, right: cfg.margin_x),
+    header-ascent: 24%,
+    footer-descent: 24%,
+    foreground: crop_marks_overlay(cfg),
+    header: context {
+      if counter(page).get().first() > 1 {
+        block(
+          width: 100%,
+          inset: (bottom: 4pt),
+          stroke: (bottom: 0.75pt + brand.rule),
+        )[
+          #grid(
+            columns: (1fr, auto),
+            align: (left + horizon, right + horizon),
+            text(font: brand.heading_font, size: 8pt, weight: "bold", fill: brand.panel)[#resolved_header_left],
+            text(font: brand.mono_font, size: 6.8pt, fill: text_secondary)[#header_right],
+          )
+        ]
+      }
+    },
+    footer: context {
+      if show_footer_on_first_page or counter(page).get().first() > 1 {
+        block(
+          width: 100%,
+          inset: (top: 5pt),
+          stroke: (top: 0.75pt + brand.rule),
+        )[
+          #if has_classification {
+            grid(
+              columns: (1fr, auto, auto),
+              gutter: 10pt,
+              align: (left + horizon, center + horizon, right + horizon),
+              text(font: brand.body_font, size: 7.2pt, weight: "semibold", fill: brand.panel)[#resolved_footer_left],
+              box(
+                fill: surface_tint,
+                stroke: 0.5pt + border_subtle,
+                radius: 2pt,
+                inset: (x: 5pt, y: 1.8pt),
+                text(font: brand.mono_font, size: 6.2pt, weight: "bold", fill: brand.panel)[#classification],
+              ),
+              text(font: brand.mono_font, size: 7pt, fill: text_secondary)[Page #counter(page).display("1 of 1", both: true)],
+            )
+          } else {
+            grid(
+              columns: (1fr, auto),
+              align: (left + horizon, right + horizon),
+              text(font: brand.body_font, size: 7.2pt, weight: "semibold", fill: brand.panel)[#resolved_footer_left],
+              text(font: brand.mono_font, size: 7pt, fill: text_secondary)[Page #counter(page).display("1 of 1", both: true)],
+            )
+          }
+        ]
+      }
+    },
+  )
+
+  set text(font: brand.body_font, size: 9pt, fill: brand.text, lang: "en")
+  set par(leading: 0.60em, spacing: 0.8em)
+  body
+}
+
 #let pp_masthead(
   brand,
   cfg,

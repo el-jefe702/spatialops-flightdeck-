@@ -252,30 +252,11 @@
 )
 
 #v(8pt)
-#block(
-  width: 100%,
-  fill: surface_light,
-  stroke: 0.6pt + border_subtle,
-  radius: 4pt,
-  inset: 9pt,
-  breakable: false,
-)[
-  #grid(
-    columns: (1fr, 1fr),
-    gutter: 16pt,
-    [
-      #text(font: mono_stack, size: 6.6pt, weight: "bold", fill: text_secondary)[ON-SITE FIELD ENGINEER SIGN-OFF]
-      #v(14pt)
-      #line(length: 100%, stroke: 0.6pt + brand_panel)
-      #v(2pt)
-      #text(font: mono_stack, size: 6.6pt, fill: text_secondary)[Signature · Printed Name · UTC Timestamp]
-    ],
-    [
-      #text(font: mono_stack, size: 6.6pt, weight: "bold", fill: text_secondary)[CLIENT SITE LEAD ACCEPTANCE]
-      #v(14pt)
-      #line(length: 100%, stroke: 0.6pt + brand_panel)
-      #v(2pt)
-      #text(font: mono_stack, size: 6.6pt, fill: text_secondary)[Signature · Printed Name · UTC Timestamp]
-    ],
-  )
-]
+#dual_signoff_block(
+  left_heading: "ON-SITE FIELD ENGINEER SIGN-OFF",
+  right_heading: "CLIENT SITE LEAD ACCEPTANCE",
+  left_caption: "Signature · Printed Name · UTC Timestamp",
+  right_caption: "Signature · Printed Name · UTC Timestamp",
+  show_date: false,
+  compact: true,
+)

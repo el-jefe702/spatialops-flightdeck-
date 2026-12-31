@@ -70,57 +70,15 @@
 #let classification = get_str(data, "classification", fallback: "CLIENT WORKBOOK")
 #let modules = get_list(data, "modules")
 
-#set page(
-  width: cfg.page_w,
-  height: cfg.page_h,
-  margin: (top: cfg.margin_top, bottom: cfg.margin_bottom, left: cfg.margin_x, right: cfg.margin_x),
-  header-ascent: 24%,
-  footer-descent: 24%,
-  foreground: crop_marks_overlay(cfg),
-  header: context {
-    if counter(page).get().first() > 1 {
-      block(
-        width: 100%,
-        inset: (bottom: 4pt),
-        stroke: (bottom: 0.75pt + b.rule),
-      )[
-        #grid(
-          columns: (1fr, auto),
-          align: (left + horizon, right + horizon),
-          text(font: b.heading_font, size: 8pt, weight: "bold", fill: b.panel)[#get_str(data, "title")],
-          text(font: b.mono_font, size: 6.8pt, fill: text_secondary)[#doc_code · #rev],
-        )
-      ]
-    }
-  },
-  footer: context {
-    if counter(page).get().first() > 1 {
-      block(
-        width: 100%,
-        inset: (top: 5pt),
-        stroke: (top: 0.75pt + b.rule),
-      )[
-        #grid(
-          columns: (1fr, auto, auto),
-          gutter: 10pt,
-          align: (left + horizon, center + horizon, right + horizon),
-          text(font: b.body_font, size: 7.2pt, weight: "semibold", fill: b.panel)[#b.name],
-          box(
-            fill: surface_tint,
-            stroke: 0.5pt + border_subtle,
-            radius: 2pt,
-            inset: (x: 5pt, y: 1.8pt),
-            text(font: b.mono_font, size: 6.2pt, weight: "bold", fill: b.panel)[#classification],
-          ),
-          text(font: b.mono_font, size: 7pt, fill: text_secondary)[Page #counter(page).display("1 of 1", both: true)],
-        )
-      ]
-    }
-  },
+#show: pp_page_setup.with(
+  b,
+  cfg,
+  header_left: get_str(data, "title"),
+  header_right: [#doc_code · #rev],
+  footer_left: b.name,
+  classification: classification,
+  show_footer_on_first_page: false,
 )
-
-#set text(font: b.body_font, size: 9pt, fill: b.text, lang: "en")
-#set par(leading: 0.60em, spacing: 0.8em)
 
 // ============================ PAGE 1: COVER =================================
 

@@ -269,37 +269,14 @@
   // ============================================================================
   // DIGITAL MODE: Clean Linear Portrait Reading Layout
   // ============================================================================
-  #set page(
-    width: cfg.page_w,
-    height: cfg.page_h,
-    margin: (top: cfg.margin_top, bottom: cfg.margin_bottom, left: cfg.margin_x, right: cfg.margin_x),
-    header-ascent: 24%,
-    footer-descent: 24%,
-    header: context {
-      if counter(page).get().first() > 1 {
-        block(width: 100%, inset: (bottom: 4pt), stroke: (bottom: 0.75pt + b.rule))[
-          #grid(
-            columns: (1fr, auto),
-            align: (left + horizon, right + horizon),
-            text(font: b.heading_font, size: 8pt, weight: "bold", fill: b.panel)[#b.name],
-            text(font: b.mono_font, size: 6.8pt, fill: text_secondary)[#doc_code · #rev · DIGITAL],
-          )
-        ]
-      }
-    },
-    footer: context {
-      block(width: 100%, inset: (top: 5pt), stroke: (top: 0.75pt + b.rule))[
-        #grid(
-          columns: (1fr, auto),
-          align: (left + horizon, right + horizon),
-          text(font: b.body_font, size: 7.2pt, weight: "semibold", fill: b.panel)[#b.issuer],
-          text(font: b.mono_font, size: 7pt, fill: text_secondary)[Page #counter(page).display("1 of 1", both: true)],
-        )
-      ]
-    },
+  #show: pp_page_setup.with(
+    b,
+    cfg,
+    header_left: b.name,
+    header_right: [#doc_code · #rev · DIGITAL],
+    footer_left: b.issuer,
+    show_footer_on_first_page: true,
   )
-  #set text(font: b.body_font, size: 9pt, fill: b.text, lang: "en")
-  #set par(leading: 0.60em, spacing: 0.8em)
 
   #pp_masthead(
     b,
