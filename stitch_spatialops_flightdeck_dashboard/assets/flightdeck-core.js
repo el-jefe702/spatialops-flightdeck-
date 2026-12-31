@@ -5980,9 +5980,19 @@ function createAccessibleDialog(modal, options) {
   }
   const targetOpener = openerEl;
   openerEl = null;
-  const stillInDoc = typeof document.contains === 'function' ? document.contains(targetOpener) : true;
-  if (restore && targetOpener && typeof targetOpener.focus === 'function' && stillInDoc) {
-   targetOpener.focus();
+  if (restore && targetOpener && typeof targetOpener.focus === 'function') {
+   const stillInDoc = typeof targetOpener.isConnected === 'boolean'
+    ? targetOpener.isConnected
+    : (typeof document.contains === 'function' ? document.contains(targetOpener) : true);
+   if (stillInDoc) {
+    try {
+     targetOpener.focus();
+    } catch (err) {
+     if (typeof console !== 'undefined' && console.warn) {
+      console.warn('[flightdeck-core] dialog focus restore failed:', err);
+     }
+    }
+   }
   }
  }
  function open(triggerEl) {
@@ -5993,20 +6003,30 @@ function createAccessibleDialog(modal, options) {
    target.focus();
   }
  }
- if (typeof document.addEventListener === 'function') {
-  document.addEventListener('keydown', function (e) {
-   if (modal.hidden) return;
-   if (e.key === 'Escape') {
-    e.preventDefault();
-    close({ restoreFocus: true });
-    return;
-   }
-   if (e.key === 'Tab') {
-    trapTabFocus(e, modal, modal);
-   }
-  });
+ let destroyed = false;
+ function onKeyDown(e) {
+  if (destroyed || modal.hidden || (e && e.defaultPrevented)) return;
+  if (typeof opts.isActive === 'function' && !opts.isActive()) return;
+  if (e.key === 'Escape') {
+   e.preventDefault();
+   close({ restoreFocus: true });
+   return;
+  }
+  if (e.key === 'Tab') {
+   trapTabFocus(e, modal, modal);
+  }
  }
- return { open: open, close: close };
+ function destroy() {
+  if (destroyed) return;
+  destroyed = true;
+  if (typeof document.removeEventListener === 'function') {
+   document.removeEventListener('keydown', onKeyDown);
+  }
+ }
+ if (typeof document.addEventListener === 'function') {
+  document.addEventListener('keydown', onKeyDown);
+ }
+ return { open: open, close: close, destroy: destroy };
 }
 function wireDisclosureDropdown(trigger, panel, options) {
  const opts = options || {};
