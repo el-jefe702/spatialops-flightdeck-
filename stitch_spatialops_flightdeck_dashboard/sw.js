@@ -28,7 +28,6 @@ const PRECACHE_URLS = [
 
   /* PWA manifest and core icons */
   '/site.webmanifest',
-  '/favicon.ico',
   '/favicon.svg',
   '/icon-192.png',
 

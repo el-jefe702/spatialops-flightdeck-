@@ -47,7 +47,6 @@ EXPECTED_CORE_SHELL_PRECACHE: tuple[str, ...] = (
     "/assets/fonts/fonts.css?v=2",
     "/assets/flightdeck-polish.css",
     "/site.webmanifest",
-    "/favicon.ico",
     "/favicon.svg",
     "/icon-192.png",
     "/assets/fonts/font_fd19e771c0.woff2",
@@ -55,6 +54,7 @@ EXPECTED_CORE_SHELL_PRECACHE: tuple[str, ...] = (
 
 FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
     "/index.html",
+    "/favicon.ico",
     "/tma.html",
     "/assets/flightdeck-tma.js",
     "/assets/flightdeck-tma-app.js",
@@ -73,7 +73,7 @@ FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
     "/branding.html",
 )
 
-MAX_PRECACHE_URLS = 12
+MAX_PRECACHE_URLS = 11
 MAX_PRECACHE_RAW_BYTES = 780_000
 MAX_PRECACHE_GZ1_BYTES = 230_000
 
@@ -113,7 +113,7 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     precache_urls = _extract_precache_urls(sw_src)
     precache_set = set(precache_urls)
 
-    # Strict 12-URL core shell precache with no duplicates
+    # Strict 11-URL core shell precache with no duplicates
     assert len(precache_urls) == len(precache_set), "PRECACHE_URLS must not contain duplicate entries"
     assert len(precache_urls) == MAX_PRECACHE_URLS, (
         f"PRECACHE_URLS must contain exactly {MAX_PRECACHE_URLS} core shell URLs, found {len(precache_urls)}"

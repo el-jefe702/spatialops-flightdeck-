@@ -166,6 +166,17 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
         assert runtime_asset not in precache_paths, f"{runtime_asset} should be runtime-cached, not eagerly precached"
         assert (DASHBOARD_DIR / runtime_asset.lstrip("/")).is_file(), f"{runtime_asset} missing from disk"
 
+    # Legacy /favicon.ico is not eagerly precached; it remains on disk and stays covered by runtime caching
+    assert "/favicon.ico" not in precache_set and "/favicon.ico" not in precache_paths, (
+        "/favicon.ico should be runtime-cached, not eagerly precached"
+    )
+    assert (DASHBOARD_DIR / "favicon.ico").is_file(), "/favicon.ico missing from disk"
+    root_static_match = re.search(r"const\s+ROOT_STATIC_PATHS\s*=\s*new\s+Set\(\[(.*?)\]\);", sw_src, re.DOTALL)
+    assert root_static_match is not None
+    assert "/favicon.ico" in set(re.findall(r"['\"]([^'\"]+)['\"]", root_static_match.group(1)))
+    assert "ROOT_STATIC_PATHS.has(pathname)" in sw_src
+    assert "pathname.endsWith('.ico')" in sw_src
+
     # Every local href/src referenced across all HTML pages must exist on disk and be covered by precache or runtime cache
     html_pages = [
         *sorted(DASHBOARD_DIR.glob("*.html")),
