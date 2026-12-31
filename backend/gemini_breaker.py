@@ -1,36 +1,34 @@
 """Shared thread-safe circuit breaker for all backend Gemini API callers.
 
-Uses Python standard library modules only and shares lock/state across dual
-module imports (``gemini_breaker`` and ``backend.gemini_breaker``) via
-``sys.modules`` following the established ``backend/ollama_helpers.py`` pattern.
+Uses Python standard library modules only and delegates half-open state
+management and dual-import sharing (``gemini_breaker`` and
+``backend.gemini_breaker``) to ``backend/circuit_breaker.py`` following the
+established ``backend/ollama_helpers.py`` pattern.
 """
 from __future__ import annotations
 
 import http.client
 import math
 import os
-import sys
 import threading
 import time
 import urllib.error
 from typing import Any
 
+try:
+    from backend import circuit_breaker
+except ImportError:
+    import circuit_breaker  # type: ignore[no-redef]
+
 DEFAULT_GEMINI_COOLDOWN = 15.0
 
-_OTHER_GB_MOD = (
-    sys.modules.get("backend.gemini_breaker")
-    if __name__ == "gemini_breaker"
-    else sys.modules.get("gemini_breaker")
+_BREAKER: circuit_breaker.HalfOpenCircuitBreaker = circuit_breaker.resolve_shared_attr(
+    __name__,
+    "_BREAKER",
+    lambda: circuit_breaker.HalfOpenCircuitBreaker(log_prefix="[flightdeck-gemini]"),
 )
-_BREAKER_LOCK: threading.Lock = getattr(_OTHER_GB_MOD, "_BREAKER_LOCK", None) or threading.Lock()
-_BREAKER_STATE: dict[str, Any] = getattr(_OTHER_GB_MOD, "_BREAKER_STATE", None) or {
-    "trip_until": 0.0,
-    "state": "closed",
-    "probe_in_flight": False,
-}
-_BREAKER_STATE.setdefault("trip_until", 0.0)
-_BREAKER_STATE.setdefault("state", "closed")
-_BREAKER_STATE.setdefault("probe_in_flight", False)
+_BREAKER_LOCK: threading.Lock = _BREAKER.lock
+_BREAKER_STATE: dict[str, Any] = _BREAKER.state
 
 
 def _parse_positive_float_env_opt(name: str) -> float | None:
@@ -97,22 +95,12 @@ def is_transient_gemini_error(exc: BaseException) -> bool:
 
 def reset_gemini_circuit_breaker() -> None:
     """Reset the shared Gemini circuit breaker state (used by unit tests and reset wrappers)."""
-    with _BREAKER_LOCK:
-        _BREAKER_STATE["trip_until"] = 0.0
-        _BREAKER_STATE["state"] = "closed"
-        _BREAKER_STATE["probe_in_flight"] = False
+    _BREAKER.reset()
 
 
 def is_gemini_circuit_open() -> bool:
     """Return True while the shared Gemini circuit breaker is open or a half-open probe is in flight."""
-    now = time.monotonic()
-    with _BREAKER_LOCK:
-        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
-        if now < trip_until:
-            return True
-        if _BREAKER_STATE.get("state") == "half_open" and _BREAKER_STATE.get("probe_in_flight"):
-            return True
-        return False
+    return _BREAKER.is_open(now=time.monotonic())
 
 
 def acquire_gemini_breaker_slot() -> tuple[bool, bool]:
@@ -123,36 +111,12 @@ def acquire_gemini_breaker_slot() -> tuple[bool, bool]:
       - (True, True): cooldown expired; caller acquired the single-flight half-open probe slot.
       - (False, False): breaker is open or another half-open probe is already in flight.
     """
-    now = time.monotonic()
-    with _BREAKER_LOCK:
-        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
-        state = str(_BREAKER_STATE.get("state", "closed"))
-        if now < trip_until:
-            _BREAKER_STATE["state"] = "open"
-            return False, False
-        if state == "half_open":
-            if _BREAKER_STATE.get("probe_in_flight"):
-                return False, False
-            _BREAKER_STATE["probe_in_flight"] = True
-            return True, True
-        if state == "open" or trip_until > 0.0:
-            _BREAKER_STATE["state"] = "half_open"
-            _BREAKER_STATE["probe_in_flight"] = True
-            return True, True
-        return True, False
+    return _BREAKER.acquire_slot(now=time.monotonic())
 
 
 def record_gemini_breaker_success(is_probe: bool = False) -> None:
     """Close the shared Gemini circuit breaker and clear any in-flight half-open probe slot."""
-    with _BREAKER_LOCK:
-        if (
-            is_probe
-            or _BREAKER_STATE.get("state") == "half_open"
-            or float(_BREAKER_STATE.get("trip_until", 0.0)) > 0.0
-        ):
-            _BREAKER_STATE["state"] = "closed"
-            _BREAKER_STATE["trip_until"] = 0.0
-            _BREAKER_STATE["probe_in_flight"] = False
+    _BREAKER.record_success(is_probe)
 
 
 def release_gemini_probe_slot(
@@ -168,17 +132,12 @@ def release_gemini_probe_slot(
         if cooldown is not None
         else (resolve_gemini_cooldown(primary_env) if reopen else 0.0)
     )
-    reopened = False
-    with _BREAKER_LOCK:
-        if not _BREAKER_STATE.get("probe_in_flight"):
-            return
-        _BREAKER_STATE["probe_in_flight"] = False
-        _BREAKER_STATE["state"] = "open"
-        if reopen:
-            _BREAKER_STATE["trip_until"] = time.monotonic() + effective_cooldown
-            reopened = True
-    if reopened:
-        print(f"[flightdeck-gemini] {reason}; re-opened circuit breaker ({effective_cooldown:.0f}s)", flush=True)
+    _BREAKER.release_probe_slot(
+        reopen=reopen,
+        cooldown=effective_cooldown,
+        reason=reason,
+        now=time.monotonic(),
+    )
 
 
 def trip_gemini_circuit_breaker(
@@ -194,24 +153,15 @@ def trip_gemini_circuit_breaker(
         if cooldown is not None
         else resolve_gemini_cooldown(primary_env)
     )
-    with _BREAKER_LOCK:
-        _BREAKER_STATE["trip_until"] = time.monotonic() + effective_cooldown
-        _BREAKER_STATE["state"] = "open"
-        _BREAKER_STATE["probe_in_flight"] = False
-    return effective_cooldown
+    return _BREAKER.trip(
+        effective_cooldown,
+        exc=exc,
+        source=source,
+        now=time.monotonic(),
+        log_prefix="",
+    )
 
 
 def get_gemini_breaker_state() -> dict[str, Any]:
     """Return structured circuit-breaker telemetry for the shared Gemini breaker."""
-    now = time.monotonic()
-    with _BREAKER_LOCK:
-        trip_until = float(_BREAKER_STATE.get("trip_until", 0.0))
-        state = str(_BREAKER_STATE.get("state", "closed"))
-        probing = state == "half_open" and bool(_BREAKER_STATE.get("probe_in_flight"))
-    rem = max(0.0, round(trip_until - now, 1))
-    return {
-        "circuit_open": rem > 0.0 or probing,
-        "cooldown_remaining_s": rem,
-        "state": state,
-        "probe_in_flight": probing,
-    }
+    return _BREAKER.get_state(now=time.monotonic())
