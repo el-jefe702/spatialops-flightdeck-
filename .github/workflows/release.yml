@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,13 +14,171 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-and-verify:
-    name: Build, Checksum, and Verify Docker Image
+  test:
+    name: Unit Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    env:
+      TYPST_VERSION: "0.15.1"
+      TYPST_SHA256: "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
+      GOOGLE_FONTS_COMMIT: "d50d12f162efc7bde4ce60f64b03949c56c9f317"
+      FONT_INTER_SHA256: "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031"
+      FONT_JETBRAINSMONO_SHA256: "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda"
+      FONT_SPACEGROTESK_SHA256: "acad6de1fc93436f5c0f1f4137751ef04f1aea3063e7036535970ffcfbd79f72"
+      FONT_UNIFRAKTURMAGUNTIA_SHA256: "d64afc0547059dd2e4a78da48bda0aba0a9901be58c7f8c201a8b2b6b4492cc8"
+      FONT_UNIFRAKTURCOOK_SHA256: "ea002fa9c65f1a612af100e00d87ab65f16381f450020ec3d021f3dbf79a6dcd"
+      FONT_BARLOW_REGULAR_SHA256: "95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea"
+      FONT_BARLOW_BOLD_SHA256: "84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9"
+      FONT_LORA_REGULAR_SHA256: "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7"
+      FONT_LORA_ITALIC_SHA256: "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3"
+      FONT_IBMPLEXMONO_REGULAR_SHA256: "6a3412f058c7d8dfd9170c41e85ade48e5156ecb89356110ca57a0a27734af46"
+      FONT_IBMPLEXMONO_BOLD_SHA256: "ac27abd6450a64dd94467580a02fe6235156d5b92f2926ebbc8e7489df64e0be"
+      FONT_FIRACODE_SHA256: "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb"
+      FONT_ROBOTOMONO_SHA256: "66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b"
+      FONT_SOURCECODEPRO_SHA256: "b400fc584e10aff25d0e775ce181b4fc1c5ea1b5dc37b81aeb2084375b945790"
     steps:
-      - name: Checkout repository
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements-dev.txt
+            pyproject.toml
+
+      - name: Cache Typst CLI and brand fonts
+        id: cache-typst
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/typst
+          key: ${{ runner.os }}-typst-${{ env.TYPST_VERSION }}-${{ env.TYPST_SHA256 }}-${{ env.GOOGLE_FONTS_COMMIT }}-${{ hashFiles('backend/font_manifest.py') }}
+
+      - name: Install Typst 0.15.1 and brand fonts
+        if: steps.cache-typst.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          TYPST_BIN_DIR="${HOME}/.local/typst/bin"
+          TYPST_FONT_DIR="${HOME}/.local/typst/fonts"
+          mkdir -p "${TYPST_BIN_DIR}" "${TYPST_FONT_DIR}"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors \
+            "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" \
+            -o "${TMP_DIR}/typst.tar.xz"
+          echo "${TYPST_SHA256}  ${TMP_DIR}/typst.tar.xz" | sha256sum -c -
+          tar -xf "${TMP_DIR}/typst.tar.xz" -C "${TMP_DIR}"
+          install -m 0755 "${TMP_DIR}/typst-x86_64-unknown-linux-musl/typst" "${TYPST_BIN_DIR}/typst"
+
+          download_font() {
+            local rel_path="$1"
+            local out_name="$2"
+            local expected_sha="$3"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors \
+              "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/${rel_path}" \
+              -o "${TYPST_FONT_DIR}/${out_name}"
+            echo "${expected_sha}  ${TYPST_FONT_DIR}/${out_name}" | sha256sum -c -
+          }
+
+          download_font "ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" "Inter.ttf" "${FONT_INTER_SHA256}"
+          download_font "ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" "JetBrainsMono.ttf" "${FONT_JETBRAINSMONO_SHA256}"
+          download_font "ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" "SpaceGrotesk.ttf" "${FONT_SPACEGROTESK_SHA256}"
+          download_font "ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" "UnifrakturMaguntia-Book.ttf" "${FONT_UNIFRAKTURMAGUNTIA_SHA256}"
+          download_font "ofl/unifrakturcook/UnifrakturCook-Bold.ttf" "UnifrakturCook-Bold.ttf" "${FONT_UNIFRAKTURCOOK_SHA256}"
+          download_font "ofl/barlow/Barlow-Regular.ttf" "Barlow-Regular.ttf" "${FONT_BARLOW_REGULAR_SHA256}"
+          download_font "ofl/barlow/Barlow-Bold.ttf" "Barlow-Bold.ttf" "${FONT_BARLOW_BOLD_SHA256}"
+          download_font "ofl/lora/Lora%5Bwght%5D.ttf" "Lora.ttf" "${FONT_LORA_REGULAR_SHA256}"
+          download_font "ofl/lora/Lora-Italic%5Bwght%5D.ttf" "Lora-Italic.ttf" "${FONT_LORA_ITALIC_SHA256}"
+          download_font "ofl/ibmplexmono/IBMPlexMono-Regular.ttf" "IBMPlexMono-Regular.ttf" "${FONT_IBMPLEXMONO_REGULAR_SHA256}"
+          download_font "ofl/ibmplexmono/IBMPlexMono-Bold.ttf" "IBMPlexMono-Bold.ttf" "${FONT_IBMPLEXMONO_BOLD_SHA256}"
+          download_font "ofl/firacode/FiraCode%5Bwght%5D.ttf" "FiraCode.ttf" "${FONT_FIRACODE_SHA256}"
+          download_font "ofl/robotomono/RobotoMono%5Bwght%5D.ttf" "RobotoMono.ttf" "${FONT_ROBOTOMONO_SHA256}"
+          download_font "ofl/sourcecodepro/SourceCodePro%5Bwght%5D.ttf" "SourceCodePro.ttf" "${FONT_SOURCECODEPRO_SHA256}"
+
+      - name: Add Typst to PATH and verify version
+        run: |
+          set -euo pipefail
+          TYPST_BIN_DIR="${HOME}/.local/typst/bin"
+          TYPST_FONT_DIR="${HOME}/.local/typst/fonts"
+          echo "${TYPST_BIN_DIR}" >> "${GITHUB_PATH}"
+          echo "TYPST_FONT_PATHS=${TYPST_FONT_DIR}" >> "${GITHUB_ENV}"
+          export PATH="${TYPST_BIN_DIR}:${PATH}"
+          TYPST_OUT="$(typst --version)"
+          echo "${TYPST_OUT}"
+          if ! printf '%s\n' "${TYPST_OUT}" | grep -Eq "(^|[^0-9.])${TYPST_VERSION}([^0-9.]|$)"; then
+            echo "Expected Typst ${TYPST_VERSION}, got: ${TYPST_OUT}" >&2
+            exit 1
+          fi
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run unit tests
+        run: pytest -v
+
+      - name: Verify Material Symbols WOFF2 ligatures
+        run: python scripts/subset_material_symbols.py --check
+
+      - name: Verify Typst PDF parity across all brands
+        run: python scripts/verify_typst_parity.py
+
+  lint:
+    name: Lint & Syntax Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: |
+            requirements-dev.txt
+            pyproject.toml
+
+      - name: Install lint dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Compile Python sources
+        run: |
+          find . -name '*.py' -not -path './.git/*' -not -path './.venv/*' -not -path './venv/*' -print0 | xargs -0 python -m py_compile
+
+      - name: Run Ruff syntax and lint checks
+        run: ruff check .
+
+      - name: Run mypy static type checks
+        run: mypy backend/ mcp/ scripts/ colab/
+
+      - name: Run pre-commit hooks and YAML validation
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  n8n-drift-check:
+    name: n8n Workflow Drift & Guard Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Lint n8n workflows (Code v2 static checks)
+        run: python scripts/lint_n8n_workflows.py n8n --repo-root .
+
+      - name: Verify n8n workflow inventory, schema, secret hygiene, HTTP resilience, and tenant guards
+        run: python scripts/check_n8n_drift.py n8n --repo-root .
 
       - name: Verify live n8n workflow parity
         shell: bash
@@ -36,11 +195,66 @@ jobs:
           fi
           python3 scripts/check_n8n_drift.py n8n --repo-root . --live-url "${N8N_API_URL}"
 
-      - name: Package deterministic release tarball and SHA256SUMS
+  encoding-check:
+    name: Encoding Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Verify no UTF-8 BOMs and valid Python/JSON syntax
+        run: python3 scripts/check_encoding.py
+
+  build-and-verify:
+    name: Build, Checksum, and Verify Docker Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate release tag and resolve bundle label
+        id: release-meta
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          SEMVER_RE='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            if ! [[ "${TAG}" =~ ${SEMVER_RE} ]]; then
+              echo "::error::Invalid release tag '${TAG}'. Release tags must match ^v[0-9]+\.[0-9]+\.[0-9]+$ (e.g. v1.2.3) and must not contain slashes or pre-release suffixes." >&2
+              exit 1
+            fi
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            if ! git merge-base --is-ancestor HEAD origin/main; then
+              echo "::error::Tagged commit ${GITHUB_SHA} (${TAG}) is not an ancestor of origin/main." >&2
+              exit 1
+            fi
+            RELEASE_LABEL="${TAG}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            RELEASE_LABEL="dry-run"
+            echo "::notice::Running release workflow in workflow_dispatch dry-run mode on ${GITHUB_REF_NAME} (${GITHUB_SHA}); publish-release will be skipped."
+          else
+            echo "::error::Unsupported release workflow event: ${GITHUB_EVENT_NAME}" >&2
+            exit 1
+          fi
+          echo "label=${RELEASE_LABEL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Package deterministic release tarball and SHA256SUMS
+        shell: bash
+        env:
+          RELEASE_LABEL: ${{ steps.release-meta.outputs.label }}
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_LABEL}"
           STAGE_DIR="dist/spatialops-flightdeck-${TAG}"
           TARBALL="dist/spatialops-flightdeck-${TAG}.tar.gz"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
@@ -75,9 +289,11 @@ jobs:
 
       - name: Verify Docker build from extracted release tarball
         shell: bash
+        env:
+          RELEASE_LABEL: ${{ steps.release-meta.outputs.label }}
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${RELEASE_LABEL}"
           VERIFY_DIR="$(mktemp -d)"
           trap 'rm -rf "${VERIFY_DIR}"' EXIT
           tar -xzf "dist/spatialops-flightdeck-${TAG}.tar.gz" -C "${VERIFY_DIR}"
@@ -88,7 +304,7 @@ jobs:
             -t "spatialops-flightdeck:release-verify" \
             "${VERIFY_DIR}/spatialops-flightdeck-${TAG}"
 
-      - name: Run live Typst tests and parity check in container
+      - name: Run live Typst and Zola tests and parity checks in container
         shell: bash
         run: |
           docker run --rm -i \
@@ -104,6 +320,16 @@ jobs:
             *"0.15.1"*) ;;
             *)
               echo "ERROR: Expected Typst 0.15.1, got: ${typst_version}" >&2
+              exit 1
+              ;;
+          esac
+
+          zola_version="$(zola --version)"
+          echo "Container Zola version: ${zola_version}"
+          case "${zola_version}" in
+            *"0.23.6"*) ;;
+            *)
+              echo "ERROR: Expected Zola 0.23.6, got: ${zola_version}" >&2
               exit 1
               ;;
           esac
@@ -155,29 +381,6 @@ jobs:
           assert total_warnings == 0, f"Expected 0 font/compile warnings, got {total_warnings}"
           print(f"Parity summary: {data['deterministic_count']}/{data['fixture_count']} deterministic fixtures, {total_warnings} warnings")
           PY
-          EOF
-
-      - name: Run live Zola tests and 4-brand parity check in container
-        shell: bash
-        run: |
-          docker run --rm -i \
-            --entrypoint sh \
-            -v "${{ github.workspace }}:/workspace:ro" \
-            -w /workspace \
-            -e PYTHONDONTWRITEBYTECODE=1 \
-            spatialops-flightdeck:release-verify \
-            -es <<'EOF'
-          zola_version="$(zola --version)"
-          echo "Container Zola version: ${zola_version}"
-          case "${zola_version}" in
-            *"0.23.6"*) ;;
-            *)
-              echo "ERROR: Expected Zola 0.23.6, got: ${zola_version}" >&2
-              exit 1
-              ;;
-          esac
-
-          pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
 
           pytest -v \
             -o cache_dir=/tmp/pytest_cache \
@@ -222,16 +425,23 @@ jobs:
       - name: Upload release bundle artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-bundle-${{ github.ref_name }}
+          name: release-bundle-${{ steps.release-meta.outputs.label }}
           path: |
-            dist/spatialops-flightdeck-${{ github.ref_name }}.tar.gz
+            dist/spatialops-flightdeck-${{ steps.release-meta.outputs.label }}.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
 
   publish-release:
     name: Attest Provenance and Publish GitHub Release
-    needs: build-and-verify
+    needs:
+      - test
+      - lint
+      - n8n-drift-check
+      - encoding-check
+      - build-and-verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
