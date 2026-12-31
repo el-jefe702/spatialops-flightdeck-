@@ -355,3 +355,287 @@ def test_frontend_entity_switcher_decoupled_and_launchpad_untruncated() -> None:
 
     # Main flight deck inline script must not mutate active-entity-readout on chip click
     assert "document.getElementById('active-entity-readout').textContent = chip.dataset.entity" not in index_html
+
+
+def test_launchpad_filter_persistence_markup_and_allowlist_parity() -> None:
+    index_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(encoding="utf-8")
+
+    # Prefixed URL parameters, replaceState, and tenant-scoped sessionStorage hooks
+    for token in (
+        "lp_q",
+        "lp_entity",
+        "lp_stage",
+        "lp_isolated",
+        "lp_archived",
+        "lp_sort",
+        "lp_all",
+        "window.history.replaceState",
+        "fd_launchpad_filters:",
+        "window.sessionStorage",
+        "sanitizeLaunchpadFilterState",
+        "persistLaunchpadFilters",
+        "hydrateLaunchpadFilters",
+        "resetLaunchpadFilters",
+    ):
+        assert token in index_html, f"Missing Launchpad filter persistence token: {token}"
+
+    # Drawer and zero-match Reset Filters controls
+    assert 'id="launchpad-reset-filters"' in index_html
+    assert "launchpad-empty-reset" in index_html
+    assert "No matters match the current filters." in index_html
+
+    # Hydration must happen before the initial loadLaunchpadMatters() call
+    hydrate_idx = index_html.index("hydrateLaunchpadFilters();")
+    initial_load_idx = index_html.index("loadLaunchpadMatters();", hydrate_idx)
+    assert initial_load_idx > hydrate_idx
+
+    # Frontend allowlists must match backend db allowlists
+    for ent in sorted(db.ALLOWED_ENTITIES):
+        assert f"'{ent}'" in index_html, f"Missing entity {ent} in index.html allowlist"
+    for stg in sorted(db.ALLOWED_STAGES):
+        assert f"'{stg}'" in index_html, f"Missing stage {stg} in index.html allowlist"
+
+
+def test_launchpad_filter_persistence_runtime_behavior_in_node() -> None:
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node binary not available on PATH")
+
+    index_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(encoding="utf-8")
+    start_marker = "const LP_FILTER_DEFAULTS = {"
+    end_marker = "let lpDebounce = null;"
+    assert start_marker in index_html and end_marker in index_html
+    helper_src = index_html.split(start_marker, 1)[1].split(end_marker, 1)[0]
+    helper_block = start_marker + "\n" + helper_src
+
+    harness = """
+const assert = require('assert');
+function makeClassList(initial) {
+  const set = new Set(initial || []);
+  return {
+    add: (...cls) => cls.forEach((c) => set.add(c)),
+    remove: (...cls) => cls.forEach((c) => set.delete(c)),
+    toggle: (c, force) => {
+      if (force === undefined) {
+        if (set.has(c)) set.delete(c); else set.add(c);
+      } else if (force) {
+        set.add(c);
+      } else {
+        set.delete(c);
+      }
+    },
+    contains: (c) => set.has(c),
+  };
+}
+function makeEl(extra) {
+  const attrs = {};
+  return Object.assign({
+    value: '',
+    textContent: '',
+    hidden: false,
+    open: false,
+    dataset: {},
+    classList: makeClassList(),
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k]; },
+  }, extra || {});
+}
+
+function runScenario(opts) {
+  let currentTenant = opts.tenant || 'internal';
+  let currentSearch = opts.search || '';
+  let currentHash = opts.hash || '';
+  let replacedUrls = [];
+  let loadCalls = 0;
+  const store = Object.assign({}, opts.initialSession || {});
+  const searchEl = makeEl();
+  const stageEl = makeEl();
+  const isoFilterEl = makeEl({ dataset: { isoMode: 'all' } });
+  const sortEl = makeEl({ value: 'updated_desc' });
+  const filterDisclosureEl = makeEl({ open: false });
+  const activeFiltersBadgeEl = makeEl({ hidden: true });
+  const drawerResetBtn = makeEl({ hidden: true });
+  const entityButtons = ['', 'SpatialOps', 'SLCreations', 'Defiant Fungi', 'FieldIT', 'FieldIT-WhiteLabel'].map((ent) =>
+    makeEl({ dataset: { lpEntity: ent } })
+  );
+  const lifecycleButtons = ['0', '1', 'all'].map((mode) =>
+    makeEl({ dataset: { lpArchived: mode } })
+  );
+
+  const window = {
+    location: {
+      pathname: '/',
+      get search() { return currentSearch; },
+      get hash() { return currentHash; },
+    },
+    history: {
+      replaceState(_state, _title, url) {
+        if (opts.throwHistory) throw new Error('SecurityError');
+        replacedUrls.push(url);
+        const hashIdx = url.indexOf('#');
+        const withoutHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+        currentHash = hashIdx >= 0 ? url.slice(hashIdx) : '';
+        const qIdx = withoutHash.indexOf('?');
+        currentSearch = qIdx >= 0 ? withoutHash.slice(qIdx) : '';
+      },
+    },
+    sessionStorage: {
+      getItem(k) {
+        if (opts.throwStorage) throw new Error('QuotaExceededError');
+        return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null;
+      },
+      setItem(k, v) {
+        if (opts.throwStorage) throw new Error('QuotaExceededError');
+        store[k] = String(v);
+      },
+      removeItem(k) {
+        if (opts.throwStorage) throw new Error('QuotaExceededError');
+        delete store[k];
+      },
+    },
+  };
+  const document = {
+    querySelectorAll(sel) {
+      if (sel.includes('launchpad-entity-chips')) return entityButtons;
+      if (sel.includes('launchpad-lifecycle-filters')) return lifecycleButtons;
+      return [];
+    },
+  };
+  let lpDebounce = null;
+  function getBillingTenantId() { return currentTenant; }
+  function loadLaunchpadMatters() { loadCalls++; }
+  const console = { warn() {} };
+
+  __HELPER_BLOCK__
+
+  return {
+    lpState,
+    searchEl,
+    stageEl,
+    isoFilterEl,
+    sortEl,
+    filterDisclosureEl,
+    activeFiltersBadgeEl,
+    drawerResetBtn,
+    entityButtons,
+    lifecycleButtons,
+    store,
+    replacedUrls,
+    getLoadCalls: () => loadCalls,
+    getSearch: () => currentSearch,
+    getHash: () => currentHash,
+    hydrateLaunchpadFilters,
+    persistLaunchpadFilters,
+    resetLaunchpadFilters,
+    sanitizeLaunchpadFilterState,
+    getLaunchpadFilterStorageKey,
+  };
+}
+
+// 1. Hydrate valid URL params, preserve unrelated params + hash, sync DOM, auto-open drawer
+const s1 = runScenario({
+  tenant: 'acme-co',
+  search: '?matter_id=MAT-20261216-001&tenant=acme-co&checkout=success&billing=open&lp_q=telemetry&lp_entity=SpatialOps&lp_stage=03-m1&lp_isolated=true&lp_archived=all&lp_sort=quote_desc&lp_all=1',
+  hash: '#recent',
+});
+s1.hydrateLaunchpadFilters();
+assert.strictEqual(s1.lpState.q, 'telemetry');
+assert.strictEqual(s1.lpState.entity, 'SpatialOps');
+assert.strictEqual(s1.lpState.stage, '03-m1');
+assert.strictEqual(s1.lpState.isolated, 'true');
+assert.strictEqual(s1.lpState.archivedMode, 'all');
+assert.strictEqual(s1.lpState.sort, 'quote_desc');
+assert.strictEqual(s1.lpState.showAll, true);
+assert.strictEqual(s1.searchEl.value, 'telemetry');
+assert.strictEqual(s1.stageEl.value, '03-m1');
+assert.strictEqual(s1.isoFilterEl.textContent, '[CLIENT-ISOLATED]');
+assert.strictEqual(s1.sortEl.value, 'quote_desc');
+assert.strictEqual(s1.filterDisclosureEl.open, true);
+assert.strictEqual(s1.drawerResetBtn.hidden, false);
+assert.ok(s1.getSearch().includes('matter_id=MAT-20261216-001'));
+assert.ok(s1.getSearch().includes('tenant=acme-co'));
+assert.ok(s1.getSearch().includes('checkout=success'));
+assert.ok(s1.getSearch().includes('billing=open'));
+assert.strictEqual(s1.getHash(), '#recent');
+assert.ok(s1.store['fd_launchpad_filters:acme-co']);
+
+// 2. One-click reset clears lp_* params & sessionStorage while keeping unrelated params
+s1.resetLaunchpadFilters();
+assert.strictEqual(s1.lpState.q, '');
+assert.strictEqual(s1.lpState.entity, '');
+assert.strictEqual(s1.lpState.stage, '');
+assert.strictEqual(s1.lpState.isolated, 'all');
+assert.strictEqual(s1.lpState.archivedMode, '0');
+assert.strictEqual(s1.lpState.sort, 'updated_desc');
+assert.strictEqual(s1.lpState.showAll, false);
+assert.strictEqual(s1.drawerResetBtn.hidden, true);
+assert.strictEqual(s1.getLoadCalls(), 1);
+assert.ok(!s1.getSearch().includes('lp_'));
+assert.ok(s1.getSearch().includes('matter_id=MAT-20261216-001'));
+assert.ok(s1.getSearch().includes('tenant=acme-co'));
+assert.strictEqual(s1.store['fd_launchpad_filters:acme-co'], undefined);
+
+// 3. Returning without lp_* params restores from tenant-scoped sessionStorage only
+const s2 = runScenario({
+  tenant: 'tenant-a',
+  search: '?tenant=tenant-a',
+  initialSession: {
+    'fd_launchpad_filters:tenant-a': JSON.stringify({ q: 'relay', entity: 'FieldIT', stage: '02', isolated: 'false', archivedMode: '1', sort: 'nickname_asc', showAll: false }),
+    'fd_launchpad_filters:tenant-b': JSON.stringify({ q: 'other', entity: 'SLCreations' }),
+  },
+});
+s2.hydrateLaunchpadFilters();
+assert.strictEqual(s2.lpState.q, 'relay');
+assert.strictEqual(s2.lpState.entity, 'FieldIT');
+assert.strictEqual(s2.lpState.stage, '02');
+assert.strictEqual(s2.lpState.isolated, 'false');
+assert.strictEqual(s2.lpState.archivedMode, '1');
+assert.strictEqual(s2.lpState.sort, 'nickname_asc');
+assert.strictEqual(s2.filterDisclosureEl.open, true);
+assert.ok(s2.getSearch().includes('lp_entity=FieldIT'));
+assert.ok(s2.getSearch().includes('tenant=tenant-a'));
+
+// 4. Tampered URL params and sessionStorage values are rejected against allowlists
+const s3 = runScenario({
+  tenant: 'internal',
+  search: '?lp_entity=UnknownCo&lp_stage=99&lp_isolated=maybe&lp_archived=bogus&lp_sort=quote_usd;DROP+TABLE+matters',
+});
+s3.hydrateLaunchpadFilters();
+assert.strictEqual(s3.lpState.entity, '');
+assert.strictEqual(s3.lpState.stage, '');
+assert.strictEqual(s3.lpState.isolated, 'all');
+assert.strictEqual(s3.lpState.archivedMode, '0');
+assert.strictEqual(s3.lpState.sort, 'updated_desc');
+assert.strictEqual(s3.filterDisclosureEl.open, false);
+assert.ok(!s3.getSearch().includes('lp_'));
+
+// 5. Restricted browser mode (throwing sessionStorage and history.replaceState) works in memory
+const s4 = runScenario({
+  tenant: 'internal',
+  search: '?lp_entity=SpatialOps&lp_stage=03-m1',
+  throwStorage: true,
+  throwHistory: true,
+});
+s4.hydrateLaunchpadFilters();
+assert.strictEqual(s4.lpState.entity, 'SpatialOps');
+assert.strictEqual(s4.lpState.stage, '03-m1');
+s4.resetLaunchpadFilters();
+assert.strictEqual(s4.lpState.entity, '');
+assert.strictEqual(s4.getLoadCalls(), 1);
+
+process.stdout.write('OK\\n');
+""".replace("__HELPER_BLOCK__", helper_block)
+
+    proc = subprocess.run(
+        [node_bin, "-"],
+        input=harness,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node harness failed: stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    assert proc.stdout.strip() == "OK"
