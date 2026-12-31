@@ -340,6 +340,8 @@ def test_wf04_blocks_internal_tenant_client_isolated_drive_search() -> None:
 def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> None:
     wf = _load_wf("Gmail_Important_Email_Triage.json")
     classify_js = _get_node(wf, "Classify & Build Intake Envelope")["parameters"]["jsCode"]
+    ctx_js = _get_node(wf, "Set Execution Error Context")["parameters"]["jsCode"]
+    guard_gate = _get_node(wf, "Isolation Guard Accepted?")
     gate_node = _get_node(wf, "Allow Internal Telegram?")
 
     # Neither formatted branch may connect directly to Notify Telegram
@@ -357,48 +359,50 @@ def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> No
     assert gate_true_targets == ["Notify Telegram"]
     assert gate_false_targets == []
 
-    # 1. Unclassified email defaults to CLIENT_ISOLATED and does not reach Telegram
-    [unclassified] = _run_code_node(
-        classify_js,
-        [{"id": "msg-001", "From": "sender@external.example", "Subject": "Urgent update", "snippet": "Please review"}],
+    def _run_triage_pipeline(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+        envelope = _run_code_node(classify_js, [payload])
+        [guarded] = _run_isolation_guard(envelope)
+        [post_ctx] = _run_code_node(ctx_js, [guarded])
+        return guarded, post_ctx
+
+    # 1. Unclassified email (missing tenant_id) is rejected by Isolation Guard and blocked from Telegram
+    unclassified_guarded, unclassified = _run_triage_pipeline(
+        {"id": "msg-001", "From": "sender@external.example", "Subject": "Urgent update", "snippet": "Please review"}
     )
+    assert unclassified_guarded["rejected"] is True
+    assert _eval_if_node(guard_gate, unclassified_guarded) is False
     assert unclassified["isolation"] == "CLIENT-ISOLATED"
     assert unclassified["allow_internal_telegram"] is False
     assert _eval_if_node(gate_node, unclassified) is False
 
     # 2. Internal tenant CLIENT_ISOLATED email does not reach Telegram
-    [isolated_email] = _run_code_node(
-        classify_js,
-        [
-            {
-                "id": "msg-002",
-                "tenant_id": "spatialops",
-                "isolation": "CLIENT_ISOLATED",
-                "From": "ops@spatialops.example",
-                "Subject": "Urgent client notes",
-                "snippet": "Confidential client info",
-            }
-        ],
+    _, isolated_email = _run_triage_pipeline(
+        {
+            "id": "msg-002",
+            "tenant_id": "spatialops",
+            "isolation": "CLIENT_ISOLATED",
+            "From": "ops@spatialops.example",
+            "Subject": "Urgent client notes",
+            "snippet": "Confidential client info",
+        }
     )
     assert isolated_email["isolation"] == "CLIENT-ISOLATED"
     assert isolated_email["allow_internal_telegram"] is False
     assert _eval_if_node(gate_node, isolated_email) is False
 
-    # 3. FieldIT email is forced to CLIENT_ISOLATED and blocked from Telegram even if claiming INTERNAL
-    [fieldit_email] = _run_code_node(
-        classify_js,
-        [
-            {
-                "id": "msg-003",
-                "tenant_id": "spatialops",
-                "isolation": "INTERNAL",
-                "From": "dispatch@fieldit.example",
-                "Subject": "FieldIT Work Order #442",
-                "snippet": "Dispatch technician on site",
-            }
-        ],
+    # 3. FieldIT email is forced to CLIENT-ISOLATED and blocked from Telegram even if claiming INTERNAL
+    _, fieldit_email = _run_triage_pipeline(
+        {
+            "id": "msg-003",
+            "tenant_id": "spatialops",
+            "isolation": "INTERNAL",
+            "From": "dispatch@fieldit.example",
+            "Subject": "FieldIT Work Order #442",
+            "snippet": "Dispatch technician on site",
+        }
     )
     assert fieldit_email["avenue"] == "FieldIT"
+    assert fieldit_email["is_fieldit"] is True
     assert fieldit_email["isolation"] == "CLIENT-ISOLATED"
     assert fieldit_email["allow_internal_telegram"] is False
     assert _eval_if_node(gate_node, fieldit_email) is False
@@ -414,19 +418,35 @@ def test_gmail_triage_fails_closed_to_client_isolated_and_gates_telegram() -> No
         },
     ) is False
 
-    # 4. Explicitly verified internal INTERNAL non-FieldIT email passes the gate
-    [verified_internal] = _run_code_node(
-        classify_js,
-        [
+    # 4. WhiteLabel email classifies as FieldIT and external through WF_Common_Isolation_Guard
+    for wl_field in ("brand", "entity", "avenue"):
+        _, wl_email = _run_triage_pipeline(
             {
-                "id": "msg-004",
+                "id": f"msg-wl-{wl_field}",
                 "tenant_id": "spatialops",
                 "isolation": "INTERNAL",
-                "From": "alerts@spatialops.example",
-                "Subject": "Urgent internal server check",
-                "snippet": "Disk usage at 85%",
+                wl_field: "whitelabel",
+                "From": "ops@partner.example",
+                "Subject": "Urgent partner check",
+                "snippet": "Site update",
             }
-        ],
+        )
+        assert wl_email["is_fieldit"] is True
+        assert wl_email["is_external_tenant"] is True
+        assert wl_email["isolation"] == "CLIENT-ISOLATED"
+        assert wl_email["allow_internal_telegram"] is False
+        assert _eval_if_node(gate_node, wl_email) is False
+
+    # 5. Explicitly verified internal INTERNAL non-FieldIT email passes the gate
+    _, verified_internal = _run_triage_pipeline(
+        {
+            "id": "msg-004",
+            "tenant_id": "spatialops",
+            "isolation": "INTERNAL",
+            "From": "alerts@spatialops.example",
+            "Subject": "Urgent internal server check",
+            "snippet": "Disk usage at 85%",
+        }
     )
     assert verified_internal["isolation"] == "INTERNAL"
     assert verified_internal["is_external_tenant"] is False
@@ -582,15 +602,15 @@ def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> 
         "Isolation Classification": "INTERNAL",
         "Project Title": "Beta Site",
     }
-    norm_a = _run_code_node(norm_js, [t1_a])
-    norm_b = _run_code_node(norm_js, [t1_b])
+    norm_a = _run_isolation_guard(_run_code_node(norm_js, [t1_a]))
+    norm_b = _run_isolation_guard(_run_code_node(norm_js, [t1_b]))
 
     [res_a] = _run_code_node(
         merge_js,
         [{"field": "val"}],
         named_nodes={
             "Page 1 - Tier 1 Baseline": [t1_a],
-            "Normalize Tier 1 Isolation": norm_a,
+            "Invoke Isolation Guard": norm_a,
         },
     )
     [res_b] = _run_code_node(
@@ -598,7 +618,7 @@ def test_dynamic_intake_compiler_namespaces_pdf_paths_and_blocks_traversal() -> 
         [{"field": "val"}],
         named_nodes={
             "Page 1 - Tier 1 Baseline": [t1_b],
-            "Normalize Tier 1 Isolation": norm_b,
+            "Invoke Isolation Guard": norm_b,
         },
     )
     assert res_a["compiled_pdf"] == "/data/compiled/tenant-alpha/MAT-20261226-201.pdf"
@@ -675,7 +695,7 @@ def test_whitelabel_token_classified_external_and_isolated_across_workflows(toke
     assert wf04_cataloged["drive_search_allowed"] is False
     assert wf04_cataloged["qdrant_collection"] == "BLOCKED"
 
-    # 3. Dynamic_Intake_Compiler
+    # 3. Dynamic_Intake_Compiler (delegated to WF_Common_Isolation_Guard)
     compiler = _load_wf("Dynamic_Intake_Compiler.json")
     norm_js = _get_node(compiler, "Normalize Tier 1 Isolation")["parameters"]["jsCode"]
     tier1 = {
@@ -687,13 +707,31 @@ def test_whitelabel_token_classified_external_and_isolated_across_workflows(toke
     }
     if token_field == "brand":
         tier1["brand"] = "whitelabel"
-    [norm_res] = _run_code_node(norm_js, [tier1])
+    [norm_res] = _run_isolation_guard(_run_code_node(norm_js, [tier1]))
     assert norm_res["is_fieldit"] is True
     assert norm_res["is_external_tenant"] is True
     assert norm_res["isolation"] == "CLIENT-ISOLATED"
-    assert norm_res["is_internal"] is False
 
-    # 4. FlightDeck_Real_Time_Error_Alert_System
+    # 4. Gmail_Important_Email_Triage (delegated to WF_Common_Isolation_Guard)
+    triage = _load_wf("Gmail_Important_Email_Triage.json")
+    triage_cls_js = _get_node(triage, "Classify & Build Intake Envelope")["parameters"]["jsCode"]
+    triage_ctx_js = _get_node(triage, "Set Execution Error Context")["parameters"]["jsCode"]
+    triage_in: dict[str, Any] = {
+        "id": "msg-wl-cross",
+        "tenant_id": "spatialops",
+        "isolation": "INTERNAL",
+        "From": "ops@partner.example",
+        "Subject": "Urgent partner update",
+        "snippet": "Review requested",
+        token_field: "whitelabel",
+    }
+    [triage_res] = _run_code_node(triage_ctx_js, _run_isolation_guard(_run_code_node(triage_cls_js, [triage_in])))
+    assert triage_res["is_fieldit"] is True
+    assert triage_res["is_external_tenant"] is True
+    assert triage_res["isolation"] == "CLIENT-ISOLATED"
+    assert triage_res["allow_internal_telegram"] is False
+
+    # 5. FlightDeck_Real_Time_Error_Alert_System
     err_wf = _load_wf("FlightDeck_Real_Time_Error_Alert_System.json")
     classify_js = _get_node(err_wf, "Classify Tenant Error Context")["parameters"]["jsCode"]
     err_event: dict[str, Any] = {
@@ -920,29 +958,57 @@ def test_n8n_drift_check_catches_duplicate_helpers_and_whitelabel_drift(tmp_path
             )
     wf01_path.write_text(json.dumps(wf01_data, indent=2), encoding="utf-8")
 
-    # 2. Omit 'whitelabel' from FlightDeck_Real_Time_Error_Alert_System.json
+    # 2. Omit 'whitelabel' and drift isFieldItToken predicate in FlightDeck_Real_Time_Error_Alert_System.json
     err_path = tmp_path / "FlightDeck_Real_Time_Error_Alert_System.json"
-    err_path.write_text(
-        err_path.read_text(encoding="utf-8").replace("'whitelabel',", ""),
-        encoding="utf-8",
+    err_text = err_path.read_text(encoding="utf-8")
+    err_text = err_text.replace("'whitelabel',", "")
+    err_text = err_text.replace(
+        "return FIELDIT_NORMALIZED_TOKENS.has(norm);",
+        "return FIELDIT_NORMALIZED_TOKENS.has(norm) || norm.includes('fieldit');",
     )
+    err_path.write_text(err_text, encoding="utf-8")
 
-    # 3. Reintroduce INTERNAL_TENANT_IDS into Dynamic_Intake_Compiler.json Merge Intake JSON
+    # 3. Reintroduce INTERNAL_TENANT_IDS and drop Invoke Isolation Guard ref in Dynamic_Intake_Compiler.json
     comp_path = tmp_path / "Dynamic_Intake_Compiler.json"
     comp_data = json.loads(comp_path.read_text(encoding="utf-8"))
     for node in comp_data["nodes"]:
         if node.get("name") == "Merge Intake JSON":
             node["parameters"]["jsCode"] = (
                 "const INTERNAL_TENANT_IDS = new Set(['spatialops']);\n"
-                + node["parameters"]["jsCode"]
+                + node["parameters"]["jsCode"].replace("Invoke Isolation Guard", "Other Node")
             )
     comp_path.write_text(json.dumps(comp_data, indent=2), encoding="utf-8")
 
+    # 4. Inject forbidden duplicate helpers into the other four guard-calling workflows
+    for fname, node_name, snippet in (
+        ("Gmail_Important_Email_Triage.json", "Classify & Build Intake Envelope", "const isFalseFlag = (v) => v === false;\n"),
+        ("WF_00_Intake_Router.json", "Normalize & Validate Intake", "const normalizeIso = (v) => String(v || '');\n"),
+        ("SpatialOps_FlightDeck_Assistant.json", "Normalize Intake Payload", "function isFieldItToken(v) { return false; }\n"),
+        ("SpatialOps_FlightDeck_Telegram_Router.json", "Parse Command", "const FIELDIT_NORMALIZED_TOKENS = new Set(['fieldit']);\n"),
+    ):
+        wf_path = tmp_path / fname
+        wf_data = json.loads(wf_path.read_text(encoding="utf-8"))
+        for node in wf_data["nodes"]:
+            if node.get("name") == node_name:
+                node["parameters"]["jsCode"] = snippet + node["parameters"]["jsCode"]
+        wf_path.write_text(json.dumps(wf_data, indent=2), encoding="utf-8")
+
     findings = check_n8n_drift.check_n8n_directory(tmp_path)
     rules = {f["rule"] for f in findings}
+    rules_by_source = {(f["rule"], f["source"]) for f in findings}
     assert "downstream-duplicate-isolation-helper" in rules
     assert "standalone-fieldit-tokens-drift" in rules
+    assert "standalone-fieldit-predicate-drift" in rules
     assert "compiler-duplicate-isolation-helper" in rules
+    assert "compiler-missing-tier1-isolation-ref" in rules
+    for fname in (
+        "Dynamic_Intake_Compiler.json",
+        "Gmail_Important_Email_Triage.json",
+        "WF_00_Intake_Router.json",
+        "SpatialOps_FlightDeck_Assistant.json",
+        "SpatialOps_FlightDeck_Telegram_Router.json",
+    ):
+        assert ("guard-caller-duplicate-isolation-helper", fname) in rules_by_source
 
 
 def test_tier3_redis_lock_uses_onerror_instead_of_legacy_continue_on_fail() -> None:
@@ -989,7 +1055,7 @@ def test_dynamic_intake_compiler_targets_stage02c_compile_and_preserves_isolatio
                     "Project Title": "Bracket Assembly",
                 }
             ],
-            "Normalize Tier 1 Isolation": [
+            "Invoke Isolation Guard": [
                 {
                     "tenant_id": "tenant-acme",
                     "job_id": "MAT-20261230-001",
@@ -2170,6 +2236,7 @@ def test_telegram_router_wo_requires_explicit_external_tenant_and_gates_http_wo(
     [parsed_ok] = _run_telegram_parse_command_node("/wo acme-fieldit Replace AP at Site 4")
     [guarded_ok] = _run_isolation_guard([parsed_ok])
     assert guarded_ok["tenant_id"] == "acme-fieldit"
+    assert guarded_ok["is_internal_tenant"] is False
     assert guarded_ok["is_external_tenant"] is True
     assert guarded_ok["tenant_vault_collection"] == "tenant_acme-fieldit_768d"
     assert _eval_if_node(iso_gate, guarded_ok) is True
@@ -2180,15 +2247,14 @@ def test_telegram_router_wo_requires_explicit_external_tenant_and_gates_http_wo(
     assert forwarded_body["avenue"] == "FieldIT"
     assert forwarded_body["isolation"] == "CLIENT-ISOLATED"
 
-    # 2. Missing, malformed, or internal tenant_id fails closed before HTTP /wo and emits only static usage error
+    # 2. Missing or malformed tenant_id fails Isolation Guard and Valid /wo Tenant? and emits static usage error
     for bad_cmd in (
         "/wo",
         "/wo ../evil Replace AP at Site 4",
-        "/wo spatialops Replace AP at Site 4",
-        "/wo internal Replace AP at Site 4",
     ):
         [parsed_bad] = _run_telegram_parse_command_node(bad_cmd)
         [guarded_bad] = _run_isolation_guard([parsed_bad])
+        assert guarded_bad["is_internal_tenant"] is False
         assert _eval_if_node(iso_gate, guarded_bad) is False
         assert _eval_if_node(wo_gate, guarded_bad) is False
         reject_text = _eval_n8n_expression_with_nodes(
@@ -2199,6 +2265,24 @@ def test_telegram_router_wo_requires_explicit_external_tenant_and_gates_http_wo(
         assert "/wo <tenant_id> <details>" in reject_text
         assert "Replace AP at Site 4" not in reject_text
         assert "../evil" not in reject_text
+
+    # 3. Internal tenant_id is flagged is_internal_tenant=True by guard and rejected by Valid /wo Tenant?
+    for internal_cmd in (
+        "/wo spatialops Replace AP at Site 4",
+        "/wo internal Replace AP at Site 4",
+    ):
+        [parsed_int] = _run_telegram_parse_command_node(internal_cmd)
+        [guarded_int] = _run_isolation_guard([parsed_int])
+        assert guarded_int["is_internal_tenant"] is True
+        assert guarded_int["is_external_tenant"] is True
+        assert _eval_if_node(wo_gate, guarded_int) is False
+        reject_text = _eval_n8n_expression_with_nodes(
+            str(reply_invalid["parameters"]["text"]),
+            guarded_int,
+            named_nodes={"Parse Command": [parsed_int]},
+        )
+        assert "/wo <tenant_id> <details>" in reject_text
+        assert "Replace AP at Site 4" not in reject_text
 
 
 def test_telegram_router_reply_wo_redacts_upstream_payload_and_errors() -> None:
@@ -2305,6 +2389,12 @@ def test_n8n_drift_check_catches_telegram_router_wo_tenant_and_redaction_regress
         {"node": "HTTP /wo", "type": "main", "index": 0}
     ]
 
+    # 5. Drop is_internal_tenant === false from Valid /wo Tenant?
+    wo_gate_node = _get_node(router_data, "Valid /wo Tenant?")
+    wo_gate_node["parameters"]["conditions"]["conditions"][0]["leftValue"] = (
+        "={{ $json.rejected !== true && $json.tenant_valid === true && $json.is_external_tenant === true }}"
+    )
+
     router_path.write_text(json.dumps(router_data, indent=2) + "\n", encoding="utf-8")
 
     findings = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
@@ -2314,6 +2404,7 @@ def test_n8n_drift_check_catches_telegram_router_wo_tenant_and_redaction_regress
     assert ("telegram-router-wo-raw-json-reply", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
     assert ("telegram-router-wo-unredacted-reply", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
     assert ("telegram-router-wo-missing-tenant-gate", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
+    assert ("telegram-router-wo-tenant-guard-drift", "SpatialOps_FlightDeck_Telegram_Router.json") in rules_by_source
 
 
 def test_telegram_router_all_command_replies_redact_payloads_and_errors() -> None:
