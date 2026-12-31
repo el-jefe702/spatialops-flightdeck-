@@ -1562,3 +1562,34 @@ function createDomEnv(opts) {
     assert res["desktopResult"]["globalBannerMounted"] is True
     assert res["desktopResult"]["globalBannerHidden"] is False
     assert res["desktopResult"]["hasActiveGlobalBanner"] is True
+
+
+def test_tma_css_scroll_padding_and_focus_scroll_margin() -> None:
+    """Verify flightdeck-tma.css prevents fixed tabbar and sticky header from obscuring focused controls (WCAG 2.2 SC 2.4.11)."""
+    tma_css = (ASSETS_DIR / "flightdeck-tma.css").read_text(encoding="utf-8")
+
+    html_block_match = re.search(r"(?:^|\n)html\s*\{([^}]*)\}", tma_css)
+    assert html_block_match, "html rule block not found in flightdeck-tma.css"
+    html_block = html_block_match.group(1)
+    assert (
+        "scroll-padding-bottom: calc(var(--tma-nav-h) + env(safe-area-inset-bottom, 0px) + 16px);"
+        in html_block
+    )
+    assert (
+        "scroll-padding-top: calc(68px + env(safe-area-inset-top, 0px));"
+        in html_block
+    )
+
+    focus_margin_match = re.search(
+        r"\.tma-main\s+a,\s*"
+        r"\.tma-main\s+button,\s*"
+        r"\.tma-main\s+input,\s*"
+        r"\.tma-main\s+select,\s*"
+        r"\.tma-main\s+textarea,\s*"
+        r"\.tma-main\s+\[tabindex\]\s*\{([^}]*)\}",
+        tma_css,
+    )
+    assert focus_margin_match, ".tma-main focusable control scroll-margin rule not found in flightdeck-tma.css"
+    focus_margin_block = focus_margin_match.group(1)
+    assert "scroll-margin-bottom: 16px;" in focus_margin_block
+    assert "scroll-margin-top: 16px;" in focus_margin_block
