@@ -652,7 +652,13 @@ function createHarness(opts) {
     'tma-photo-preview-counter',
     'tma-photo-preview-delete',
     'tma-photo-preview-close',
-    'tma-toast'
+    'tma-toast',
+    'tma-pipeline-matter-select',
+    'tma-matters-list',
+    'tma-intake-form',
+    'tma-intake-title',
+    'tma-intake-scope',
+    'tma-btn-submit-intake'
   ];
   ids.forEach((id) => { elements[id] = makeNode('div', id); });
 
@@ -665,6 +671,9 @@ function createHarness(opts) {
   let activeFileFetches = 0;
   let maxConcurrentFileFetches = 0;
   const matterFilesMap = options.matterFilesMap || {};
+  const mattersList = Array.isArray(options.mattersList) ? options.mattersList.slice() : [];
+  const createdMatterId = options.createdMatterId || 'MAT-20261230-999';
+  const failStateForMatter = options.failStateForMatter || {};
   let offlineMutations = Array.isArray(options.offlineMutations) ? options.offlineMutations : [];
   let autoResolveFiles = options.autoResolveFiles !== false;
 
@@ -722,6 +731,13 @@ function createHarness(opts) {
     if (u.indexOf('/api/state?matter_id=') !== -1) {
       const parsed = new URL('http://localhost' + u);
       const mid = parsed.searchParams.get('matter_id') || '';
+      if (failStateForMatter[mid]) {
+        return Promise.resolve({
+          ok: false,
+          status: 500,
+          json: () => Promise.resolve({ error: 'offline' })
+        });
+      }
       return Promise.resolve({
         ok: true,
         status: 200,
@@ -757,7 +773,23 @@ function createHarness(opts) {
       });
     }
     if (u.indexOf('/api/matters') !== -1) {
-      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ matters: [] }) });
+      if (init && String(init.method || '').toUpperCase() === 'POST') {
+        const body = JSON.parse((init && init.body) || '{}');
+        const created = {
+          matter_id: createdMatterId,
+          nickname: body.nickname || 'Created Matter',
+          entity: body.entity || 'SpatialOps',
+          isolated: Boolean(body.isolated),
+          selectedStage: body.selectedStage || '00'
+        };
+        mattersList.unshift(created);
+        return Promise.resolve({
+          ok: true,
+          status: 201,
+          json: () => Promise.resolve({ matter_id: createdMatterId, matter: created })
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ matters: mattersList.slice() }) });
     }
     return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
   }
@@ -798,7 +830,8 @@ function createHarness(opts) {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
-  sandbox.location = { search: '', href: 'http://localhost/tma.html', origin: 'http://localhost' };
+  sandbox.location = { search: '', pathname: '/tma.html', href: 'http://localhost/tma.html', origin: 'http://localhost' };
+  sandbox.history = { replaceState: () => {} };
   sandbox.addEventListener = (ev, fn) => {
     winListeners[ev] = winListeners[ev] || [];
     winListeners[ev].push(fn);
@@ -1005,6 +1038,262 @@ async function runAll() {
       Object.keys(h.app.state.photoBlobUrls).every((k) => k.startsWith(midB + ':')),
       'No prior-matter blob URLs may be inserted after matter switch'
     );
+  }
+
+  // 5. UI handler: #tma-pipeline-matter-select change revokes prior blobs, cancels queued &
+  //    in-flight prior fetches, and preserves blobs on same-matter refresh.
+  {
+    const midA = 'MAT-20261230-301';
+    const midB = 'MAT-20261230-302';
+    const h = createHarness({
+      matterFilesMap: {
+        [midA]: makePhotos(6),
+        [midB]: makePhotos(3)
+      },
+      mattersList: [
+        { matter_id: midA, nickname: 'Matter A', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' },
+        { matter_id: midB, nickname: 'Matter B', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' }
+      ],
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    await h.app.loadMatterDetail(midA);
+    await wait(60);
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 6, 'Expected 6 cached blobs for midA');
+
+    // Same-matter select change -> 0 revocations, all 6 blobs preserved
+    const sel = h.elements['tma-pipeline-matter-select'];
+    sel.value = midA;
+    sel.dispatchEvent('change');
+    await wait(60);
+    assert.strictEqual(h.revokedUrls.length, 0, 'Same-matter select refresh must revoke 0 blobs, got ' + h.revokedUrls.length);
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 6, 'Same-matter select refresh must keep all 6 blobs');
+
+    // Switch to midB via #tma-pipeline-matter-select change -> all 6 midA blobs revoked
+    sel.value = midB;
+    sel.dispatchEvent('change');
+    await wait(60);
+    assert.strictEqual(h.revokedUrls.length, 6, 'Pipeline select switch must revoke all 6 midA blobs, got ' + h.revokedUrls.length);
+    const remainingKeys = Object.keys(h.app.state.photoBlobUrls);
+    assert.strictEqual(remainingKeys.length, 3, 'Expected 3 active blobs for midB, got ' + remainingKeys.length);
+    assert.ok(remainingKeys.every((k) => k.startsWith(midB + ':')), 'All remaining blobs must belong to midB');
+
+    // Queued & in-flight cancellation on #tma-pipeline-matter-select change
+    const h2 = createHarness({
+      matterFilesMap: {
+        [midA]: makePhotos(8),
+        [midB]: makePhotos(2)
+      },
+      offlineMutations: [],
+      autoResolveFiles: false
+    });
+    await h2.app.loadMatterDetail(midA);
+    await flushMicrotasks();
+    assert.strictEqual(h2.pendingFileResponses.length, 4, 'Expected 4 in-flight midA fetches');
+    assert.strictEqual(h2.app.state.photoFetchQueue.length, 4, 'Expected 4 queued midA fetches');
+
+    const staleMidA = h2.pendingFileResponses.slice();
+    const sel2 = h2.elements['tma-pipeline-matter-select'];
+    sel2.value = midB;
+    sel2.dispatchEvent('change');
+    await flushMicrotasks();
+    assert.ok(
+      h2.app.state.photoFetchQueue.every((q) => q.matterId !== midA),
+      'Queued midA fetches must be cancelled on pipeline select switch'
+    );
+    const createdBeforeStale = h2.createdUrls.length;
+    staleMidA.forEach((r) => r.finish());
+    await flushMicrotasks();
+    assert.strictEqual(h2.createdUrls.length, createdBeforeStale, 'Late in-flight midA blobs must not create object URLs after select switch');
+    assert.ok(
+      Object.keys(h2.app.state.photoBlobUrls).every((k) => k.startsWith(midB + ':')),
+      'No midA blobs may remain after select switch'
+    );
+  }
+
+  // 6. UI handler: Home matter card click revokes prior blobs, cancels queued & in-flight
+  //    fetches, avoids hydrating prior filenames under new matter, and preserves same-matter blobs.
+  {
+    const midA = 'MAT-20261230-401';
+    const midB = 'MAT-20261230-402';
+    const photosA = [
+      { name: 'alpha_only_01.jpg', bytes: 4096 },
+      { name: 'alpha_only_02.jpg', bytes: 4097 },
+      { name: 'alpha_only_03.jpg', bytes: 4098 },
+      { name: 'alpha_only_04.jpg', bytes: 4099 },
+      { name: 'alpha_only_05.jpg', bytes: 4100 },
+      { name: 'alpha_only_06.jpg', bytes: 4101 }
+    ];
+    const photosB = [
+      { name: 'beta_only_01.jpg', bytes: 4200 },
+      { name: 'beta_only_02.jpg', bytes: 4201 }
+    ];
+    const h = createHarness({
+      matterFilesMap: { [midA]: photosA, [midB]: photosB },
+      mattersList: [
+        { matter_id: midA, nickname: 'Home A', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' },
+        { matter_id: midB, nickname: 'Home B', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' }
+      ],
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    await h.app.loadMatterDetail(midA);
+    await wait(60);
+    await h.app.loadMatters();
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 6, 'Expected 6 cached blobs for midA before Home card click');
+
+    const cards = h.elements['tma-matters-list'].children;
+    const cardB = cards.find((c) => c.dataset && c.dataset.matterId === midB);
+    assert.ok(cardB, 'Expected Home card button for midB');
+    cardB.dispatchEvent('click');
+    await wait(60);
+
+    assert.strictEqual(h.revokedUrls.length, 6, 'Home card click must revoke all 6 midA blobs, got ' + h.revokedUrls.length);
+    const badCrossReqs = h.fileRequests.filter((r) => r.matterId === midB && r.name.startsWith('alpha_only_'));
+    assert.strictEqual(badCrossReqs.length, 0, 'Home card click must clear state.files before renderPipelineView to avoid cross-matter filename requests');
+    const keysAfterClick = Object.keys(h.app.state.photoBlobUrls);
+    assert.strictEqual(keysAfterClick.length, 2, 'Expected 2 cached blobs for midB, got ' + keysAfterClick.length);
+    assert.ok(keysAfterClick.every((k) => k.startsWith(midB + ':')), 'All cached blobs must belong to midB');
+
+    // Clicking the already-active midB Home card again -> 0 revocations
+    cardB.dispatchEvent('click');
+    await wait(60);
+    assert.strictEqual(h.revokedUrls.length, 6, 'Same-matter Home card click must revoke 0 additional blobs');
+
+    // Queued & in-flight cancellation on Home card click
+    const h2 = createHarness({
+      matterFilesMap: { [midA]: makePhotos(8), [midB]: photosB },
+      mattersList: [
+        { matter_id: midA, nickname: 'Home A', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' },
+        { matter_id: midB, nickname: 'Home B', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' }
+      ],
+      offlineMutations: [],
+      autoResolveFiles: false
+    });
+    await h2.app.loadMatterDetail(midA);
+    await flushMicrotasks();
+    await h2.app.loadMatters();
+    assert.strictEqual(h2.pendingFileResponses.length, 4);
+    assert.strictEqual(h2.app.state.photoFetchQueue.length, 4);
+
+    const staleMidA = h2.pendingFileResponses.slice();
+    const cardB2 = h2.elements['tma-matters-list'].children.find((c) => c.dataset && c.dataset.matterId === midB);
+    cardB2.dispatchEvent('click');
+    await flushMicrotasks();
+    assert.ok(
+      h2.app.state.photoFetchQueue.every((q) => q.matterId !== midA),
+      'Queued midA fetches must be cancelled on Home card click'
+    );
+    const createdBeforeStale = h2.createdUrls.length;
+    staleMidA.forEach((r) => r.finish());
+    await flushMicrotasks();
+    assert.strictEqual(h2.createdUrls.length, createdBeforeStale, 'Late midA blobs must not create object URLs after Home card click');
+  }
+
+  // 7. UI handler: Intake form creation (#tma-intake-form submit) revokes prior blobs and
+  //    cancels queued & in-flight prior fetches.
+  {
+    const midA = 'MAT-20261230-501';
+    const midNew = 'MAT-20261230-502';
+    const photosA = [
+      { name: 'prior_intake_01.jpg', bytes: 4096 },
+      { name: 'prior_intake_02.jpg', bytes: 4097 },
+      { name: 'prior_intake_03.jpg', bytes: 4098 },
+      { name: 'prior_intake_04.jpg', bytes: 4099 },
+      { name: 'prior_intake_05.jpg', bytes: 4100 },
+      { name: 'prior_intake_06.jpg', bytes: 4101 }
+    ];
+    const h = createHarness({
+      matterFilesMap: { [midA]: photosA, [midNew]: [] },
+      mattersList: [
+        { matter_id: midA, nickname: 'Prior Matter', entity: 'FieldIT-WhiteLabel', isolated: true, selectedStage: '02c' }
+      ],
+      createdMatterId: midNew,
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    await h.app.loadMatterDetail(midA);
+    await wait(60);
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 6, 'Expected 6 cached blobs for midA before intake submit');
+
+    h.elements['tma-intake-title'].value = 'New Substation';
+    h.elements['tma-intake-scope'].value = 'Site survey scope';
+    h.elements['tma-intake-form'].dispatchEvent('submit', { preventDefault: () => {} });
+    await wait(80);
+
+    assert.strictEqual(h.app.state.activeMatterId, midNew, 'Expected activeMatterId to switch to newly created matter');
+    assert.strictEqual(h.revokedUrls.length, 6, 'Intake creation must revoke all 6 midA blobs, got ' + h.revokedUrls.length);
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 0, 'Expected 0 remaining blobs for empty new matter');
+    const leakedReqs = h.fileRequests.filter((r) => r.matterId === midNew && r.name.startsWith('prior_intake_'));
+    assert.strictEqual(leakedReqs.length, 0, 'Intake creation must not request prior-matter filenames under new matter ID');
+
+    // Queued & in-flight cancellation on intake creation
+    const h2 = createHarness({
+      matterFilesMap: { [midA]: makePhotos(8), [midNew]: [] },
+      createdMatterId: midNew,
+      offlineMutations: [],
+      autoResolveFiles: false
+    });
+    await h2.app.loadMatterDetail(midA);
+    await flushMicrotasks();
+    assert.strictEqual(h2.pendingFileResponses.length, 4);
+    assert.strictEqual(h2.app.state.photoFetchQueue.length, 4);
+
+    const staleMidA = h2.pendingFileResponses.slice();
+    h2.elements['tma-intake-title'].value = 'New Substation 2';
+    h2.elements['tma-intake-scope'].value = 'Scope 2';
+    h2.elements['tma-intake-form'].dispatchEvent('submit', { preventDefault: () => {} });
+    await wait(30);
+    assert.strictEqual(h2.app.state.photoFetchQueue.length, 0, 'Queued midA fetches must be cancelled on intake creation');
+    const createdBeforeStale = h2.createdUrls.length;
+    staleMidA.forEach((r) => r.finish());
+    await flushMicrotasks();
+    assert.strictEqual(h2.createdUrls.length, createdBeforeStale, 'Late midA blobs must not create object URLs after intake creation');
+  }
+
+  // 8. Offline/failed /api/state detail fetch fallback & openConflictModal foreign-matter cleanup
+  {
+    const midA = 'MAT-20261230-601';
+    const midB = 'MAT-20261230-602';
+    const h = createHarness({
+      matterFilesMap: { [midA]: makePhotos(4), [midB]: [] },
+      failStateForMatter: { [midB]: true },
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    await h.app.loadMatterDetail(midA);
+    await wait(60);
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 4);
+
+    // Failed /api/state (remote === null) still revokes stale prior-matter blobs using mid fallback
+    await h.app.loadMatterDetail(midB);
+    await wait(40);
+    assert.strictEqual(h.revokedUrls.length, 4, 'Offline/failed loadMatterDetail must still revoke all 4 prior-matter blobs');
+    assert.strictEqual(Object.keys(h.app.state.photoBlobUrls).length, 0);
+
+    // openConflictModal accept_server switching to a different matter revokes prior blobs
+    const h2 = createHarness({
+      matterFilesMap: { [midA]: makePhotos(4), [midB]: [] },
+      offlineMutations: [],
+      autoResolveFiles: true
+    });
+    await h2.app.loadMatterDetail(midA);
+    await wait(60);
+    assert.strictEqual(Object.keys(h2.app.state.photoBlobUrls).length, 4);
+
+    h2.sandbox.openConflictResolutionModal = (opts) => {
+      if (opts && typeof opts.onResolved === 'function') {
+        opts.onResolved({
+          action: 'accept_server',
+          state: { matter_id: midB, selectedStage: '02c' }
+        });
+      }
+      return Promise.resolve({ action: 'accept_server', matterId: midB });
+    };
+    await h2.app.openConflictModal(null, midA);
+    assert.strictEqual(h2.app.state.activeMatterId, midB);
+    assert.strictEqual(h2.revokedUrls.length, 4, 'Conflict modal matter switch must revoke all 4 prior-matter blobs');
+    assert.strictEqual(Object.keys(h2.app.state.photoBlobUrls).length, 0);
   }
 
   console.log('OK');
