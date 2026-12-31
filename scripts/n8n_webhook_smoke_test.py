@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-SpatialOps FlightDeck — 12-Endpoint n8n Webhook Contract Smoke Test Suite
+SpatialOps FlightDeck — 15-Endpoint n8n Webhook Contract Smoke Test Suite
 
-Zero-dependency Python 3 stdlib smoke-test harness exercising 12 core live/staging
+Zero-dependency Python 3 stdlib smoke-test harness exercising all 15 active live/staging
 n8n webhook endpoints using non-destructive dry-run and invalid-input contract probes:
   1. /webhook/wf-00-intake
   2. /webhook/wf-00b-fieldit-wo
@@ -16,6 +16,9 @@ n8n webhook endpoints using non-destructive dry-run and invalid-input contract p
   10. /webhook/wf-05-audit
   11. /webhook/billing-checkout-portal
   12. /webhook/stripe-billing-webhook
+  13. /webhook/spatialops-flightdeck-assistant
+  14. /webhook/flightdeck-colab-url
+  15. /webhook/flightdeck-colab-url-get
 
 Environment variables (never commit tokens/secrets):
   N8N_BASE_URL              Base n8n URL (default: https://n8n.spatialops.llc)
@@ -39,11 +42,31 @@ import urllib.request
 from typing import Any, NamedTuple
 
 CANONICAL_MATTER_ID_RE = re.compile(r"^MAT-\d{8}-\d{3}$")
+CANONICAL_N8N_HOST = "n8n.spatialops.llc"
+LEGACY_N8N_HOST = "n8n.defiantfungi.com"
 REDIRECT_STATUS_CODES = frozenset({301, 302, 303, 307, 308})
 ORIGIN_ERROR_STATUS_CODES = frozenset({502, 503, 504})
 PREFLIGHT_MCP_PATH = "/mcp-server/http"
 PREFLIGHT_HEALTHZ_PATH = "/healthz"
 PREFLIGHT_WEBHOOK_PATH = "/webhook/nonexistent-probe-readonly"
+
+SMOKE_TEST_WEBHOOK_PATHS: tuple[str, ...] = (
+    "/webhook/wf-00-intake",
+    "/webhook/wf-00b-fieldit-wo",
+    "/webhook/spatialops-flightdeck-intake",
+    "/webhook/flightdeck-doc-autodraft",
+    "/webhook/flightdeck-print-batch",
+    "/webhook/wf-02c-docs",
+    "/webhook/wf-01-lock-gate",
+    "/webhook/wf-03-quote",
+    "/webhook/wf-04-catalog",
+    "/webhook/wf-05-audit",
+    "/webhook/billing-checkout-portal",
+    "/webhook/stripe-billing-webhook",
+    "/webhook/spatialops-flightdeck-assistant",
+    "/webhook/flightdeck-colab-url",
+    "/webhook/flightdeck-colab-url-get",
+)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -286,6 +309,17 @@ def check_origin(
 ) -> tuple[bool, list[str]]:
     """Run lightweight pre-flight probes against /mcp-server/http, /healthz, and a read-only /webhook/* path."""
     failures: list[str] = []
+    parsed_base = urllib.parse.urlparse(base_url)
+    base_host = (parsed_base.hostname or "").lower()
+    if base_host == LEGACY_N8N_HOST or LEGACY_N8N_HOST in base_url.lower():
+        line = (
+            f"Pre-flight origin host check ({base_url}) "
+            f"(legacy {LEGACY_N8N_HOST} origin detected; expected https://{CANONICAL_N8N_HOST} — "
+            "see docs/N8N_TUNNEL_ACCESS_RUNBOOK.md for WEBHOOK_URL cutover steps)"
+        )
+        print(f"[FAIL] {line}")
+        failures.append(line)
+
     probes = (
         (PREFLIGHT_MCP_PATH, False, "Origin MCP endpoint"),
         (PREFLIGHT_HEALTHZ_PATH, True, "Origin health endpoint"),
@@ -302,13 +336,25 @@ def check_origin(
             timeout=timeout,
             expect_json=expect_json,
         )
+        legacy_origin_leaked = (
+            LEGACY_N8N_HOST in (res.raw or "").lower()
+            or LEGACY_N8N_HOST in (res.diagnostic or "").lower()
+        )
+        effective_diag = res.diagnostic
+        if legacy_origin_leaked:
+            legacy_note = (
+                f"legacy {LEGACY_N8N_HOST} origin advertised in response metadata; "
+                f"expected https://{CANONICAL_N8N_HOST} (see docs/N8N_TUNNEL_ACCESS_RUNBOOK.md)"
+            )
+            effective_diag = _format_detail(effective_diag or "", legacy_note)
         ok = (
             res.status != 0
             and res.status not in REDIRECT_STATUS_CODES
             and res.status not in ORIGIN_ERROR_STATUS_CODES
             and not _is_unexpected_html(res.diagnostic)
+            and not legacy_origin_leaked
         )
-        detail = _format_detail(f"status={res.status}", res.diagnostic)
+        detail = _format_detail(f"status={res.status}", effective_diag)
         tag = "PASS" if ok else "FAIL"
         line = f"Pre-flight GET {path} ({label}) ({detail})"
         print(f"[{tag}] {line}")
@@ -336,7 +382,7 @@ def run_smoke_suite(
     auth_header: str = "Authorization",
     timeout: float = 20.0,
 ) -> tuple[int, int, list[str]]:
-    """Run all 12 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
+    """Run all 15 endpoint contract checks. Returns (total_checks, passed_endpoints, failures)."""
     failures: list[str] = []
     total_checks = 0
     passed_endpoints = 0
@@ -1114,12 +1160,155 @@ def run_smoke_suite(
     if ep12_ok:
         passed_endpoints += 1
 
+    # ------------------------------------------------------------------
+    # Endpoint 13: /webhook/spatialops-flightdeck-assistant (FXa3ZhQaBVHD6mxe)
+    # ------------------------------------------------------------------
+    ep13_ok = True
+    path13 = "/webhook/spatialops-flightdeck-assistant"
+    code, _, _, diag = send_probe(
+        base_url,
+        path13,
+        body_bytes=_json_bytes({"message": "unauth assistant probe"}),
+        auth_token=None,
+        timeout=timeout,
+    )
+    ep13_ok &= record(
+        code in (401, 403) and not _is_unexpected_html(diag),
+        f"13a. POST {path13} rejects unauthenticated request (401/403)",
+        f"status={code}",
+        diag,
+    )
+
+    ep13_ok &= probe_missing_tenant(
+        "13b",
+        path13,
+        {"matter_id": "MAT-20261225-013", "message": "missing tenant_id probe"},
+    )
+
+    # Omit both matter_id and sessionId so Has Identifier? rejects with HTTP 400 before any LLM call
+    code, _, _, diag = send_probe(
+        base_url,
+        path13,
+        body_bytes=_json_bytes({"tenant_id": "spatialops", "message": "missing identifier probe"}),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep13_ok &= record(
+        code == 400 and not _is_unexpected_html(diag),
+        f"13c. POST {path13} rejects missing matter_id and sessionId with HTTP 400 (no LLM call)",
+        f"status={code}",
+        diag,
+    )
+    if ep13_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 14: /webhook/flightdeck-colab-url (WMStuQYXo6NEiHtb)
+    # ------------------------------------------------------------------
+    ep14_ok = True
+    path14 = "/webhook/flightdeck-colab-url"
+    code, _, _, diag = send_probe(
+        base_url,
+        path14,
+        body_bytes=_json_bytes({"service": "invalid-service", "url": "https://example.invalid"}),
+        auth_token=None,
+        timeout=timeout,
+    )
+    ep14_ok &= record(
+        code in (401, 403) and not _is_unexpected_html(diag),
+        f"14a. POST {path14} rejects unauthenticated request (401/403)",
+        f"status={code}",
+        diag,
+    )
+
+    # Invalid service must fail with HTTP 400 without mutating workflow static data
+    code, _, _, diag = send_probe(
+        base_url,
+        path14,
+        body_bytes=_json_bytes(
+            {"service": "invalid-service", "url": "https://smoke-probe.trycloudflare.com"}
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep14_ok &= record(
+        code == 400 and not _is_unexpected_html(diag),
+        f"14b. POST {path14} rejects invalid service with HTTP 400 (non-destructive)",
+        f"status={code}",
+        diag,
+    )
+
+    # Non-trycloudflare URL must fail with HTTP 400 without mutating workflow static data
+    code, _, _, diag = send_probe(
+        base_url,
+        path14,
+        body_bytes=_json_bytes(
+            {"service": "flightdeck-cad", "url": "https://example.com/not-trycloudflare"}
+        ),
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    ep14_ok &= record(
+        code == 400 and not _is_unexpected_html(diag),
+        f"14c. POST {path14} rejects non-trycloudflare URL with HTTP 400 (non-destructive)",
+        f"status={code}",
+        diag,
+    )
+    if ep14_ok:
+        passed_endpoints += 1
+
+    # ------------------------------------------------------------------
+    # Endpoint 15: /webhook/flightdeck-colab-url-get (WMStuQYXo6NEiHtb)
+    # ------------------------------------------------------------------
+    ep15_ok = True
+    path15 = "/webhook/flightdeck-colab-url-get"
+    code, _, _, diag = send_probe(
+        base_url,
+        path15,
+        body_bytes=None,
+        method="GET",
+        auth_token=None,
+        timeout=timeout,
+    )
+    ep15_ok &= record(
+        code in (401, 403) and not _is_unexpected_html(diag),
+        f"15a. GET {path15} rejects unauthenticated request (401/403)",
+        f"status={code}",
+        diag,
+    )
+
+    code, _, parsed, diag = send_probe(
+        base_url,
+        path15,
+        body_bytes=None,
+        method="GET",
+        auth_token=auth_token,
+        auth_header=auth_header,
+        timeout=timeout,
+    )
+    data = _extract_dict(parsed)
+    ep15_ok &= record(
+        code == 200
+        and not _is_unexpected_html(diag)
+        and isinstance(parsed, dict)
+        and "url" in data,
+        f"15b. GET {path15} returns HTTP 200 JSON when authenticated (read-only)",
+        f"status={code}, has_url={'url' in data}",
+        diag,
+    )
+    if ep15_ok:
+        passed_endpoints += 1
+
     return total_checks, passed_endpoints, failures
 
 
 def main(argv: list[str] | None = None) -> int:
+    endpoint_count = len(SMOKE_TEST_WEBHOOK_PATHS)
     parser = argparse.ArgumentParser(
-        description="SpatialOps FlightDeck 12-endpoint n8n webhook contract smoke test."
+        description=f"SpatialOps FlightDeck {endpoint_count}-endpoint n8n webhook contract smoke test."
     )
     parser.add_argument(
         "--base-url",
@@ -1140,7 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--skip-preflight",
         action="store_true",
-        help="Skip automatic origin/Access pre-flight check before running the 12-endpoint suite.",
+        help=f"Skip automatic origin/Access pre-flight check before running the {endpoint_count}-endpoint suite.",
     )
     args = parser.parse_args(argv)
 
@@ -1176,12 +1365,12 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             print("-" * 64)
             print(
-                f"N8N ORIGIN PRE-FLIGHT FAILED: aborting 12-endpoint smoke suite "
+                f"N8N ORIGIN PRE-FLIGHT FAILED: aborting {endpoint_count}-endpoint smoke suite "
                 f"({len(preflight_failures)} pre-flight check(s) failed against {base_url})."
             )
             return 1
 
-    print(f"Running 12-endpoint n8n webhook contract smoke test against {base_url} ...")
+    print(f"Running {endpoint_count}-endpoint n8n webhook contract smoke test against {base_url} ...")
     total_checks, passed_endpoints, failures = run_smoke_suite(
         base_url=base_url,
         auth_token=auth_token,
@@ -1191,13 +1380,13 @@ def main(argv: list[str] | None = None) -> int:
     print("-" * 64)
     if failures:
         print(
-            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/12 endpoints passed "
+            f"N8N WEBHOOK SMOKE TEST FAILED: {passed_endpoints}/{endpoint_count} endpoints passed "
             f"({len(failures)}/{total_checks} checks failed)."
         )
         return 1
 
     print(
-        f"N8N WEBHOOK SMOKE TEST PASSED: 12/12 endpoints passed "
+        f"N8N WEBHOOK SMOKE TEST PASSED: {endpoint_count}/{endpoint_count} endpoints passed "
         f"(all {total_checks} contract checks succeeded against {base_url})."
     )
     return 0

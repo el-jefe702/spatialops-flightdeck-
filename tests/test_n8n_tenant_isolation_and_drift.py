@@ -2661,3 +2661,134 @@ def test_n8n_drift_check_catches_all_telegram_router_reply_redaction_regressions
     ]
     for node_name in (*other_command_replies, "Reply /status"):
         assert any(node_name in msg for msg in allowlist_messages), f"missing allowlist finding for {node_name}"
+
+
+def test_n8n_drift_check_enforces_static_webhook_to_smoke_test_parity(tmp_path: Path) -> None:
+    # 1. Current repository passes with 0 findings (15/15 active webhooks covered)
+    assert check_n8n_drift.check_n8n_directory(N8N_DIR, repo_root=REPO_ROOT) == []
+
+    # 2. Removing a tracked webhook path from SMOKE_TEST_WEBHOOK_PATHS fails static parity
+    n8n_copy = tmp_path / "n8n"
+    scripts_copy = tmp_path / "scripts"
+    n8n_copy.mkdir()
+    scripts_copy.mkdir()
+    for src in N8N_DIR.glob("*.json"):
+        (n8n_copy / src.name).write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    smoke_src = (REPO_ROOT / "scripts" / "n8n_webhook_smoke_test.py").read_text(encoding="utf-8")
+    smoke_copy = scripts_copy / "n8n_webhook_smoke_test.py"
+    smoke_copy.write_text(smoke_src, encoding="utf-8")
+    assert check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path) == []
+
+    smoke_missing = smoke_src.replace('    "/webhook/flightdeck-colab-url-get",\n', "")
+    assert smoke_missing != smoke_src
+    smoke_copy.write_text(smoke_missing, encoding="utf-8")
+
+    findings_missing = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    coverage_findings = [
+        f for f in findings_missing if f["rule"] == "webhook-missing-smoke-coverage"
+    ]
+    assert len(coverage_findings) == 1
+    assert coverage_findings[0]["source"] == "FlightDeck_Colab_URL_Sync.json"
+    assert "/webhook/flightdeck-colab-url-get" in coverage_findings[0]["message"]
+
+    # 3. Adding a new uncovered webhook node in n8n/*.json also fails static parity
+    smoke_copy.write_text(smoke_src, encoding="utf-8")
+    colab_path = n8n_copy / "FlightDeck_Colab_URL_Sync.json"
+    colab_data = json.loads(colab_path.read_text(encoding="utf-8"))
+    colab_data["nodes"].append(
+        {
+            "id": "uncovered-webhook-node",
+            "name": "Uncovered Probe Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2.1,
+            "position": [240, 760],
+            "parameters": {
+                "path": "uncovered-new-endpoint",
+                "httpMethod": "POST",
+                "authentication": "headerAuth",
+            },
+        }
+    )
+    colab_path.write_text(json.dumps(colab_data, indent=2) + "\n", encoding="utf-8")
+
+    findings_added = check_n8n_drift.check_n8n_directory(n8n_copy, repo_root=tmp_path)
+    added_coverage = [
+        f for f in findings_added if f["rule"] == "webhook-missing-smoke-coverage"
+    ]
+    assert len(added_coverage) == 1
+    assert "/webhook/uncovered-new-endpoint" in added_coverage[0]["message"]
+
+
+def test_check_live_n8n_parity_detects_legacy_webhook_url_domain(tmp_path: Path) -> None:
+    wf = {
+        "id": "WMStuQYXo6NEiHtb",
+        "name": "FlightDeck Colab URL Sync",
+        "nodes": [
+            {
+                "name": "Receive Colab URL",
+                "type": "n8n-nodes-base.webhook",
+                "parameters": {"path": "flightdeck-colab-url", "httpMethod": "POST"},
+            }
+        ],
+        "connections": {},
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+    (tmp_path / "FlightDeck_Colab_URL_Sync.json").write_text(
+        json.dumps(wf, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    # 1. Live workflow metadata advertising legacy n8n.defiantfungi.com fails with actionable guidance
+    live_wf_legacy = {
+        **wf,
+        "meta": {
+            "triggerInfo": [
+                {
+                    "webhookUrl": "https://n8n.defiantfungi.com/webhook/flightdeck-colab-url",
+                }
+            ]
+        },
+    }
+    findings_legacy_meta = check_n8n_drift.check_live_n8n_parity(
+        tmp_path,
+        base_url="https://n8n.spatialops.llc",
+        api_key="test-api-key",
+        request_fn=lambda *a, **kw: {"data": [live_wf_legacy], "nextCursor": None},
+    )
+    legacy_findings = [
+        f for f in findings_legacy_meta if f["rule"] == "live-webhook-legacy-domain"
+    ]
+    assert len(legacy_findings) == 1
+    assert "WMStuQYXo6NEiHtb" in legacy_findings[0]["source"]
+    assert "n8n.defiantfungi.com" in legacy_findings[0]["message"]
+    assert "https://n8n.spatialops.llc" in legacy_findings[0]["message"]
+    assert "docs/N8N_TUNNEL_ACCESS_RUNBOOK.md" in legacy_findings[0]["message"]
+
+    # 2. Legacy base_url itself also fails with live-webhook-legacy-domain
+    findings_legacy_base = check_n8n_drift.check_live_n8n_parity(
+        tmp_path,
+        base_url="https://n8n.defiantfungi.com",
+        api_key="test-api-key",
+        request_fn=lambda *a, **kw: {"data": [wf], "nextCursor": None},
+    )
+    assert any(f["rule"] == "live-webhook-legacy-domain" for f in findings_legacy_base)
+
+    # 3. Canonical https://n8n.spatialops.llc metadata passes with 0 findings
+    live_wf_canonical = {
+        **wf,
+        "meta": {
+            "triggerInfo": [
+                {
+                    "webhookUrl": "https://n8n.spatialops.llc/webhook/flightdeck-colab-url",
+                }
+            ]
+        },
+    }
+    findings_ok = check_n8n_drift.check_live_n8n_parity(
+        tmp_path,
+        base_url="https://n8n.spatialops.llc",
+        api_key="test-api-key",
+        request_fn=lambda *a, **kw: {"data": [live_wf_canonical], "nextCursor": None},
+    )
+    assert findings_ok == []
