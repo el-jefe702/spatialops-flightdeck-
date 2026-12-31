@@ -39,7 +39,7 @@
 
   function createDefaultState() {
     return {
-      slug: 'apex-field',
+      slug: '',
       isolation_mode: 'STANDARD',
       identity: {
         brand_name: 'Apex Field Systems',
@@ -133,9 +133,9 @@
         busyAction: null
       },
       publish: {
-        slug: 'apex-field',
+        slug: '',
         status: 'unpublished',
-        subdomain_url: 'https://apex-field.fieldit.app',
+        subdomain_url: '',
         sha256: null,
         published_at: null,
         publishing: false
@@ -432,7 +432,7 @@
     });
 
     return {
-      slug: (payload && payload.slug) || state.slug || 'apex-field',
+      slug: (payload && payload.slug) || state.slug || '',
       white_label: true,
       identity: Object.assign({}, (payload && payload.identity) || state.identity),
       theme: Object.assign({}, theme),
@@ -547,6 +547,8 @@
         link.setAttribute('aria-label', isLive ? ('Open live subdomain ' + subdomainUrl) : ('Target subdomain ' + subdomainUrl + ' (not yet published)'));
       } else {
         link.hidden = true;
+        link.href = '';
+        link.textContent = '';
       }
     }
 
@@ -736,7 +738,6 @@
     renderLivePreview(buildLocalBrandKit(buildRequestPayload()));
     state.latestKit = null;
     fetchPreview();
-    loadTemplateDefaults(state.slug);
     loadGenerativeStatus(state.slug);
   }
 
@@ -1572,7 +1573,8 @@
       if (el) el.textContent = val;
       return el;
     };
-    setText('preview-slug-badge', kit.slug || state.slug);
+    const previewSlug = state.slug || (kit.slug && kit.slug !== 'partner-preview' ? kit.slug : '') || 'new-tenant';
+    setText('preview-slug-badge', previewSlug);
     setText('pv-header-workspace', ident.workspace_title || 'OPERATIONS COMMAND');
     const headerBrand = setText('pv-header-brand', (ident.brand_name || 'PARTNER').toUpperCase());
     if (headerBrand && headerBrand.style) headerBrand.style.color = tokens.accent_primary || '#38BDF8';
@@ -1673,6 +1675,7 @@
   }
 
   function saveDraftNow(silent) {
+    if (silent && !state.slug) return;
     const payload = buildRequestPayload();
     const targetSlug = state.slug || FB.getActiveTenantSlug() || 'new-tenant';
     FB.saveLocalDraft(buildDraftSnapshot(payload), targetSlug);
@@ -2569,7 +2572,11 @@
     generativeStatusTimer = setTimeout(function () {
       generativeStatusTimer = null;
       loadGenerativeStatus(state.slug);
-      loadTemplateDefaults(state.slug);
+      if (state.slug) {
+        loadTemplateDefaults(state.slug);
+      } else {
+        resetLocalTemplateDefaults();
+      }
       loadSavedTemplateDefaults();
     }, 200);
   }
@@ -3358,7 +3365,7 @@
 
   function getActiveTenantSlugForTemplates() {
     readFormIntoState();
-    return (state.slug || 'apex-field').trim().toLowerCase();
+    return (state.slug || '').trim().toLowerCase();
   }
 
   function loadTemplatesCatalog() {
@@ -4324,8 +4331,20 @@
     updateEnableAllState();
   }
 
+  function resetLocalTemplateDefaults() {
+    const cleanDefaults = createDefaultState();
+    state.enabledTemplates = [];
+    state.sharedDefaults = Object.assign({}, cleanDefaults.sharedDefaults);
+    writeTemplateDefaultsIntoForm();
+    renderTemplateSwitches();
+  }
+
   function resolveTemplateDefaultsTenantId(explicitSlug) {
-    const slugVal = (explicitSlug || ($('input-slug') && $('input-slug').value) || state.slug || '').trim().toLowerCase();
+    const slugVal = (
+      explicitSlug !== undefined
+        ? String(explicitSlug || '')
+        : String(state.lastSelectedTenant || ($('input-slug') && $('input-slug').value) || state.slug || '')
+    ).trim().toLowerCase();
     return slugVal;
   }
 
@@ -4633,9 +4652,13 @@
               goToStep(1, true);
               loadAssistantSession();
               fetchPreview();
-              loadTemplateDefaults(state.slug);
-              loadSavedTemplateDefaults();
-              loadGenerativeStatus(state.slug);
+              if (state.slug) {
+                loadTemplateDefaults(state.slug);
+                loadSavedTemplateDefaults();
+                loadGenerativeStatus(state.slug);
+              } else {
+                resetLocalTemplateDefaults();
+              }
             }
           });
         } else {

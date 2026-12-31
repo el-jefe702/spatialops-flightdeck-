@@ -7,6 +7,9 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ASSETS_DIR = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "assets"
@@ -141,8 +144,9 @@ function createStudioEnv(opts) {{
   add('button', 'btn-apply-launchpad', {{ textContent: 'Apply & Open Launchpad →' }});
   add('div', 'brand-status-banner', {{ hidden: true }});
 
+  add('a', 'subdomain-live-link', {{ href: '', hidden: true, textContent: '' }});
   add('input', 'input-brand-name', {{ value: 'Apex Field Systems' }});
-  add('input', 'input-slug', {{ value: 'apex-field' }});
+  add('input', 'input-slug', {{ value: '' }});
   add('input', 'input-workspace-title', {{ value: 'OPERATIONS COMMAND' }});
   add('input', 'input-domain', {{ value: 'ops.apexfield.example' }});
   add('input', 'input-tagline', {{ value: 'Deterministic Field Engineering · Isolated Partner Dispatch' }});
@@ -190,7 +194,7 @@ function createStudioEnv(opts) {{
   add('span', 'wcag-summary-pill');
   add('div', 'wcag-checks-grid');
 
-  add('span', 'preview-slug-badge', {{ textContent: 'apex-field' }});
+  add('span', 'preview-slug-badge', {{ textContent: 'new-tenant' }});
   add('span', 'preview-mode-label', {{ textContent: 'Local SVG Mode' }});
   add('div', 'live-preview-frame');
   add('img', 'pv-favicon-img');
@@ -541,6 +545,7 @@ def test_load_tenant_syncs_asset_labels_and_blank_select_resets_studio() -> None
     slug: env.byId['input-slug'].value,
     brand: env.byId['input-brand-name'].value,
     previewBadge: env.byId['preview-slug-badge'].textContent,
+    subdomainLinkHidden: env.byId['subdomain-live-link'].hidden,
     markStatus: env.byId['asset-status-mark'].textContent,
     logoStatus: env.byId['asset-status-logo'].textContent,
     heroStatus: env.byId['asset-status-hero_graphic'].textContent,
@@ -564,9 +569,10 @@ def test_load_tenant_syncs_asset_labels_and_blank_select_resets_studio() -> None
     assert loaded["reviewHidden"] is False
 
     reset = out["reset"]
-    assert reset["slug"] == "apex-field"
+    assert reset["slug"] == ""
     assert reset["brand"] == "Apex Field Systems"
-    assert reset["previewBadge"] == "apex-field"
+    assert reset["previewBadge"] == "new-tenant"
+    assert reset["subdomainLinkHidden"] is True
     assert reset["markStatus"] == "Using generated geometric SVG emblem"
     assert reset["logoStatus"] == "Using generated SVG wordmark"
     assert reset["heroStatus"] == "Using generated schematic SVG backdrop"
@@ -704,6 +710,7 @@ def test_zero_egress_disable_and_busy_states_for_mutating_actions() -> None:
   };
 
   // Busy state during saveBrandKit()
+  env.byId['input-slug'].value = 'apex-field';
   env.byId['btn-save-kit'].click();
   const duringSave = {
     saveDisabled: env.byId['btn-save-kit'].disabled,
@@ -1250,3 +1257,157 @@ def test_overlapping_fetch_preview_aborts_prior_drops_stale_and_suppresses_abort
     assert out["afterAbortStatusZero"]["heroTitle"] == "Latest Live Brand"
     assert out["afterAbortStatusZero"]["previewMode"] == "Live API Mode"
     assert out["afterAbortStatusZero"]["bannerHidden"] is True
+
+
+def test_initial_boot_clears_sample_slug_and_skips_cross_tenant_template_defaults() -> None:
+    html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "branding.html").read_text(encoding="utf-8")
+    assert 'id="input-slug" type="text" maxlength="48" value="" placeholder="e.g., apex-field"' in html
+    assert 'id="subdomain-live-link" href="" hidden' in html
+    assert '>new-tenant</span>' in html
+
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  const requests = [];
+  const apiFetch = async (url, opts) => {
+    requests.push({
+      url: String(url),
+      headers: (opts && opts.headers) ? Object.assign({}, opts.headers) : {}
+    });
+    if (url === '/api/branding/presets') return { ok: true, status: 200, data: { presets: [] } };
+    if (url === '/api/tenants') return { ok: true, status: 200, data: { tenants: [] } };
+    if (url === '/api/tenants/preview') {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          brand_kit: {
+            slug: 'partner-preview',
+            identity: { brand_name: 'Apex Field Systems', workspace_title: 'OPERATIONS COMMAND' },
+            tokens: {},
+            visuals: { asset_urls: {} },
+            generated_svgs: {}
+          }
+        }
+      };
+    }
+    return { ok: true, status: 200, data: { enabled_templates: [], shared_defaults: {} } };
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  await env.flushMicrotasks();
+  await env.flushTimers();
+  await env.flushMicrotasks();
+
+  console.log(JSON.stringify({
+    slug: env.byId['input-slug'].value,
+    previewBadge: env.byId['preview-slug-badge'].textContent,
+    subdomainLinkHidden: env.byId['subdomain-live-link'].hidden,
+    subdomainLinkHref: env.byId['subdomain-live-link'].href,
+    requests
+  }));
+})();
+"""
+    )
+    assert out["slug"] == ""
+    assert out["previewBadge"] == "new-tenant"
+    assert out["subdomainLinkHidden"] is True
+    assert out["subdomainLinkHref"] == ""
+
+    urls = [req["url"] for req in out["requests"]]
+    assert not any("apex-field" in u for u in urls), f"Unexpected apex-field request on boot: {urls}"
+    for req in out["requests"]:
+        if req["url"].startswith("/api/tenant/template-defaults"):
+            assert "tenant_id=" not in req["url"], f"Unexpected tenant_id query param on boot: {req}"
+            assert not req["headers"].get("X-Tenant-Id"), f"Unexpected X-Tenant-Id header on boot: {req}"
+
+
+def test_playwright_branding_initial_boot_zero_403_and_hidden_auth_banner(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import mimetypes
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    from backend import app as flightdeck_app
+    from backend import db
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / "flightdeck.db"
+    monkeypatch.setenv("FLIGHTDECK_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("FLIGHTDECK_DB_PATH", str(db_path))
+    monkeypatch.setenv("FLIGHTDECK_TENANTS_DIR", str(tmp_path / "tenants"))
+    monkeypatch.setenv("FLIGHTDECK_TENANT_ASSETS_DIR", str(tmp_path / "tenant_assets"))
+    monkeypatch.setenv("REQUIRE_CF_ACCESS_JWT", "false")
+    monkeypatch.setenv("FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN", "true")
+    monkeypatch.delenv("FLIGHTDECK_API_TOKEN", raising=False)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db, "DATA_DIR", str(data_dir))
+    monkeypatch.setattr(db, "DB_PATH", str(db_path))
+    db.reset_init_state()
+    db.init_db()
+
+    dashboard_dir = REPO_ROOT / "stitch_spatialops_flightdeck_dashboard"
+
+    class _StaticAndApiHandler(flightdeck_app.FlightDeckAPIHandler):
+        def do_GET(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path.startswith("/api/"):
+                super().do_GET()
+                return
+            rel = "index.html" if path in ("", "/") else path.lstrip("/")
+            fpath = (dashboard_dir / rel).resolve()
+            if not fpath.is_file() or not str(fpath).startswith(str(dashboard_dir.resolve())):
+                self.send_response(404)
+                self.end_headers()
+                return
+            ctype = mimetypes.guess_type(str(fpath))[0] or "application/octet-stream"
+            data = fpath.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _StaticAndApiHandler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            api_responses: list[tuple[str, int]] = []
+            page_errors: list[str] = []
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on(
+                "response",
+                lambda resp: api_responses.append((resp.url, resp.status))
+                if "/api/" in resp.url
+                else None,
+            )
+
+            page.goto(f"http://127.0.0.1:{port}/branding.html", wait_until="load")
+            page.wait_for_timeout(800)
+
+            assert not page_errors, f"Unexpected page errors: {page_errors}"
+            assert not any("tenant_id=apex-field" in u for u, _ in api_responses), (
+                f"Unexpected apex-field template-defaults request: {api_responses}"
+            )
+            forbidden = [(u, s) for u, s in api_responses if s == 403]
+            assert not forbidden, f"Unexpected HTTP 403 responses on /branding.html boot: {forbidden}"
+
+            assert page.locator("#fd-auth-banner-slot").is_hidden()
+            assert page.locator("#subdomain-live-link").is_hidden()
+            assert page.locator("#input-slug").input_value() == ""
+            assert page.locator("#input-slug").get_attribute("placeholder") == "e.g., apex-field"
+            assert page.locator("#preview-slug-badge").inner_text().strip() == "new-tenant"
+            browser.close()
+    finally:
+        server.shutdown()
+        db.reset_init_state()
