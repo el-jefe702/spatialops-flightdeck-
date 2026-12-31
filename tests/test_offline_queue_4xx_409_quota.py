@@ -655,3 +655,388 @@ def test_idb_tx_oncomplete_onabort_and_quota_exceeded_handling() -> None:
     assert out["writeDraftQuotaExceeded"] is True
     assert "storage full" in out["writeDraftErrMsg"].lower()
     assert "storage full" in out["writeDraftToastText"].lower()
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_discard_outbox_409_conflict_clears_state_and_unblocks_flush() -> None:
+    out = _run_node(
+        r"""
+  const calls = [];
+  let failConflict = true;
+  const env = makeEnv({
+    dataset: { tenantId: 'acme', tenantSlug: 'acme' },
+    onLine: true,
+    fetch: async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      if (url === '/api/state' && failConflict) {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({
+            error: 'STATE_CONFLICT',
+            message: 'Stale base_updated_at on outbox save',
+            base_updated_at: '2026-12-28T01:00:00Z',
+            server_updated_at: '2026-12-28T02:00:00Z',
+            server_state: { matter_id: 'MTR-101', nickname: 'server_val', updated_at: '2026-12-28T02:00:00Z' }
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, updated_at: '2026-12-28T03:00:00Z' }) };
+    }
+  });
+
+  env.sandbox.saveLocalOnly({ matter_id: 'MTR-101', entity: 'SpatialOps' });
+  const entry = env.sandbox.enqueueOutboxMutation('MTR-101', { nickname: 'local_conflict' }, 'evt_conflict');
+  const firstFlush = await env.sandbox.flushOutbox('MTR-101');
+  const statusBefore = env.sandbox.getSyncStatus('MTR-101');
+  const badgeBefore = env.sandbox.getSyncBadgeState();
+  const conflictBefore = Boolean(env.sandbox.getMatterConflict('MTR-101'));
+
+  // Blocked while conflict is active
+  const blockedFlush = await env.sandbox.flushOutbox('MTR-101');
+  const callsWhileBlocked = calls.length;
+
+  let syncEvents = 0;
+  env.sandbox.subscribeSyncStatus(() => { syncEvents += 1; });
+  syncEvents = 0;
+
+  await env.sandbox.discardOfflineQueueItem('outbox', entry.id, 'MTR-101', 'acme');
+  const conflictAfter = env.sandbox.getMatterConflict('MTR-101');
+  const statusAfter = env.sandbox.getSyncStatus('MTR-101');
+  const badgeAfter = env.sandbox.getSyncBadgeState();
+  const outboxAfter = env.sandbox.getOutboxForMatter('MTR-101');
+
+  // Next edit flushes normally to /api/state
+  failConflict = false;
+  env.sandbox.enqueueOutboxMutation('MTR-101', { nickname: 'fresh_edit' }, 'evt_fresh');
+  const nextFlush = await env.sandbox.flushOutbox('MTR-101');
+
+  process.stdout.write(JSON.stringify({
+    firstFlushStatus: firstFlush.status,
+    statusBefore: statusBefore.state,
+    badgeBefore: badgeBefore.status,
+    conflictBefore,
+    blockedFlushStatus: blockedFlush.status,
+    callsWhileBlocked,
+    syncEvents,
+    conflictAfter,
+    statusAfter: statusAfter.state,
+    badgeAfter: badgeAfter.status,
+    outboxAfterLen: outboxAfter.length,
+    nextFlush,
+    totalCalls: calls.length
+  }) + '\n');
+"""
+    )
+
+    assert out["firstFlushStatus"] == "conflict"
+    assert out["statusBefore"] == "conflict"
+    assert out["badgeBefore"] == "conflict"
+    assert out["conflictBefore"] is True
+    assert out["blockedFlushStatus"] == "conflict"
+    assert out["callsWhileBlocked"] == 1
+    assert out["syncEvents"] >= 1
+    assert out["conflictAfter"] is None
+    assert out["statusAfter"] == "synced"
+    assert out["badgeAfter"] == "online"
+    assert out["outboxAfterLen"] == 0
+    assert out["nextFlush"]["status"] == "synced"
+    assert out["nextFlush"]["flushed"] == 1
+    assert out["totalCalls"] == 2
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_discard_idb_409_conflict_clears_state_with_empty_matter_id_and_emits_events() -> None:
+    out = _run_node(
+        r"""
+  const calls = [];
+  const queueEvents = [];
+  const env = makeEnv({
+    dataset: { tenantId: 'acme', tenantSlug: 'acme' },
+    onLine: false,
+    fetch: async (url, opts) => {
+      calls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      if (url === '/api/stage02/file') {
+        return {
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({
+            error: 'STATE_CONFLICT',
+            message: 'Stale base_updated_at on IDB mutation',
+            base_updated_at: '2026-12-28T01:00:00Z',
+            server_updated_at: '2026-12-28T02:00:00Z',
+            server_state: { matter_id: 'MTR-202', intake_summary: 'Server', updated_at: '2026-12-28T02:00:00Z' }
+          })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, updated_at: '2026-12-28T03:00:00Z' }) };
+    }
+  });
+
+  env.sandbox.saveLocalOnly({ matter_id: 'MTR-202', entity: 'SpatialOps' });
+  await env.sandbox.apiFetch('/api/stage02/file', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MTR-202', intake_summary: 'Local', base_updated_at: '2026-12-28T01:00:00Z' })
+  });
+
+  env.win.navigator.onLine = true;
+  await env.sandbox.replayOfflineQueue('acme');
+  const rowsBefore = await env.sandbox.readOfflineMutations('acme');
+  const conflictBefore = Boolean(env.sandbox.getMatterConflict('MTR-202'));
+  const statusBefore = env.sandbox.getSyncStatus('MTR-202').state;
+
+  let syncEvents = 0;
+  env.sandbox.subscribeSyncStatus(() => { syncEvents += 1; });
+  syncEvents = 0;
+  env.win.addEventListener('flightdeck:queue-updated', (evt) => { queueEvents.push(evt.detail); });
+
+  // Pass empty matterId to verify pre-deletion matter ID resolution
+  await env.sandbox.discardOfflineQueueItem('indexeddb', rowsBefore[0].id, '', 'acme');
+
+  const rowsAfter = await env.sandbox.readOfflineMutations('acme');
+  const conflictAfter = env.sandbox.getMatterConflict('MTR-202');
+  const statusAfter = env.sandbox.getSyncStatus('MTR-202').state;
+  const badgeAfter = env.sandbox.getSyncBadgeState().status;
+
+  // Verify future flushOutbox is unblocked
+  env.sandbox.enqueueOutboxMutation('MTR-202', { nickname: 'post_discard' }, 'evt_ok');
+  const flushAfter = await env.sandbox.flushOutbox('MTR-202');
+
+  process.stdout.write(JSON.stringify({
+    conflictBefore,
+    statusBefore,
+    rowsAfterLen: rowsAfter.length,
+    conflictAfter,
+    statusAfter,
+    badgeAfter,
+    syncEvents,
+    queueEventsCount: queueEvents.length,
+    flushAfter,
+    stateCalls: calls.filter((c) => c.url === '/api/state').length
+  }) + '\n');
+"""
+    )
+
+    assert out["conflictBefore"] is True
+    assert out["statusBefore"] == "conflict"
+    assert out["rowsAfterLen"] == 0
+    assert out["conflictAfter"] is None
+    assert out["statusAfter"] == "synced"
+    assert out["badgeAfter"] == "online"
+    assert out["syncEvents"] >= 1
+    assert out["queueEventsCount"] >= 1
+    assert out["flushAfter"]["status"] == "synced"
+    assert out["flushAfter"]["flushed"] == 1
+    assert out["stateCalls"] == 1
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_discard_preserves_multi_conflict_and_tenant_isolation() -> None:
+    out = _run_node(
+        r"""
+  const env = makeEnv({
+    dataset: { tenantId: 'acme', tenantSlug: 'acme' },
+    onLine: true,
+    fetch: async () => ({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({
+        error: 'STATE_CONFLICT',
+        message: 'Conflict',
+        server_state: { matter_id: 'MTR-250', updated_at: '2026-12-28T02:00:00Z' }
+      })
+    })
+  });
+
+  // 1. Outbox: discarding non-head pending item preserves head conflict
+  env.sandbox.saveLocalOnly({ matter_id: 'MTR-250', entity: 'SpatialOps' });
+  const ob1 = env.sandbox.enqueueOutboxMutation('MTR-250', { nickname: 'head_conflict' }, 'evt_1');
+  const ob2 = env.sandbox.enqueueOutboxMutation('MTR-250', { nickname: 'tail_pending' }, 'evt_2');
+  await env.sandbox.flushOutbox('MTR-250');
+  await env.sandbox.discardOfflineQueueItem('outbox', ob2.id, 'MTR-250', 'acme');
+  const outboxConflictAfterPendingDiscard = Boolean(env.sandbox.getMatterConflict('MTR-250', 'acme'));
+  await env.sandbox.discardOfflineQueueItem('outbox', ob1.id, 'MTR-250', 'acme');
+  const outboxConflictAfterHeadDiscard = Boolean(env.sandbox.getMatterConflict('MTR-250', 'acme'));
+
+  // 2. IndexedDB + Outbox: discarding pending outbox or pending IDB item preserves IDB conflict
+  const idbConflict1 = await env.sandbox.enqueueOfflineMutation({
+    url: '/api/stage02/file',
+    method: 'POST',
+    status: 'conflict',
+    body: JSON.stringify({ matter_id: 'MTR-251', step: 1 })
+  }, 'acme');
+  const idbPending = await env.sandbox.enqueueOfflineMutation({
+    url: '/api/stage02/file',
+    method: 'POST',
+    status: 'pending',
+    body: JSON.stringify({ matter_id: 'MTR-251', step: 2 })
+  }, 'acme');
+  const obPendingFor251 = env.sandbox.enqueueOutboxMutation('MTR-251', { nickname: 'pending_ob' }, 'evt_ob');
+  env.sandbox.setMatterConflict('MTR-251', {
+    message: 'IDB conflict',
+    source: 'indexeddb',
+    offlineMutationId: idbConflict1.id,
+    offlineTenantId: 'acme'
+  }, 'acme');
+
+  await env.sandbox.discardOfflineQueueItem('outbox', obPendingFor251.id, 'MTR-251', 'acme');
+  const idbConflictAfterObDiscard = Boolean(env.sandbox.getMatterConflict('MTR-251', 'acme'));
+  await env.sandbox.discardOfflineQueueItem('indexeddb', idbPending.id, 'MTR-251', 'acme');
+  const idbConflictAfterPendingIdbDiscard = Boolean(env.sandbox.getMatterConflict('MTR-251', 'acme'));
+
+  // 3. Multi-conflict in IDB: discarding first of two conflicted IDB items preserves conflict until last is discarded
+  const idbConflict2 = await env.sandbox.enqueueOfflineMutation({
+    url: '/api/stage02/file',
+    method: 'POST',
+    status: 'conflict',
+    body: JSON.stringify({ matter_id: 'MTR-251', step: 3 })
+  }, 'acme');
+  await env.sandbox.discardOfflineQueueItem('indexeddb', idbConflict1.id, 'MTR-251', 'acme');
+  const idbConflictAfterFirstOfTwo = Boolean(env.sandbox.getMatterConflict('MTR-251', 'acme'));
+  await env.sandbox.discardOfflineQueueItem('indexeddb', idbConflict2.id, 'MTR-251', 'acme');
+  const idbConflictAfterLastOfTwo = Boolean(env.sandbox.getMatterConflict('MTR-251', 'acme'));
+
+  // 4. Tenant isolation: discarding in tenant beta does not clear tenant acme's conflict for the same matter
+  const acmeMut = await env.sandbox.enqueueOfflineMutation({
+    url: '/api/stage02/file',
+    method: 'POST',
+    status: 'conflict',
+    body: JSON.stringify({ matter_id: 'MTR-253', tenant: 'acme' })
+  }, 'acme');
+  const betaMut = await env.sandbox.enqueueOfflineMutation({
+    url: '/api/stage02/file',
+    method: 'POST',
+    status: 'conflict',
+    body: JSON.stringify({ matter_id: 'MTR-253', tenant: 'beta' })
+  }, 'beta');
+  env.sandbox.setMatterConflict('MTR-253', { message: 'Acme conflict', source: 'indexeddb', offlineMutationId: acmeMut.id, offlineTenantId: 'acme' }, 'acme');
+  env.sandbox.setMatterConflict('MTR-253', { message: 'Beta conflict', source: 'indexeddb', offlineMutationId: betaMut.id, offlineTenantId: 'beta' }, 'beta');
+
+  await env.sandbox.discardOfflineQueueItem('indexeddb', betaMut.id, 'MTR-253', 'beta');
+  const acmeConflictAfterBetaDiscard = Boolean(env.sandbox.getMatterConflict('MTR-253', 'acme'));
+  const betaConflictAfterBetaDiscard = Boolean(env.sandbox.getMatterConflict('MTR-253', 'beta'));
+
+  process.stdout.write(JSON.stringify({
+    outboxConflictAfterPendingDiscard,
+    outboxConflictAfterHeadDiscard,
+    idbConflictAfterObDiscard,
+    idbConflictAfterPendingIdbDiscard,
+    idbConflictAfterFirstOfTwo,
+    idbConflictAfterLastOfTwo,
+    acmeConflictAfterBetaDiscard,
+    betaConflictAfterBetaDiscard
+  }) + '\n');
+"""
+    )
+
+    assert out["outboxConflictAfterPendingDiscard"] is True
+    assert out["outboxConflictAfterHeadDiscard"] is False
+    assert out["idbConflictAfterObDiscard"] is True
+    assert out["idbConflictAfterPendingIdbDiscard"] is True
+    assert out["idbConflictAfterFirstOfTwo"] is True
+    assert out["idbConflictAfterLastOfTwo"] is False
+    assert out["acmeConflictAfterBetaDiscard"] is True
+    assert out["betaConflictAfterBetaDiscard"] is False
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_idb_4xx_fifo_halt_across_one_and_two_replay_passes() -> None:
+    out = _run_node(
+        r"""
+  const calls = [];
+  const env = makeEnv({
+    dataset: { tenantId: 'acme', tenantSlug: 'acme' },
+    onLine: false,
+    fetch: async (url, opts) => {
+      const body = opts && opts.body ? JSON.parse(opts.body) : null;
+      calls.push({ url, body });
+      if (body && body.seq === 1) {
+        return {
+          ok: false,
+          status: 422,
+          text: async () => JSON.stringify({ error: 'VALIDATION_ERROR', message: 'Invalid stage02 payload', matter_id: 'MTR-303' })
+        };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+    }
+  });
+
+  // Queue two mutations for MTR-303 and one for unrelated MTR-404
+  await env.sandbox.apiFetch('/api/stage02/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MTR-303', seq: 1 })
+  });
+  await env.sandbox.apiFetch('/api/stage02/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MTR-303', seq: 2 })
+  });
+  await env.sandbox.apiFetch('/api/stage02/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MTR-404', seq: 3 })
+  });
+
+  // Pass 1: seq 1 -> 422 (failed), seq 2 -> halted, seq 3 (MTR-404) -> replayed
+  env.win.navigator.onLine = true;
+  const pass1 = await env.sandbox.replayOfflineQueue('acme');
+  const callsAfterPass1 = calls.map((c) => ({ matter_id: c.body.matter_id, seq: c.body.seq }));
+  const rowsAfterPass1 = (await env.sandbox.readOfflineMutations('acme')).map((r) => ({
+    seq: JSON.parse(r.body).seq,
+    status: r.status,
+    errorStatus: r.errorStatus || null
+  }));
+
+  // Queue another unrelated mutation for MTR-505 and run Pass 2
+  env.win.navigator.onLine = false;
+  await env.sandbox.apiFetch('/api/stage02/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ matter_id: 'MTR-505', seq: 4 })
+  });
+  env.win.navigator.onLine = true;
+  const pass2 = await env.sandbox.replayOfflineQueue('acme');
+  const callsAfterPass2 = calls.map((c) => ({ matter_id: c.body.matter_id, seq: c.body.seq }));
+  const rowsAfterPass2 = (await env.sandbox.readOfflineMutations('acme')).map((r) => ({
+    seq: JSON.parse(r.body).seq,
+    status: r.status,
+    errorStatus: r.errorStatus || null
+  }));
+
+  process.stdout.write(JSON.stringify({
+    pass1,
+    callsAfterPass1,
+    rowsAfterPass1,
+    pass2,
+    callsAfterPass2,
+    rowsAfterPass2
+  }) + '\n');
+"""
+    )
+
+    assert out["pass1"]["failedClientError"] == 1
+    assert out["pass1"]["replayed"] == 1
+    assert out["pass1"]["remaining"] == 1
+    assert out["callsAfterPass1"] == [
+        {"matter_id": "MTR-303", "seq": 1},
+        {"matter_id": "MTR-404", "seq": 3},
+    ]
+    assert out["rowsAfterPass1"] == [
+        {"seq": 1, "status": "failed", "errorStatus": 422},
+        {"seq": 2, "status": "pending", "errorStatus": None},
+    ]
+
+    assert out["pass2"]["failedClientError"] == 0
+    assert out["pass2"]["replayed"] == 1
+    assert out["pass2"]["remaining"] == 1
+    assert out["callsAfterPass2"] == [
+        {"matter_id": "MTR-303", "seq": 1},
+        {"matter_id": "MTR-404", "seq": 3},
+        {"matter_id": "MTR-505", "seq": 4},
+    ]
+    assert out["rowsAfterPass2"] == [
+        {"seq": 1, "status": "failed", "errorStatus": 422},
+        {"seq": 2, "status": "pending", "errorStatus": None},
+    ]
