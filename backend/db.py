@@ -4000,6 +4000,15 @@ def _read_state(
 
 
 _QUOTE_APPROVAL_VERDICTS = frozenset({"APPROVED", "PILOT_ZERO"})
+_LOCKED_QUOTE_MATTER_FIELDS = frozenset(
+    {
+        "pricing_tier",
+        "full_value_usd",
+        "overhead_floor_usd",
+        "quote_usd",
+        "quote_breakdown",
+    }
+)
 _PROTECTED_DOWNSTREAM_GATES = frozenset({"02", "02c", "03-m2", "04"})
 _ALLOWED_CLIENT_HOLD_VERDICTS = frozenset({"HELD", "HOLD", "PARITY_HOLD"})
 
@@ -4210,8 +4219,18 @@ def update_state(
                     server_updated_at=stored_ts,
                 )
 
+        m1_row = conn.execute(
+            f"SELECT verdict FROM stage_gates WHERE tenant_id = {ph} AND matter_id = {ph} AND stage_code = {ph}",
+            (tid, mid, "03-m1"),
+        ).fetchone()
+        persisted_m1_verdict = str((m1_row["verdict"] if m1_row else None) or "UNAPPROVED").strip().upper()
+        is_m1_approved = persisted_m1_verdict in _QUOTE_APPROVAL_VERDICTS
+        entity_reprice_locked = is_m1_approved and not allow_quote_approval
+        quote_locked = is_m1_approved and not (allow_quote_approval or allow_protected_gates)
+
         # When switching entity on a matter without a custom quote override, adopt the new entity's baseline pricing
-        if "entity" in body and "quote_usd" not in body and "full_value_usd" not in body:
+        # only when the 03-M1 commercial quote gate is not locked.
+        if not entity_reprice_locked and "entity" in body and "quote_usd" not in body and "full_value_usd" not in body:
             cur_row = conn.execute(
                 f"SELECT entity, pricing_tier, full_value_usd, quote_breakdown FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
                 (tid, mid),
@@ -4285,6 +4304,8 @@ def update_state(
 
         for key, (col, cast) in mapping.items():
             if key in body:
+                if key in _LOCKED_QUOTE_MATTER_FIELDS and (quote_locked or body[key] is None):
+                    continue
                 updates.append(f"{col} = {ph}")
                 if key == "isolated" and force_isolated:
                     params.append(1)
@@ -4301,7 +4322,7 @@ def update_state(
             params,
         )
 
-        if isinstance(body.get("quote_line_items"), list):
+        if not quote_locked and isinstance(body.get("quote_line_items"), list):
             _replace_line_items_conn(conn, mid, body["quote_line_items"], now, tenant_id=tid)
 
         if isinstance(body.get("gates"), dict):

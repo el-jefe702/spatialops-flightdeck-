@@ -1955,3 +1955,61 @@ def test_frozen_matter_rejects_mismatched_revision_and_strips_echoed_revision(
     assert after["revision"] == "v1.1"
     assert after["archived"] is True
     assert after["frozenRelease"] is True
+
+
+@pytest.mark.parametrize("approved_verdict", ["APPROVED", "PILOT_ZERO"])
+def test_check_route_preconditions_blocks_null_pricing_tier_and_locked_quote_fields_after_approval(
+    approved_verdict: str,
+) -> None:
+    mid = "MAT-20261230-070"
+    persisted_items = [
+        {"title": "CAD Labor", "qty": 2.0, "unit": "hr", "unit_price": 150.0, "amount": 300.0}
+    ]
+    persisted_state = {
+        "matter_id": mid,
+        "entity": "SpatialOps",
+        "pricing_tier": "PARTNER_25",
+        "quote_usd": 2000.0,
+        "full_value_usd": 8000.0,
+        "overhead_floor_usd": 1200.0,
+        "quote_breakdown": '{"summary": "Approved breakdown"}',
+        "quote_line_items": persisted_items,
+        "gates": {"03-m1": approved_verdict},
+    }
+
+    for locked_field in ("pricing_tier", *stage_guards.POST_APPROVAL_LOCKED_QUOTE_FIELDS):
+        ok, code, err = stage_guards.check_route_preconditions(
+            "POST /api/state",
+            persisted_state,
+            matter_id=mid,
+            incoming_pricing_tier=None,
+            incoming_body={"matter_id": mid, locked_field: None},
+        )
+        assert ok is False, f"Expected rejection for {locked_field}=None"
+        assert code == 409
+        _assert_structured_error(err, "QUOTE_BRAKE_ENGAGED", mid)
+        assert err["locked_field"] == locked_field
+        assert err["blocking_gate"]["stage"] == "03-m1"
+        assert err["blocking_gate"]["verdict"] == approved_verdict
+        assert err["blocking_gate"]["locked_field"] == locked_field
+        assert err["gates"] == {"03-m1": approved_verdict}
+
+    # Echoing exact persisted non-null values remains permitted
+    ok_echo, code_echo, err_echo = stage_guards.check_route_preconditions(
+        "POST /api/state",
+        persisted_state,
+        matter_id=mid,
+        incoming_pricing_tier="PARTNER_25",
+        incoming_body={
+            "matter_id": mid,
+            "pricing_tier": "PARTNER_25",
+            "quote_usd": 2000.0,
+            "full_value_usd": 8000.0,
+            "overhead_floor_usd": 1200.0,
+            "quote_breakdown": {"summary": "Approved breakdown"},
+            "quote_line_items": persisted_items,
+        },
+    )
+    assert ok_echo is True
+    assert code_echo == 200
+    assert err_echo == {}
