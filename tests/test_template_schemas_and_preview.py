@@ -159,30 +159,9 @@ def test_schema_validator_rejects_bad_types_and_enums() -> None:
 
 
 _TYPST_SHARED_HELPER_KEYS = frozenset(
-    {"brand", "output_mode", "page_size", "show_crop_marks", "white_label"}
+    {"output_mode", "page_size", "show_crop_marks", "white_label"}
 )
 _TYPST_HELPER_OBJECT_PROPS = {
-    # Keys consumed by templates/print_pack_helpers.typ:resolve_brand(data)
-    "brand": frozenset(
-        {
-            "accent",
-            "background",
-            "display_name",
-            "entity",
-            "font_body",
-            "font_caption",
-            "font_heading",
-            "font_mono",
-            "issuer_line",
-            "masthead_text",
-            "muted",
-            "panel",
-            "primary",
-            "rule",
-            "tagline",
-            "text",
-        }
-    ),
     # Keys consumed by templates/brand_theme.typ:kpi_grid(kpis)
     "kpis": frozenset({"label", "note", "value"}),
 }

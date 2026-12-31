@@ -695,13 +695,13 @@ def _stage_preview_payload_assets(
 
 
 def _sanitize_for_preview(value: Any, *, white_label: bool) -> Any:
-    """Sanitize preview payload strings (strip markers, scrub parent marks on white-label)."""
+    """Sanitize preview payload strings (strip markers, scrub parent marks on white-label, and strip inline brand overrides)."""
+    if isinstance(value, dict):
+        value = {k: v for k, v in value.items() if k != "brand"}
     sanitized = doc_helpers.sanitize_payload(value, white_label=white_label)
-    if white_label and isinstance(sanitized, dict):
-        # Remove any inline brand override that could re-inject parent marks
-        inline_brand = sanitized.get("brand")
-        if isinstance(inline_brand, dict):
-            sanitized["brand"] = doc_helpers.sanitize_payload(inline_brand, white_label=True)
+    if isinstance(sanitized, dict):
+        # Brand identity, colors, fonts, and logos are strictly server-authoritative via sys.inputs.
+        sanitized.pop("brand", None)
     return sanitized
 
 

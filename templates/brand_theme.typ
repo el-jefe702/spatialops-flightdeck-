@@ -370,7 +370,7 @@
 #let parse_color(val, fallback) = {
   if type(val) == color {
     val
-  } else if type(val) == str and val.starts-with("#") and (val.len() == 4 or val.len() == 7 or val.len() == 9) {
+  } else if type(val) == str and val.match(regex("^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")) != none {
     rgb(val)
   } else {
     fallback

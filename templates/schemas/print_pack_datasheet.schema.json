@@ -106,28 +106,6 @@
         "location": { "type": "string", "title": "Location", "maxLength": 120 }
       }
     },
-    "brand": {
-      "type": "object",
-      "title": "Inline Brand Overrides",
-      "properties": {
-        "entity": { "type": "string" },
-        "display_name": { "type": "string" },
-        "tagline": { "type": "string" },
-        "issuer_line": { "type": "string" },
-        "primary": { "type": "string" },
-        "background": { "type": "string" },
-        "accent": { "type": "string" },
-        "panel": { "type": "string" },
-        "masthead_text": { "type": "string" },
-        "rule": { "type": "string" },
-        "muted": { "type": "string" },
-        "text": { "type": "string" },
-        "font_heading": { "type": "string" },
-        "font_body": { "type": "string" },
-        "font_mono": { "type": "string" },
-        "font_caption": { "type": "string" }
-      }
-    },
     "kpis": {
       "type": "array",
       "items": {

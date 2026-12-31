@@ -24,11 +24,13 @@ from collections.abc import Iterator
 try:
     import db as _db
     import doc_helpers as _doc_helpers
+    import font_manifest as _font_manifest
     import svg_sanitizer as _svg_sanitizer
     import template_catalog as _template_catalog
 except ImportError:
     from backend import db as _db  # type: ignore[no-redef]
     from backend import doc_helpers as _doc_helpers  # type: ignore[no-redef]
+    from backend import font_manifest as _font_manifest  # type: ignore[no-redef]
     from backend import svg_sanitizer as _svg_sanitizer  # type: ignore[no-redef]
     from backend import template_catalog as _template_catalog  # type: ignore[no-redef]
 
@@ -651,6 +653,11 @@ def _load_brand_schema() -> dict[str, Any]:
     return _BRAND_SCHEMA_CACHE
 
 
+_FONT_SCHEMA_KEYS: frozenset[str] = frozenset(
+    {"font_heading", "font_body", "font_mono", "font_caption"}
+)
+
+
 def validate_brand_config(data: Any, source: str = "<brand>") -> dict[str, str]:
     """Validate a brand config dict against backend/brands/brand.schema.json."""
     if not isinstance(data, dict):
@@ -692,6 +699,18 @@ def validate_brand_config(data: Any, source: str = "<brand>") -> dict[str, str]:
         if pattern is not None and re.fullmatch(pattern, val) is None:
             raise ValueError(
                 f"Invalid value for brand config key '{key}' in {source}: {val!r} does not match {pattern}"
+            )
+        if key in _FONT_SCHEMA_KEYS and val not in _font_manifest.SAFE_FONT_NAMES:
+            allowed = ", ".join(sorted(_font_manifest.SAFE_FONT_NAMES))
+            raise ValueError(
+                f"Unsupported font for brand config key '{key}' in {source}: "
+                f"{val!r} is not in bundled font allowlist ({allowed})"
+            )
+        allowed_enum = spec.get("enum")
+        if allowed_enum is not None and val not in allowed_enum:
+            raise ValueError(
+                f"Invalid value for brand config key '{key}' in {source}: "
+                f"{val!r} is not one of {allowed_enum!r}"
             )
         validated[key] = val
 

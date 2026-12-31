@@ -55,18 +55,15 @@
 }
 
 #let resolve_brand(data) = {
-  let b_in = get_dict(data, "brand")
   let is_wl = (
     (type(data) == dictionary and data.at("white_label", default: false) == true)
-    or b_in.at("white_label", default: false) == true
     or brand_entity == "it_whitelabel"
-    or lower(get_str(b_in, "entity")) in ("it_whitelabel", "fieldit", "whitelabel", "white_label")
   )
 
-  let raw_name = get_str(b_in, "display_name", fallback: get_str(b_in, "name", fallback: brand_name))
-  let raw_tagline = get_str(b_in, "tagline", fallback: brand_tagline)
-  let raw_issuer = get_str(b_in, "issuer_line", fallback: get_str(b_in, "issuer", fallback: brand_issuer))
-  let raw_logo = get_str(b_in, "logo_path", fallback: brand_logo)
+  let raw_name = brand_name
+  let raw_tagline = brand_tagline
+  let raw_issuer = brand_issuer
+  let raw_logo = brand_logo
 
   let safe_name = if is_wl and _contains_parent_mark(raw_name) { "IT Field Services" } else { raw_name }
   let safe_tagline = if is_wl and _contains_parent_mark(raw_tagline) {
@@ -81,40 +78,26 @@
   }
   let safe_logo = if is_wl and _contains_parent_mark(raw_logo) { "" } else { raw_logo }
 
-  let c_primary = parse_color(b_in.at("primary", default: none), brand_primary)
-  let c_bg = parse_color(b_in.at("background", default: none), brand_bg)
-  let c_accent = parse_color(b_in.at("accent", default: none), brand_accent)
-  let c_panel = parse_color(b_in.at("panel", default: none), brand_panel)
-  let c_masthead_text = parse_color(b_in.at("masthead_text", default: none), brand_masthead_text)
-  let c_rule = parse_color(b_in.at("rule", default: none), brand_rule)
-  let c_muted = parse_color(b_in.at("muted", default: none), brand_muted)
-  let c_text = parse_color(b_in.at("text", default: none), brand_text)
-
-  let fh = get_str(b_in, "font_heading", fallback: brand_font_heading)
-  let fb = get_str(b_in, "font_body", fallback: brand_font_body)
-  let fm = get_str(b_in, "font_mono", fallback: brand_font_mono)
-  let fc = get_str(b_in, "font_caption", fallback: brand_font_caption)
-
   (
     white_label: is_wl,
-    entity: if is_wl { "it_whitelabel" } else { get_str(b_in, "entity", fallback: brand_entity) },
+    entity: if is_wl { "it_whitelabel" } else { brand_entity },
     name: safe_name,
     tagline: safe_tagline,
     issuer: safe_issuer,
     logo: safe_logo,
-    primary: c_primary,
-    bg: c_bg,
-    accent: c_accent,
-    panel: c_panel,
-    masthead_text: c_masthead_text,
-    rule: c_rule,
-    muted: c_muted,
-    text: c_text,
-    heading_font: (fh, "Space Grotesk", "Inter", "DejaVu Sans"),
-    body_font: (fb, "Inter", "DejaVu Sans"),
-    mono_font: (fm, "JetBrains Mono", "DejaVu Sans Mono"),
-    caption_font: (fc, "Inter", "DejaVu Sans"),
-    caption_style: if fc == "Lora" { "italic" } else { "normal" },
+    primary: brand_primary,
+    bg: brand_bg,
+    accent: brand_accent,
+    panel: brand_panel,
+    masthead_text: brand_masthead_text,
+    rule: brand_rule,
+    muted: brand_muted,
+    text: brand_text,
+    heading_font: (brand_font_heading, "Space Grotesk", "Inter", "DejaVu Sans"),
+    body_font: (brand_font_body, "Inter", "DejaVu Sans"),
+    mono_font: (brand_font_mono, "JetBrains Mono", "DejaVu Sans Mono"),
+    caption_font: (brand_font_caption, "Inter", "DejaVu Sans"),
+    caption_style: if brand_font_caption == "Lora" { "italic" } else { "normal" },
   )
 }
 

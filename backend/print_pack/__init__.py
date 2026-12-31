@@ -141,14 +141,17 @@ def sanitize_print_pack_payload(
     """Recursively sanitize a print-pack JSON payload for safe compilation.
 
     - Strips forbidden markers (TODO, PLACEHOLDER, /content/drive/).
+    - Strips inline ``brand`` overrides so brand identity, colors, fonts, and
+      logos remain strictly server-authoritative via ``sys.inputs``.
     - When white_label=True, scrubs parent brand marks (SpatialOps, SLCreations,
       Defiant Fungi) from all string values and forces payload['white_label'] = True.
     - When escape_typst=True, escapes Typst markup characters via doc_helpers.typst_escape.
     """
-    raw = payload if isinstance(payload, dict) else {}
+    raw = {k: v for k, v in payload.items() if k != "brand"} if isinstance(payload, dict) else {}
     sanitized = _sanitize_value(raw, white_label=white_label, escape_typst=escape_typst)
     if not isinstance(sanitized, dict):
         sanitized = {}
+    sanitized.pop("brand", None)
     if white_label:
         sanitized["white_label"] = True
     return sanitized
@@ -189,6 +192,7 @@ def compile_print_pack(
         raise FileNotFoundError(f"Print-pack template not found: {template_src}")
 
     raw_payload = dict(payload) if isinstance(payload, dict) else {}
+    raw_payload.pop("brand", None)
     req_white_label = bool(white_label) or bool(raw_payload.get("white_label", False))
     brand, effective_wl = branding.resolve_matter_brand(
         entity,
