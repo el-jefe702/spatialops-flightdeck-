@@ -16,9 +16,10 @@ from typing import Any, Iterator
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 BACKEND_DIR = REPO_ROOT / "backend"
+for _sys_path_entry in (str(REPO_ROOT), str(BACKEND_DIR)):
+    if _sys_path_entry not in sys.path:
+        sys.path.insert(0, _sys_path_entry)
 DOCKER_COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 DOTENV_EXAMPLE_PATH = REPO_ROOT / ".env.example"
 CLOUDFLARE_BYPASS_PATH = REPO_ROOT / "deploy" / "cloudflare" / "access-stripe-webhook-bypass.json"
