@@ -146,6 +146,33 @@ def _load_authorized_matter_state(
     return True, tenant_id, state, extra
 
 
+def _load_authorized_matter_projection(
+    self: Any,
+    qs: dict[str, list[str]],
+    matter_id: str | None,
+    loader: Callable[[str, str | None], dict[str, Any]],
+    *,
+    send_body: bool = True,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Resolve tenant, check matter access, and run a lock-free narrow DB read helper."""
+    tenant_id = resolve_tenant_or_400(self, query=qs, send_body=send_body)
+    if tenant_id is None:
+        return False, "", {}
+    ok_access, scoped_mid = db.check_matter_access(self, matter_id, send_body=send_body)
+    if not ok_access:
+        return False, "", {}
+    try:
+        projection = loader(tenant_id, scoped_mid)
+    except LookupError:
+        self._send_json(
+            404,
+            {"error": "matter_not_found", "tenant_id": tenant_id, "matter_id": scoped_mid},
+            send_body=send_body,
+        )
+        return False, "", {}
+    return True, tenant_id, projection
+
+
 def handle_get(self: Any, send_body: bool = True) -> None:
     parsed = urllib.parse.urlsplit(self.path)
     path = parsed.path
@@ -342,8 +369,7 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         else:
             tenant_id = db.INTERNAL_TENANT_ID
         try:
-            with STATE_LOCK:
-                state = db.get_state(tenant_id, matter_id)
+            state = db.get_hud_state(tenant_id, matter_id)
         except LookupError:
             self._send_json(
                 404,
@@ -486,8 +512,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage03m1/quote":
-        ok_state, tenant_id, state, _ = _load_authorized_matter_state(
-            self, qs, matter_id, send_body=send_body
+        ok_state, tenant_id, state = _load_authorized_matter_projection(
+            self, qs, matter_id, db.get_quote_state, send_body=send_body
         )
         if not ok_state:
             return
@@ -589,8 +615,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         self._send_json(200, safe_payload, send_body=send_body)
         return
     if path == "/api/stage02/files":
-        ok_state, tenant_id, state, _ = _load_authorized_matter_state(
-            self, qs, matter_id, send_body=send_body
+        ok_state, tenant_id, state = _load_authorized_matter_projection(
+            self, qs, matter_id, db.get_matter_identity, send_body=send_body
         )
         if not ok_state:
             return
@@ -635,8 +661,8 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         return
 
     if path == "/api/stage02/file":
-        ok_state, tenant_id, state, _ = _load_authorized_matter_state(
-            self, qs, matter_id, send_body=send_body
+        ok_state, tenant_id, state = _load_authorized_matter_projection(
+            self, qs, matter_id, db.get_matter_identity, send_body=send_body
         )
         if not ok_state:
             return
