@@ -1316,3 +1316,291 @@ runAll().catch((err) => {
     )
     assert proc.returncode == 0, f"Node VM photo queue test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert proc.stdout.strip() == "OK"
+
+
+def test_tma_photo_preview_modal_back_stack_and_dismissal_cleanup() -> None:
+    """Verify #tma-photo-preview-modal integrates with tg.BackButton LIFO stack and cleans up on all close paths."""
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node runtime is required for photo preview back stack test"
+
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const corePath = process.argv[1];
+const tmaAppPath = process.argv[2];
+
+function makeClassList(el) {
+  return {
+    add(...cls) {
+      const s = new Set((el.className || '').split(/\s+/).filter(Boolean));
+      cls.forEach((c) => s.add(c));
+      el.className = Array.from(s).join(' ');
+    },
+    remove(...cls) {
+      const s = new Set((el.className || '').split(/\s+/).filter(Boolean));
+      cls.forEach((c) => s.delete(c));
+      el.className = Array.from(s).join(' ');
+    },
+    toggle(c, force) {
+      const has = this.contains(c);
+      const next = force !== undefined ? Boolean(force) : !has;
+      if (next) this.add(c); else this.remove(c);
+      return next;
+    },
+    contains(c) { return (el.className || '').split(/\s+/).includes(c); }
+  };
+}
+
+const byId = {};
+const docListeners = {};
+let focusedEl = null;
+
+function makeEl(tag, id) {
+  const el = {
+    tagName: String(tag || 'DIV').toUpperCase(),
+    id: id || '',
+    className: '',
+    value: '',
+    src: '',
+    alt: '',
+    hidden: false,
+    disabled: false,
+    dataset: {},
+    style: { setProperty() {} },
+    attributes: {},
+    children: [],
+    parentElement: null,
+    listeners: {},
+    setAttribute(k, v) { this.attributes[k] = String(v); },
+    getAttribute(k) { return this.attributes[k] !== undefined ? this.attributes[k] : null; },
+    removeAttribute(k) { delete this.attributes[k]; },
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      if (child.id) byId[child.id] = child;
+      return child;
+    },
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      if (child) child.parentElement = null;
+      return child;
+    },
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((c) => c.contains && c.contains(node));
+    },
+    addEventListener(evt, fn) {
+      if (!this.listeners[evt]) this.listeners[evt] = [];
+      this.listeners[evt].push(fn);
+    },
+    removeEventListener(evt, fn) {
+      if (!this.listeners[evt]) return;
+      this.listeners[evt] = this.listeners[evt].filter((f) => f !== fn);
+    },
+    dispatch(evt, extra) {
+      const ev = Object.assign({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} }, extra || {});
+      (this.listeners[evt] || []).slice().forEach((fn) => fn.call(this, ev));
+    },
+    click() { this.dispatch('click'); },
+    focus() { focusedEl = this; },
+    querySelector(sel) { return findAll(this, sel)[0] || null; },
+    querySelectorAll(sel) { return findAll(this, sel); },
+    closest() { return null; }
+  };
+  el.classList = makeClassList(el);
+  if (id) byId[id] = el;
+  return el;
+}
+
+function findAll(root, sel) {
+  const out = [];
+  (function walk(node) {
+    if (!node || !node.children) return;
+    for (const c of node.children) {
+      if (
+        (sel.startsWith('#') && c.id === sel.slice(1)) ||
+        (sel.startsWith('.') && c.classList.contains(sel.slice(1))) ||
+        c.tagName === sel.toUpperCase()
+      ) {
+        out.push(c);
+      }
+      walk(c);
+    }
+  })(root);
+  return out;
+}
+
+const body = makeEl('body');
+body.dataset.tmaApp = 'true';
+[
+  'tma-view-home', 'tma-view-pipeline', 'tma-view-intake', 'tma-view-status',
+  'tma-matters-list', 'tma-matters-count', 'tma-pipeline-matter-select',
+  'tma-pipeline-matter-title', 'tma-pipeline-entity-badge', 'tma-pipeline-iso-badge',
+  'tma-stage-stepper', 'tma-stage-action-title', 'tma-btn-run-stage-action',
+  'tma-btn-prev-stage', 'tma-btn-next-stage', 'tma-stage-action-notes',
+  'tma-deliverables-list', 'tma-site-photos-list', 'tma-photo-count-text',
+  'tma-photo-count-badge', 'tma-stage02c-photo-warning', 'tma-toast',
+  'tma-auth-banner', 'tma-conflict-banner', 'tma-mode-pill', 'tma-mode-pill-text',
+  'tma-preview-banner', 'tma-intake-title', 'tma-intake-scope'
+].forEach((id) => {
+  const el = makeEl('div', id);
+  if (id.includes('banner') || id === 'tma-toast') el.hidden = true;
+  body.appendChild(el);
+});
+
+const modal = makeEl('div', 'tma-photo-preview-modal');
+modal.hidden = true;
+modal.appendChild(makeEl('h2', 'tma-photo-preview-title'));
+modal.appendChild(makeEl('span', 'tma-photo-preview-meta'));
+modal.appendChild(makeEl('img', 'tma-photo-preview-img'));
+modal.appendChild(makeEl('button', 'tma-photo-preview-close'));
+modal.appendChild(makeEl('button', 'tma-photo-preview-done'));
+modal.appendChild(makeEl('button', 'tma-photo-preview-prev'));
+modal.appendChild(makeEl('button', 'tma-photo-preview-next'));
+modal.appendChild(makeEl('span', 'tma-photo-preview-counter'));
+modal.appendChild(makeEl('button', 'tma-photo-preview-delete'));
+body.appendChild(modal);
+
+const doc = {
+  readyState: 'complete',
+  body,
+  documentElement: { dataset: {}, style: { setProperty() {} }, classList: makeClassList({ className: '' }) },
+  get activeElement() { return focusedEl; },
+  getElementById(id) { return byId[id] || null; },
+  createElement(tag) { return makeEl(tag); },
+  createElementNS(_ns, tag) { return makeEl(tag); },
+  querySelector(sel) { return findAll(body, sel)[0] || null; },
+  querySelectorAll(sel) { return findAll(body, sel); },
+  addEventListener(evt, fn) {
+    if (!docListeners[evt]) docListeners[evt] = [];
+    docListeners[evt].push(fn);
+  },
+  removeEventListener(evt, fn) {
+    if (!docListeners[evt]) return;
+    docListeners[evt] = docListeners[evt].filter((f) => f !== fn);
+  },
+  dispatchKeydown(key) {
+    const ev = { key, preventDefault() {}, stopPropagation() {} };
+    (docListeners.keydown || []).slice().forEach((fn) => fn(ev));
+  }
+};
+
+let backClickCb = null;
+let backVisible = false;
+const storage = {};
+const sandbox = {
+  console, setTimeout, clearTimeout, URLSearchParams, Promise, JSON, Math, Date, Object, Array, Number, String, Boolean,
+  document: doc,
+  navigator: { onLine: true },
+  location: { pathname: '/tma.html', search: '', hash: '', hostname: 'localhost', href: 'http://localhost/tma.html' },
+  history: { replaceState() {} },
+  localStorage: {
+    getItem(k) { return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; },
+    setItem(k, v) { storage[k] = String(v); },
+    removeItem(k) { delete storage[k]; },
+    key(i) { return Object.keys(storage)[i] || null; },
+    get length() { return Object.keys(storage).length; }
+  },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  Telegram: {
+    WebApp: {
+      initData: 'user=%7B%22id%22%3A55%7D&hash=abc',
+      platform: 'android',
+      ready() {},
+      expand() {},
+      onEvent() {},
+      BackButton: {
+        show() { backVisible = true; },
+        hide() { backVisible = false; },
+        onClick(fn) { backClickCb = fn; }
+      },
+      MainButton: { setText() {}, show() {}, hide() {}, onClick() {}, showProgress() {}, hideProgress() {} },
+      HapticFeedback: { impactOccurred() {} }
+    }
+  },
+  addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+  fetch(url) {
+    if (String(url).startsWith('/api/matters')) {
+      return Promise.resolve({
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: () => Promise.resolve([{ matter_id: 'MAT-20261231-901', entity: 'SpatialOps', selectedStage: '02c' }]),
+        text: () => Promise.resolve(JSON.stringify([{ matter_id: 'MAT-20261231-901', entity: 'SpatialOps', selectedStage: '02c' }]))
+      });
+    }
+    return Promise.resolve({
+      ok: true, status: 200, headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ matter_id: 'MAT-20261231-901', files: [{ name: 'site_photo_01.jpg', bytes: 2048 }] }),
+      text: () => Promise.resolve(JSON.stringify({ matter_id: 'MAT-20261231-901', files: [{ name: 'site_photo_01.jpg', bytes: 2048 }] }))
+    });
+  }
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+sandbox.self = sandbox;
+
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(corePath, 'utf8'), sandbox, { filename: 'flightdeck-core.js' });
+vm.runInContext(fs.readFileSync(tmaAppPath, 'utf8'), sandbox, { filename: 'flightdeck-tma-app.js' });
+
+(async () => {
+  await new Promise((r) => setTimeout(r, 30));
+  const app = sandbox.FlightDeckTmaApp;
+  app.state.activeMatterId = 'MAT-20261231-901';
+  app.state.files = [{ name: 'site_photo_01.jpg', bytes: 2048 }];
+  app.state.photoPreviewCache['MAT-20261231-901:site_photo_01.jpg'] = 'data:image/jpeg;base64,/9j/4AAQ';
+  app.switchView('pipeline');
+  assert.strictEqual(app.state.view, 'pipeline');
+  assert.deepStrictEqual(Array.from(app.state.viewHistory), ['home']);
+
+  const trigger = makeEl('button');
+  // 1. Open photo preview -> BackButton closes modal without changing view or popping viewHistory
+  app.openPhotoPreviewModal(0, trigger);
+  assert.strictEqual(modal.hidden, false);
+  assert.strictEqual(app.hasOpenOverlay(), true);
+  assert.strictEqual(backVisible, true);
+
+  backClickCb();
+  assert.strictEqual(modal.hidden, true, 'tg.BackButton must close #tma-photo-preview-modal');
+  assert.strictEqual(app.hasOpenOverlay(), false);
+  assert.strictEqual(app.state.view, 'pipeline', 'state.view must stay pipeline');
+  assert.deepStrictEqual(Array.from(app.state.viewHistory), ['home'], 'state.viewHistory must stay intact');
+
+  // 2. Close button dismissal removes entry from back stack
+  app.openPhotoPreviewModal(0, trigger);
+  byId['tma-photo-preview-close'].click();
+  assert.strictEqual(modal.hidden, true);
+  assert.strictEqual(app.hasOpenOverlay(), false);
+
+  // 3. Backdrop click dismissal removes entry from back stack
+  app.openPhotoPreviewModal(0, trigger);
+  modal.dispatch('click', { target: modal });
+  assert.strictEqual(modal.hidden, true);
+  assert.strictEqual(app.hasOpenOverlay(), false);
+
+  // 4. Escape key dismissal removes entry from back stack
+  app.openPhotoPreviewModal(0, trigger);
+  doc.dispatchKeydown('Escape');
+  assert.strictEqual(modal.hidden, true);
+  assert.strictEqual(app.hasOpenOverlay(), false);
+
+  // 5. Subsequent BackButton navigates back to home normally
+  backClickCb();
+  assert.strictEqual(app.state.view, 'home');
+  assert.strictEqual(backVisible, false);
+
+  console.log('OK');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(ASSETS_DIR / "flightdeck-core.js"), str(ASSETS_DIR / "flightdeck-tma-app.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Photo preview back stack test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert proc.stdout.strip() == "OK"

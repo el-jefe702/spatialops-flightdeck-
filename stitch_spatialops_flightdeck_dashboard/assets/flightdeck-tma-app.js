@@ -155,8 +155,186 @@
     authBannerDismissedKey: '',
     explicitUrlStage: false,
     helpManualOpen: null,
-    whiteLabelBrandName: ''
+    whiteLabelBrandName: '',
+    lastRestoredNotesKey: '',
+    tmaDirty: false
   };
+
+  var TMA_INTAKE_DRAFT_ID = 'tma_intake';
+  var TMA_INTAKE_DRAFT_SCOPE = 'form';
+  var overlayStack = [];
+  var modalLifecycleUnsub = null;
+  var tmaDirtyGuardUnsub = null;
+
+  function hasOpenOverlay() {
+    return overlayStack.length > 0;
+  }
+
+  function pushOverlay(id, closeFn) {
+    var key = String(id || '').trim();
+    if (!key) return;
+    for (var i = overlayStack.length - 1; i >= 0; i--) {
+      if (overlayStack[i].id === key) {
+        overlayStack.splice(i, 1);
+      }
+    }
+    overlayStack.push({ id: key, close: typeof closeFn === 'function' ? closeFn : null });
+    syncTelegramChrome();
+  }
+
+  function removeOverlay(id) {
+    var key = String(id || '').trim();
+    if (!key) return false;
+    var removed = false;
+    for (var i = overlayStack.length - 1; i >= 0; i--) {
+      if (overlayStack[i].id === key) {
+        overlayStack.splice(i, 1);
+        removed = true;
+      }
+    }
+    if (removed) {
+      syncTelegramChrome();
+    }
+    return removed;
+  }
+
+  function closeTopOverlay() {
+    if (!overlayStack.length) return false;
+    var top = overlayStack[overlayStack.length - 1];
+    var closeRes;
+    try {
+      if (top && typeof top.close === 'function') {
+        closeRes = top.close();
+      }
+    } catch (err) {
+      console.warn('[tma] overlay close failed:', err);
+    }
+    if (closeRes !== false) {
+      removeOverlay(top.id);
+    }
+    return true;
+  }
+
+  function hasTmaUnsavedInput() {
+    var titleEl = $('tma-intake-title');
+    var scopeEl = $('tma-intake-scope');
+    var notesEl = $('tma-stage-action-notes');
+    return Boolean(
+      (titleEl && String(titleEl.value || '').trim()) ||
+      (scopeEl && String(scopeEl.value || '').trim()) ||
+      (notesEl && String(notesEl.value || '').trim())
+    );
+  }
+
+  function syncTmaDirtyClosingConfirmation() {
+    var dirty = hasTmaUnsavedInput();
+    if (state.tmaDirty === dirty) return dirty;
+    state.tmaDirty = dirty;
+    var tg = getTg();
+    if (!tg || !state.inTelegram) return dirty;
+    try {
+      if (dirty) {
+        if (typeof tg.enableClosingConfirmation === 'function') {
+          tg.enableClosingConfirmation();
+        }
+      } else if (typeof tg.disableClosingConfirmation === 'function') {
+        tg.disableClosingConfirmation();
+      }
+    } catch (err) {
+      console.warn('[tma] closing confirmation sync failed:', err);
+    }
+    return dirty;
+  }
+
+  function persistIntakeDraft() {
+    var titleEl = $('tma-intake-title');
+    var scopeEl = $('tma-intake-scope');
+    var title = titleEl ? String(titleEl.value || '') : '';
+    var scope = scopeEl ? String(scopeEl.value || '') : '';
+    if (title.trim() || scope.trim()) {
+      if (typeof globalScope.saveDraft === 'function') {
+        globalScope.saveDraft(TMA_INTAKE_DRAFT_ID, TMA_INTAKE_DRAFT_SCOPE, { title: title, scope: scope });
+      }
+    } else if (typeof globalScope.clearDraft === 'function') {
+      globalScope.clearDraft(TMA_INTAKE_DRAFT_ID, TMA_INTAKE_DRAFT_SCOPE);
+    }
+    syncTmaDirtyClosingConfirmation();
+  }
+
+  function restoreIntakeDraft() {
+    if (typeof globalScope.loadDraft !== 'function') return;
+    var draft = globalScope.loadDraft(TMA_INTAKE_DRAFT_ID, TMA_INTAKE_DRAFT_SCOPE);
+    if (draft && typeof draft === 'object') {
+      var titleEl = $('tma-intake-title');
+      var scopeEl = $('tma-intake-scope');
+      if (titleEl && !titleEl.value && typeof draft.title === 'string') {
+        titleEl.value = draft.title;
+      }
+      if (scopeEl && !scopeEl.value && typeof draft.scope === 'string') {
+        scopeEl.value = draft.scope;
+      }
+    }
+    syncTmaDirtyClosingConfirmation();
+  }
+
+  function clearIntakeDraft() {
+    if (typeof globalScope.clearDraft === 'function') {
+      globalScope.clearDraft(TMA_INTAKE_DRAFT_ID, TMA_INTAKE_DRAFT_SCOPE);
+    }
+    syncTmaDirtyClosingConfirmation();
+  }
+
+  function getStageNotesDraftScope(stageKey) {
+    return 'tma_stage_notes_' + normalizeStageKey(stageKey || state.selectedStage);
+  }
+
+  function persistStageNotesDraft() {
+    var mid = normalizeMatterId(state.activeMatterId);
+    var notesEl = $('tma-stage-action-notes');
+    var val = notesEl ? String(notesEl.value || '') : '';
+    if (mid) {
+      var scope = getStageNotesDraftScope(state.selectedStage);
+      if (val.trim()) {
+        if (typeof globalScope.saveDraft === 'function') {
+          globalScope.saveDraft(mid, scope, { notes: val });
+        }
+      } else if (typeof globalScope.clearDraft === 'function') {
+        globalScope.clearDraft(mid, scope);
+      }
+    }
+    syncTmaDirtyClosingConfirmation();
+  }
+
+  function restoreStageNotesDraftIfChanged() {
+    var mid = normalizeMatterId(state.activeMatterId);
+    var stageKey = normalizeStageKey(state.selectedStage);
+    var draftKey = mid ? (mid + ':' + stageKey) : '';
+    if (draftKey === state.lastRestoredNotesKey) return;
+    state.lastRestoredNotesKey = draftKey;
+    var notesEl = $('tma-stage-action-notes');
+    if (!notesEl) return;
+    if (!mid) {
+      notesEl.value = '';
+      syncTmaDirtyClosingConfirmation();
+      return;
+    }
+    var draft = typeof globalScope.loadDraft === 'function'
+      ? globalScope.loadDraft(mid, getStageNotesDraftScope(stageKey))
+      : null;
+    var restored = typeof draft === 'string'
+      ? draft
+      : (draft && typeof draft.notes === 'string' ? draft.notes : '');
+    notesEl.value = restored;
+    syncTmaDirtyClosingConfirmation();
+  }
+
+  function clearStageNotesDraft(matterId, stageKey) {
+    var mid = normalizeMatterId(matterId || state.activeMatterId);
+    if (mid && typeof globalScope.clearDraft === 'function') {
+      globalScope.clearDraft(mid, getStageNotesDraftScope(stageKey || state.selectedStage));
+    }
+    syncTmaDirtyClosingConfirmation();
+  }
 
   function isForcedIsolatedEntity(entityVal) {
     var ent = TMA_ENTITIES.find(function (e) { return e.value === entityVal; });
@@ -671,10 +849,10 @@
     var tg = getTg();
     if (!tg || !state.inTelegram) return;
 
-    // Wire BackButton: show on non-home views, return to previous view / home
+    // Wire BackButton: show on non-home views or when any overlay is open
     if (tg.BackButton) {
       try {
-        if (state.view === 'home') {
+        if (state.view === 'home' && !hasOpenOverlay()) {
           if (typeof tg.BackButton.hide === 'function') tg.BackButton.hide();
         } else {
           if (typeof tg.BackButton.show === 'function') tg.BackButton.show();
@@ -991,6 +1169,9 @@
         var matterChanged = Boolean(state.activeMatterId && normalizeMatterId(state.activeMatterId) !== resolvedMatterId);
         state.activeMatter = remote;
         state.activeMatterId = remote.matter_id;
+        if (remote.updated_at && typeof globalScope.setMatterUpdatedAt === 'function') {
+          globalScope.setMatterUpdatedAt(remote.matter_id, remote.updated_at);
+        }
         if (matterChanged) {
           state.explicitUrlStage = false;
         }
@@ -1035,6 +1216,7 @@
 
   function renderPipelineView() {
     renderMatterSelectOptions();
+    restoreStageNotesDraftIfChanged();
     var m = state.activeMatter || {};
     var gates = m.gates || {};
     var entityBadge = $('tma-pipeline-entity-badge');
@@ -1338,6 +1520,7 @@
       onClose: function () {
         state.closeoutSheet.open = false;
         state.closeoutSheet.error = '';
+        removeOverlay('tma-closeout-sheet');
       }
     });
     return closeoutSheetDialog;
@@ -1462,21 +1645,24 @@
         closeBtn.focus();
       }
     }
+    pushOverlay('tma-closeout-sheet', closeCloseoutSheet);
   }
 
   function closeCloseoutSheet() {
-    if (state.closeoutSheet.busy) return;
+    if (state.closeoutSheet.busy) return false;
     var triggerEl = state.closeoutSheet.triggerEl;
     var dlg = ensureCloseoutSheetDialog();
     var sheet = $('tma-closeout-sheet');
     if (dlg && sheet && !sheet.hidden) {
       dlg.close({ restoreFocus: true });
+      removeOverlay('tma-closeout-sheet');
       return;
     }
     state.closeoutSheet.open = false;
     state.closeoutSheet.error = '';
     state.closeoutSheet.triggerEl = null;
     if (sheet) sheet.hidden = true;
+    removeOverlay('tma-closeout-sheet');
     if (triggerEl && typeof triggerEl.focus === 'function') {
       triggerEl.focus();
     }
@@ -1602,6 +1788,7 @@
       extLink.hidden = true;
       extLink.href = '#';
     }
+    removeOverlay('tma-deliverable-sheet');
   }
 
   function ensureDeliverableSheetDialog() {
@@ -1623,11 +1810,13 @@
     if (dlg && sheet && !sheet.hidden) {
       dlg.close({ restoreFocus: true });
       state.deliverablePreview.triggerEl = null;
+      removeOverlay('tma-deliverable-sheet');
       return;
     }
     resetDeliverablePreviewState();
     state.deliverablePreview.triggerEl = null;
     if (sheet) sheet.hidden = true;
+    removeOverlay('tma-deliverable-sheet');
     if (triggerEl && typeof triggerEl.focus === 'function') {
       triggerEl.focus();
     }
@@ -1671,6 +1860,7 @@
       bodyEl.appendChild(loadingEl);
     }
     if (sheet) sheet.hidden = false;
+    pushOverlay('tma-deliverable-sheet', closeDeliverablePreview);
 
     haptic('light');
     var dlg = ensureDeliverableSheetDialog();
@@ -2510,6 +2700,7 @@
     state.photoPreview.items = [];
     state.photoPreview.index = 0;
     state.photoPreview.triggerEl = null;
+    removeOverlay('tma-photo-preview-modal');
   }
 
   function ensurePhotoPreviewDialog() {
@@ -2545,6 +2736,7 @@
         closeBtn.focus();
       }
     }
+    pushOverlay('tma-photo-preview-modal', closePhotoPreviewModal);
   }
 
   function closePhotoPreviewModal() {
@@ -2552,6 +2744,7 @@
     var modal = $('tma-photo-preview-modal');
     if (dlg && modal && !modal.hidden) {
       dlg.close({ restoreFocus: true });
+      removeOverlay('tma-photo-preview-modal');
       return;
     }
     resetPhotoPreviewState();
@@ -3109,16 +3302,28 @@
     haptic('light');
 
     var reqPromise;
+    var stage00Payload = null;
+    var stage00BaseUpdatedAt = '';
     if (stg === '00') {
+      stage00Payload = {
+        matter_id: mid,
+        selectedStage: '01',
+        intake_summary: notes || (state.activeMatter && state.activeMatter.intake_summary) || '',
+        gates: { '00': 'LOCKED' }
+      };
+      var syncMeta = typeof globalScope.getMatterSyncMeta === 'function' ? globalScope.getMatterSyncMeta(mid) : null;
+      stage00BaseUpdatedAt = (
+        (state.activeMatter && normalizeMatterId(state.activeMatter.matter_id) === mid && state.activeMatter.updated_at) ||
+        (syncMeta && syncMeta.updated_at) ||
+        ''
+      );
+      if (stage00BaseUpdatedAt) {
+        stage00Payload.base_updated_at = stage00BaseUpdatedAt;
+      }
       reqPromise = tmaApiFetch('/api/state', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          matter_id: mid,
-          selectedStage: '01',
-          intake_summary: notes || (state.activeMatter && state.activeMatter.intake_summary) || '',
-          gates: { '00': 'LOCKED' }
-        })
+        body: JSON.stringify(stage00Payload)
       });
     } else if (stg === '01') {
       reqPromise = tmaApiFetch('/api/stage01/lock_specs', {
@@ -3195,11 +3400,30 @@
           console.warn('[tma] stage action response json parse failed:', err);
           return {};
         }).then(function (data) {
+          if (r.status === 409 && ((data && (data.code === 'STATE_CONFLICT' || data.error === 'STATE_CONFLICT' || data.server_state)) || stg === '00')) {
+            var serverState = (data && data.server_state && typeof data.server_state === 'object') ? data.server_state : null;
+            var conflictMsg = (data && (data.message || data.error)) || 'Sync conflict (HTTP 409) — another session updated this matter.';
+            if (typeof globalScope.setMatterConflict === 'function') {
+              globalScope.setMatterConflict(mid, {
+                message: conflictMsg,
+                serverState: serverState,
+                baseUpdatedAt: (data && data.base_updated_at) || stage00BaseUpdatedAt || null,
+                serverUpdatedAt: (data && data.server_updated_at) || (serverState && serverState.updated_at) || null,
+                source: 'live',
+                offlineMutation: stage00Payload ? { patch: stage00Payload } : null
+              });
+            }
+            renderConflictUi();
+            showTmaToast('Sync conflict — review changes before overwriting', 'error');
+            openTmaConflictModal(btn, mid);
+            return null;
+          }
           if (!r.ok) {
             throw new Error((data && (data.message || data.error)) || ('HTTP ' + r.status));
           }
           showTmaToast('Stage ' + stg.toUpperCase() + ' action completed for ' + mid, 'ok');
           if (notesEl) notesEl.value = '';
+          clearStageNotesDraft(mid, stg);
           return loadMatterDetail(mid);
         });
       })
@@ -3408,6 +3632,7 @@
           var createdId = (data && data.matter_id) || (data && data.matter && data.matter.matter_id) || '';
           if (titleInput) titleInput.value = '';
           if (scopeInput) scopeInput.value = '';
+          clearIntakeDraft();
           state.intakeWorkOrderMode = false;
           if (createdId) {
             prepareMatterSwitch(createdId);
@@ -3783,6 +4008,19 @@
       intakeForm.addEventListener('submit', submitNewMatter);
     }
 
+    var intakeTitleInput = $('tma-intake-title');
+    if (intakeTitleInput) {
+      intakeTitleInput.addEventListener('input', persistIntakeDraft);
+    }
+    var intakeScopeInput = $('tma-intake-scope');
+    if (intakeScopeInput) {
+      intakeScopeInput.addEventListener('input', persistIntakeDraft);
+    }
+    var stageNotesInput = $('tma-stage-action-notes');
+    if (stageNotesInput) {
+      stageNotesInput.addEventListener('input', persistStageNotesDraft);
+    }
+
     var diagBtn = $('tma-btn-run-diag');
     if (diagBtn) {
       diagBtn.addEventListener('click', function () {
@@ -3986,6 +4224,9 @@
 
       if (tg.BackButton && typeof tg.BackButton.onClick === 'function') {
         tg.BackButton.onClick(function () {
+          if (closeTopOverlay()) {
+            return;
+          }
           var prev = state.viewHistory.pop() || 'home';
           switchView(prev, { skipHistory: true });
         });
@@ -4045,6 +4286,20 @@
     }
 
     bindEvents();
+    if (!modalLifecycleUnsub && typeof globalScope.onFlightdeckModalLifecycle === 'function') {
+      modalLifecycleUnsub = globalScope.onFlightdeckModalLifecycle(function (phase, detail) {
+        if (!detail || !detail.id) return;
+        if (phase === 'open') {
+          pushOverlay(detail.id, detail.close);
+        } else if (phase === 'close') {
+          removeOverlay(detail.id);
+        }
+      });
+    }
+    if (!tmaDirtyGuardUnsub && typeof globalScope.registerDirtyGuard === 'function') {
+      tmaDirtyGuardUnsub = globalScope.registerDirtyGuard(hasTmaUnsavedInput);
+    }
+    restoreIntakeDraft();
     renderAuthBanner();
     syncTroubleshootCardVisibility();
     if (typeof globalScope.hydrateTenantOnBoot === 'function') {
@@ -4145,6 +4400,9 @@
     closeDeliverablePreview: closeDeliverablePreview,
     revokeDeliverablePreviewBlobUrl: revokeDeliverablePreviewBlobUrl,
     syncTroubleshootCardVisibility: syncTroubleshootCardVisibility,
+    hasOpenOverlay: hasOpenOverlay,
+    closeTopOverlay: closeTopOverlay,
+    hasUnsavedInput: hasTmaUnsavedInput,
     init: initTmaApp
   };
 
