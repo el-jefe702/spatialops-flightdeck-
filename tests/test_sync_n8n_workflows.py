@@ -1396,3 +1396,192 @@ def test_compute_workflow_drift_and_sync_ignore_n8n_v2_runtime_settings_keys(
         assert report["updated"] == 0
         assert report["errors"] == 0
         assert not any(method in ("PUT", "POST") for method, _ in calls)
+
+
+def test_compute_workflow_drift_normalizes_position_defaults_and_trailing_empty_branches() -> None:
+    local_wf = {
+        "id": "wf-norm",
+        "name": "WF_Normalized",
+        "nodes": [
+            {
+                "name": "Code Guard",
+                "type": "n8n-nodes-base.code",
+                "position": [200, 300],
+                "parameters": {"jsCode": "return $input.all();"},
+            },
+            {
+                "name": "Set Context",
+                "type": "n8n-nodes-base.set",
+                "position": [400, 300],
+                "parameters": {"assignments": {"assignments": []}},
+            },
+            {
+                "name": "Route Switch",
+                "type": "n8n-nodes-base.switch",
+                "position": [600, 300],
+                "parameters": {"rules": {"values": []}},
+            },
+            {
+                "name": "HTTP Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [800, 300],
+                "retryOnFail": True,
+                "onError": "continueRegularOutput",
+                "parameters": {
+                    "url": "http://flightdeck:8081/api/health",
+                    "authentication": "genericCredentialType",
+                },
+            },
+        ],
+        "connections": {
+            "Code Guard": {
+                "main": [[{"node": "Set Context", "type": "main", "index": 0}]],
+            },
+            "Route Switch": {
+                "main": [[], [{"node": "HTTP Call", "type": "main", "index": 0}]],
+            },
+        },
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+
+    live_equivalent = {
+        "id": "wf-norm",
+        "name": "WF_Normalized",
+        "nodes": [
+            {
+                "name": "Code Guard",
+                "type": "n8n-nodes-base.code",
+                "position": [208, 304],
+                "parameters": {
+                    "mode": "runOnceForAllItems",
+                    "jsCode": "return $input.all();",
+                    "options": {},
+                },
+            },
+            {
+                "name": "Set Context",
+                "type": "n8n-nodes-base.set",
+                "position": [416, 320],
+                "parameters": {
+                    "mode": "manual",
+                    "assignments": {"assignments": []},
+                    "options": {},
+                },
+            },
+            {
+                "name": "Route Switch",
+                "type": "n8n-nodes-base.switch",
+                "position": [624, 320],
+                "parameters": {
+                    "mode": "rules",
+                    "rules": {"values": []},
+                    "options": {},
+                },
+            },
+            {
+                "name": "HTTP Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [832, 320],
+                "retryOnFail": True,
+                "onError": "continueRegularOutput",
+                "parameters": {
+                    "url": "http://flightdeck:8081/api/health",
+                    "authentication": "genericCredentialType",
+                    "options": {},
+                },
+            },
+        ],
+        "connections": {
+            "Code Guard": {
+                "main": [[{"node": "Set Context", "type": "main", "index": 0}], []],
+            },
+            "Route Switch": {
+                "main": [[], [{"node": "HTTP Call", "type": "main", "index": 0}], [], []],
+            },
+        },
+        "settings": {
+            "errorWorkflow": "51wm6aCPgbnUSRSC",
+            "availableInMCP": False,
+            "binaryMode": "separate",
+            "timeSavedMode": "fixed",
+        },
+    }
+
+    assert sync_n8n_workflows.compute_workflow_drift(local_wf, live_equivalent) == []
+    # Normalization must not mutate inputs
+    assert "options" in live_equivalent["nodes"][0]["parameters"]
+    assert "mode" in live_equivalent["nodes"][0]["parameters"]
+    assert len(live_equivalent["connections"]["Code Guard"]["main"]) == 2
+
+
+def test_compute_workflow_drift_preserves_strict_detection_for_real_changes() -> None:
+    base_wf = {
+        "id": "wf-strict",
+        "name": "WF_Strict",
+        "nodes": [
+            {
+                "name": "Code Guard",
+                "type": "n8n-nodes-base.code",
+                "position": [200, 300],
+                "parameters": {"jsCode": "return $input.all();"},
+            },
+            {
+                "name": "HTTP Call",
+                "type": "n8n-nodes-base.httpRequest",
+                "position": [400, 300],
+                "retryOnFail": True,
+                "onError": "continueRegularOutput",
+                "parameters": {
+                    "url": "http://flightdeck:8081/api/stage02c/compile",
+                    "authentication": "genericCredentialType",
+                    "options": {},
+                },
+            },
+        ],
+        "connections": {
+            "Code Guard": {
+                "main": [[], [{"node": "HTTP Call", "type": "main", "index": 0}]],
+            }
+        },
+        "settings": {"errorWorkflow": "51wm6aCPgbnUSRSC"},
+    }
+
+    # Non-default mode change must be detected
+    non_default_mode = json.loads(json.dumps(base_wf))
+    non_default_mode["nodes"][0]["parameters"]["mode"] = "runOnceForEachItem"
+    assert "nodes differ" in sync_n8n_workflows.compute_workflow_drift(base_wf, non_default_mode)
+
+    # Non-empty options change must be detected
+    non_empty_opts = json.loads(json.dumps(base_wf))
+    non_empty_opts["nodes"][1]["parameters"]["options"] = {"timeout": 10000}
+    assert "nodes differ" in sync_n8n_workflows.compute_workflow_drift(base_wf, non_empty_opts)
+
+    # jsCode, url, authentication, retryOnFail, onError, continueOnFail changes must be detected
+    for mutator in (
+        lambda wf: wf["nodes"][0]["parameters"].__setitem__("jsCode", "return [];"),
+        lambda wf: wf["nodes"][1]["parameters"].__setitem__("url", "http://flightdeck:8081/api/jobs/compile"),
+        lambda wf: wf["nodes"][1]["parameters"].__setitem__("authentication", "none"),
+        lambda wf: wf["nodes"][1].__setitem__("retryOnFail", False),
+        lambda wf: wf["nodes"][1].__setitem__("onError", "stopWorkflow"),
+        lambda wf: wf["nodes"][1].__setitem__("continueOnFail", True),
+    ):
+        mutated = json.loads(json.dumps(base_wf))
+        mutator(mutated)
+        assert "nodes differ" in sync_n8n_workflows.compute_workflow_drift(base_wf, mutated)
+
+    # Active branch index shift must be detected (index 1 vs index 0)
+    shifted_branch = json.loads(json.dumps(base_wf))
+    shifted_branch["connections"]["Code Guard"]["main"] = [
+        [{"node": "HTTP Call", "type": "main", "index": 0}]
+    ]
+    assert "connections differ" in sync_n8n_workflows.compute_workflow_drift(base_wf, shifted_branch)
+
+    # Non-empty connection target change must be detected
+    changed_target = json.loads(json.dumps(base_wf))
+    changed_target["connections"]["Code Guard"]["main"][1][0]["node"] = "Other Node"
+    assert "connections differ" in sync_n8n_workflows.compute_workflow_drift(base_wf, changed_target)
+
+    # errorWorkflow change must be detected
+    changed_error_wf = json.loads(json.dumps(base_wf))
+    changed_error_wf["settings"]["errorWorkflow"] = "otherWorkflowId"
+    assert "settings differ" in sync_n8n_workflows.compute_workflow_drift(base_wf, changed_error_wf)

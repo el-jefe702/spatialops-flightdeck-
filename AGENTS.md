@@ -212,10 +212,16 @@ print('OK: all tracked JSON files pass json.loads()')
 To reproduce the release Buildx image build and unified container verification gate from `.github/workflows/release.yml` (which verifies both Typst `0.15.1` and Zola `0.23.6` in a single container run with a single `pip3 install` without bundling `tests/` or `requirements-dev.txt` into the release tarball):
 
 ```bash
-# 1. Build and load the release verification image with Buildx (CI uses --cache-from type=gha --cache-to type=gha,mode=max --load)
+# 1. Verify extracted release bundle operator files (.env.example, n8n/, mcp/, README.md), Compose config, and n8n parity
+# (Run from the extracted release tarball directory, e.g. ${VERIFY_DIR}/spatialops-flightdeck-${TAG})
+test -f .env.example && test -f README.md && test -d n8n && test -d mcp
+docker compose --env-file .env.example config --quiet
+python3 scripts/check_n8n_drift.py n8n --repo-root .
+
+# 2. Build and load the release verification image with Buildx (CI uses --cache-from type=gha --cache-to type=gha,mode=max --load)
 docker buildx build --load -t spatialops-flightdeck:release-verify .
 
-# 2. Verify Typst 0.15.1, Zola 0.23.6, all 8 Typst + 2 Zola container pytest modules (0 skipped), and strict parity in one container run
+# 3. Verify Typst 0.15.1, Zola 0.23.6, all 8 Typst + 2 Zola container pytest modules (0 skipped), and strict parity in one container run
 docker run --rm -i --entrypoint sh \
   -v "${PWD}:/workspace:ro" \
   -w /workspace \

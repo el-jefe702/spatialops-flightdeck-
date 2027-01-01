@@ -16,11 +16,6 @@
 // ----------------------------------------------------------------------------
 // 1. Safe Payload Loading (payload_file > payload > default-data)
 // ----------------------------------------------------------------------------
-#let is_white_label = (
-  lower(sys.inputs.at("white_label", default: "false")) == "true"
-    or brand_entity == "it_whitelabel"
-)
-
 #let default-data = (
   header_style: "dark",
   doc_label: "OFFICIAL CORRESPONDENCE",
@@ -201,10 +196,6 @@
 // ----------------------------------------------------------------------------
 // 3. Resolve Effective Fields
 // ----------------------------------------------------------------------------
-#let effective_white_label = (
-  is_white_label or (input_data.at("white_label", default: false) == true)
-)
-
 #let header_style = lower(get_str(input_data, "header_style", fallback: default-data.header_style))
 #let doc_label = get_str(input_data, "doc_label", fallback: default-data.doc_label)
 #let doc_title = get_str(input_data, "title", fallback: default-data.title)
