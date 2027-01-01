@@ -165,7 +165,7 @@ services:
         out_text = capsys.readouterr().out
         assert rc_text == 0
         assert secret_token not in out_text
-        assert "2/36" in out_text
+        assert "2/38" in out_text
 
         # JSON output
         rc_json = readiness.main(["--repo-root", str(tmp_path), "--skip-static", "--json"])
@@ -174,7 +174,7 @@ services:
         assert secret_token not in out_json
         payload = json.loads(out_json)
         assert payload["compose_env"]["wired_count"] == 2
-        assert payload["compose_env"]["total_expected"] == 36
+        assert payload["compose_env"]["total_expected"] == 38
         assert "STRIPE_SECRET_KEY" in payload["compose_env"]["wired_keys"]
         assert "ZOLA_ENABLED" in payload["compose_env"]["missing_keys"]
 
@@ -182,7 +182,7 @@ services:
         result_missing = readiness.audit_compose_env(tmp_path)
         assert result_missing["file_found"] is False
         assert result_missing["passed"] is False
-        assert len(result_missing["missing_keys"]) == 36
+        assert len(result_missing["missing_keys"]) == 38
 
         (tmp_path / "docker-compose.yml").write_text(
             "services:\n  spatialops-flightdeck:\n    image: app\n",
@@ -192,6 +192,51 @@ services:
         assert result_no_section["file_found"] is True
         assert result_no_section["section_found"] is False
         assert result_no_section["passed"] is False
+
+    def test_rejects_local_and_loopback_public_url_defaults(self, tmp_path: pathlib.Path) -> None:
+        for bad_url, expected_host in (
+            ("https://flightdeck.local", "flightdeck.local"),
+            ("http://localhost:8080", "localhost"),
+            ("https://127.0.0.1:8443", "127.0.0.1"),
+            ("https://[::1]/", "::1"),
+            ("http://0.0.0.0:8080", "0.0.0.0"),
+        ):
+            env_lines = [
+                f"      - {key}=${{{key}:-{bad_url}}}"
+                if key == "FLIGHTDECK_PUBLIC_URL"
+                else f"      - {key}=${{{key}:-}}"
+                for key in readiness.CANONICAL_MVP_ENV_VARS
+            ]
+            compose = (
+                "services:\n"
+                "  spatialops-flightdeck:\n"
+                "    environment:\n"
+                + "\n".join(env_lines)
+                + "\n"
+            )
+            (tmp_path / "docker-compose.yml").write_text(compose, encoding="utf-8")
+            result = readiness.audit_compose_env(tmp_path)
+            assert result["passed"] is False
+            assert any(
+                item["key"] == "FLIGHTDECK_PUBLIC_URL" and item["host"] == expected_host
+                for item in result["disallowed_redirect_defaults"]
+            )
+
+        valid_env_lines = [
+            f"      - {key}=${{{key}:-https://flightdeck.spatialops.llc}}"
+            if key == "FLIGHTDECK_PUBLIC_URL"
+            else f"      - {key}=${{{key}:-}}"
+            for key in readiness.CANONICAL_MVP_ENV_VARS
+        ]
+        (tmp_path / "docker-compose.yml").write_text(
+            "services:\n  spatialops-flightdeck:\n    environment:\n"
+            + "\n".join(valid_env_lines)
+            + "\n",
+            encoding="utf-8",
+        )
+        valid_result = readiness.audit_compose_env(tmp_path)
+        assert valid_result["passed"] is True
+        assert valid_result["disallowed_redirect_defaults"] == []
 
 
 class TestStaticGuardrails:
@@ -400,7 +445,7 @@ class TestCLIAndEndToEnd:
         assert payload["overall_passed"] is True
         assert payload["compose_env"]["file_found"] is True
         assert payload["compose_env"]["section_found"] is True
-        assert payload["compose_env"]["total_expected"] == 36
+        assert payload["compose_env"]["total_expected"] == 38
         assert payload["sw_precache"]["passed"] is True
         assert payload["sw_precache"]["url_count"] == 11
         assert payload["sw_precache"]["raw_within_budget"] is True
