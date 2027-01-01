@@ -1185,4 +1185,3 @@ def test_tma_draft_persistence_dirty_guards_and_stage00_409_conflict() -> None:
     assert "disable" in out["run2ClosingCalls"]
     assert out["omittedBaseUpdatedAt"] is True
     assert out["previewClosingCalls"] == []
-

@@ -2502,4 +2502,3 @@ runTests().catch((err) => {
         check=False,
     )
     assert proc.returncode == 0, f"Node TMA back stack/auth test failed:\n{proc.stdout}\n{proc.stderr}"
-

@@ -1604,4 +1604,3 @@ vm.runInContext(fs.readFileSync(tmaAppPath, 'utf8'), sandbox, { filename: 'fligh
     )
     assert proc.returncode == 0, f"Photo preview back stack test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert proc.stdout.strip() == "OK"
-
