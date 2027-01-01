@@ -742,7 +742,9 @@
 
           const data = res.data || {};
           const serverState = data.state && typeof data.state === 'object' ? data.state : null;
-          if (typeof global.saveLocalOnly === 'function') {
+          if (serverState && typeof global.applyServerStateLocal === 'function') {
+            global.applyServerStateLocal(serverState);
+          } else if (typeof global.saveLocalOnly === 'function') {
             if (serverState) {
               global.saveLocalOnly(serverState);
             } else {

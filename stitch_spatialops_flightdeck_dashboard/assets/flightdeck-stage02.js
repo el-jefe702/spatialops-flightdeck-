@@ -237,6 +237,13 @@ function mountStage02DeliverableWorkbench() {
         return false;
       }
       const data = res.data || {};
+      if (typeof applyServerStateLocal === 'function') {
+        if (data.state && typeof data.state === 'object') {
+          applyServerStateLocal(data.state);
+        } else if (data.updated_at) {
+          applyServerStateLocal({ matter_id: data.matter_id || savingMid, updated_at: data.updated_at });
+        }
+      }
       serverFileContent = savedContent;
       if (activeMatterId() === savingMid && activeFileName === savingFile && editorEl.value === savedContent) {
         isEditorDirty = false;
@@ -327,11 +334,13 @@ function mountStage02DeliverableWorkbench() {
               }
               const d = res.data;
               if (d && d.status === 'failed_hard' && d.project_ended && d.selectedStage === '05') {
-                saveLocalOnly(buildMatterStatePatch(d.state, {
+                const failHardPatch = buildMatterStatePatch(d.state, {
                   selectedStage: '05',
                   frozenRelease: true,
                   lastRoute: STAGE_ROUTES['05']
-                }));
+                });
+                if (d.state && d.state.updated_at) failHardPatch.updated_at = d.state.updated_at;
+                applyServerStateLocal(failHardPatch);
                 isEditorDirty = false;
                 if (s02Tracker) s02Tracker.markClean({ matterId: mid, target: activeFileName });
                 hideEditorDraftBanner();
@@ -810,6 +819,13 @@ function mountStage02DeliverableWorkbench() {
             return;
           }
           const data = res.data || {};
+          if (typeof applyServerStateLocal === 'function') {
+            if (data.state && typeof data.state === 'object') {
+              applyServerStateLocal(data.state);
+            } else if (data.updated_at) {
+              applyServerStateLocal({ matter_id: data.matter_id || activeMatterId(), updated_at: data.updated_at });
+            }
+          }
           renderFileList(data.files || []);
           const created = (data.files || []).find(function (f) { return f.name === data.saved; });
           if (created) openFile(created);
@@ -869,6 +885,13 @@ function mountStage02DeliverableWorkbench() {
             return;
           }
           const data = res.data || {};
+          if (typeof applyServerStateLocal === 'function') {
+            if (data.state && typeof data.state === 'object') {
+              applyServerStateLocal(data.state);
+            } else if (data.updated_at) {
+              applyServerStateLocal({ matter_id: data.matter_id || activeMatterId(), updated_at: data.updated_at });
+            }
+          }
           const kbLabel = ((data.bytes || file.size || 0) / 1024).toFixed(1) + ' KB';
           if (statusItem && statusHelpers && typeof statusHelpers.updateStatusItem === 'function') {
             statusHelpers.updateStatusItem(statusItem, 'Uploaded ' + (data.saved || file.name) + ' (' + kbLabel + ')', 'ok');
@@ -1047,10 +1070,14 @@ function mountStage02DeliverableWorkbench() {
                 return;
               }
               const res = apiRes.data || {};
-              const localPatch = { revision: res.revision };
-              if (res.state && res.state.quote_usd != null) localPatch.quote_usd = res.state.quote_usd;
-              if (res.state && res.state.full_value_usd != null) localPatch.full_value_usd = res.state.full_value_usd;
-              saveLocalOnly(localPatch);
+              if (res.state && typeof res.state === 'object') {
+                const reviseExtras = { revision: res.revision || res.state.revision };
+                if (res.state.quote_usd != null) reviseExtras.quote_usd = res.state.quote_usd;
+                if (res.state.full_value_usd != null) reviseExtras.full_value_usd = res.state.full_value_usd;
+                applyServerStateLocal(Object.assign({}, res.state, reviseExtras));
+              } else {
+                saveLocalOnly({ revision: res.revision });
+              }
               renderFileList(res.files || []);
               const svgName = (res.generated || []).find(function (n) { return n.endsWith('.svg'); });
               const target = (res.files || []).find(function (f) { return f.name === svgName; });

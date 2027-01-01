@@ -551,7 +551,10 @@ function wireStage02cCompiler() {
       onSuccess: function (data) {
         const durationSec = (Date.now() - compileStartedAt) / 1000;
         if (!data || data.status !== 'PASS') {
-          const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
+          const holdPatch02c = (data && data.state && typeof data.state === 'object')
+            ? data.state
+            : { gates: { '02c': 'HOLD' } };
+          const nextHold = applyServerStateLocal(holdPatch02c);
           if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
           if (typeof hydrateStage02cTelemetry === 'function') {
             hydrateStage02cTelemetry(nextHold, Object.assign({ status: 'HOLD', duration_sec: durationSec }, data || {}));
@@ -603,7 +606,10 @@ function wireStage02cCompiler() {
       onFailure: function (errMsg, jobOrRes) {
         const durationSec = (Date.now() - compileStartedAt) / 1000;
         const detail = jobOrRes && jobOrRes.result ? jobOrRes.result : (jobOrRes && jobOrRes.data ? jobOrRes.data : { error: errMsg });
-        const nextHold = saveLocalOnly({ gates: { '02c': 'HOLD' } });
+        const holdFailPatch02c = (detail && detail.state && typeof detail.state === 'object')
+          ? detail.state
+          : { gates: { '02c': 'HOLD' } };
+        const nextHold = applyServerStateLocal(holdFailPatch02c);
         if (typeof refreshStage02cVerdictBadge === 'function') refreshStage02cVerdictBadge(nextHold);
         if (typeof hydrateStage02cTelemetry === 'function') {
           hydrateStage02cTelemetry(nextHold, Object.assign({ status: 'HOLD', error: errMsg, duration_sec: durationSec }, detail || {}));
@@ -844,7 +850,9 @@ function wireStageFooters() {
                 badge.className = 'font-mono text-mono-sm px-sm py-xs rounded bg-primary-container text-on-primary-container border border-primary';
               }
             });
-            const updatedState = (res && res.state) ? saveLocalOnly(res.state) : saveLocalOnly({ gates: { '01': 'FACTS_EXTRACTED' } });
+            const updatedState = (res && res.state && typeof res.state === 'object')
+              ? applyServerStateLocal(res.state)
+              : saveLocalOnly({ gates: { '01': 'FACTS_EXTRACTED' } });
             if (typeof hydrateStage01Telemetry === 'function') hydrateStage01Telemetry(updatedState);
             const extractedFacts = Array.isArray(res && res.facts_locked) && res.facts_locked.length
               ? res.facts_locked.join(', ')
@@ -1232,7 +1240,9 @@ function wireStageFooters() {
                   deposit_paid_at: data.deposit_paid_at || '',
                   paid_at: data.paid_at || ''
                 };
-            const merged = saveLocalOnly(patch);
+            const merged = (data.state && typeof data.state === 'object')
+              ? applyServerStateLocal(data.state)
+              : saveLocalOnly(patch);
             if (typeof refreshStage03PricingUI === 'function') {
               refreshStage03PricingUI(merged);
             } else if (typeof refreshStage03PaymentUI === 'function') {
@@ -1279,14 +1289,14 @@ function wireStageFooters() {
           showToast(res.errorMessage || 'Failed to approve 03-M1 quote', 'error');
           return;
         }
-        const approvedState = (res.data && res.data.state) ? res.data.state : {};
-        saveLocalOnly({
+        const approvedState = (res.data && res.data.state && typeof res.data.state === 'object') ? res.data.state : {};
+        applyServerStateLocal(Object.assign({}, approvedState, {
           pricing_tier: approvedState.pricing_tier || p.tier,
           full_value_usd: approvedState.full_value_usd != null ? approvedState.full_value_usd : p.full,
           overhead_floor_usd: approvedState.overhead_floor_usd != null ? approvedState.overhead_floor_usd : p.floor,
           quote_usd: approvedState.quote_usd != null ? approvedState.quote_usd : p.due,
           gates: Object.assign({}, approvedState.gates || {}, { '03-m1': 'APPROVED' })
-        });
+        }));
         const prevStage = loadState().selectedStage;
         return syncRemoteState(
           { selectedStage: '02' },
@@ -1300,7 +1310,9 @@ function wireStageFooters() {
             }
             return;
           }
-          const next = saveLocalOnly({ selectedStage: '02' });
+          const next = (stateRes && stateRes.data && typeof stateRes.data === 'object' && stateRes.data.matter_id)
+            ? applyServerStateLocal(stateRes.data)
+            : saveLocalOnly({ selectedStage: '02' });
           if (typeof refreshStepperVisuals === 'function') {
             refreshStepperVisuals(next);
           }
@@ -2041,7 +2053,9 @@ function wireMatterSwitcher() {
                 showToast((resp && resp.errorMessage) || 'Ollama callsign generation failed', 'hold');
                 return false;
               }
-              const next = saveLocalOnly({ nickname: res.nickname, intake_summary: brief });
+              const next = (res.state && typeof res.state === 'object')
+                ? applyServerStateLocal(Object.assign({}, res.state, { nickname: res.nickname, intake_summary: brief }))
+                : saveLocalOnly({ nickname: res.nickname, intake_summary: brief });
               hydrateDynamicMatterDOM(next);
               showToast('Ollama callsign: “' + res.nickname + '” (' + res.source + ')', 'ok');
               return res.nickname;
