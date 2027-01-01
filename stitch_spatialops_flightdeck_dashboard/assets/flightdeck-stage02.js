@@ -1071,7 +1071,10 @@ function mountStage02DeliverableWorkbench() {
               }
               const res = apiRes.data || {};
               if (res.state && typeof res.state === 'object') {
-                applyServerStateLocal(Object.assign({}, res.state, { revision: res.revision || res.state.revision }));
+                const reviseExtras = { revision: res.revision || res.state.revision };
+                if (res.state.quote_usd != null) reviseExtras.quote_usd = res.state.quote_usd;
+                if (res.state.full_value_usd != null) reviseExtras.full_value_usd = res.state.full_value_usd;
+                applyServerStateLocal(Object.assign({}, res.state, reviseExtras));
               } else {
                 saveLocalOnly({ revision: res.revision });
               }
