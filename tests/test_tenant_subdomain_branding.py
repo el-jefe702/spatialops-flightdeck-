@@ -567,35 +567,337 @@ def test_branding_ui_stale_site_status_handling() -> None:
 
     node_bin = shutil.which("node")
     if node_bin:
-        # Execute renderSiteBuildResult behavior in Node to verify stale and fresh DOM transitions
+        # Execute actual UI functions in Node to verify stale/fresh transitions across all branding flows
         script = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
-const match = src.match(/function renderSiteBuildResult\(buildInfo, slug\) \{[\s\S]*?\n  \}/);
-if (!match) throw new Error('renderSiteBuildResult not found');
+
+function extractFn(name) {
+  const re = new RegExp('function ' + name + '\\([^)]*\\) \\{[\\s\\S]*?\\n  \\}');
+  const m = src.match(re);
+  if (!m) throw new Error(name + ' not found');
+  return m[0];
+}
+
+const code = [
+  extractFn('buildSubdomainUrl'),
+  extractFn('renderSiteBuildResult'),
+  extractFn('renderPublishStatus'),
+  extractFn('applyKitToState'),
+  extractFn('loadTenantBySlug'),
+  extractFn('uploadAsset'),
+  extractFn('approveAndFreezeDraft'),
+  extractFn('saveBrandKit'),
+  'return { renderSiteBuildResult, renderPublishStatus, applyKitToState, loadTenantBySlug, uploadAsset, approveAndFreezeDraft, saveBrandKit };'
+].join('\n\n');
 
 const elems = {
   'site-build-result': { hidden: true, dataset: {} },
   'site-build-summary': { textContent: '', className: '' },
   'site-build-meta': { textContent: '' },
   'site-preview-link': { href: '', textContent: '' },
+  'subdomain-publish-pill': { dataset: {}, className: '', title: '' },
+  'subdomain-publish-pill-text': { textContent: '' },
+  'subdomain-live-link': { hidden: true, href: '', textContent: '', className: '', setAttribute() {} },
+  'btn-publish-subdomain': { disabled: false, textContent: '' },
+  'btn-review-publish-subdomain': { disabled: false, textContent: '' },
+  'asset-status-mark': { textContent: '' },
+  'gen-asset-slot': { value: 'mark' },
 };
 const $ = (id) => elems[id] || null;
-const state = { slug: 'acme-ops', publish: { site_stale: false } };
-const fn = new Function('$', 'state', match[0] + '; return renderSiteBuildResult;')($, state);
 
-// Stale state shows warning badge and rebuild prompt
-fn({ published: true, zola_version: '0.23.6', file_count: 5, site_stale: true }, 'acme-ops');
-if (elems['site-build-result'].hidden !== false) throw new Error('box should be visible when stale');
-if (elems['site-build-result'].dataset.siteStale !== 'true') throw new Error('dataset.siteStale should be true');
-if (!elems['site-build-summary'].textContent.includes('STALE')) throw new Error('summary should show STALE');
-if (!elems['site-build-meta'].textContent.includes('Rebuild required')) throw new Error('meta should prompt rebuild');
+const DEFAULT_STUDIO_STATE = {
+  identity: {},
+  dossier: {},
+  theme: {},
+  schemas: {},
+  visuals: { emblem_style: 'compass-grid', backdrop_style: 'coordinate-grid', custom_assets: {} },
+};
+const cloneDefaultSiteState = () => ({ extra_pages: [], last_build: null });
 
-// Fresh rebuild clears stale badge
-state.publish.site_stale = false;
-fn({ published: true, zola_version: '0.23.6', file_count: 5, site_stale: false }, 'acme-ops');
-if (elems['site-build-result'].dataset.siteStale !== 'false') throw new Error('dataset.siteStale should be false');
-if (!elems['site-build-summary'].textContent.includes('Site compiled & atomically published')) throw new Error('summary should be fresh');
+const state = {
+  slug: 'acme-ops',
+  isolation_mode: 'STANDARD',
+  identity: {},
+  dossier: {},
+  theme: {},
+  schemas: {},
+  visuals: { emblem_style: 'compass-grid', backdrop_style: 'coordinate-grid', custom_assets: {} },
+  document_schemas: [],
+  currentStep: 1,
+  sharedDefaults: { issuer_line: '' },
+  site: { enabled: true, last_build: null },
+  customAssetUrls: {},
+  localAssetUrls: {},
+  clearedSlots: {},
+  lastSelectedTenant: '',
+  latestKit: { slug: 'acme-ops', visuals: { asset_urls: {} } },
+  wizardDirty: false,
+  generative: { drafts: {}, previewDraftSlot: null, busyAction: null },
+  publish: { slug: 'acme-ops', status: 'unpublished', subdomain_url: '', sha256: null, published_at: null, publishing: false, site_stale: false },
+};
+
+const statusLog = [];
+const writeFormSnapshots = [];
+let apiHandler = () => Promise.resolve({ ok: true, data: {} });
+
+class MockFileReader {
+  readAsDataURL(file) {
+    this.result = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
+    if (typeof this.onload === 'function') this.onload();
+  }
+}
+
+const helpers = {
+  $: $,
+  state: state,
+  DEFAULT_STUDIO_STATE: DEFAULT_STUDIO_STATE,
+  cloneDefaultSiteState: cloneDefaultSiteState,
+  FB: {
+    containsParentBrand: () => false,
+    setActiveTenantSlug: () => {},
+    hydrateBrandingStudioChrome: () => {},
+    saveLocalDraft: () => {},
+  },
+  clearTemplatePdfPreview: () => {},
+  writeTemplateDefaultsIntoForm: () => {},
+  syncAssetStatusLabels: () => {},
+  setPreviewMode: () => {},
+  renderLivePreview: () => {},
+  loadTemplateDefaults: () => {},
+  setDirty: () => {},
+  loadAssistantSession: () => {},
+  loadSavedTemplateDefaults: () => {},
+  loadGenerativeStatus: () => {},
+  showStatus: (msg, isErr) => { statusLog.push({ msg, isErr }); },
+  validateClientAssetFile: () => '',
+  readFormIntoState: () => {},
+  buildLocalBrandKit: (p) => p,
+  buildRequestPayload: () => ({ slug: state.slug }),
+  updateAssetSlotLabels: () => {},
+  scheduleDraftSave: () => {},
+  setGenerativeBusy: (action) => { state.generative.busyAction = action; },
+  renderGenerativePanel: () => {},
+  clearStepError: () => {},
+  validateAllSteps: () => ({ step: 0, error: '' }),
+  goToStep: () => {},
+  showStepError: () => {},
+  withBusyButtons: (_ids, _labels, fn) => fn(),
+  buildDraftSnapshot: (p) => p,
+  syncDirtyUI: () => {},
+  loadSavedTenantsList: () => {},
+  saveTemplateDefaults: () => {},
+  FileReader: MockFileReader,
+  SLUG_RE: /^[a-z0-9][a-z0-9-]{1,47}$/,
+  apiFetch: (url, opts) => apiHandler(url, opts),
+  writeStateIntoForm: () => {
+    // Capture state.publish.site_stale before renderPublishStatus runs, then render site build result like real writeStateIntoForm
+    fns.renderSiteBuildResult(state.site && state.site.last_build, state.slug);
+    writeFormSnapshots.push({
+      slug: state.slug,
+      site_stale: state.publish.site_stale,
+      hidden: elems['site-build-result'].hidden,
+      datasetSiteStale: elems['site-build-result'].dataset.siteStale,
+    });
+  },
+};
+
+const argNames = Object.keys(helpers);
+const argVals = argNames.map((k) => helpers[k]);
+const fns = new Function(...argNames, code)(...argVals);
+
+(async () => {
+  // 1. renderSiteBuildResult stays hidden when neither last_build nor site_stale is set
+  state.publish.site_stale = false;
+  state.site.last_build = null;
+  fns.renderSiteBuildResult(null, 'acme-ops');
+  if (elems['site-build-result'].hidden !== true) throw new Error('box should stay hidden when no buildInfo and not stale');
+  if (elems['site-build-result'].dataset.siteStale !== 'false') throw new Error('dataset.siteStale should be false when hidden');
+
+  // 2. Stale state shows warning badge and rebuild prompt
+  fns.renderSiteBuildResult({ published: true, zola_version: '0.23.6', file_count: 5, site_stale: true }, 'acme-ops');
+  if (elems['site-build-result'].hidden !== false) throw new Error('box should be visible when stale');
+  if (elems['site-build-result'].dataset.siteStale !== 'true') throw new Error('dataset.siteStale should be true');
+  if (!elems['site-build-summary'].textContent.includes('STALE')) throw new Error('summary should show STALE');
+  if (!elems['site-build-meta'].textContent.includes('Rebuild required')) throw new Error('meta should prompt rebuild');
+
+  // 3. Fresh rebuild clears stale badge
+  state.publish.site_stale = false;
+  fns.renderSiteBuildResult({ published: true, zola_version: '0.23.6', file_count: 5, site_stale: false }, 'acme-ops');
+  if (elems['site-build-result'].dataset.siteStale !== 'false') throw new Error('dataset.siteStale should be false');
+  if (!elems['site-build-summary'].textContent.includes('Site compiled & atomically published')) throw new Error('summary should be fresh');
+
+  // 4. renderPublishStatus updates site_stale and re-renders renderSiteBuildResult (including resetting omitted values)
+  state.site.last_build = { published: true, zola_version: '0.23.6', file_count: 5 };
+  fns.renderPublishStatus({ status: 'published', subdomain_slug: 'acme-ops', site_stale: true }, 'acme-ops');
+  if (state.publish.site_stale !== true) throw new Error('renderPublishStatus should set site_stale=true');
+  if (elems['site-build-result'].dataset.siteStale !== 'true') throw new Error('renderPublishStatus should re-render stale banner');
+
+  state.site.last_build = null;
+  fns.renderPublishStatus({ status: 'unpublished', subdomain_slug: 'brand-new' }, 'brand-new');
+  if (state.publish.site_stale !== false) throw new Error('renderPublishStatus should reset site_stale=false when omitted');
+  if (elems['site-build-result'].hidden !== true) throw new Error('renderPublishStatus should hide site banner when no build and not stale');
+
+  // 5. loadTenantBySlug reload preserves stale warning from applyKitToState through renderPublishStatus
+  writeFormSnapshots.length = 0;
+  apiHandler = () => Promise.resolve({
+    ok: true,
+    data: {
+      slug: 'stale-tenant',
+      site: { enabled: true, last_build: { published: true, zola_version: '0.23.6', file_count: 4 } },
+      publish: { status: 'published', subdomain_slug: 'stale-tenant', site_stale: true },
+    },
+  });
+  await fns.loadTenantBySlug('stale-tenant');
+  if (writeFormSnapshots.length !== 1 || writeFormSnapshots[0].site_stale !== true || writeFormSnapshots[0].datasetSiteStale !== 'true') {
+    throw new Error('applyKitToState must propagate kit.publish.site_stale=true before writeStateIntoForm');
+  }
+  if (state.publish.site_stale !== true || elems['site-build-result'].dataset.siteStale !== 'true') {
+    throw new Error('loadTenantBySlug reload should preserve stale warning');
+  }
+
+  // 6. loadTenantBySlug switching from stale tenant to fresh tenant resets site_stale=false
+  writeFormSnapshots.length = 0;
+  apiHandler = () => Promise.resolve({
+    ok: true,
+    data: {
+      slug: 'fresh-tenant',
+      site: { enabled: true, last_build: { published: true, zola_version: '0.23.6', file_count: 6 } },
+      publish: { status: 'published', subdomain_slug: 'fresh-tenant', site_stale: false },
+    },
+  });
+  await fns.loadTenantBySlug('fresh-tenant');
+  if (writeFormSnapshots[0].site_stale !== false || writeFormSnapshots[0].datasetSiteStale !== 'false') {
+    throw new Error('switching stale->fresh must reset site_stale before writeStateIntoForm');
+  }
+  if (state.publish.site_stale !== false || elems['site-build-result'].dataset.siteStale !== 'false') {
+    throw new Error('switching stale->fresh must clear stale warning');
+  }
+
+  // 7. loadTenantBySlug switching from stale tenant to unpublished tenant resets site_stale=false and hides banner
+  state.publish.site_stale = true;
+  writeFormSnapshots.length = 0;
+  apiHandler = () => Promise.resolve({
+    ok: true,
+    data: {
+      slug: 'unpub-tenant',
+      site: { enabled: false, last_build: null },
+    },
+  });
+  await fns.loadTenantBySlug('unpub-tenant');
+  if (writeFormSnapshots[0].site_stale !== false || writeFormSnapshots[0].hidden !== true) {
+    throw new Error('switching stale->unpublished must reset site_stale and hide banner');
+  }
+  if (state.publish.site_stale !== false || elems['site-build-result'].hidden !== true) {
+    throw new Error('unpublished tenant should keep site banner hidden');
+  }
+
+  // 8. uploadAsset propagates res.data.publish and appends stale prompt to showStatus
+  state.slug = 'acme-ops';
+  state.site.last_build = { published: true, zola_version: '0.23.6', file_count: 5 };
+  state.publish.site_stale = false;
+  statusLog.length = 0;
+  apiHandler = () => Promise.resolve({
+    ok: true,
+    data: {
+      asset: { url: '/assets/mark.svg', filename: 'mark.svg', bytes: 120 },
+      publish: { status: 'published', subdomain_slug: 'acme-ops', site_stale: true },
+    },
+  });
+  fns.uploadAsset('mark', { name: 'mark.svg', size: 120, type: 'image/svg+xml' });
+  await new Promise((r) => setTimeout(r, 20));
+  if (state.publish.site_stale !== true || elems['site-build-result'].dataset.siteStale !== 'true') {
+    throw new Error('uploadAsset should mark site stale and update site banner');
+  }
+  if (!statusLog.some((s) => s.msg.includes('Static site is stale'))) {
+    throw new Error('uploadAsset should append stale rebuild prompt to showStatus');
+  }
+
+  // 9. approveAndFreezeDraft propagates res.data.publish and appends stale prompt to showStatus
+  state.publish.site_stale = false;
+  fns.renderSiteBuildResult(state.site.last_build, 'acme-ops');
+  statusLog.length = 0;
+  apiHandler = () => Promise.resolve({
+    ok: true,
+    data: {
+      asset: { url: '/assets/mark.png', filename: 'mark.png', bytes: 256, sha256: 'abcdef1234567890' },
+      provenance: { status: 'approved' },
+      publish: { status: 'published', subdomain_slug: 'acme-ops', site_stale: true },
+    },
+  });
+  await fns.approveAndFreezeDraft();
+  if (state.publish.site_stale !== true || elems['site-build-result'].dataset.siteStale !== 'true') {
+    throw new Error('approveAndFreezeDraft should mark site stale and update site banner');
+  }
+  if (!statusLog.some((s) => s.msg.includes('Static site is stale'))) {
+    throw new Error('approveAndFreezeDraft should append stale rebuild prompt to showStatus');
+  }
+
+  // 10. saveBrandKit parallel asset removals preserve site_stale=true even if a later removal returns site_stale=false
+  state.publish.site_stale = false;
+  state.clearedSlots = { mark: true, logo: true };
+  statusLog.length = 0;
+  apiHandler = (url, opts) => {
+    if (url.endsWith('/brand')) {
+      return Promise.resolve({
+        ok: true,
+        data: {
+          brand_kit: {
+            slug: 'acme-ops',
+            visuals: {
+              asset_urls: { mark: '/a', logo: '/b' },
+              custom_assets: { mark: {}, logo: {} },
+            },
+          },
+          publish: { status: 'published', subdomain_slug: 'acme-ops', sha256: '000000', site_stale: false },
+        },
+      });
+    }
+    const parsed = JSON.parse(opts.body);
+    if (parsed.slot === 'mark') {
+      return Promise.resolve({
+        ok: true,
+        data: { publish: { status: 'published', subdomain_slug: 'acme-ops', sha256: '111111', site_stale: true } },
+      });
+    }
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        resolve({
+          ok: true,
+          data: { publish: { status: 'published', subdomain_slug: 'acme-ops', sha256: '222222', site_stale: false } },
+        });
+      }, 15);
+    });
+  };
+  await fns.saveBrandKit();
+  if (state.publish.site_stale !== true) {
+    throw new Error('saveBrandKit parallel removals must preserve site_stale=true');
+  }
+  if (elems['site-build-result'].dataset.siteStale !== 'true') {
+    throw new Error('saveBrandKit parallel removals must render stale site banner');
+  }
+  if (!statusLog.some((s) => s.msg.includes('Static site is stale'))) {
+    throw new Error('saveBrandKit parallel removals must append stale rebuild prompt to showStatus');
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """
         proc = subprocess.run([node_bin, "-e", script, str(ui_js_path)], capture_output=True, text=True, check=False)
         assert proc.returncode == 0, f"Node UI check failed: {proc.stderr}"
+
+
+def test_render_tenant_html_rewrites_site_subdomain_hint_cleanly() -> None:
+    branding_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "branding.html").read_text(
+        encoding="utf-8"
+    )
+    rendered = brand_publisher.render_tenant_html(
+        "acme-net",
+        _sample_tenant_config(),
+        branding_html,
+        page_name="branding.html",
+    )
+    assert '<span id="site-subdomain-hint" class="text-[#7DD3FC]">/site/</span>' in rendered
+    assert "https://apex-field/site/" not in rendered
+    assert ".fieldit.app/site/" not in rendered

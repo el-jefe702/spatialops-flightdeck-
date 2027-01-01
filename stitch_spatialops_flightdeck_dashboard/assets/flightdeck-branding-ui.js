@@ -138,7 +138,8 @@
         subdomain_url: '',
         sha256: null,
         published_at: null,
-        publishing: false
+        publishing: false,
+        site_stale: false
       }
     };
   }
@@ -515,9 +516,7 @@
     if (publishInfo && Object.prototype.hasOwnProperty.call(publishInfo, 'published_at')) {
       state.publish.published_at = publishInfo.published_at || null;
     }
-    if (publishInfo && Object.prototype.hasOwnProperty.call(publishInfo, 'site_stale')) {
-      state.publish.site_stale = Boolean(publishInfo.site_stale);
-    }
+    state.publish.site_stale = Boolean(publishInfo && publishInfo.site_stale);
 
     const pill = $('subdomain-publish-pill');
     const pillText = $('subdomain-publish-pill-text');
@@ -559,6 +558,8 @@
         btn.textContent = state.publish.publishing ? 'Publishing…' : 'Publish Subdomain';
       }
     });
+
+    renderSiteBuildResult(state.site && state.site.last_build, slug);
   }
 
   function showStepError(msg) {
@@ -679,6 +680,19 @@
     }
     state.customAssetUrls = Object.assign({}, (kit.visuals && kit.visuals.asset_urls) || {});
     state.clearedSlots = {};
+    const kitPub = (kit.publish && typeof kit.publish === 'object') ? kit.publish : null;
+    const rawPubStatus = String(
+      (kitPub && (kitPub.publish_status || kitPub.status)) || kit.publish_status || 'unpublished'
+    ).toLowerCase();
+    state.publish = {
+      slug: String((kitPub && (kitPub.subdomain_slug || kitPub.slug)) || nextSlug || '').trim().toLowerCase(),
+      status: (rawPubStatus === 'published' || rawPubStatus === 'stale') ? rawPubStatus : 'unpublished',
+      subdomain_url: (kitPub && kitPub.subdomain_url) || buildSubdomainUrl(nextSlug),
+      sha256: (kitPub && kitPub.sha256) || null,
+      published_at: (kitPub && kitPub.published_at) || null,
+      publishing: false,
+      site_stale: Boolean(kitPub && kitPub.site_stale)
+    };
     writeStateIntoForm();
     syncAssetStatusLabels(kit);
     return true;
@@ -1972,6 +1986,8 @@
               showStatus('Failed to save brand kit.', true);
               return null;
             }
+            let latestPublish = (res.data && res.data.publish) ? Object.assign({}, res.data.publish) : null;
+            let anySiteStale = Boolean(latestPublish && latestPublish.site_stale);
             const removalPromises = clearedSlotsToRemove.map(function (slot) {
               return apiFetch('/api/tenants/' + encodeURIComponent(kit.slug) + '/assets', {
                 method: 'POST',
@@ -1987,6 +2003,14 @@
                     if (kit.visuals && kit.visuals.custom_assets) {
                       delete kit.visuals.custom_assets[slot];
                     }
+                    if (rmRes.data && rmRes.data.publish) {
+                      anySiteStale = anySiteStale || Boolean(rmRes.data.publish.site_stale);
+                      latestPublish = Object.assign(
+                        {},
+                        rmRes.data.publish,
+                        anySiteStale ? { site_stale: true } : {}
+                      );
+                    }
                   }
                 })
                 .catch(function (err) {
@@ -1996,11 +2020,10 @@
             return Promise.all(removalPromises).then(function () {
               renderLivePreview(kit);
               FB.setActiveTenantSlug(kit.slug);
-              const pub = res.data && res.data.publish;
+              const pub = latestPublish
+                ? Object.assign({}, latestPublish, anySiteStale ? { site_stale: true } : {})
+                : null;
               renderPublishStatus(pub || kit, kit.slug);
-              if (pub && pub.site_stale) {
-                renderSiteBuildResult(Object.assign({}, state.site && state.site.last_build, { site_stale: true }), kit.slug);
-              }
               FB.saveLocalDraft(kit, kit.slug);
               FB.hydrateBrandingStudioChrome(kit);
               state.wizardDirty = false;
@@ -2205,7 +2228,15 @@
             }
             scheduleDraftSave();
           }
-          showStatus('Uploaded and sanitized custom "' + slot + '" asset for "' + state.slug + '".', false);
+          const pub = res.data && res.data.publish;
+          if (pub) {
+            renderPublishStatus(pub, pub.subdomain_slug || state.slug);
+          }
+          showStatus(
+            'Uploaded and sanitized custom "' + slot + '" asset for "' + state.slug + '".' +
+            (pub && pub.site_stale ? ' Static site is stale — rebuild in Step 4.' : ''),
+            false
+          );
         })
         .catch(function (err) {
           console.warn('[branding] asset upload failed:', err);
@@ -2726,7 +2757,15 @@
         }
         scheduleDraftSave();
         renderGenerativePanel();
-        showStatus('Approved and SHA-256 frozen "' + slot + '" asset for "' + state.slug + '".', false);
+        const pub = res.data && res.data.publish;
+        if (pub) {
+          renderPublishStatus(pub, pub.subdomain_slug || state.slug);
+        }
+        showStatus(
+          'Approved and SHA-256 frozen "' + slot + '" asset for "' + state.slug + '".' +
+          (pub && pub.site_stale ? ' Static site is stale — rebuild in Step 4.' : ''),
+          false
+        );
         return res.data;
       })
       .catch(function (err) {
