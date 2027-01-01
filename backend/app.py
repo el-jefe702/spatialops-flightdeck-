@@ -2073,12 +2073,11 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             existing = db.get_matter(req_mid, tenant_id=tenant_id) if tenant_id else None
             if existing:
                 existing_entity = str(existing.get("entity") or "")
-        elif tenant_id and os.path.isfile(db.DB_PATH):
+        elif tenant_id and (db.is_postgres_enabled() or os.path.isfile(db.DB_PATH)):
             try:
-                with STATE_LOCK:
-                    cur_state = db.get_state(tenant_id, None)
-                existing_entity = str(cur_state.get("entity") or "")
-                req_mid = cur_state.get("matter_id")
+                cur_ident = db.get_matter_identity(tenant_id, None)
+                existing_entity = str(cur_ident.get("entity") or "")
+                req_mid = cur_ident.get("matter_id")
             except LookupError:
                 existing_entity = None
             except Exception as exc:
@@ -2133,9 +2132,8 @@ class FlightDeckAPIHandler(BaseHTTPRequestHandler):
             if row:
                 return str(row.get("entity") or "SpatialOps"), req_mid
         try:
-            with STATE_LOCK:
-                st = db.get_state(lookup_tid, None)
-            return str(st.get("entity") or "SpatialOps"), str(st.get("matter_id") or req_mid)
+            ident = db.get_matter_identity(lookup_tid, None)
+            return str(ident.get("entity") or "SpatialOps"), str(ident.get("matter_id") or req_mid)
         except LookupError:
             return "SpatialOps", req_mid
 

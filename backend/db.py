@@ -4255,6 +4255,234 @@ def get_state(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
         return _read_state(conn, tid, matter_id)
 
 
+def _read_matter_identity(
+    conn: Any,
+    tenant_id: str,
+    matter_id: str | None = None,
+) -> dict[str, Any]:
+    tid = validate_tenant_id(tenant_id)
+    is_pg = not _is_sqlite_conn(conn)
+    ph = "%s" if is_pg else "?"
+    mid_arg = str(matter_id).strip() if matter_id is not None else ""
+    if mid_arg:
+        row = conn.execute(
+            f"SELECT matter_id, entity FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+            (tid, mid_arg),
+        ).fetchone()
+        if not row:
+            raise LookupError("matter_not_found")
+    else:
+        row = conn.execute(
+            f"SELECT matter_id, entity FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+        if not row:
+            return {
+                "empty": True,
+                "tenant_id": tid,
+                "matter_id": None,
+                "entity": "SpatialOps",
+            }
+    return {
+        "empty": False,
+        "tenant_id": tid,
+        "matter_id": row["matter_id"],
+        "entity": row["entity"],
+    }
+
+
+def get_matter_identity(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
+    """Return narrow (matter_id, entity) identity in 1 query without STATE_LOCK."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _read_matter_identity(conn, tid, matter_id)
+    with get_conn(readonly=True) as conn:
+        return _read_matter_identity(conn, tid, matter_id)
+
+
+def _read_hud_state(
+    conn: Any,
+    tenant_id: str,
+    matter_id: str | None = None,
+) -> dict[str, Any]:
+    tid = validate_tenant_id(tenant_id)
+    is_pg = not _is_sqlite_conn(conn)
+    ph = "%s" if is_pg else "?"
+    mid_arg = str(matter_id).strip() if matter_id is not None else ""
+    hud_cols = (
+        "matter_id, nickname, entity, selected_stage, isolated, "
+        "quote_usd, frozen_release, webhook_queue_count"
+    )
+    if mid_arg:
+        m = conn.execute(
+            f"SELECT {hud_cols} FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+            (tid, mid_arg),
+        ).fetchone()
+        if not m:
+            raise LookupError("matter_not_found")
+    else:
+        m = conn.execute(
+            f"SELECT {hud_cols} FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+        if not m:
+            return {
+                "empty": True,
+                "tenant_id": tid,
+                "matter_id": None,
+                "nickname": "",
+                "entity": "SpatialOps",
+                "selectedStage": "00",
+                "isolated": True,
+                "quote_usd": 0.0,
+                "frozenRelease": False,
+                "webhookQueueCount": 0,
+                "gates": {},
+            }
+    mid = m["matter_id"]
+    gates = {
+        r["stage_code"]: r["verdict"]
+        for r in conn.execute(
+            f"SELECT stage_code, verdict FROM stage_gates "
+            f"WHERE tenant_id = {ph} AND matter_id = {ph} AND stage_code IN ({ph}, {ph})",
+            (tid, mid, "03-m1", "02c"),
+        ).fetchall()
+    }
+    return {
+        "empty": False,
+        "tenant_id": tid,
+        "matter_id": mid,
+        "nickname": m["nickname"] or "",
+        "entity": m["entity"],
+        "selectedStage": m["selected_stage"],
+        "isolated": bool(m["isolated"]),
+        "quote_usd": m["quote_usd"],
+        "frozenRelease": bool(m["frozen_release"]),
+        "webhookQueueCount": m["webhook_queue_count"],
+        "gates": gates,
+    }
+
+
+def get_hud_state(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
+    """Return narrow HUD projection (8 matter columns + 03-m1/02c gates) in <=2 queries without STATE_LOCK."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _read_hud_state(conn, tid, matter_id)
+    with get_conn(readonly=True) as conn:
+        return _read_hud_state(conn, tid, matter_id)
+
+
+def _read_quote_state(
+    conn: Any,
+    tenant_id: str,
+    matter_id: str | None = None,
+) -> dict[str, Any]:
+    tid = validate_tenant_id(tenant_id)
+    is_pg = not _is_sqlite_conn(conn)
+    ph = "%s" if is_pg else "?"
+    mid_arg = str(matter_id).strip() if matter_id is not None else ""
+    quote_cols = (
+        "matter_id, entity, pricing_tier, full_value_usd, overhead_floor_usd, "
+        "tax_rate_pct, tax_exempt, deposit_type, deposit_value, payment_terms, "
+        "issue_date, due_date, client_name, client_company, client_email, "
+        "client_address, created_at"
+    )
+    if mid_arg:
+        m = conn.execute(
+            f"SELECT {quote_cols} FROM matters WHERE tenant_id = {ph} AND matter_id = {ph}",
+            (tid, mid_arg),
+        ).fetchone()
+        if not m:
+            raise LookupError("matter_not_found")
+    else:
+        m = conn.execute(
+            f"SELECT {quote_cols} FROM matters WHERE tenant_id = {ph} ORDER BY updated_at DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+        if not m:
+            return {
+                "empty": True,
+                "tenant_id": tid,
+                "matter_id": None,
+                "entity": "SpatialOps",
+                "pricing_tier": "PARTNER_25",
+                "overhead_floor_usd": 0.0,
+                "quote_line_items": [],
+                "tax_rate_pct": 0.0,
+                "tax_exempt": False,
+                "deposit_type": "percent",
+                "deposit_value": 0.0,
+                "payment_terms": "Net 15",
+                "issue_date": "",
+                "due_date": "",
+                "client_name": "",
+                "client_company": "",
+                "client_email": "",
+                "client_address": "",
+                "quote_totals": {},
+            }
+    mid = m["matter_id"]
+    line_items = _read_line_items(conn, mid, tenant_id=tid)
+
+    issue_date = m["issue_date"] or (m["created_at"][:10] if m["created_at"] else utc_now()[:10])
+    payment_terms = m["payment_terms"] or "Net 15"
+    due_date = m["due_date"] or calculate_due_date(issue_date, payment_terms)
+    tax_rate_pct = float(m["tax_rate_pct"] or 0.0)
+    tax_exempt = bool(m["tax_exempt"])
+    deposit_type = m["deposit_type"] or "percent"
+    deposit_value = float(m["deposit_value"] or 0.0)
+
+    quote_totals = compute_quote_totals(
+        line_items=line_items,
+        pricing_tier=m["pricing_tier"],
+        overhead_floor_usd=float(m["overhead_floor_usd"] or 0.0),
+        tax_rate_pct=tax_rate_pct,
+        tax_exempt=tax_exempt,
+        deposit_type=deposit_type,
+        deposit_value=deposit_value,
+        fallback_full_usd=float(m["full_value_usd"] or 0.0),
+        issue_date=issue_date,
+        payment_terms=payment_terms,
+        custom_due_date=due_date,
+    )
+    return {
+        "empty": False,
+        "tenant_id": tid,
+        "matter_id": mid,
+        "entity": m["entity"],
+        "pricing_tier": m["pricing_tier"],
+        "overhead_floor_usd": m["overhead_floor_usd"],
+        "quote_line_items": line_items,
+        "tax_rate_pct": tax_rate_pct,
+        "tax_exempt": tax_exempt,
+        "deposit_type": deposit_type,
+        "deposit_value": deposit_value,
+        "payment_terms": payment_terms,
+        "issue_date": issue_date,
+        "due_date": due_date,
+        "client_name": m["client_name"] or "",
+        "client_company": m["client_company"] or "",
+        "client_email": m["client_email"] or "",
+        "client_address": m["client_address"] or "",
+        "quote_totals": quote_totals,
+    }
+
+
+def get_quote_state(tenant_id: str, matter_id: str | None = None) -> dict[str, Any]:
+    """Return narrow quote projection (quote columns + quote_line_items + totals) in <=2 queries without STATE_LOCK."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _read_quote_state(conn, tid, matter_id)
+    with get_conn(readonly=True) as conn:
+        return _read_quote_state(conn, tid, matter_id)
+
+
 def update_state(
     tenant_id: str,
     body: dict[str, Any],
