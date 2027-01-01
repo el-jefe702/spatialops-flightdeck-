@@ -247,7 +247,11 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${N8N_API_URL//[[:space:]]/}" ] || [ -z "${N8N_API_KEY//[[:space:]]/}" ]; then
-            echo "::notice::Skipping live n8n parity check: N8N_API_URL or N8N_API_KEY secret is not configured."
+            if [ "${GITHUB_REPOSITORY:-}" = "el-jefe702/spatialops-flightdeck-" ]; then
+              echo "::error::Live n8n parity check failed: N8N_API_URL and N8N_API_KEY secrets must be configured on protected runs." >&2
+              exit 1
+            fi
+            echo "::notice::Skipping live n8n parity check on non-primary repository: N8N_API_URL or N8N_API_KEY secret is not configured."
             exit 0
           fi
           python3 scripts/check_n8n_drift.py n8n --repo-root . --live-url "${N8N_API_URL}"

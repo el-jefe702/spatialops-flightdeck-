@@ -29,7 +29,6 @@ const PRECACHE_URLS = [
   /* PWA manifest and core icons */
   '/site.webmanifest',
   '/favicon.svg',
-  '/icon-192.png',
 
   /* Preloaded Material Symbols icon font */
   '/assets/fonts/font_fd19e771c0.woff2'
@@ -55,15 +54,14 @@ const TENANT_BRAND_PATHS = new Set([
   '/brand.json',
   '/brand.css',
   '/site.webmanifest',
-  '/favicon.svg'
-]);
-
-const ROOT_STATIC_PATHS = new Set([
+  '/favicon.svg',
   '/favicon.ico',
   '/apple-touch-icon.png',
   '/icon-192.png',
   '/icon-512.png'
 ]);
+
+const ROOT_STATIC_PATHS = new Set([]);
 
 function precacheIndividually(cache, urls) {
   return Promise.all(
@@ -219,11 +217,10 @@ function isTenantBrandPath(pathname) {
 
 function isStaticAsset(url) {
   const pathname = url.pathname;
-  if (
-    pathname === '/brand' ||
-    pathname.startsWith('/brand/') ||
-    pathname.startsWith('/assets/brand/spatialops-')
-  ) {
+  if (isTenantBrandPath(pathname)) {
+    return false;
+  }
+  if (pathname.startsWith('/assets/brand/spatialops-')) {
     return false;
   }
   return (

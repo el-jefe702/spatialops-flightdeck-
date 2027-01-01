@@ -109,7 +109,7 @@ def _legacy_expected_status(tenant_id: str, entity: str, now_ts: float) -> Dict[
     return merged_status
 
 
-def _seed_sample_tenant_data(tenant_id: str, billing_period: str | None = None) -> None:
+def _seed_sample_tenant_data(tenant_id: str, *, billing_period: str | None = None) -> None:
     now = db.utc_now()
     period = billing_period or db.current_billing_period()
     with db.get_conn() as conn:

@@ -1090,7 +1090,7 @@ def _check_entitlement_strict_sync(
         with db.STATE_LOCK:
             sub = db.get_subscription(tid) if subscription is _UNSET else subscription
             resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if plan is _UNSET else plan
-            resolved_usage = db.get_usage_summary(tid) if usage is _UNSET else usage
+            resolved_usage = db.get_usage_summary(tid, month_prefix=db.current_billing_period(now)) if usage is _UNSET else usage
     else:
         sub, resolved_plan, resolved_usage = subscription, plan, usage
 

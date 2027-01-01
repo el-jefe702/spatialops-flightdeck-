@@ -32,7 +32,14 @@ _SETTINGS_IGNORED_KEYS: frozenset[str] = frozenset(
         "timeSavedMode",
     }
 )
-_NODE_IGNORED_KEYS: frozenset[str] = frozenset({"credentials", "id", "webhookId"})
+_NODE_IGNORED_KEYS: frozenset[str] = frozenset({"credentials", "id", "position", "webhookId"})
+_NODE_DEFAULT_MODES: dict[str, str] = {
+    "n8n-nodes-base.code": "runOnceForAllItems",
+    "n8n-nodes-base.executeWorkflow": "once",
+    "n8n-nodes-base.merge": "append",
+    "n8n-nodes-base.set": "manual",
+    "n8n-nodes-base.switch": "rules",
+}
 _HTTP_NODE_TYPES: frozenset[str] = frozenset(
     {
         "n8n-nodes-base.httpRequest",
@@ -46,7 +53,39 @@ _FAILURE_STATUSES: frozenset[str] = frozenset(
 
 
 def _strip_node_for_compare(node: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in node.items() if k not in _NODE_IGNORED_KEYS}
+    stripped = {k: v for k, v in node.items() if k not in _NODE_IGNORED_KEYS}
+    raw_params = stripped.get("parameters")
+    if isinstance(raw_params, dict):
+        params = copy.deepcopy(raw_params)
+        if isinstance(params.get("options"), dict) and not params["options"]:
+            params.pop("options", None)
+        default_mode = _NODE_DEFAULT_MODES.get(str(node.get("type") or ""))
+        if default_mode is not None and params.get("mode") == default_mode:
+            params.pop("mode", None)
+        stripped["parameters"] = params
+    return stripped
+
+
+def _normalize_connections_for_compare(connections: Any) -> dict[str, Any]:
+    """Trim trailing empty branch lists from ``main`` connection arrays while preserving active indices."""
+    if not isinstance(connections, dict):
+        return {}
+    normalized: dict[str, Any] = {}
+    for source_node, conn_types in connections.items():
+        if not isinstance(conn_types, dict):
+            normalized[source_node] = copy.deepcopy(conn_types)
+            continue
+        norm_conn_types: dict[str, Any] = {}
+        for conn_type, branches in conn_types.items():
+            if conn_type == "main" and isinstance(branches, list):
+                trimmed = [copy.deepcopy(branch) for branch in branches]
+                while trimmed and trimmed[-1] == []:
+                    trimmed.pop()
+                norm_conn_types[conn_type] = trimmed
+            else:
+                norm_conn_types[conn_type] = copy.deepcopy(branches)
+        normalized[source_node] = norm_conn_types
+    return normalized
 
 
 def _strip_settings_for_compare(settings: Any) -> dict[str, Any]:
@@ -260,7 +299,9 @@ def compute_workflow_drift(
     if local_nodes_sorted != live_nodes_sorted:
         reasons.append("nodes differ")
 
-    if (local_wf.get("connections") or {}) != (live_wf.get("connections") or {}):
+    if _normalize_connections_for_compare(local_wf.get("connections")) != _normalize_connections_for_compare(
+        live_wf.get("connections")
+    ):
         reasons.append("connections differ")
 
     if _strip_settings_for_compare(local_wf.get("settings")) != _strip_settings_for_compare(
