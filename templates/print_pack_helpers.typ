@@ -30,17 +30,8 @@
   get_str,
   get_dict,
   get_list,
-  merge_dicts,
   load_payload,
-  parse_color,
 )
-
-// Bundled Dockerfile font stacks only (zero missing-font warnings)
-#let pp_heading_font = (brand_font_heading, "Space Grotesk", "Inter", "DejaVu Sans")
-#let pp_body_font = (brand_font_body, "Inter", "DejaVu Sans")
-#let pp_mono_font = (brand_font_mono, "JetBrains Mono", "DejaVu Sans Mono")
-#let pp_caption_font = (brand_font_caption, "Inter", "DejaVu Sans")
-#let pp_caption_style = if brand_font_caption == "Lora" { "italic" } else { "normal" }
 
 // ---- Strict White-Label Brand Resolution -----------------------------------
 
