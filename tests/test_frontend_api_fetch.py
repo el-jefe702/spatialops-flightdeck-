@@ -1258,7 +1258,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     assert out["runtimeFontSecondFetchCount"] == 0
     assert out["hasCoreJs"] is True
     assert out["hasFontsCss"] is True
-    assert out["precacheCount"] == 18
+    assert out["precacheCount"] == 17
     assert out["woff2Count"] == 1
 
 

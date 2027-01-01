@@ -341,7 +341,7 @@ vm.runInContext(swCode, swSandbox);
     assert out["legacyV4Deleted"] is True
     assert out["legacyV5Deleted"] is True
     assert out["unrelatedCacheKept"] is True
-    assert out["precacheCount"] == 18
+    assert out["precacheCount"] == 17
     assert out["precachedSecondaryStages"] == []
     assert out["apiIntercepted"] is False
     assert out["swIntercepted"] is False

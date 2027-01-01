@@ -166,14 +166,26 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
         assert runtime_asset not in precache_paths, f"{runtime_asset} should be runtime-cached, not eagerly precached"
         assert (DASHBOARD_DIR / runtime_asset.lstrip("/")).is_file(), f"{runtime_asset} missing from disk"
 
-    # Legacy /favicon.ico is not eagerly precached; it remains on disk and stays covered by runtime caching
-    assert "/favicon.ico" not in precache_set and "/favicon.ico" not in precache_paths, (
-        "/favicon.ico should be runtime-cached, not eagerly precached"
-    )
-    assert (DASHBOARD_DIR / "favicon.ico").is_file(), "/favicon.ico missing from disk"
+    # Tenant icon paths are not eagerly precached; they remain on disk and are classified as network-first tenant brand assets
+    tenant_icon_paths = ("/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png")
+    for icon_path in tenant_icon_paths:
+        assert icon_path not in precache_set and icon_path not in precache_paths, (
+            f"{icon_path} should be network-first tenant brand asset, not eagerly precached"
+        )
+        assert (DASHBOARD_DIR / icon_path.lstrip("/")).is_file(), f"{icon_path} missing from disk"
+    tenant_brand_match = re.search(r"const\s+TENANT_BRAND_PATHS\s*=\s*new\s+Set\(\[(.*?)\]\);", sw_src, re.DOTALL)
+    assert tenant_brand_match is not None
+    tenant_brand_set = set(re.findall(r"['\"]([^'\"]+)['\"]", tenant_brand_match.group(1)))
+    for expected_brand_path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", *tenant_icon_paths):
+        assert expected_brand_path in tenant_brand_set, (
+            f"{expected_brand_path} missing from TENANT_BRAND_PATHS"
+        )
     root_static_match = re.search(r"const\s+ROOT_STATIC_PATHS\s*=\s*new\s+Set\(\[(.*?)\]\);", sw_src, re.DOTALL)
     assert root_static_match is not None
-    assert "/favicon.ico" in set(re.findall(r"['\"]([^'\"]+)['\"]", root_static_match.group(1)))
+    root_static_set = set(re.findall(r"['\"]([^'\"]+)['\"]", root_static_match.group(1)))
+    for icon_path in tenant_icon_paths:
+        assert icon_path not in root_static_set, f"{icon_path} must not be in ROOT_STATIC_PATHS"
+    assert "if (isTenantBrandPath(pathname))" in sw_src
     assert "ROOT_STATIC_PATHS.has(pathname)" in sw_src
     assert "pathname.endsWith('.ico')" in sw_src
 
@@ -293,7 +305,16 @@ vm.runInContext(swCode, swSandbox);
 
   // Update brand on server -> online fetch MUST return fresh v2-brand (not stale cache-first)
   versionTag = 'v2-brand';
-  const brandPaths = ['/brand.json', '/brand.css', '/site.webmanifest', '/favicon.svg', '/brand/logo.svg', '/brand/mark.png'];
+  const tenantIconPaths = ['/favicon.ico', '/apple-touch-icon.png', '/icon-192.png', '/icon-512.png'];
+  const brandPaths = [
+    '/brand.json',
+    '/brand.css',
+    '/site.webmanifest',
+    '/favicon.svg',
+    ...tenantIconPaths,
+    '/brand/logo.svg',
+    '/brand/mark.png'
+  ];
   const onlineResults = {{}};
   for (const path of brandPaths) {{
     let rp;
@@ -308,20 +329,23 @@ vm.runInContext(swCode, swSandbox);
     onlineResults[path] = resp.body;
   }}
 
-  // Update brand again -> /brand/* MUST still fetch fresh v3-brand Network-First (never Cache-First)
+  // Update brand again -> /brand/* and tenant icons MUST still fetch fresh v3-brand Network-First (never Cache-First)
   versionTag = 'v3-brand';
-  const refreshedBrandLogo = await (async () => {{
+  const refreshedPaths = ['/brand/logo.svg', ...tenantIconPaths];
+  const refreshedResults = {{}};
+  for (const path of refreshedPaths) {{
     let rp;
     let wp;
     listeners.fetch({{
-      request: {{ method: 'GET', url: 'http://localhost/brand/logo.svg', mode: 'cors' }},
+      request: {{ method: 'GET', url: 'http://localhost' + path, mode: 'cors' }},
       respondWith(x) {{ rp = x; }},
       waitUntil(x) {{ wp = x; }}
     }});
     const resp = await rp;
     if (wp) await wp;
-    return resp.body;
-  }})();
+    refreshedResults[path] = resp.body;
+  }}
+  const refreshedBrandLogo = refreshedResults['/brand/logo.svg'];
 
   // Go offline -> MUST fall back to updated cached brand assets
   networkOnline = false;
@@ -336,8 +360,14 @@ vm.runInContext(swCode, swSandbox);
     offlineResults[path] = resp.body;
   }}
 
-  // Verify /brand/* is excluded from isStaticAsset() while /assets/* remains Cache-First
+  // Verify /brand/* and tenant icons are excluded from isStaticAsset() while /assets/* remains Cache-First
   const brandIsStatic = swSandbox.isStaticAsset(new URL('http://localhost/brand/mark.png'));
+  const iconIsStatic = {{}};
+  const iconIsBrand = {{}};
+  for (const path of tenantIconPaths) {{
+    iconIsStatic[path] = swSandbox.isStaticAsset(new URL('http://localhost' + path));
+    iconIsBrand[path] = swSandbox.isTenantBrandPath(path);
+  }}
   const assetIsStatic = swSandbox.isStaticAsset(new URL('http://localhost/assets/flightdeck-core.js'));
 
   // Dispatch CLEAR_TENANT_CACHE message -> must evict all TENANT_BRAND_PATHS and /brand/* while preserving app shell
@@ -358,14 +388,27 @@ vm.runInContext(swCode, swSandbox);
     hasV6Cache: cacheStorage.has('flightdeck-static-v6'),
     onlineResults,
     refreshedBrandLogo,
+    refreshedResults,
     offlineResults,
     brandIsStatic,
+    iconIsStatic,
+    iconIsBrand,
     assetIsStatic,
     v6KeysAfterPurge
   }}) + '\\n');
 }})();
 """
     out = _run_node(script)
+    tenant_icon_paths = ("/favicon.ico", "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png")
+    all_brand_paths = (
+        "/brand.json",
+        "/brand.css",
+        "/site.webmanifest",
+        "/favicon.svg",
+        *tenant_icon_paths,
+        "/brand/logo.svg",
+        "/brand/mark.png",
+    )
     assert out["oldV1Deleted"] is True
     assert out["oldV2Deleted"] is True
     assert out["oldV3Deleted"] is True
@@ -373,14 +416,21 @@ vm.runInContext(swCode, swSandbox);
     assert out["oldV5Deleted"] is True
     assert out["hasV6Cache"] is True
     assert out["brandIsStatic"] is False
+    for path in tenant_icon_paths:
+        assert out["iconIsStatic"][path] is False, f"isStaticAsset({path}) must return False"
+        assert out["iconIsBrand"][path] is True, f"isTenantBrandPath({path}) must return True"
     assert out["assetIsStatic"] is True
     assert out["refreshedBrandLogo"] == "v3-brand:/brand/logo.svg"
-    for path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
+    for path in tenant_icon_paths:
+        assert out["refreshedResults"][path] == f"v3-brand:{path}"
+    for path in all_brand_paths:
         assert out["onlineResults"][path] == f"v2-brand:{path}"
     assert out["offlineResults"]["/brand/logo.svg"] == "v3-brand:/brand/logo.svg"
+    for path in tenant_icon_paths:
+        assert out["offlineResults"][path] == f"v3-brand:{path}"
     for path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
         assert out["offlineResults"][path] == f"v2-brand:{path}"
-    for evicted in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/logo.svg", "/brand/mark.png"):
+    for evicted in all_brand_paths:
         assert evicted not in out["v6KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
     assert "/" in out["v6KeysAfterPurge"]
     assert "/assets/flightdeck-core.js?v=3" in out["v6KeysAfterPurge"]

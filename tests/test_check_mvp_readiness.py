@@ -402,6 +402,6 @@ class TestCLIAndEndToEnd:
         assert payload["compose_env"]["section_found"] is True
         assert payload["compose_env"]["total_expected"] == 36
         assert payload["sw_precache"]["passed"] is True
-        assert payload["sw_precache"]["url_count"] == 11
+        assert payload["sw_precache"]["url_count"] == 10
         assert payload["sw_precache"]["raw_within_budget"] is True
         assert payload["sw_precache"]["gzip1_within_budget"] is True
