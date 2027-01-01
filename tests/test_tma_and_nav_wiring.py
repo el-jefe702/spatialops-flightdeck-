@@ -1593,3 +1593,449 @@ def test_tma_css_scroll_padding_and_focus_scroll_margin() -> None:
     focus_margin_block = focus_margin_match.group(1)
     assert "scroll-margin-bottom: 16px;" in focus_margin_block
     assert "scroll-margin-top: 16px;" in focus_margin_block
+
+
+def test_tma_wcag_light_dark_chrome_sync_and_theme_changed() -> None:
+    """Verify fixed WCAG Light/Dark tokens, sRGB pickContrastTextColor, meta[name='theme-color'], and themeChanged chrome sync."""
+    import shutil
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    tma_css = (ASSETS_DIR / "flightdeck-tma.css").read_text(encoding="utf-8")
+    root_match = re.search(r":root\s*\{([^}]*)\}", tma_css, re.DOTALL)
+    light_match = re.search(r"html\.fd-tma-light\s*\{([^}]*)\}", tma_css, re.DOTALL)
+    assert root_match and light_match
+    assert "--tg-theme-" not in root_match.group(1)
+    assert "--tg-theme-" not in light_match.group(1)
+    assert "--tma-active-surface:" in root_match.group(1)
+    assert "--tma-active-surface:" in light_match.group(1)
+    assert "rgba(0, 242, 255, 0.14)" not in tma_css
+
+    script = r"""
+const assert = require('assert');
+const tma = require(process.argv[1]);
+
+// 1. WCAG sRGB contrast ratio & pickContrastTextColor (>= 4.5:1)
+for (const bg of ['#00F2FF', '#0369A1', '#2481CC', '#5288C1', '#0B0A10', '#F8FAFC']) {
+  const fg = tma.pickContrastTextColor(bg);
+  const ratio = tma.contrastRatio(bg, fg);
+  assert.ok(ratio >= 4.5, `Expected >= 4.5:1 for ${fg} on ${bg}, got ${ratio.toFixed(2)}`);
+}
+
+// 2. Light mode init + themeChanged back to Dark mode
+const calls = [];
+const events = {};
+const styleWrites = {};
+const classes = new Set();
+const metaAttrs = { content: '#0B0A10' };
+
+const doc = {
+  documentElement: {
+    style: { setProperty: (k, v) => { styleWrites[k] = v; } },
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c),
+    },
+  },
+  body: { getAttribute: (k) => (k === 'data-tma-app' ? 'true' : null) },
+  querySelector: (sel) => (sel === 'meta[name="theme-color"]'
+    ? { setAttribute: (k, v) => { metaAttrs[k] = v; } }
+    : null),
+};
+const tg = {
+  initData: 'user=%7B%22id%22%3A1%7D',
+  platform: 'ios',
+  colorScheme: 'light',
+  themeParams: { hint_color: '#999999', button_color: '#2481cc', bg_color: '#ffffff' },
+  ready: () => {},
+  expand: () => {},
+  setHeaderColor: (c) => calls.push('header:' + c),
+  setBackgroundColor: (c) => calls.push('bg:' + c),
+  setBottomBarColor: (c) => calls.push('bottom:' + c),
+  MainButton: {
+    setParams: (p) => calls.push('main:' + p.color + '/' + p.text_color),
+    hide: () => {},
+  },
+  BackButton: { hide: () => {} },
+  onEvent: (ev, fn) => { events[ev] = fn; },
+};
+
+const resLight = tma.init({ webApp: tg, document: doc, location: { pathname: '/tma', search: '' } });
+assert.strictEqual(resLight.active, true);
+assert.strictEqual(classes.has('fd-tma-light'), true);
+assert.strictEqual(styleWrites['--tg-theme-hint-color'], undefined, 'Must not write raw --tg-theme-* overrides');
+assert.strictEqual(metaAttrs.content, '#F8FAFC');
+assert.deepStrictEqual(calls, [
+  'header:#F8FAFC',
+  'bg:#F8FAFC',
+  'bottom:#F8FAFC',
+  'main:#0369A1/#FFFFFF',
+]);
+assert.strictEqual(typeof events.themeChanged, 'function');
+
+// Switch back to dark via themeChanged
+calls.length = 0;
+tg.colorScheme = 'dark';
+events.themeChanged();
+assert.strictEqual(classes.has('fd-tma-light'), false);
+assert.strictEqual(metaAttrs.content, '#0B0A10');
+assert.deepStrictEqual(calls, [
+  'header:#0B0A10',
+  'bg:#0B0A10',
+  'bottom:#0B0A10',
+  'main:#00F2FF/#0B0A10',
+]);
+
+console.log('OK: WCAG light/dark chrome sync assertions passed');
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(ASSETS_DIR / "flightdeck-tma.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node theme sync test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_tma_closeout_sheet_archived_filter_and_deliverable_preview_runtime() -> None:
+    """Verify Home Active/Archived/All filter, Matter Lifecycle Closeout/Reopen sheet, and authenticated Deliverable Preview sheet."""
+    import shutil
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+    for required_id in (
+        'id="tma-matters-filter"',
+        'id="tma-lifecycle-card"',
+        'id="tma-btn-open-closeout"',
+        'id="tma-btn-open-reopen"',
+        'id="tma-closeout-sheet"',
+        'id="tma-deliverable-sheet"',
+    ):
+        assert required_id in tma_html, f"tma.html missing {required_id}"
+
+    script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const tmaBridge = require(process.argv[1]);
+const appSrc = fs.readFileSync(process.argv[2], 'utf8');
+
+const byId = {};
+const createdBlobUrls = [];
+const revokedBlobUrls = [];
+const apiCalls = [];
+let focusedEl = null;
+
+function makeEl(tag, id) {
+  const listeners = {};
+  const attrs = {};
+  let _text = '';
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: id || '',
+    className: '',
+    hidden: false,
+    disabled: false,
+    checked: false,
+    type: '',
+    href: '',
+    src: '',
+    alt: '',
+    title: '',
+    get textContent() { return _text; },
+    set textContent(v) { _text = String(v == null ? '' : v); if (_text === '') this.children = []; },
+    value: '',
+    dataset: {},
+    children: [],
+    style: { setProperty: () => {} },
+    classList: {
+      _set: new Set(),
+      add(c) { this._set.add(c); },
+      remove(c) { this._set.delete(c); },
+      toggle(c, f) { if (f === undefined ? !this._set.has(c) : f) this._set.add(c); else this._set.delete(c); },
+      contains(c) { return this._set.has(c); },
+    },
+    appendChild(child) {
+      this.children.push(child);
+      if (child && child.id) byId[child.id] = child;
+      return child;
+    },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    dispatch(ev, payload) { (listeners[ev] || []).forEach((fn) => fn(payload || { target: el, preventDefault() {}, stopPropagation() {} })); },
+    click() { this.dispatch('click'); },
+    focus() { focusedEl = el; },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of (node.children || [])) {
+          if (sel === '.tma-seg-btn[data-matter-filter]' && ch.dataset && ch.dataset.matterFilter) out.push(ch);
+          else if (sel === '.tma-file-row' && String(ch.className || '').includes('tma-file-row')) out.push(ch);
+          else if (sel === '.tma-check-row' && String(ch.className || '').includes('tma-check-row')) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(el);
+      return out;
+    },
+    querySelector() { return null; },
+  };
+  if (id) byId[id] = el;
+  return el;
+}
+
+[
+  ['section', 'tma-view-home'],
+  ['section', 'tma-view-pipeline'],
+  ['section', 'tma-view-intake'],
+  ['section', 'tma-view-status'],
+  ['div', 'tma-matters-filter'],
+  ['span', 'tma-matters-count'],
+  ['div', 'tma-matters-list'],
+  ['select', 'tma-pipeline-matter-select'],
+  ['div', 'tma-stage-stepper'],
+  ['div', 'tma-deliverables-list'],
+  ['div', 'tma-lifecycle-card'],
+  ['span', 'tma-lifecycle-status-badge'],
+  ['span', 'tma-lifecycle-boundary-badge'],
+  ['span', 'tma-lifecycle-readiness-count'],
+  ['button', 'tma-btn-open-closeout'],
+  ['button', 'tma-btn-open-reopen'],
+  ['div', 'tma-closeout-sheet'],
+  ['h2', 'tma-closeout-sheet-title'],
+  ['span', 'tma-closeout-sheet-meta'],
+  ['div', 'tma-closeout-sheet-body'],
+  ['button', 'tma-closeout-sheet-close'],
+  ['button', 'tma-closeout-cancel'],
+  ['button', 'tma-closeout-confirm'],
+  ['div', 'tma-deliverable-sheet'],
+  ['h2', 'tma-deliverable-sheet-title'],
+  ['span', 'tma-deliverable-sheet-meta'],
+  ['div', 'tma-deliverable-sheet-body'],
+  ['button', 'tma-deliverable-sheet-close'],
+  ['button', 'tma-deliverable-sheet-done'],
+  ['button', 'tma-deliverable-sheet-download'],
+  ['a', 'tma-deliverable-sheet-external'],
+  ['div', 'tma-toast'],
+].forEach(([tag, id]) => makeEl(tag, id));
+
+['active', 'archived', 'all'].forEach((f) => {
+  const b = makeEl('button');
+  b.className = 'tma-seg-btn';
+  b.dataset.matterFilter = f;
+  byId['tma-matters-filter'].appendChild(b);
+});
+
+let matterState = {
+  matter_id: 'MAT-20261231-001',
+  nickname: 'Alpha Site',
+  entity: 'SpatialOps',
+  isolated: true,
+  archived: false,
+  frozenRelease: false,
+  selectedStage: '04',
+  gates: { '00': 'LOCKED', '01': 'CLEARED', '03-m1': 'APPROVED', '02': 'CLEARED', '02c': 'CLEARED', '03-m2': 'CLEARED', '04': 'COMMITTED_V1_1' },
+  triage: [{ id: 'T1', priority: 'P1', status: 'OPEN' }],
+};
+const archivedMatter = {
+  matter_id: 'MAT-20261201-009',
+  nickname: 'Closed Site',
+  entity: 'Client',
+  isolated: true,
+  archived: true,
+  frozenRelease: true,
+  selectedStage: '05',
+};
+
+const tg = {
+  initData: 'user=%7B%22id%22%3A77%7D&hash=sig123',
+  initDataUnsafe: { user: { id: 77 } },
+  platform: 'ios',
+  colorScheme: 'dark',
+  ready() {},
+  expand() {},
+  onEvent() {},
+  BackButton: { show() {}, hide() {}, onClick() {} },
+  MainButton: { setText() {}, show() {}, onClick() {}, setParams() {} },
+};
+
+const doc = {
+  readyState: 'complete',
+  documentElement: makeEl('html'),
+  body: Object.assign(makeEl('body'), { getAttribute: (k) => (k === 'data-tma-app' ? 'true' : null) }),
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => makeEl(tag),
+  querySelectorAll: () => [],
+  querySelector: () => null,
+  addEventListener: () => {},
+};
+
+const FakeURL = Object.assign(function (u, b) { return new URL(u, b); }, {
+  createObjectURL(blob) {
+    const u = 'blob:tma-test-' + (createdBlobUrls.length + 1);
+    createdBlobUrls.push({ url: u, type: blob && blob.type });
+    return u;
+  },
+  revokeObjectURL(u) { revokedBlobUrls.push(u); },
+});
+
+const win = {
+  location: { pathname: '/tma', search: '?view=home', hash: '' },
+  document: doc,
+  history: { replaceState: () => {} },
+  Telegram: { WebApp: tg },
+  FlightDeckTMA: tmaBridge,
+  URL: FakeURL,
+  URLSearchParams,
+  Blob: function (parts, opts) { this.parts = parts; this.type = (opts && opts.type) || ''; },
+  Promise, Set, Map, Array, Object, String, Number, Boolean, Math, Date, RegExp, JSON,
+  encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout, console,
+  addEventListener: () => {},
+  fetch: async (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    const headers = (opts && opts.headers) || {};
+    const body = opts && opts.body ? JSON.parse(opts.body) : null;
+    apiCalls.push({ url, method, headers, body });
+    if (url.startsWith('/api/matters')) {
+      const items = url.includes('archived=all') ? [matterState, archivedMatter] : [matterState];
+      return { ok: true, status: 200, json: async () => ({ items }) };
+    }
+    if (url.startsWith('/api/state') && method === 'GET') {
+      return { ok: true, status: 200, json: async () => matterState };
+    }
+    if (url === '/api/state' && method === 'POST') {
+      matterState = Object.assign({}, matterState, body);
+      return { ok: true, status: 200, json: async () => ({ status: 'OK', state: matterState }) };
+    }
+    if (url.startsWith('/api/stage02/files')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          files: [
+            { name: 'render.png', bytes: 2048 },
+            { name: 'proposal.pdf', bytes: 8192 },
+            { name: 'manifest.json', bytes: 512 },
+            { name: 'enclosure.step', bytes: 16384 },
+          ],
+        }),
+      };
+    }
+    if (url.startsWith('/api/stage02/file?')) {
+      if (url.includes('&raw=1')) {
+        return { ok: true, status: 200, text: async () => '{"ok":true,"rev":"v1.1"}' };
+      }
+      return { ok: true, status: 200, blob: async () => ({ type: url.includes('.pdf') ? 'application/pdf' : 'image/png' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  },
+};
+win.window = win;
+win.globalThis = win;
+win.self = win;
+
+(async () => {
+  const ctx = vm.createContext(win);
+  vm.runInContext(appSrc, ctx, { filename: 'flightdeck-tma-app.js' });
+  const app = win.FlightDeckTmaApp;
+  await new Promise((r) => setTimeout(r, 25));
+
+  // 1. Segmented filter: switch to Archived -> queries ?limit=20&archived=all and renders ARCHIVED badge
+  await app.setMatterFilter('archived');
+  assert.ok(apiCalls.some((c) => c.url === '/api/matters?limit=20&archived=all'));
+  const archivedRows = byId['tma-matters-list'].children;
+  assert.strictEqual(archivedRows.length, 1);
+  assert.strictEqual(archivedRows[0].dataset.matterId, 'MAT-20261201-009');
+  assert.strictEqual(archivedRows[0].dataset.archived, 'true');
+
+  // 2. Switch to pipeline for active matter and verify Lifecycle card + Closeout sheet + P1 waiver
+  app.state.activeMatterId = 'MAT-20261231-001';
+  app.switchView('pipeline', { silent: true });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.strictEqual(byId['tma-lifecycle-status-badge'].textContent, 'ACTIVE');
+  assert.strictEqual(byId['tma-lifecycle-readiness-count'].textContent, '3/4 Checks Ready');
+
+  // Open closeout sheet -> 4 checks rendered, confirm disabled until P1 waived
+  app.openCloseoutSheet('closeout', byId['tma-btn-open-closeout']);
+  assert.strictEqual(byId['tma-closeout-sheet'].hidden, false);
+  assert.strictEqual(byId['tma-closeout-sheet-body'].querySelectorAll('.tma-check-row').length, 4);
+  assert.strictEqual(byId['tma-closeout-confirm'].disabled, true);
+
+  // Waive P1 -> confirm enabled -> submit POST /api/state { archived: true, frozenRelease: true }
+  const waiveCb = byId['tma-closeout-waive-p1'];
+  assert.ok(waiveCb, 'Expected P1 waiver checkbox');
+  waiveCb.checked = true;
+  waiveCb.dispatch('change');
+  assert.strictEqual(byId['tma-closeout-confirm'].disabled, false);
+
+  await app.submitLifecycleChange();
+  const archivePost = apiCalls.find((c) => c.url === '/api/state' && c.method === 'POST' && c.body && c.body.archived === true);
+  assert.ok(archivePost, 'Expected POST /api/state with archived: true');
+  assert.strictEqual(archivePost.body.frozenRelease, true);
+  assert.strictEqual(byId['tma-lifecycle-status-badge'].textContent, 'ARCHIVED');
+  assert.strictEqual(byId['tma-btn-open-reopen'].hidden, false);
+
+  // Reopen matter -> POST /api/state { archived: false, frozenRelease: false } -> ACTIVE
+  app.openCloseoutSheet('reopen', byId['tma-btn-open-reopen']);
+  await app.submitLifecycleChange();
+  const reopenPost = apiCalls.find((c) => c.url === '/api/state' && c.method === 'POST' && c.body && c.body.archived === false);
+  assert.ok(reopenPost, 'Expected POST /api/state with archived: false');
+  assert.strictEqual(reopenPost.body.frozenRelease, false);
+  assert.strictEqual(byId['tma-lifecycle-status-badge'].textContent, 'ACTIVE');
+
+  // 3. Deliverable Preview bottom sheet (image, PDF, text &raw=1, binary metadata + Blob revoke + focus restore)
+  const triggerRow = byId['tma-deliverables-list'].children[0];
+  const blobsBefore = createdBlobUrls.length;
+  const revokedBefore = revokedBlobUrls.length;
+  await app.openDeliverablePreview('render.png', triggerRow, 2048);
+  assert.strictEqual(byId['tma-deliverable-sheet'].hidden, false);
+  assert.strictEqual(createdBlobUrls.length - blobsBefore, 1);
+  const imgFetch = apiCalls.find((c) => c.url.includes('render.png'));
+  assert.strictEqual(imgFetch.headers['X-Telegram-Init-Data'], tg.initData);
+
+  // Switch to PDF -> previous Blob URL revoked, new PDF Blob URL created, external fallback visible
+  await app.openDeliverablePreview('proposal.pdf', triggerRow, 8192);
+  assert.strictEqual(revokedBlobUrls.length - revokedBefore, 1);
+  assert.strictEqual(createdBlobUrls.length - blobsBefore, 2);
+  assert.strictEqual(byId['tma-deliverable-sheet-external'].hidden, false);
+
+  // Close sheet -> PDF Blob URL revoked and focus restored to triggering row
+  app.closeDeliverablePreview();
+  assert.strictEqual(revokedBlobUrls.length - revokedBefore, 2);
+  assert.strictEqual(focusedEl, triggerRow);
+
+  // Text file -> fetches &raw=1 and renders monospace <pre>
+  await app.openDeliverablePreview('manifest.json', triggerRow, 512);
+  const jsonFetch = apiCalls.find((c) => c.url.includes('manifest.json'));
+  assert.ok(jsonFetch && jsonFetch.url.includes('&raw=1'), 'Expected &raw=1 for text preview');
+  assert.strictEqual(byId['tma-deliverable-sheet-body'].children[0].tagName, 'PRE');
+  app.closeDeliverablePreview();
+
+  // Binary CAD file -> renders metadata card without fetching file bytes
+  const beforeBinCalls = apiCalls.length;
+  await app.openDeliverablePreview('enclosure.step', triggerRow, 16384);
+  assert.strictEqual(apiCalls.length, beforeBinCalls);
+  assert.strictEqual(byId['tma-deliverable-sheet-body'].children[0].className, 'tma-deliverable-meta-card');
+  app.closeDeliverablePreview();
+
+  console.log('OK: closeout sheet, archived filter, and deliverable preview assertions passed');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(ASSETS_DIR / "flightdeck-tma.js"), str(ASSETS_DIR / "flightdeck-tma-app.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node closeout/preview test failed:\n{proc.stdout}\n{proc.stderr}"

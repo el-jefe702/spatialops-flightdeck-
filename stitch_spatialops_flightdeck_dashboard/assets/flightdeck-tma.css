@@ -1,13 +1,14 @@
 /* SpatialOps FlightDeck — Telegram Mini App (TMA) Ligne Claire Mobile Stylesheet */
 :root {
-  --tma-bg: var(--tg-theme-bg-color, #0B0A10);
-  --tma-surface: var(--tg-theme-secondary-bg-color, #111624);
-  --tma-surface-elev: var(--tg-theme-section-bg-color, #161D2F);
-  --tma-text: var(--tg-theme-text-color, #F8FAFC);
-  --tma-muted: var(--tg-theme-hint-color, #94A3B8);
-  --tma-accent: var(--tg-theme-button-color, #00F2FF);
-  --tma-accent-text: var(--tg-theme-button-text-color, #0B0A10);
-  --tma-link: var(--tg-theme-link-color, #7DD3FC);
+  --tma-bg: #0B0A10;
+  --tma-surface: #111624;
+  --tma-surface-elev: #161D2F;
+  --tma-active-surface: #13263A;
+  --tma-text: #F8FAFC;
+  --tma-muted: #94A3B8;
+  --tma-accent: #00F2FF;
+  --tma-accent-text: #0B0A10;
+  --tma-link: #7DD3FC;
   --tma-secondary: #D030F0;
   --tma-secondary-text: #0B0A10;
   --tma-isolated-text: #E879F9;
@@ -24,14 +25,15 @@
 }
 
 html.fd-tma-light {
-  --tma-bg: var(--tg-theme-bg-color, #F8FAFC);
-  --tma-surface: var(--tg-theme-secondary-bg-color, #FFFFFF);
-  --tma-surface-elev: var(--tg-theme-section-bg-color, #F1F5F9);
-  --tma-text: var(--tg-theme-text-color, #0F172A);
-  --tma-muted: var(--tg-theme-hint-color, #475569);
-  --tma-accent: var(--tg-theme-button-color, #0369A1);
-  --tma-accent-text: var(--tg-theme-button-text-color, #FFFFFF);
-  --tma-link: var(--tg-theme-link-color, #0369A1);
+  --tma-bg: #F8FAFC;
+  --tma-surface: #FFFFFF;
+  --tma-surface-elev: #F1F5F9;
+  --tma-active-surface: #EFF6FF;
+  --tma-text: #0F172A;
+  --tma-muted: #475569;
+  --tma-accent: #0369A1;
+  --tma-accent-text: #FFFFFF;
+  --tma-link: #0369A1;
   --tma-secondary: #86198F;
   --tma-secondary-text: #FFFFFF;
   --tma-isolated-text: #86198F;
@@ -736,7 +738,7 @@ html.fd-tma-light .tma-btn-ghost:focus-visible {
 
 .tma-matter-item.is-selected {
   border-color: var(--tma-accent);
-  background: rgba(0, 242, 255, 0.08);
+  background: var(--tma-active-surface);
 }
 
 .tma-matter-meta {
@@ -825,7 +827,7 @@ html.fd-tma-light .tma-btn-ghost:focus-visible {
 
 .tma-stage-btn.is-active {
   border-color: var(--tma-accent);
-  background: rgba(0, 242, 255, 0.14);
+  background: var(--tma-active-surface);
   color: var(--tma-text);
 }
 
@@ -877,7 +879,7 @@ html.fd-tma-light .tma-btn-ghost:focus-visible {
 
 .tma-entity-btn.is-active {
   border-color: var(--tma-accent);
-  background: rgba(0, 242, 255, 0.14);
+  background: var(--tma-active-surface);
 }
 
 /* Inputs */
@@ -1487,4 +1489,207 @@ body[data-tma-app="true"] .tma-photo-preview-panel {
 
 body[data-tma-app="true"] .tma-photo-preview-panel > .tma-photo-preview-footer {
   justify-content: space-between;
+}
+
+/* Home Segmented Filter */
+.tma-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.tma-seg-btn {
+  appearance: none;
+  min-height: var(--tma-touch);
+  padding: 8px 10px;
+  border-radius: var(--tma-radius);
+  border: 1px solid var(--tma-border);
+  background: var(--tma-surface-elev);
+  color: var(--tma-muted);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.tma-seg-btn.is-active {
+  border-color: var(--tma-accent);
+  background: var(--tma-active-surface);
+  color: var(--tma-accent);
+}
+
+.tma-seg-btn:focus-visible {
+  border-color: var(--tma-accent);
+  outline: 2px solid var(--tma-accent);
+  outline-offset: 1px;
+}
+
+.tma-matter-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Matter Lifecycle Card */
+.tma-lifecycle-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Interactive Deliverable Rows */
+.tma-file-row.is-interactive {
+  min-height: var(--tma-touch);
+  cursor: pointer;
+}
+
+.tma-file-row.is-interactive:hover,
+.tma-file-row.is-interactive:focus-visible {
+  border-color: var(--tma-accent);
+  outline: none;
+}
+
+/* Mobile Bottom Sheets (Closeout & Deliverable Preview) */
+body[data-tma-app="true"] .tma-sheet-backdrop {
+  z-index: 82;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: rgba(11, 10, 16, 0.80);
+  animation: none;
+}
+
+body[data-tma-app="true"] .tma-sheet-panel {
+  max-width: 520px;
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  background: var(--tma-surface);
+  color: var(--tma-text);
+  animation: none;
+}
+
+body[data-tma-app="true"] .tma-sheet-panel .fd-modal-close {
+  min-width: var(--tma-touch);
+  min-height: var(--tma-touch);
+  color: var(--tma-text);
+}
+
+.tma-sheet-body {
+  overflow-y: auto;
+  max-height: 62dvh;
+}
+
+.tma-sheet-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.tma-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tma-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--tma-border);
+  background: var(--tma-surface-elev);
+  color: var(--tma-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tma-waiver-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--tma-touch);
+  padding: 8px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--tma-border);
+  background: var(--tma-active-surface);
+  color: var(--tma-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tma-waiver-row input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--tma-accent);
+}
+
+.tma-deliverable-preview-stage {
+  width: 100%;
+  min-height: 180px;
+  max-height: 52dvh;
+  border-radius: 6px;
+  border: 1px solid var(--tma-border);
+  background: var(--tma-bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+
+.tma-deliverable-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 50dvh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.tma-deliverable-preview-frame {
+  width: 100%;
+  height: 46dvh;
+  min-height: 240px;
+  border: 0;
+  background: var(--tma-surface);
+}
+
+.tma-deliverable-preview-code {
+  margin: 0;
+  width: 100%;
+  max-height: 48dvh;
+  padding: 12px;
+  overflow: auto;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--tma-text);
+  background: var(--tma-bg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tma-deliverable-meta-card {
+  width: 100%;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tma-deliverable-pdf-hint {
+  margin: 0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  color: var(--tma-muted);
 }

@@ -614,7 +614,9 @@ def test_tma_semantic_nav_skip_link_and_aa_light_tokens() -> None:
     assert root_block is not None and light_block is not None and iso_block is not None
 
     assert "--tma-isolated-text: #E879F9;" in root_block.group(0)
-    assert "--tma-accent: var(--tg-theme-button-color, #0369A1);" in light_block.group(0)
+    assert "--tma-accent: #0369A1;" in light_block.group(0)
+    assert "--tg-theme-" not in root_block.group(0)
+    assert "--tg-theme-" not in light_block.group(0)
     assert "--tma-border-strong: rgba(3, 105, 161, 0.55);" in light_block.group(0)
     assert "--tma-isolated-text: #86198F;" in light_block.group(0)
     assert "--tma-success: #15803D;" in light_block.group(0)
@@ -926,7 +928,7 @@ def test_wcag22_shared_shell_dropzone_and_contrast_remediation() -> None:
     assert "ariaLabel: 'Drop CAD, SVG, PDF, or JSON files here (max 10 MiB) Browse files'" in stage02_js
 
     # Req 4: TMA light-mode --tma-accent meets 4.5:1 contrast (#0369A1)
-    assert "--tma-accent: var(--tg-theme-button-color, #0369A1);" in tma_css
+    assert "--tma-accent: #0369A1;" in tma_css
     assert "#0284C7" not in tma_css
 
     # Req 5: Stage 00 desktop rail backdrop does not use low-contrast opacity-35 fading

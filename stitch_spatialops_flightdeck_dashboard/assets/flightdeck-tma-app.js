@@ -126,6 +126,7 @@
     view: 'home',
     viewHistory: [],
     matters: [],
+    matterFilter: 'active',
     activeMatterId: '',
     activeMatter: null,
     selectedStage: '00',
@@ -143,6 +144,8 @@
     photoFetchQueue: [],
     photoFetchActiveCount: 0,
     photoPreview: { open: false, items: [], index: 0, triggerEl: null },
+    closeoutSheet: { open: false, mode: 'closeout', waiveP1: false, busy: false, error: '', triggerEl: null },
+    deliverablePreview: { open: false, filename: '', blobUrl: '', requestSeq: 0, triggerEl: null },
     health: null,
     whoami: null,
     inTelegram: false,
@@ -246,26 +249,15 @@
   function applyTelegramTheme(tg) {
     if (!tg || !document.documentElement) return;
     var root = document.documentElement;
-    var tp = tg.themeParams || {};
-    var mapping = {
-      bg_color: '--tg-theme-bg-color',
-      secondary_bg_color: '--tg-theme-secondary-bg-color',
-      section_bg_color: '--tg-theme-section-bg-color',
-      text_color: '--tg-theme-text-color',
-      hint_color: '--tg-theme-hint-color',
-      link_color: '--tg-theme-link-color',
-      button_color: '--tg-theme-button-color',
-      button_text_color: '--tg-theme-button-text-color'
-    };
-    Object.keys(mapping).forEach(function (k) {
-      if (tp[k] && typeof tp[k] === 'string') {
-        root.style.setProperty(mapping[k], tp[k]);
+    if (root.classList) {
+      if (tg.colorScheme === 'light') {
+        if (typeof root.classList.add === 'function') root.classList.add('fd-tma-light');
+      } else if (typeof root.classList.remove === 'function') {
+        root.classList.remove('fd-tma-light');
       }
-    });
-    if (tg.colorScheme === 'light') {
-      root.classList.add('fd-tma-light');
-    } else {
-      root.classList.remove('fd-tma-light');
+    }
+    if (globalScope.FlightDeckTMA && typeof globalScope.FlightDeckTMA.syncBrandColors === 'function') {
+      globalScope.FlightDeckTMA.syncBrandColors(tg, document, globalScope);
     }
   }
 
@@ -575,11 +567,63 @@
     return fallback[stageKey] || '/';
   }
 
+  function normalizeStageKeyIfKnown(stage) {
+    var s = String(stage || '').trim().toLowerCase();
+    if (!s) return '';
+    if (s === '03' || s === '03-m1') return '03-m1';
+    if (s === '03-m2') return '03-m2';
+    if (s === '01b') return '01';
+    if (s === '02b') return '02';
+    for (var i = 0; i < TMA_STAGES.length; i++) {
+      if (TMA_STAGES[i].key === s) return s;
+    }
+    return '';
+  }
+
+  function resolveTelegramStartParam(tg, loc) {
+    var raw = '';
+    if (tg && tg.initDataUnsafe && typeof tg.initDataUnsafe.start_param === 'string') {
+      raw = tg.initDataUnsafe.start_param.trim();
+    }
+    var targetLoc = loc || (typeof window !== 'undefined' ? window.location : null);
+    if (!raw && targetLoc && typeof targetLoc.search === 'string' && targetLoc.search) {
+      try {
+        var searchParams = new URLSearchParams(targetLoc.search);
+        raw = String(searchParams.get('tgWebAppStartParam') || '').trim();
+      } catch (err) {
+        console.warn('[tma] parse tgWebAppStartParam from search failed:', err);
+      }
+    }
+    if (!raw && targetLoc && typeof targetLoc.hash === 'string' && targetLoc.hash) {
+      try {
+        var hashClean = targetLoc.hash.replace(/^#+\??/, '');
+        var hashParams = new URLSearchParams(hashClean);
+        raw = String(hashParams.get('tgWebAppStartParam') || '').trim();
+      } catch (err) {
+        console.warn('[tma] parse tgWebAppStartParam from hash failed:', err);
+      }
+    }
+    if (!raw) {
+      return { matterId: '', stage: '' };
+    }
+    var parts = raw.split('__');
+    var matterId = normalizeMatterId(parts[0]);
+    if (!matterId) {
+      return { matterId: '', stage: '' };
+    }
+    var stage = parts.length > 1 ? normalizeStageKeyIfKnown(parts[1]) : '';
+    return { matterId: matterId, stage: stage };
+  }
+
   function updateDesktopLinks() {
     var mid = state.activeMatterId;
     var deskBtn = $('tma-btn-open-desktop');
     if (deskBtn) {
-      deskBtn.href = buildRouteWithMatter('/', mid);
+      deskBtn.href = buildRouteWithMatter('/?desktop=1', mid);
+    }
+    var statusDeskBtn = $('tma-btn-status-desktop');
+    if (statusDeskBtn) {
+      statusDeskBtn.href = buildRouteWithMatter('/?desktop=1', mid);
     }
     var brandBtn = $('tma-btn-open-branding');
     if (brandBtn) {
@@ -709,29 +753,70 @@
     }
   }
 
+  function syncMatterFilterButtons() {
+    var filterWrap = $('tma-matters-filter');
+    if (!filterWrap || typeof filterWrap.querySelectorAll !== 'function') return;
+    filterWrap.querySelectorAll('.tma-seg-btn[data-matter-filter]').forEach(function (btn) {
+      var active = btn.dataset.matterFilter === state.matterFilter;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function setMatterFilter(nextFilter) {
+    var normalized = String(nextFilter || 'active').toLowerCase();
+    if (['active', 'archived', 'all'].indexOf(normalized) === -1) {
+      normalized = 'active';
+    }
+    if (state.matterFilter === normalized) {
+      syncMatterFilterButtons();
+      return Promise.resolve(state.matters);
+    }
+    state.matterFilter = normalized;
+    syncMatterFilterButtons();
+    return loadMatters();
+  }
+
   function renderMattersList() {
     var listEl = $('tma-matters-list');
     var countEl = $('tma-matters-count');
     if (!listEl) return;
     listEl.textContent = '';
+    syncMatterFilterButtons();
 
-    var matters = Array.isArray(state.matters) ? state.matters : [];
-    if (countEl) countEl.textContent = matters.length + ' active';
+    var allMatters = Array.isArray(state.matters) ? state.matters : [];
+    var matters = allMatters.filter(function (m) {
+      var isArch = Boolean(m && m.archived);
+      if (state.matterFilter === 'archived') return isArch;
+      if (state.matterFilter === 'active') return !isArch;
+      return true;
+    });
+
+    if (countEl) {
+      var suffix = state.matterFilter === 'archived'
+        ? ' archived'
+        : (state.matterFilter === 'all' ? ' total' : ' active');
+      countEl.textContent = matters.length + suffix;
+    }
 
     if (!matters.length) {
       var empty = document.createElement('div');
       empty.className = 'tma-mono tma-muted';
-      empty.textContent = 'No active matters yet. Tap "+ New Matter (Stage 00)" to create one.';
+      empty.textContent = state.matterFilter === 'archived'
+        ? 'No archived matters found.'
+        : 'No active matters yet. Tap "+ New Matter (Stage 00)" to create one.';
       listEl.appendChild(empty);
       return;
     }
 
     matters.forEach(function (m) {
       var mid = m.matter_id || '';
+      var isArch = Boolean(m.archived);
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'tma-matter-item' + (mid === state.activeMatterId ? ' is-selected' : '');
       btn.dataset.matterId = mid;
+      btn.dataset.archived = isArch ? 'true' : 'false';
 
       var meta = document.createElement('div');
       meta.className = 'tma-matter-meta';
@@ -752,12 +837,23 @@
       meta.appendChild(nameEl);
       meta.appendChild(subEl);
 
+      var badgeWrap = document.createElement('div');
+      badgeWrap.className = 'tma-matter-badges';
+
+      if (isArch) {
+        var archBadge = document.createElement('span');
+        archBadge.className = 'tma-badge tma-badge-warn';
+        archBadge.textContent = 'ARCHIVED';
+        badgeWrap.appendChild(archBadge);
+      }
+
       var stageBadge = document.createElement('span');
       stageBadge.className = 'tma-badge tma-badge-internal';
       stageBadge.textContent = 'STG ' + String(m.selectedStage || '00').toUpperCase();
+      badgeWrap.appendChild(stageBadge);
 
       btn.appendChild(meta);
-      btn.appendChild(stageBadge);
+      btn.appendChild(badgeWrap);
 
       btn.addEventListener('click', function () {
         haptic('light');
@@ -777,7 +873,10 @@
   function loadMatters() {
     var listEl = $('tma-matters-list');
     var countEl = $('tma-matters-count');
-    return tmaApiFetch('/api/matters?limit=20')
+    var url = state.matterFilter === 'active'
+      ? '/api/matters?limit=20'
+      : '/api/matters?limit=20&archived=all';
+    return tmaApiFetch(url)
       .then(function (r) {
         if (!r.ok) {
           var httpErr = new Error('HTTP ' + r.status);
@@ -1051,24 +1150,40 @@
         visibleFiles.forEach(function (f) {
           var fname = typeof f === 'string' ? f : (f.name || f.filename || '');
           if (!fname) return;
+          var fbytes = typeof f === 'object' ? Number(f.bytes || 0) : 0;
           var row = document.createElement('div');
-          row.className = 'tma-file-row';
+          row.className = 'tma-file-row is-interactive';
+          row.setAttribute('role', 'button');
+          row.setAttribute('tabindex', '0');
+          row.setAttribute('aria-label', 'Preview ' + fname);
+          row.dataset.deliverableName = fname;
 
           var nameSpan = document.createElement('span');
           nameSpan.className = 'tma-file-name';
           nameSpan.textContent = fname;
 
-          var dlBtn = document.createElement('button');
-          dlBtn.type = 'button';
-          dlBtn.className = 'tma-btn tma-btn-compact';
-          dlBtn.dataset.deliverableName = fname;
-          dlBtn.textContent = fname.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Open';
-          dlBtn.addEventListener('click', function () {
-            downloadDeliverable(fname, dlBtn);
+          var openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'tma-btn tma-btn-compact';
+          openBtn.dataset.deliverableName = fname;
+          openBtn.textContent = fname.toLowerCase().endsWith('.pdf') ? 'PDF' : 'Preview';
+          openBtn.addEventListener('click', function (evt) {
+            if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+            openDeliverablePreview(fname, openBtn, fbytes);
+          });
+
+          row.addEventListener('click', function () {
+            openDeliverablePreview(fname, row, fbytes);
+          });
+          row.addEventListener('keydown', function (evt) {
+            if (evt.key === 'Enter' || evt.key === ' ') {
+              evt.preventDefault();
+              openDeliverablePreview(fname, row, fbytes);
+            }
           });
 
           row.appendChild(nameSpan);
-          row.appendChild(dlBtn);
+          row.appendChild(openBtn);
           filesWrap.appendChild(row);
         });
 
@@ -1091,7 +1206,618 @@
       }
     }
 
+    renderLifecycleCard();
     updateDesktopLinks();
+  }
+
+  function computeTmaLifecycleState(matter) {
+    var s = matter || {};
+    if (Boolean(s.archived)) return 'ARCHIVED';
+    var g05 = String((s.gates && s.gates['05']) || '').toUpperCase();
+    if (Boolean(s.frozenRelease) || g05 === 'SHIPPED_V1_1') return 'FROZEN';
+    return 'ACTIVE';
+  }
+
+  function computeTmaCloseoutReadiness(matter, options) {
+    var s = matter || {};
+    var opts = options || {};
+    var gates = s.gates || {};
+    var revision = s.revision || 'v1.1';
+    var g04 = String(gates['04'] || '').toUpperCase();
+    var catalogCommitted =
+      g04 === 'COMMITTED_V1_1' ||
+      g04 === 'APPROVED' ||
+      g04 === 'LOCKED' ||
+      g04 === 'CLEARED' ||
+      g04 === 'PASS';
+    var isolated = s.isolated !== false;
+    var boundaryLabel = isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
+    var upstreamKeys = ['00', '01', '03-m1', '02', '02c', '03-m2'];
+    var heldOrUnapproved = upstreamKeys.filter(function (k) {
+      var v = String(gates[k] || '').toUpperCase();
+      return v === 'UNAPPROVED' || v.indexOf('HOLD') !== -1 || v.indexOf('HELD') !== -1 || v.indexOf('QUARANTINE') !== -1;
+    });
+    var manifestHydrated = Boolean(s.matter_id) && heldOrUnapproved.length === 0;
+    var triageList = Array.isArray(s.triage) ? s.triage : [];
+    var p1Open = triageList.filter(function (t) {
+      return String((t && t.priority) || '').toUpperCase() === 'P1' &&
+        String((t && t.status) || '').toUpperCase() !== 'HARDENED' &&
+        String((t && t.status) || '').toUpperCase() !== 'RESOLVED';
+    }).length;
+    var p1Waived = Boolean(opts.waiveP1);
+    var p1Ready = p1Open === 0 || p1Waived;
+    var items = [
+      {
+        key: 'catalog',
+        ready: catalogCommitted,
+        label: 'Stage 04 Drive Catalog committed (' + revision + ')',
+        statusText: catalogCommitted ? 'Ready' : (g04 ? g04.replace(/_/g, ' ') : 'Draft')
+      },
+      {
+        key: 'boundary',
+        ready: true,
+        label: 'Data Boundary verified (' + boundaryLabel + ')',
+        statusText: 'Ready'
+      },
+      {
+        key: 'manifest',
+        ready: manifestHydrated,
+        label: 'Release bundle manifest hydrated',
+        statusText: manifestHydrated ? 'Ready' : (heldOrUnapproved.length + ' gate(s) open')
+      },
+      {
+        key: 'p1',
+        ready: p1Ready,
+        label: p1Open > 0
+          ? ('Stage 05 P1 blockers cleared or waived (' + p1Open + ' open)')
+          : 'Stage 05 P1 blockers cleared (0 open)',
+        statusText: p1Open === 0 ? 'Ready' : (p1Waived ? 'Waived' : (p1Open + ' open')),
+        p1Open: p1Open
+      }
+    ];
+    var readyCount = items.filter(function (it) { return it.ready; }).length;
+    return {
+      items: items,
+      readyCount: readyCount,
+      totalCount: items.length,
+      p1Open: p1Open,
+      boundaryLabel: boundaryLabel,
+      isolated: isolated
+    };
+  }
+
+  function renderLifecycleCard() {
+    var m = state.activeMatter || {};
+    var hasMatter = Boolean(normalizeMatterId(state.activeMatterId || m.matter_id));
+    var lifecycle = computeTmaLifecycleState(m);
+    var readiness = computeTmaCloseoutReadiness(m);
+
+    var statusBadge = $('tma-lifecycle-status-badge');
+    if (statusBadge) {
+      statusBadge.textContent = lifecycle;
+      statusBadge.className = 'tma-badge ' + (
+        lifecycle === 'ARCHIVED' ? 'tma-badge-warn' : (lifecycle === 'FROZEN' ? 'tma-badge-internal' : 'tma-badge-ok')
+      );
+    }
+
+    var boundaryBadge = $('tma-lifecycle-boundary-badge');
+    if (boundaryBadge) {
+      boundaryBadge.textContent = readiness.boundaryLabel;
+      boundaryBadge.className = 'tma-badge ' + (readiness.isolated ? 'tma-badge-isolated' : 'tma-badge-internal');
+    }
+
+    var countEl = $('tma-lifecycle-readiness-count');
+    if (countEl) {
+      countEl.textContent = readiness.readyCount + '/' + readiness.totalCount + ' Checks Ready';
+    }
+
+    var closeoutBtn = $('tma-btn-open-closeout');
+    var reopenBtn = $('tma-btn-open-reopen');
+    var isArchived = lifecycle === 'ARCHIVED';
+    var isFrozenOrArchived = lifecycle === 'FROZEN' || isArchived;
+    if (closeoutBtn) {
+      closeoutBtn.hidden = isArchived;
+      closeoutBtn.disabled = !hasMatter;
+    }
+    if (reopenBtn) {
+      reopenBtn.hidden = !isFrozenOrArchived;
+      reopenBtn.disabled = !hasMatter;
+    }
+  }
+
+  var closeoutSheetDialog = null;
+
+  function ensureCloseoutSheetDialog() {
+    if (closeoutSheetDialog) return closeoutSheetDialog;
+    var sheet = $('tma-closeout-sheet');
+    if (!sheet || typeof globalScope.createAccessibleDialog !== 'function') return null;
+    closeoutSheetDialog = globalScope.createAccessibleDialog(sheet, {
+      labelledBy: 'tma-closeout-sheet-title',
+      initialFocus: '#tma-closeout-sheet-close',
+      canClose: function () { return !state.closeoutSheet.busy; },
+      onClose: function () {
+        state.closeoutSheet.open = false;
+        state.closeoutSheet.error = '';
+      }
+    });
+    return closeoutSheetDialog;
+  }
+
+  function renderCloseoutSheet() {
+    var sheet = $('tma-closeout-sheet');
+    if (!sheet) return;
+    if (!state.closeoutSheet.open) {
+      sheet.hidden = true;
+      return;
+    }
+    var m = state.activeMatter || { matter_id: state.activeMatterId };
+    var mid = normalizeMatterId(state.activeMatterId || m.matter_id);
+    var mode = state.closeoutSheet.mode === 'reopen' ? 'reopen' : 'closeout';
+    var lifecycle = computeTmaLifecycleState(m);
+    var readiness = computeTmaCloseoutReadiness(m, { waiveP1: state.closeoutSheet.waiveP1 });
+
+    var titleEl = $('tma-closeout-sheet-title');
+    var metaEl = $('tma-closeout-sheet-meta');
+    var bodyEl = $('tma-closeout-sheet-body');
+    var confirmBtn = $('tma-closeout-confirm');
+    var cancelBtn = $('tma-closeout-cancel');
+
+    if (titleEl) {
+      titleEl.textContent = mode === 'reopen' ? 'Reopen Matter' : 'Closeout & Archive';
+    }
+    if (metaEl) {
+      metaEl.textContent = mid + ' · ' + lifecycle + ' · ' + readiness.boundaryLabel;
+    }
+    if (bodyEl) {
+      bodyEl.textContent = '';
+      if (state.closeoutSheet.error) {
+        var errBox = document.createElement('div');
+        errBox.className = 'tma-banner is-error';
+        errBox.setAttribute('role', 'alert');
+        errBox.textContent = state.closeoutSheet.error;
+        bodyEl.appendChild(errBox);
+      }
+
+      if (mode === 'reopen') {
+        var note = document.createElement('p');
+        note.textContent = 'Reopening clears archived and frozen release status (archived: false, frozenRelease: false) and returns this matter to the active list.';
+        bodyEl.appendChild(note);
+      } else {
+        var checkList = document.createElement('div');
+        checkList.className = 'tma-check-list';
+        readiness.items.forEach(function (it) {
+          var row = document.createElement('div');
+          row.className = 'tma-check-row';
+          row.dataset.checkKey = it.key;
+
+          var lbl = document.createElement('span');
+          lbl.textContent = it.label;
+
+          var badge = document.createElement('span');
+          badge.className = 'tma-badge ' + (it.ready ? 'tma-badge-ok' : 'tma-badge-warn');
+          badge.textContent = it.statusText;
+
+          row.appendChild(lbl);
+          row.appendChild(badge);
+          checkList.appendChild(row);
+        });
+        bodyEl.appendChild(checkList);
+
+        if (readiness.p1Open > 0) {
+          var waiverLabel = document.createElement('label');
+          waiverLabel.className = 'tma-waiver-row';
+          var waiverCb = document.createElement('input');
+          waiverCb.id = 'tma-closeout-waive-p1';
+          waiverCb.type = 'checkbox';
+          waiverCb.checked = Boolean(state.closeoutSheet.waiveP1);
+          waiverCb.disabled = state.closeoutSheet.busy;
+          waiverCb.addEventListener('change', function () {
+            state.closeoutSheet.waiveP1 = Boolean(waiverCb.checked);
+            renderCloseoutSheet();
+          });
+          var waiverText = document.createElement('span');
+          waiverText.textContent = 'Waive ' + readiness.p1Open + ' open Stage 05 P1 item(s) to proceed with archive';
+          waiverLabel.appendChild(waiverCb);
+          waiverLabel.appendChild(waiverText);
+          bodyEl.appendChild(waiverLabel);
+        }
+      }
+    }
+
+    if (cancelBtn) {
+      cancelBtn.disabled = state.closeoutSheet.busy;
+    }
+    if (confirmBtn) {
+      var p1Blocked = mode === 'closeout' && readiness.p1Open > 0 && !state.closeoutSheet.waiveP1;
+      confirmBtn.disabled = state.closeoutSheet.busy || !mid || p1Blocked;
+      if (state.closeoutSheet.busy) {
+        confirmBtn.textContent = mode === 'reopen' ? 'Reopening…' : 'Archiving…';
+      } else {
+        confirmBtn.textContent = mode === 'reopen' ? 'Reopen Matter' : 'Closeout & Archive';
+      }
+    }
+    sheet.hidden = false;
+  }
+
+  function openCloseoutSheet(mode, triggerEl) {
+    var mid = normalizeMatterId(state.activeMatterId);
+    if (!mid) {
+      showTmaToast('Select or create a matter first', 'error');
+      return;
+    }
+    state.closeoutSheet.open = true;
+    state.closeoutSheet.mode = mode === 'reopen' ? 'reopen' : 'closeout';
+    state.closeoutSheet.waiveP1 = false;
+    state.closeoutSheet.busy = false;
+    state.closeoutSheet.error = '';
+    state.closeoutSheet.triggerEl = triggerEl || document.activeElement || null;
+    haptic('light');
+    renderCloseoutSheet();
+    var dlg = ensureCloseoutSheetDialog();
+    if (dlg) {
+      dlg.open(state.closeoutSheet.triggerEl);
+    } else {
+      var closeBtn = $('tma-closeout-sheet-close');
+      if (closeBtn && typeof closeBtn.focus === 'function') {
+        closeBtn.focus();
+      }
+    }
+  }
+
+  function closeCloseoutSheet() {
+    if (state.closeoutSheet.busy) return;
+    var triggerEl = state.closeoutSheet.triggerEl;
+    var dlg = ensureCloseoutSheetDialog();
+    var sheet = $('tma-closeout-sheet');
+    if (dlg && sheet && !sheet.hidden) {
+      dlg.close({ restoreFocus: true });
+      return;
+    }
+    state.closeoutSheet.open = false;
+    state.closeoutSheet.error = '';
+    state.closeoutSheet.triggerEl = null;
+    if (sheet) sheet.hidden = true;
+    if (triggerEl && typeof triggerEl.focus === 'function') {
+      triggerEl.focus();
+    }
+  }
+
+  function submitLifecycleChange() {
+    if (state.closeoutSheet.busy) return Promise.resolve(false);
+    var mid = normalizeMatterId(state.activeMatterId);
+    if (!mid) return Promise.resolve(false);
+    var mode = state.closeoutSheet.mode === 'reopen' ? 'reopen' : 'closeout';
+    var patch = mode === 'reopen'
+      ? {
+          matter_id: mid,
+          archived: false,
+          frozenRelease: false,
+          event: 'Matter reopened and release unfrozen'
+        }
+      : {
+          matter_id: mid,
+          archived: true,
+          frozenRelease: true,
+          event: state.closeoutSheet.waiveP1
+            ? 'Matter closed out and archived (Stage 05 P1 waived)'
+            : 'Matter closed out and archived'
+        };
+
+    state.closeoutSheet.busy = true;
+    state.closeoutSheet.error = '';
+    renderCloseoutSheet();
+    haptic('medium');
+
+    return tmaApiFetch('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    })
+      .then(function (r) {
+        if (r && r.queued) {
+          state.activeMatter = Object.assign({}, state.activeMatter || { matter_id: mid }, {
+            archived: patch.archived,
+            frozenRelease: patch.frozenRelease
+          });
+          state.closeoutSheet.busy = false;
+          renderPipelineView();
+          renderConflictUi();
+          closeCloseoutSheet();
+          showTmaToast(
+            r.errorMessage || (mode === 'reopen' ? 'Offline · queued reopen for sync' : 'Offline · queued archive for sync'),
+            'ok'
+          );
+          return true;
+        }
+        return r.json().catch(function (err) {
+          console.warn('[tma] lifecycle response json parse failed:', err);
+          return {};
+        }).then(function (data) {
+          if (!r || !r.ok) {
+            renderConflictUi();
+            throw new Error((data && (data.message || data.error)) || (r && r.errorMessage) || ('HTTP ' + (r ? r.status : 0)));
+          }
+          var serverState = (data && data.state && typeof data.state === 'object') ? data.state : data;
+          state.activeMatter = Object.assign({}, state.activeMatter || { matter_id: mid }, serverState || {}, {
+            archived: patch.archived,
+            frozenRelease: patch.frozenRelease
+          });
+          state.closeoutSheet.busy = false;
+          renderPipelineView();
+          renderConflictUi();
+          closeCloseoutSheet();
+          showTmaToast(
+            mode === 'reopen' ? ('Reopened ' + mid) : ('Archived ' + mid),
+            'ok'
+          );
+          loadMatters();
+          return true;
+        });
+      })
+      .catch(function (err) {
+        state.closeoutSheet.busy = false;
+        state.closeoutSheet.error = (err && err.message) ? err.message : 'Lifecycle update failed';
+        renderCloseoutSheet();
+        renderConflictUi();
+        showTmaToast('Lifecycle update failed: ' + state.closeoutSheet.error, 'error');
+        return false;
+      });
+  }
+
+  function classifyDeliverableKind(fname) {
+    var lower = String(fname || '').toLowerCase();
+    var dot = lower.lastIndexOf('.');
+    var ext = dot >= 0 ? lower.slice(dot) : '';
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].indexOf(ext) !== -1) return 'image';
+    if (ext === '.pdf') return 'pdf';
+    if (['.json', '.md', '.csv', '.txt'].indexOf(ext) !== -1) return 'text';
+    return 'binary';
+  }
+
+  function revokeDeliverablePreviewBlobUrl() {
+    var url = state.deliverablePreview.blobUrl;
+    state.deliverablePreview.blobUrl = '';
+    if (url && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(url);
+        return true;
+      } catch (err) {
+        console.warn('[tma] revokeDeliverablePreviewBlobUrl failed:', err);
+      }
+    }
+    return false;
+  }
+
+  var deliverableSheetDialog = null;
+
+  function resetDeliverablePreviewState() {
+    state.deliverablePreview.open = false;
+    state.deliverablePreview.filename = '';
+    state.deliverablePreview.requestSeq += 1;
+    revokeDeliverablePreviewBlobUrl();
+    var bodyEl = $('tma-deliverable-sheet-body');
+    if (bodyEl) bodyEl.textContent = '';
+    var extLink = $('tma-deliverable-sheet-external');
+    if (extLink) {
+      extLink.hidden = true;
+      extLink.href = '#';
+    }
+  }
+
+  function ensureDeliverableSheetDialog() {
+    if (deliverableSheetDialog) return deliverableSheetDialog;
+    var sheet = $('tma-deliverable-sheet');
+    if (!sheet || typeof globalScope.createAccessibleDialog !== 'function') return null;
+    deliverableSheetDialog = globalScope.createAccessibleDialog(sheet, {
+      labelledBy: 'tma-deliverable-sheet-title',
+      initialFocus: '#tma-deliverable-sheet-close',
+      onClose: resetDeliverablePreviewState
+    });
+    return deliverableSheetDialog;
+  }
+
+  function closeDeliverablePreview() {
+    var triggerEl = state.deliverablePreview.triggerEl;
+    var dlg = ensureDeliverableSheetDialog();
+    var sheet = $('tma-deliverable-sheet');
+    if (dlg && sheet && !sheet.hidden) {
+      dlg.close({ restoreFocus: true });
+      state.deliverablePreview.triggerEl = null;
+      return;
+    }
+    resetDeliverablePreviewState();
+    state.deliverablePreview.triggerEl = null;
+    if (sheet) sheet.hidden = true;
+    if (triggerEl && typeof triggerEl.focus === 'function') {
+      triggerEl.focus();
+    }
+  }
+
+  function openDeliverablePreview(fname, triggerEl, knownBytes) {
+    var mid = normalizeMatterId(state.activeMatterId);
+    var safeName = String(fname || '').trim();
+    if (!mid || !safeName) {
+      showTmaToast('Select a deliverable to preview', 'error');
+      return Promise.resolve(false);
+    }
+
+    revokeDeliverablePreviewBlobUrl();
+    state.deliverablePreview.requestSeq += 1;
+    var reqSeq = state.deliverablePreview.requestSeq;
+    state.deliverablePreview.open = true;
+    state.deliverablePreview.filename = safeName;
+    state.deliverablePreview.triggerEl = triggerEl || document.activeElement || null;
+
+    var kind = classifyDeliverableKind(safeName);
+    var sheet = $('tma-deliverable-sheet');
+    var titleEl = $('tma-deliverable-sheet-title');
+    var metaEl = $('tma-deliverable-sheet-meta');
+    var bodyEl = $('tma-deliverable-sheet-body');
+    var extLink = $('tma-deliverable-sheet-external');
+
+    if (titleEl) titleEl.textContent = safeName;
+    if (metaEl) {
+      metaEl.textContent = mid + ' · ' + kind.toUpperCase() + (knownBytes > 0 ? (' · ' + formatPhotoBytes(knownBytes)) : '');
+    }
+    if (extLink) {
+      extLink.hidden = true;
+      extLink.href = '#';
+    }
+    if (bodyEl) {
+      bodyEl.textContent = '';
+      var loadingEl = document.createElement('div');
+      loadingEl.className = 'tma-mono tma-muted';
+      loadingEl.textContent = 'Loading authenticated preview…';
+      bodyEl.appendChild(loadingEl);
+    }
+    if (sheet) sheet.hidden = false;
+
+    haptic('light');
+    var dlg = ensureDeliverableSheetDialog();
+    if (dlg) {
+      dlg.open(state.deliverablePreview.triggerEl);
+    } else {
+      var closeBtn = $('tma-deliverable-sheet-close');
+      if (closeBtn && typeof closeBtn.focus === 'function') {
+        closeBtn.focus();
+      }
+    }
+
+    if (kind === 'binary') {
+      if (bodyEl) {
+        bodyEl.textContent = '';
+        var card = document.createElement('div');
+        card.className = 'tma-deliverable-meta-card';
+        var dot = safeName.lastIndexOf('.');
+        var extLabel = dot >= 0 ? safeName.slice(dot + 1).toUpperCase() : 'BINARY';
+        var rows = [
+          ['File', safeName],
+          ['Format', extLabel + ' (CAD / Binary)'],
+          ['Matter', mid]
+        ];
+        if (knownBytes > 0) {
+          rows.push(['Size', formatPhotoBytes(knownBytes)]);
+        }
+        rows.forEach(function (pair) {
+          var kv = document.createElement('div');
+          kv.className = 'tma-kv-row';
+          var kEl = document.createElement('span');
+          kEl.className = 'tma-kv-key';
+          kEl.textContent = pair[0];
+          var vEl = document.createElement('span');
+          vEl.className = 'tma-kv-val';
+          vEl.textContent = pair[1];
+          kv.appendChild(kEl);
+          kv.appendChild(vEl);
+          card.appendChild(kv);
+        });
+        var hint = document.createElement('p');
+        hint.className = 'tma-deliverable-pdf-hint';
+        hint.textContent = 'Binary/CAD files cannot be rendered inline on mobile. Tap Download below to save with authenticated headers.';
+        card.appendChild(hint);
+        bodyEl.appendChild(card);
+      }
+      return Promise.resolve(true);
+    }
+
+    var rawUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(safeName) + (kind === 'text' ? '&raw=1' : '');
+    var fileUrl = typeof globalScope.withTenantUrl === 'function' ? globalScope.withTenantUrl(rawUrl) : rawUrl;
+
+    return tmaApiFetch(fileUrl, { method: 'GET', rawResponse: true })
+      .then(function (res) {
+        if (!res || !res.ok) {
+          throw new Error('HTTP ' + (res ? res.status : 'network'));
+        }
+        if (kind === 'text') {
+          return typeof res.text === 'function' ? res.text() : '';
+        }
+        if (typeof res.blob === 'function') {
+          return res.blob();
+        }
+        return null;
+      })
+      .then(function (payload) {
+        if (!state.deliverablePreview.open || state.deliverablePreview.requestSeq !== reqSeq) {
+          return false;
+        }
+
+        if (kind === 'text') {
+          if (bodyEl) {
+            bodyEl.textContent = '';
+            var pre = document.createElement('pre');
+            pre.className = 'tma-deliverable-preview-code';
+            pre.textContent = String(payload || '');
+            bodyEl.appendChild(pre);
+          }
+          return true;
+        }
+
+        if (!payload) {
+          throw new Error('Empty preview response');
+        }
+
+        var blobToRender = payload;
+        if (kind === 'pdf' && typeof Blob === 'function' && payload.type !== 'application/pdf') {
+          blobToRender = new Blob([payload], { type: 'application/pdf' });
+        }
+        var objectUrl = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function')
+          ? URL.createObjectURL(blobToRender)
+          : '';
+        if (!state.deliverablePreview.open || state.deliverablePreview.requestSeq !== reqSeq) {
+          if (objectUrl && typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(objectUrl);
+          }
+          return false;
+        }
+        state.deliverablePreview.blobUrl = objectUrl;
+
+        if (!bodyEl) return true;
+        bodyEl.textContent = '';
+
+        var stage = document.createElement('div');
+        stage.className = 'tma-deliverable-preview-stage';
+        if (kind === 'image') {
+          var img = document.createElement('img');
+          img.className = 'tma-deliverable-preview-img';
+          img.alt = safeName;
+          img.src = objectUrl;
+          stage.appendChild(img);
+          bodyEl.appendChild(stage);
+        } else {
+          var frame = document.createElement('iframe');
+          frame.className = 'tma-deliverable-preview-frame';
+          frame.title = safeName;
+          frame.src = objectUrl;
+          stage.appendChild(frame);
+          bodyEl.appendChild(stage);
+
+          var pdfHint = document.createElement('p');
+          pdfHint.className = 'tma-deliverable-pdf-hint';
+          pdfHint.textContent = 'If your mobile WebView does not display inline PDFs, tap Open Externally or Download below.';
+          bodyEl.appendChild(pdfHint);
+
+          if (extLink && objectUrl) {
+            extLink.href = objectUrl;
+            extLink.hidden = false;
+          }
+        }
+        return true;
+      })
+      .catch(function (err) {
+        if (!state.deliverablePreview.open || state.deliverablePreview.requestSeq !== reqSeq) {
+          return false;
+        }
+        console.warn('[tma] deliverable preview failed:', err);
+        if (bodyEl) {
+          bodyEl.textContent = '';
+          var errBanner = document.createElement('div');
+          errBanner.className = 'tma-banner is-error';
+          errBanner.setAttribute('role', 'alert');
+          errBanner.textContent = 'Unable to load preview: ' + (err && err.message ? err.message : 'network error') + '. Use Download below to retry.';
+          bodyEl.appendChild(errBanner);
+        }
+        return false;
+      });
   }
 
   function downloadDeliverable(fname, triggerBtn) {
@@ -2984,6 +3710,64 @@
       });
     }
 
+    var filterWrap = $('tma-matters-filter');
+    if (filterWrap && typeof filterWrap.querySelectorAll === 'function') {
+      filterWrap.querySelectorAll('.tma-seg-btn[data-matter-filter]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          haptic('light');
+          setMatterFilter(btn.dataset.matterFilter);
+        });
+      });
+    }
+
+    var openCloseoutBtn = $('tma-btn-open-closeout');
+    if (openCloseoutBtn) {
+      openCloseoutBtn.addEventListener('click', function () {
+        openCloseoutSheet('closeout', openCloseoutBtn);
+      });
+    }
+
+    var openReopenBtn = $('tma-btn-open-reopen');
+    if (openReopenBtn) {
+      openReopenBtn.addEventListener('click', function () {
+        openCloseoutSheet('reopen', openReopenBtn);
+      });
+    }
+
+    var closeoutSheet = $('tma-closeout-sheet');
+    ensureCloseoutSheetDialog();
+    var closeoutCloseBtn = $('tma-closeout-sheet-close');
+    var closeoutCancelBtn = $('tma-closeout-cancel');
+    var closeoutConfirmBtn = $('tma-closeout-confirm');
+    if (closeoutCloseBtn) closeoutCloseBtn.addEventListener('click', closeCloseoutSheet);
+    if (closeoutCancelBtn) closeoutCancelBtn.addEventListener('click', closeCloseoutSheet);
+    if (closeoutConfirmBtn) closeoutConfirmBtn.addEventListener('click', submitLifecycleChange);
+    if (closeoutSheet) {
+      closeoutSheet.addEventListener('click', function (evt) {
+        if (evt.target === closeoutSheet) closeCloseoutSheet();
+      });
+    }
+
+    var deliverableSheet = $('tma-deliverable-sheet');
+    ensureDeliverableSheetDialog();
+    var deliverableCloseBtn = $('tma-deliverable-sheet-close');
+    var deliverableDoneBtn = $('tma-deliverable-sheet-done');
+    var deliverableDlBtn = $('tma-deliverable-sheet-download');
+    if (deliverableCloseBtn) deliverableCloseBtn.addEventListener('click', closeDeliverablePreview);
+    if (deliverableDoneBtn) deliverableDoneBtn.addEventListener('click', closeDeliverablePreview);
+    if (deliverableDlBtn) {
+      deliverableDlBtn.addEventListener('click', function () {
+        if (state.deliverablePreview.filename) {
+          downloadDeliverable(state.deliverablePreview.filename, deliverableDlBtn);
+        }
+      });
+    }
+    if (deliverableSheet) {
+      deliverableSheet.addEventListener('click', function (evt) {
+        if (evt.target === deliverableSheet) closeDeliverablePreview();
+      });
+    }
+
     var isoToggle = $('tma-btn-toggle-isolation');
     if (isoToggle) {
       isoToggle.addEventListener('click', function () {
@@ -3189,7 +3973,12 @@
       applyTelegramTheme(tg);
       try {
         if (typeof tg.onEvent === 'function') {
-          tg.onEvent('themeChanged', function () { applyTelegramTheme(tg); });
+          tg.onEvent('themeChanged', function () {
+            applyTelegramTheme(tg);
+            if (globalScope.FlightDeckTMA && typeof globalScope.FlightDeckTMA.syncBrandColors === 'function') {
+              globalScope.FlightDeckTMA.syncBrandColors(tg, document, globalScope);
+            }
+          });
         }
       } catch (err) {
         console.warn('[tma] tg.onEvent(themeChanged) failed:', err);
@@ -3230,16 +4019,26 @@
       previewBanner.hidden = state.inTelegram;
     }
 
-    // Parse deep-link query params (?view=...&matter=MAT-...)
+    // Parse deep-link query params (?view=...&matter=MAT-...) and Telegram start_param / tgWebAppStartParam
     var params = new URLSearchParams(window.location.search || '');
     var urlMatter = normalizeMatterId(params.get('matter') || params.get('matter_id'));
+    var urlView = params.get('view');
+    var urlStage = params.get('stage');
+    var startDeepLink = resolveTelegramStartParam(tg, window.location);
+
     if (urlMatter) {
       state.activeMatterId = urlMatter;
+    } else if (startDeepLink.matterId) {
+      state.activeMatterId = startDeepLink.matterId;
     }
-    var initialView = params.get('view') || 'home';
-    var urlStage = params.get('stage');
+
+    var initialView = urlView || ((!urlMatter && startDeepLink.matterId) ? 'pipeline' : 'home');
+
     if (urlStage && String(urlStage).trim()) {
       state.selectedStage = normalizeStageKey(urlStage);
+      state.explicitUrlStage = true;
+    } else if (!urlMatter && startDeepLink.matterId && startDeepLink.stage) {
+      state.selectedStage = startDeepLink.stage;
       state.explicitUrlStage = true;
     } else {
       state.explicitUrlStage = false;
@@ -3281,6 +4080,7 @@
       var handleUnloadBlobCleanup = function () {
         cancelPendingPhotoFetches('');
         revokePhotoBlobUrls();
+        revokeDeliverablePreviewBlobUrl();
       };
       window.addEventListener('pagehide', handleUnloadBlobCleanup);
       window.addEventListener('beforeunload', handleUnloadBlobCleanup);
@@ -3330,6 +4130,20 @@
     renderAuthBanner: renderAuthBanner,
     markAuthExpired: markAuthExpired,
     clearAuthExpired: clearAuthExpired,
+    applyTelegramTheme: applyTelegramTheme,
+    resolveTelegramStartParam: resolveTelegramStartParam,
+    updateDesktopLinks: updateDesktopLinks,
+    setMatterFilter: setMatterFilter,
+    computeTmaLifecycleState: computeTmaLifecycleState,
+    computeTmaCloseoutReadiness: computeTmaCloseoutReadiness,
+    renderLifecycleCard: renderLifecycleCard,
+    openCloseoutSheet: openCloseoutSheet,
+    closeCloseoutSheet: closeCloseoutSheet,
+    submitLifecycleChange: submitLifecycleChange,
+    classifyDeliverableKind: classifyDeliverableKind,
+    openDeliverablePreview: openDeliverablePreview,
+    closeDeliverablePreview: closeDeliverablePreview,
+    revokeDeliverablePreviewBlobUrl: revokeDeliverablePreviewBlobUrl,
     syncTroubleshootCardVisibility: syncTroubleshootCardVisibility,
     init: initTmaApp
   };
