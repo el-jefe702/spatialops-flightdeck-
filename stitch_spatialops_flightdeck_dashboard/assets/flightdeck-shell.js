@@ -1457,7 +1457,9 @@ function mountStage00LiveIntake() {
     serverScopeValue = content;
     if (scopeTracker) scopeTracker.markClean();
     fdClearDraftRecoveryBanner(box);
-    const next = saveLocalOnly({ nickname: d.nickname, intake_summary: content });
+    const next = (d.state && typeof d.state === 'object')
+     ? applyServerStateLocal(Object.assign({}, d.state, { nickname: d.nickname, intake_summary: content }))
+     : saveLocalOnly({ nickname: d.nickname, intake_summary: content });
     hydrateDynamicMatterDOM(next);
     showToast('Callsign locked: “' + d.nickname + '” (' + d.source + ')', 'ok');
    })

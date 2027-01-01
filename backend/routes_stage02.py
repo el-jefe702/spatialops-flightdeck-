@@ -1195,6 +1195,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                 self._send_json(400, {"error": "invalid_path"})
                 return True
         size = int(put_info["bytes"])
+        updated_state: dict[str, Any] | None = None
         try:
             with STATE_LOCK:
                 cur = db.get_state(tenant_id, mid)
@@ -1202,7 +1203,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "POST /api/stage02/save", cur, matter_id=mid
                 )
                 if ok_guard:
-                    db.update_state(
+                    updated_state = db.update_state(
                         tenant_id,
                         {
                             "matter_id": mid,
@@ -1219,7 +1220,14 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         self._send_json(
             200,
-            {"saved": safe_name, "bytes": size, "key": put_info["key"], "files": list_matter_files(tenant_id, mid)},
+            {
+                "saved": safe_name,
+                "bytes": size,
+                "key": put_info["key"],
+                "files": list_matter_files(tenant_id, mid),
+                "state": updated_state,
+                "updated_at": updated_state.get("updated_at") if isinstance(updated_state, dict) else None,
+            },
         )
         return True
 
@@ -1267,6 +1275,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
         ok_guard = True
         guard_code = 200
         guard_err = {}
+        updated_state = None
         try:
             with STATE_LOCK:
                 cur = db.get_state(tenant_id, mid)
@@ -1274,7 +1283,7 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
                     "POST /api/stage02/save", cur, matter_id=mid
                 )
                 if ok_guard:
-                    db.update_state(
+                    updated_state = db.update_state(
                         tenant_id,
                         {
                             "matter_id": mid,
@@ -1289,7 +1298,13 @@ def handle_post_stage02(self: Any, path: str, body: dict[str, Any]) -> bool:
             return True
         self._send_json(
             200,
-            {"deleted": safe_name, "matter_id": mid, "files": list_matter_files(tenant_id, mid)},
+            {
+                "deleted": safe_name,
+                "matter_id": mid,
+                "files": list_matter_files(tenant_id, mid),
+                "state": updated_state,
+                "updated_at": updated_state.get("updated_at") if isinstance(updated_state, dict) else None,
+            },
         )
         return True
 

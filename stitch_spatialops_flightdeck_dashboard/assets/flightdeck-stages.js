@@ -458,7 +458,7 @@ function mountStage03QuoteCalculator() {
             handleFailure(res && res.errorMessage);
             return;
           }
-          const merged = saveLocalOnly(res.data.state);
+          const merged = applyServerStateLocal(res.data.state);
           lastConfirmedState = cloneQuoteState(merged);
           lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
           refreshStage03PricingUI(merged);
@@ -850,7 +850,7 @@ function mountStage03QuoteCalculator() {
                 });
                 return;
               }
-              const merged = saveLocalOnly(res.data.state);
+              const merged = applyServerStateLocal(res.data.state);
               lastConfirmedState = cloneQuoteState(merged);
               workingItems = resolveInitialItems(merged);
               lastHydratedSignature = JSON.stringify(merged.quote_line_items || []);
@@ -897,7 +897,7 @@ function mountStage03QuoteCalculator() {
               showToast((resp && resp.errorMessage) || 'Estimator returned no data', 'hold');
               return;
             }
-            const nextState = res.state ? saveLocalOnly(res.state) : saveLocalOnly({
+            const nextState = (res.state && typeof res.state === 'object') ? applyServerStateLocal(res.state) : saveLocalOnly({
               full_value_usd: res.full_value_usd,
               overhead_floor_usd: res.overhead_floor_usd,
               quote_usd: res.quote_usd,
@@ -1585,7 +1585,11 @@ function mountStage01DiscoveryWorkbench() {
           if (typeof clearDraft === 'function') {
             clearDraft(genMatter, 'stage01_discovery');
           }
-          saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+          if (res.state && typeof res.state === 'object') {
+            applyServerStateLocal(Object.assign({}, res.state, { discovery_json: JSON.stringify(payload) }));
+          } else {
+            saveLocalOnly({ discovery_json: JSON.stringify(payload) });
+          }
           renderDiscovery(payload);
           const details = document.getElementById('fd-voice-prompt-details');
           if (details) details.open = true;
@@ -1641,10 +1645,18 @@ function mountStage01DiscoveryWorkbench() {
           if (typeof clearDraft === 'function') {
             clearDraft(lockingMatter, 'stage01_discovery');
           }
-          saveLocalOnly({
-            discovery_json: JSON.stringify(lockedPayload),
-            gates: { '01': 'SPECS_LOCKED' }
-          });
+          const lockData = resp.data || {};
+          if (lockData.state && typeof lockData.state === 'object') {
+            applyServerStateLocal(Object.assign({}, lockData.state, {
+              discovery_json: JSON.stringify(lockedPayload),
+              gates: Object.assign({}, lockData.state.gates || {}, { '01': 'SPECS_LOCKED' })
+            }));
+          } else {
+            saveLocalOnly({
+              discovery_json: JSON.stringify(lockedPayload),
+              gates: { '01': 'SPECS_LOCKED' }
+            });
+          }
           markStage01FactsLocked();
           showToast('Locked ' + qs.length + ' discovery specs into SQLite', 'ok');
         })
