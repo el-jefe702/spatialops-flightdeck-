@@ -2085,7 +2085,7 @@ function hasActiveAuthBanner() {
  const slot = _byId('fd-auth-notification-slot');
  return bar && slot ? Boolean(!bar.hidden && !slot.hidden) : Boolean((bar && !bar.hidden) || (slot && !slot.hidden));
 }
-const _isTmaAuthHost = () => Boolean(_byId('tma-auth-banner') && document.body && document.body.dataset && document.body.dataset.tmaApp === 'true');
+const _isTmaAuthHost = () => Boolean(_byId('tma-auth-banner'));
 function showAuthNotification(status, message, data) {
  const displayText = _formatAuthNotificationText(status, message, data);
  if (_isTmaAuthHost()) return displayText;
@@ -3916,6 +3916,20 @@ function withPendingButton(button, options, asyncFn) {
    throw err;
   });
 }
+const _modalLifecycleListeners = [];
+function onFlightdeckModalLifecycle(listener) {
+ if (typeof listener !== 'function') return function () {};
+ if (_modalLifecycleListeners.indexOf(listener) === -1) _modalLifecycleListeners.push(listener);
+ return function () {
+  const idx = _modalLifecycleListeners.indexOf(listener);
+  if (idx !== -1) _modalLifecycleListeners.splice(idx, 1);
+ };
+}
+function _emitModalLifecycle(phase, detail) {
+ _modalLifecycleListeners.slice().forEach((fn) => {
+  try { fn(phase, detail); } catch (err) { console.warn('[fd] modal lifecycle:', err); }
+ });
+}
 function openFlightdeckModal(options) {
  const opts = options && typeof options === 'object' ? options : {}, previousFocus = opts.triggerEl || (document && document.activeElement) || null;
  const tone = opts.tone || 'primary', btnBase = 'px-lg py-sm rounded border font-label text-label-lg cursor-pointer inline-flex items-center gap-xs ';
@@ -3958,6 +3972,7 @@ function openFlightdeckModal(options) {
    if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onKeyDown, true);
    if (overlay.parentElement && typeof overlay.parentElement.removeChild === 'function') overlay.parentElement.removeChild(overlay);
    else overlay.hidden = true;
+   _emitModalLifecycle('close', { id: modalId, overlay });
    if (previousFocus && typeof previousFocus.focus === 'function') {
     try { previousFocus.focus(); } catch (err) { console.warn('[fd] modal focus:', err); }
    }
@@ -3992,6 +4007,7 @@ function openFlightdeckModal(options) {
   if (typeof opts.onOpen === 'function') {
    opts.onOpen(ctx);
   }
+  _emitModalLifecycle('open', { id: modalId, overlay, close: handleCancel });
   const initialTarget = opts.initialFocus || confirmBtn || cancelBtn || closeBtn;
   if (initialTarget && typeof initialTarget.focus === 'function') {
    try {
@@ -6206,7 +6222,8 @@ if (typeof window !== 'undefined' && window) {
   bindBundleDownloadButton, generateIdempotencyKey, getPendingMutationCount, replayOfflineQueue, refreshIdbQueueCache,
   listUnifiedOfflineQueue, retryOfflineQueueItem, retryAllOfflineQueueItems, discardOfflineQueueItem, openOfflineQueueDrawer,
   flushOfflineQueue, getSyncBadgeState, activeMatterId, getPendingOutboxCount, getSyncStatus, subscribeSyncStatus,
-  getMatterConflict, flushOutbox, clearMatterOutbox, applyRemoteHydration, openFlightdeckModal, getFocusableElements,
+  getMatterConflict, setMatterConflict, setMatterUpdatedAt, getMatterSyncMeta, flushOutbox, clearMatterOutbox,
+  applyRemoteHydration, openFlightdeckModal, onFlightdeckModalLifecycle, getFocusableElements,
   trapTabFocus, computeConflictFieldDiff, openConflictResolutionModal, registerFlightdeckServiceWorker
  });
  window.createAccessibleDialog = createAccessibleDialog;

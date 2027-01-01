@@ -881,3 +881,308 @@ def test_tma_light_theme_conflict_controls_contrast_overrides() -> None:
     assert _contrast_ratio("#0F172A", "#FEF2F2") >= 4.5  # .tma-conflict-banner body copy
     assert _contrast_ratio("#FFFFFF", "#B91C1C") >= 4.5  # .tma-btn-danger on light --tma-danger
     assert _contrast_ratio("#CBD5E1", "#0B0A10") >= 4.5  # .fd-conflict-empty on .fd-conflict-table-wrap
+
+
+def test_tma_draft_persistence_dirty_guards_and_stage00_409_conflict() -> None:
+    """Verify TMA draft save/restore/clear, dirty guards + closing confirmation, base_updated_at, and Stage 00 409."""
+    script = _SHARED_HARNESS + r"""
+(async () => {
+  const sharedStorage = {};
+
+  function buildTmaEnv(opts) {
+    const o = opts || {};
+    const requests = [];
+    const closingCalls = [];
+    const env = makeEnv({ pathname: '/tma.html', search: o.search || '' });
+    // Share localStorage across simulated WebView reloads
+    env.win.localStorage = {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(sharedStorage, k) ? sharedStorage[k] : null; },
+      setItem(k, v) { sharedStorage[k] = String(v); },
+      removeItem(k) { delete sharedStorage[k]; },
+      key(i) { return Object.keys(sharedStorage)[i] || null; },
+      get length() { return Object.keys(sharedStorage).length; }
+    };
+    env.win.history = { replaceState() {} };
+    env.sandbox.history = env.win.history;
+    env.doc.createElementNS = (_ns, tag) => createElement(tag);
+
+    const ids = [
+      'tma-mode-pill', 'tma-mode-pill-text', 'tma-preview-banner',
+      'tma-auth-banner', 'tma-auth-banner-title', 'tma-auth-banner-text',
+      'tma-conflict-banner', 'tma-conflict-banner-text', 'tma-btn-review-conflict',
+      'tma-view-home', 'tma-view-pipeline', 'tma-view-intake', 'tma-view-status',
+      'tma-matters-list', 'tma-matters-count', 'tma-pipeline-matter-title',
+      'tma-pipeline-entity-badge', 'tma-pipeline-iso-badge', 'tma-pipeline-matter-select',
+      'tma-stage-stepper', 'tma-btn-prev-stage', 'tma-btn-next-stage',
+      'tma-stage-action-title', 'tma-stage-action-notes', 'tma-btn-run-stage-action',
+      'tma-deliverables-list', 'tma-site-photos-list', 'tma-photo-count-text',
+      'tma-photo-count-badge', 'tma-stage02c-photo-warning',
+      'tma-intake-form', 'tma-entity-grid', 'tma-intake-iso-badge', 'tma-btn-toggle-isolation',
+      'tma-intake-title', 'tma-intake-scope', 'tma-btn-submit-intake',
+      'tma-diag-api', 'tma-diag-auth', 'tma-diag-telegram', 'tma-diag-queue',
+      'tma-diag-conflict-row', 'tma-diag-conflict', 'tma-btn-status-review-conflict',
+      'tma-btn-sync-queue', 'tma-troubleshoot-card', 'tma-toast'
+    ];
+    ids.forEach((id) => {
+      const el = createElement(id.includes('notes') || id.includes('scope') ? 'textarea' : (id.includes('title') ? 'input' : 'div'));
+      el.id = id;
+      if (id.includes('banner') || id === 'tma-toast') el.hidden = true;
+      env.doc.body.appendChild(el);
+    });
+    env.doc.body.dataset.tmaApp = 'true';
+
+    if (o.inTelegram !== false) {
+      env.win.Telegram = {
+        WebApp: {
+          initData: 'user=%7B%22id%22%3A77%7D&hash=sig',
+          platform: 'ios',
+          ready() {},
+          expand() {},
+          onEvent() {},
+          enableClosingConfirmation() { closingCalls.push('enable'); },
+          disableClosingConfirmation() { closingCalls.push('disable'); },
+          BackButton: { show() {}, hide() {}, onClick() {} },
+          MainButton: { setText() {}, show() {}, hide() {}, onClick() {}, showProgress() {}, hideProgress() {} },
+          HapticFeedback: { impactOccurred() {} }
+        }
+      };
+    }
+
+    env.win.fetch = (url, fetchOpts) => {
+      const method = (fetchOpts && fetchOpts.method) || 'GET';
+      const bodyObj = fetchOpts && typeof fetchOpts.body === 'string' ? JSON.parse(fetchOpts.body) : null;
+      requests.push({ url: String(url), method, body: bodyObj });
+      if (typeof o.fetchHandler === 'function') {
+        const custom = o.fetchHandler(String(url), method, bodyObj);
+        if (custom) return Promise.resolve(custom);
+      }
+      if (String(url).startsWith('/api/matters') && method === 'GET') {
+        return Promise.resolve({
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: () => Promise.resolve([{ matter_id: 'MAT-20261231-101', entity: 'SpatialOps', selectedStage: '00', updated_at: '2026-12-31T10:00:00Z' }]),
+          text: () => Promise.resolve(JSON.stringify([{ matter_id: 'MAT-20261231-101', entity: 'SpatialOps', selectedStage: '00', updated_at: '2026-12-31T10:00:00Z' }]))
+        });
+      }
+      if (String(url).startsWith('/api/state') && method === 'GET') {
+        const stateResp = o.stateResponse || {
+          matter_id: 'MAT-20261231-101',
+          entity: 'SpatialOps',
+          selectedStage: '00',
+          intake_summary: 'Initial brief',
+          updated_at: '2026-12-31T10:00:00Z',
+          gates: {}
+        };
+        return Promise.resolve({
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: () => Promise.resolve(stateResp),
+          text: () => Promise.resolve(JSON.stringify(stateResp))
+        });
+      }
+      if (String(url).startsWith('/api/stage02/files')) {
+        return Promise.resolve({
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: () => Promise.resolve({ files: [] }),
+          text: () => Promise.resolve(JSON.stringify({ files: [] }))
+        });
+      }
+      return Promise.resolve({
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ ok: true, matter_id: 'MAT-20261231-202', updated_at: '2026-12-31T12:00:00Z' }),
+        text: () => Promise.resolve(JSON.stringify({ ok: true, matter_id: 'MAT-20261231-202', updated_at: '2026-12-31T12:00:00Z' }))
+      });
+    };
+
+    env.sandbox.fetch = env.win.fetch;
+    env.sandbox.localStorage = env.win.localStorage;
+    if (env.win.Telegram) env.sandbox.Telegram = env.win.Telegram;
+    vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-core.js', 'utf8'), env.sandbox, { filename: 'flightdeck-core.js' });
+    vm.runInContext(fs.readFileSync(ASSETS + '/flightdeck-tma-app.js', 'utf8'), env.sandbox, { filename: 'flightdeck-tma-app.js' });
+    return { env, requests, closingCalls };
+  }
+
+  // 1. Verify window exports, draft save, dirty guard, and Telegram closing confirmation
+  let failNextPost = false;
+  const run1 = buildTmaEnv({
+    inTelegram: true,
+    fetchHandler(url, method) {
+      if (url === '/api/matters' && method === 'POST' && failNextPost) {
+        return {
+          ok: false, status: 500, headers: { get: () => 'application/json' },
+          json: () => Promise.resolve({ error: 'SERVER_ERROR', message: 'Temporary failure' }),
+          text: () => Promise.resolve(JSON.stringify({ error: 'SERVER_ERROR', message: 'Temporary failure' }))
+        };
+      }
+      return null;
+    }
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const exportsOk = (
+    typeof run1.env.win.setMatterConflict === 'function' &&
+    typeof run1.env.win.setMatterUpdatedAt === 'function' &&
+    typeof run1.env.win.getMatterSyncMeta === 'function'
+  );
+
+  // Type intake fields -> saves draft, marks dirty, enables closing confirmation
+  const titleEl1 = run1.env.doc.getElementById('tma-intake-title');
+  const scopeEl1 = run1.env.doc.getElementById('tma-intake-scope');
+  titleEl1.value = 'Bracket Rev C';
+  titleEl1.dispatch('input');
+  scopeEl1.value = 'CNC 6061 aluminum bracket';
+  scopeEl1.dispatch('input');
+  const dirtyAfterIntakeInput = run1.env.win.hasUnsavedChanges();
+
+  // Failed intake submit must NOT clear inputs or draft
+  failNextPost = true;
+  run1.env.doc.getElementById('tma-intake-form').dispatch('submit');
+  await new Promise((r) => setTimeout(r, 30));
+  const intakeKeptOnError = titleEl1.value === 'Bracket Rev C' && Boolean(run1.env.win.loadDraft('tma_intake', 'form'));
+
+  // Load matter detail -> syncs updated_at via setMatterUpdatedAt
+  await run1.env.win.FlightDeckTmaApp.loadMatterDetail('MAT-20261231-101');
+  const syncedUpdatedAt = run1.env.win.getMatterSyncMeta('MAT-20261231-101').updated_at;
+
+  // Type Stage 00 notes -> saved per matter+stage, survives renderPipelineView re-render
+  const notesEl1 = run1.env.doc.getElementById('tma-stage-action-notes');
+  notesEl1.value = 'Stage 00 field measurement notes';
+  notesEl1.dispatch('input');
+  // Trigger pipeline re-render on same matter+stage (e.g., via activeMatter update)
+  await run1.env.win.FlightDeckTmaApp.loadMatterDetail('MAT-20261231-101');
+  const notesSurvivedRerender = notesEl1.value === 'Stage 00 field measurement notes';
+
+  // 2. Simulate WebView reload -> intake draft and stage 00 note draft restore cleanly
+  let statePostMode = '409';
+  const run2 = buildTmaEnv({
+    inTelegram: true,
+    fetchHandler(url, method, body) {
+      if (url === '/api/state' && method === 'POST' && statePostMode === '409') {
+        const conflictBody = {
+          code: 'STATE_CONFLICT',
+          error: 'STATE_CONFLICT',
+          message: 'Matter updated by another session',
+          base_updated_at: body && body.base_updated_at,
+          server_updated_at: '2026-12-31T10:30:00Z',
+          server_state: {
+            matter_id: 'MAT-20261231-101',
+            entity: 'SpatialOps',
+            selectedStage: '00',
+            intake_summary: 'Desktop edited brief',
+            updated_at: '2026-12-31T10:30:00Z',
+            gates: { '00': 'OPEN' }
+          }
+        };
+        return {
+          ok: false, status: 409, headers: { get: () => 'application/json' },
+          json: () => Promise.resolve(conflictBody),
+          text: () => Promise.resolve(JSON.stringify(conflictBody))
+        };
+      }
+      return null;
+    }
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const restoredTitle = run2.env.doc.getElementById('tma-intake-title').value;
+  const restoredScope = run2.env.doc.getElementById('tma-intake-scope').value;
+  const dirtyAfterReload = run2.env.win.hasUnsavedChanges();
+
+  // Submit intake successfully -> clears inputs and intake draft
+  run2.env.doc.getElementById('tma-intake-form').dispatch('submit');
+  await new Promise((r) => setTimeout(r, 30));
+  const intakeClearedOnSuccess = (
+    run2.env.doc.getElementById('tma-intake-title').value === '' &&
+    run2.env.doc.getElementById('tma-intake-scope').value === '' &&
+    run2.env.win.loadDraft('tma_intake', 'form') === null
+  );
+
+  // Switch back to MAT-20261231-101 -> restores Stage 00 note draft
+  await run2.env.win.FlightDeckTmaApp.loadMatterDetail('MAT-20261231-101');
+  const notesEl2 = run2.env.doc.getElementById('tma-stage-action-notes');
+  const restoredStageNotes = notesEl2.value;
+
+  // Execute Stage 00 action -> sends base_updated_at and receives HTTP 409 STATE_CONFLICT
+  run2.env.doc.getElementById('tma-btn-run-stage-action').click();
+  await new Promise((r) => setTimeout(r, 40));
+
+  const stage00ConflictPost = run2.requests.find((r) => r.url === '/api/state' && r.method === 'POST');
+  const notesIntactAfter409 = notesEl2.value === 'Stage 00 field measurement notes';
+  const draftIntactAfter409 = Boolean(run2.env.win.loadDraft('MAT-20261231-101', 'tma_stage_notes_00'));
+  const conflictRecord = run2.env.win.getMatterConflict('MAT-20261231-101');
+  const conflictBannerVisible = run2.env.doc.getElementById('tma-conflict-banner').hidden === false;
+  const conflictModalOpen = Boolean(run2.env.doc.getElementById('fd-conflict-modal'));
+
+  // Now allow Stage 00 POST to succeed -> clears notes, clears draft, disables closing confirmation
+  statePostMode = 'ok';
+  run2.env.doc.getElementById('tma-btn-run-stage-action').click();
+  await new Promise((r) => setTimeout(r, 40));
+  const notesClearedAfterOk = notesEl2.value === '';
+  const draftClearedAfterOk = run2.env.win.loadDraft('MAT-20261231-101', 'tma_stage_notes_00') === null;
+  const dirtyAfterAllCleared = run2.env.win.hasUnsavedChanges();
+
+  // 3. Omit base_updated_at only when no updated_at exists, and guard closing confirmation in desktop preview mode
+  const run3 = buildTmaEnv({
+    inTelegram: false,
+    stateResponse: { matter_id: 'MAT-20261231-303', entity: 'SpatialOps', selectedStage: '00', gates: {} }
+  });
+  await new Promise((r) => setTimeout(r, 30));
+  await run3.env.win.FlightDeckTmaApp.loadMatterDetail('MAT-20261231-303');
+  const notesEl3 = run3.env.doc.getElementById('tma-stage-action-notes');
+  notesEl3.value = 'Preview mode note';
+  notesEl3.dispatch('input');
+  run3.env.doc.getElementById('tma-btn-run-stage-action').click();
+  await new Promise((r) => setTimeout(r, 30));
+  const noTsPost = run3.requests.find((r) => r.url === '/api/state' && r.method === 'POST');
+  const omittedBaseUpdatedAt = Boolean(noTsPost && noTsPost.body && !Object.prototype.hasOwnProperty.call(noTsPost.body, 'base_updated_at'));
+
+  process.stdout.write(JSON.stringify({
+    exportsOk,
+    dirtyAfterIntakeInput,
+    run1ClosingCalls: run1.closingCalls,
+    intakeKeptOnError,
+    syncedUpdatedAt,
+    notesSurvivedRerender,
+    restoredTitle,
+    restoredScope,
+    dirtyAfterReload,
+    intakeClearedOnSuccess,
+    restoredStageNotes,
+    sentBaseUpdatedAt: stage00ConflictPost && stage00ConflictPost.body ? stage00ConflictPost.body.base_updated_at : null,
+    notesIntactAfter409,
+    draftIntactAfter409,
+    hasConflictRecord: Boolean(conflictRecord && conflictRecord.serverUpdatedAt === '2026-12-31T10:30:00Z'),
+    conflictBannerVisible,
+    conflictModalOpen,
+    notesClearedAfterOk,
+    draftClearedAfterOk,
+    dirtyAfterAllCleared,
+    run2ClosingCalls: run2.closingCalls,
+    omittedBaseUpdatedAt,
+    previewClosingCalls: run3.closingCalls
+  }) + '\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["exportsOk"] is True
+    assert out["dirtyAfterIntakeInput"] is True
+    assert "enable" in out["run1ClosingCalls"]
+    assert out["intakeKeptOnError"] is True
+    assert out["syncedUpdatedAt"] == "2026-12-31T10:00:00Z"
+    assert out["notesSurvivedRerender"] is True
+    assert out["restoredTitle"] == "Bracket Rev C"
+    assert out["restoredScope"] == "CNC 6061 aluminum bracket"
+    assert out["dirtyAfterReload"] is True
+    assert out["intakeClearedOnSuccess"] is True
+    assert out["restoredStageNotes"] == "Stage 00 field measurement notes"
+    assert out["sentBaseUpdatedAt"] == "2026-12-31T10:00:00Z"
+    assert out["notesIntactAfter409"] is True
+    assert out["draftIntactAfter409"] is True
+    assert out["hasConflictRecord"] is True
+    assert out["conflictBannerVisible"] is True
+    assert out["conflictModalOpen"] is True
+    assert out["notesClearedAfterOk"] is True
+    assert out["draftClearedAfterOk"] is True
+    assert out["dirtyAfterAllCleared"] is False
+    assert "disable" in out["run2ClosingCalls"]
+    assert out["omittedBaseUpdatedAt"] is True
+    assert out["previewClosingCalls"] == []
+

@@ -2039,3 +2039,467 @@ win.self = win;
         check=False,
     )
     assert proc.returncode == 0, f"Node closeout/preview test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_tma_back_stack_lifo_and_auth_banner_suppression() -> None:
+    """Verify LIFO BackButton overlay dismissal and duplicate desktop auth banner suppression on TMA."""
+    import shutil
+
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node runtime is required for TMA back stack & auth tests"
+
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const corePath = process.argv[1];
+const tmaAppPath = process.argv[2];
+
+function makeClassList(el) {
+  return {
+    add(...cls) {
+      const s = new Set((el.className || '').split(/\s+/).filter(Boolean));
+      cls.forEach((c) => s.add(c));
+      el.className = Array.from(s).join(' ');
+    },
+    remove(...cls) {
+      const s = new Set((el.className || '').split(/\s+/).filter(Boolean));
+      cls.forEach((c) => s.delete(c));
+      el.className = Array.from(s).join(' ');
+    },
+    toggle(c, force) {
+      const has = this.contains(c);
+      const next = force !== undefined ? Boolean(force) : !has;
+      if (next) this.add(c); else this.remove(c);
+      return next;
+    },
+    contains(c) {
+      return (el.className || '').split(/\s+/).includes(c);
+    }
+  };
+}
+
+function buildDom(includeTmaBanner) {
+  const byId = {};
+  const docListeners = {};
+  const winListeners = {};
+  let focusedEl = null;
+
+  function makeEl(tag, id) {
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: id || '',
+      className: '',
+      value: '',
+      type: '',
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      style: { setProperty() {} },
+      attributes: {},
+      children: [],
+      parentElement: null,
+      listeners: {},
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] !== undefined ? this.attributes[k] : null; },
+      removeAttribute(k) { delete this.attributes[k]; },
+      appendChild(child) {
+        if (child.parentElement && child.parentElement.removeChild) child.parentElement.removeChild(child);
+        child.parentElement = this;
+        this.children.push(child);
+        if (child.id) byId[child.id] = child;
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parentElement && child.parentElement.removeChild) child.parentElement.removeChild(child);
+        child.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        if (child.id) byId[child.id] = child;
+        return child;
+      },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        if (child) child.parentElement = null;
+        return child;
+      },
+      contains(node) {
+        if (node === this) return true;
+        return this.children.some((c) => c.contains && c.contains(node));
+      },
+      addEventListener(evt, fn) {
+        if (!this.listeners[evt]) this.listeners[evt] = [];
+        this.listeners[evt].push(fn);
+      },
+      removeEventListener(evt, fn) {
+        if (!this.listeners[evt]) return;
+        this.listeners[evt] = this.listeners[evt].filter((f) => f !== fn);
+      },
+      dispatch(evt, extra) {
+        const list = (this.listeners[evt] || []).slice();
+        const ev = Object.assign({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} }, extra || {});
+        list.forEach((fn) => fn.call(this, ev));
+      },
+      click() { this.dispatch('click'); },
+      focus() { focusedEl = this; },
+      querySelector(sel) { return findAll(this, sel)[0] || null; },
+      querySelectorAll(sel) { return findAll(this, sel); },
+      closest() { return null; }
+    };
+    el.classList = makeClassList(el);
+    let _text = '';
+    Object.defineProperty(el, 'textContent', {
+      configurable: true,
+      get() { return _text; },
+      set(v) { _text = String(v == null ? '' : v); this.children = []; }
+    });
+    if (id) byId[id] = el;
+    return el;
+  }
+
+  function matches(el, sel) {
+    if (!el) return false;
+    if (sel.startsWith('#')) return el.id === sel.slice(1);
+    if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+    if (sel.includes('[')) {
+      const m = sel.match(/\[([a-z0-9-]+)(?:=["']?([^"'\]]+)["']?)?\]/i);
+      if (m) {
+        const attrVal = el.attributes[m[1]];
+        if (m[2] !== undefined) return String(attrVal) === m[2];
+        return attrVal !== undefined;
+      }
+    }
+    return el.tagName === sel.toUpperCase();
+  }
+
+  function findAll(root, sel) {
+    const out = [];
+    (function walk(node) {
+      if (!node || !node.children) return;
+      for (const c of node.children) {
+        if (matches(c, sel)) out.push(c);
+        walk(c);
+      }
+    })(root);
+    return out;
+  }
+
+  const body = makeEl('body');
+  const mainEl = makeEl('main', 'main-content');
+  body.appendChild(mainEl);
+  if (includeTmaBanner) {
+    body.dataset.tmaApp = 'true';
+    const authBanner = makeEl('div', 'tma-auth-banner');
+    authBanner.hidden = true;
+    authBanner.appendChild(makeEl('strong', 'tma-auth-banner-title'));
+    authBanner.appendChild(makeEl('span', 'tma-auth-banner-text'));
+    authBanner.appendChild(makeEl('button', 'tma-btn-auth-reopen'));
+    authBanner.appendChild(makeEl('button', 'tma-btn-auth-token'));
+    authBanner.appendChild(makeEl('button', 'tma-btn-auth-dismiss'));
+    mainEl.appendChild(authBanner);
+  }
+  [
+    'tma-view-home', 'tma-view-pipeline', 'tma-view-intake', 'tma-view-status',
+    'tma-matters-list', 'tma-matters-count', 'tma-pipeline-matter-select',
+    'tma-pipeline-matter-title', 'tma-pipeline-entity-badge', 'tma-pipeline-iso-badge',
+    'tma-stage-stepper', 'tma-stage-action-title', 'tma-btn-run-stage-action',
+    'tma-btn-prev-stage', 'tma-btn-next-stage', 'tma-stage-action-notes',
+    'tma-deliverables-list', 'tma-site-photos-list', 'tma-photo-count-text',
+    'tma-photo-count-badge', 'tma-stage02c-photo-warning', 'tma-toast',
+    'tma-conflict-banner', 'tma-conflict-banner-text', 'tma-diag-conflict-row',
+    'tma-diag-conflict', 'tma-btn-status-review-conflict', 'tma-diag-queue',
+    'tma-diag-api', 'tma-diag-auth', 'tma-diag-telegram', 'tma-troubleshoot-card',
+    'tma-btn-toggle-help', 'tma-mode-pill', 'tma-mode-pill-text', 'tma-preview-banner',
+    'tma-intake-title', 'tma-intake-scope', 'tma-entity-grid', 'tma-intake-iso-badge',
+    'tma-btn-toggle-isolation', 'tma-btn-sync-queue'
+  ].forEach((id) => {
+    const el = makeEl('div', id);
+    if (id.includes('banner') || id === 'tma-toast') el.hidden = true;
+    mainEl.appendChild(el);
+  });
+
+  const previewModal = makeEl('div', 'tma-photo-preview-modal');
+  previewModal.hidden = true;
+  previewModal.appendChild(makeEl('h2', 'tma-photo-preview-title'));
+  previewModal.appendChild(makeEl('span', 'tma-photo-preview-meta'));
+  previewModal.appendChild(makeEl('img', 'tma-photo-preview-img'));
+  previewModal.appendChild(makeEl('button', 'tma-photo-preview-close'));
+  previewModal.appendChild(makeEl('button', 'tma-photo-preview-done'));
+  previewModal.appendChild(makeEl('button', 'tma-photo-preview-prev'));
+  previewModal.appendChild(makeEl('button', 'tma-photo-preview-next'));
+  previewModal.appendChild(makeEl('span', 'tma-photo-preview-counter'));
+  previewModal.appendChild(makeEl('button', 'tma-photo-preview-delete'));
+  body.appendChild(previewModal);
+
+  const doc = {
+    readyState: 'complete',
+    body,
+    documentElement: { dataset: {}, style: { setProperty() {} }, classList: makeClassList({ className: '' }) },
+    get activeElement() { return focusedEl; },
+    getElementById(id) {
+      if (byId[id]) {
+        if (body.contains(byId[id]) || byId[id] === body) return byId[id];
+      }
+      return findAll(body, '#' + id)[0] || null;
+    },
+    createElement(tag) { return makeEl(tag); },
+    createElementNS(_ns, tag) { return makeEl(tag); },
+    querySelector(sel) { return findAll(body, sel)[0] || null; },
+    querySelectorAll(sel) { return findAll(body, sel); },
+    addEventListener(evt, fn) {
+      if (!docListeners[evt]) docListeners[evt] = [];
+      docListeners[evt].push(fn);
+    },
+    removeEventListener(evt, fn) {
+      if (!docListeners[evt]) return;
+      docListeners[evt] = docListeners[evt].filter((f) => f !== fn);
+    },
+    dispatchKeydown(key) {
+      const list = (docListeners.keydown || []).slice();
+      const ev = { key, preventDefault() {}, stopPropagation() {} };
+      list.forEach((fn) => fn(ev));
+    }
+  };
+
+  return { body, doc, byId, winListeners, getFocused: () => focusedEl };
+}
+
+async function runTests() {
+  // === Part 1: TMA LIFO BackButton stack + auth banner suppression ===
+  const dom = buildDom(true);
+  const storage = {};
+  const sessionStore = {};
+  const backButtonEvents = [];
+  let backClickCb = null;
+  let backVisible = false;
+  let nextApiStatus = 200;
+
+  const tg = {
+    initData: 'user=%7B%22id%22%3A777%7D&hash=abc',
+    platform: 'ios',
+    colorScheme: 'dark',
+    ready() {},
+    expand() {},
+    onEvent() {},
+    close() {},
+    BackButton: {
+      show() { backVisible = true; backButtonEvents.push('show'); },
+      hide() { backVisible = false; backButtonEvents.push('hide'); },
+      onClick(fn) { backClickCb = fn; }
+    },
+    MainButton: { setText() {}, show() {}, hide() {}, onClick() {}, showProgress() {}, hideProgress() {} },
+    HapticFeedback: { impactOccurred() {} }
+  };
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URLSearchParams,
+    Promise,
+    JSON,
+    Math,
+    Date,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    document: dom.doc,
+    navigator: { onLine: true },
+    location: { pathname: '/tma.html', search: '', hash: '', hostname: 'localhost', href: 'http://localhost/tma.html', reload() {} },
+    history: { replaceState() {} },
+    localStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null; },
+      setItem(k, v) { storage[k] = String(v); },
+      removeItem(k) { delete storage[k]; },
+      key(i) { return Object.keys(storage)[i] || null; },
+      get length() { return Object.keys(storage).length; }
+    },
+    sessionStorage: {
+      getItem(k) { return Object.prototype.hasOwnProperty.call(sessionStore, k) ? sessionStore[k] : null; },
+      setItem(k, v) { sessionStore[k] = String(v); },
+      removeItem(k) { delete sessionStore[k]; }
+    },
+    Telegram: { WebApp: tg },
+    addEventListener(evt, fn) {
+      if (!dom.winListeners[evt]) dom.winListeners[evt] = [];
+      dom.winListeners[evt].push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() {},
+    CustomEvent: function (name, detail) { return { type: name, detail }; },
+    fetch(url) {
+      if (nextApiStatus === 401) {
+        return Promise.resolve({
+          ok: false,
+          status: 401,
+          headers: { get: () => 'application/json' },
+          json: () => Promise.resolve({ code: 'TELEGRAM_INIT_DATA_EXPIRED', error: 'TELEGRAM_INIT_DATA_EXPIRED', message: 'Telegram session expired. Reopen FlightDeck from Telegram.' }),
+          text: () => Promise.resolve(JSON.stringify({ code: 'TELEGRAM_INIT_DATA_EXPIRED', error: 'TELEGRAM_INIT_DATA_EXPIRED', message: 'Telegram session expired. Reopen FlightDeck from Telegram.' }))
+        });
+      }
+      if (nextApiStatus === 403) {
+        return Promise.resolve({
+          ok: false,
+          status: 403,
+          headers: { get: () => 'application/json' },
+          json: () => Promise.resolve({ error: 'FORBIDDEN', message: 'Telegram account is not authorized.' }),
+          text: () => Promise.resolve(JSON.stringify({ error: 'FORBIDDEN', message: 'Telegram account is not authorized.' }))
+        });
+      }
+      if (String(url).startsWith('/api/matters')) {
+        return Promise.resolve({
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: () => Promise.resolve([{ matter_id: 'MAT-20261231-001', entity: 'SpatialOps', selectedStage: '00', updated_at: '2026-12-31T01:00:00Z' }]),
+          text: () => Promise.resolve(JSON.stringify([{ matter_id: 'MAT-20261231-001', entity: 'SpatialOps', selectedStage: '00', updated_at: '2026-12-31T01:00:00Z' }]))
+        });
+      }
+      return Promise.resolve({
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: () => Promise.resolve({ matter_id: 'MAT-20261231-001', files: [{ name: 'site_01.jpg', bytes: 1024 }] }),
+        text: () => Promise.resolve(JSON.stringify({ matter_id: 'MAT-20261231-001', files: [{ name: 'site_01.jpg', bytes: 1024 }] }))
+      });
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(corePath, 'utf8'), sandbox, { filename: 'flightdeck-core.js' });
+  vm.runInContext(fs.readFileSync(tmaAppPath, 'utf8'), sandbox, { filename: 'flightdeck-tma-app.js' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const app = sandbox.FlightDeckTmaApp;
+  assert.ok(typeof backClickCb === 'function', 'tg.BackButton.onClick must be wired');
+  assert.strictEqual(app.state.view, 'home');
+  assert.strictEqual(backVisible, false, 'BackButton should be hidden on home with no open overlays');
+
+  // 1. Opening a shared modal while on home shows BackButton; firing BackButton closes modal & hides BackButton without changing view
+  const homeTrigger = dom.doc.createElement('button');
+  sandbox.openOfflineQueueDrawer({ triggerEl: homeTrigger });
+  assert.ok(dom.doc.getElementById('fd-offline-queue-drawer'), 'Offline queue drawer should mount');
+  assert.strictEqual(backVisible, true, 'BackButton must show on home when shared modal is open');
+  assert.strictEqual(app.hasOpenOverlay(), true);
+
+  backClickCb();
+  assert.strictEqual(dom.doc.getElementById('fd-offline-queue-drawer'), null, 'BackButton must close offline queue drawer');
+  assert.strictEqual(app.state.view, 'home', 'state.view must stay home');
+  assert.strictEqual(app.hasOpenOverlay(), false);
+  assert.strictEqual(backVisible, false, 'BackButton must hide on home after modal closes');
+
+  // 2. Navigate home -> pipeline, test nested LIFO overlays (#fd-offline-queue-drawer -> #fd-conflict-modal)
+  app.switchView('pipeline');
+  assert.strictEqual(app.state.view, 'pipeline');
+  assert.deepStrictEqual(Array.from(app.state.viewHistory), ['home']);
+  assert.strictEqual(backVisible, true);
+
+  sandbox.openOfflineQueueDrawer({ triggerEl: homeTrigger });
+  sandbox.openConflictResolutionModal({ matterId: 'MAT-20261231-001', triggerEl: homeTrigger });
+  assert.ok(dom.doc.getElementById('fd-offline-queue-drawer'));
+  assert.ok(dom.doc.getElementById('fd-conflict-modal'));
+
+  // First Back tap closes topmost (#fd-conflict-modal) only
+  backClickCb();
+  assert.strictEqual(dom.doc.getElementById('fd-conflict-modal'), null, 'First Back must close conflict modal');
+  assert.ok(dom.doc.getElementById('fd-offline-queue-drawer'), 'Offline queue drawer must remain open after first Back');
+  assert.strictEqual(app.state.view, 'pipeline');
+  assert.deepStrictEqual(Array.from(app.state.viewHistory), ['home']);
+
+  // Second Back tap closes #fd-offline-queue-drawer only
+  backClickCb();
+  assert.strictEqual(dom.doc.getElementById('fd-offline-queue-drawer'), null, 'Second Back must close offline queue drawer');
+  assert.strictEqual(app.state.view, 'pipeline');
+  assert.deepStrictEqual(Array.from(app.state.viewHistory), ['home']);
+
+  // 3. Closing via Close button, backdrop click, and Escape removes stack entry so next Back navigates views
+  sandbox.openOfflineQueueDrawer({ triggerEl: homeTrigger });
+  const closeBtn = dom.doc.getElementById('fd-offline-queue-drawer').querySelector('.fd-modal-close');
+  closeBtn.click();
+  assert.strictEqual(app.hasOpenOverlay(), false, 'Close button must remove overlay from back stack');
+
+  sandbox.openConflictResolutionModal({ matterId: 'MAT-20261231-001', triggerEl: homeTrigger });
+  const conflictOverlay = dom.doc.getElementById('fd-conflict-modal');
+  conflictOverlay.dispatch('click', { target: conflictOverlay });
+  assert.strictEqual(app.hasOpenOverlay(), false, 'Backdrop click must remove overlay from back stack');
+
+  sandbox.openOfflineQueueDrawer({ triggerEl: homeTrigger });
+  dom.doc.dispatchKeydown('Escape');
+  assert.strictEqual(app.hasOpenOverlay(), false, 'Escape key must remove overlay from back stack');
+
+  // Now BackButton pops viewHistory and returns to home
+  backClickCb();
+  assert.strictEqual(app.state.view, 'home', 'BackButton with no overlays must navigate to home');
+  assert.deepStrictEqual(Array.from(app.state.viewHistory), []);
+  await new Promise((r) => setTimeout(r, 20));
+
+  // 4. Expired Telegram session (HTTP 401 TELEGRAM_INIT_DATA_EXPIRED) & HTTP 403 on TMA:
+  //    shows #tma-auth-banner, clears credentials, and does NOT mount/show #flightdeck-auth-banner
+  sandbox.setAuthToken('stale-api-token-123');
+  assert.strictEqual(sandbox.getAuthToken(), 'stale-api-token-123');
+  nextApiStatus = 401;
+  await app.loadMatters();
+  assert.strictEqual(sandbox.getAuthToken(), '', '401 must still clearAuthCredentials()');
+  assert.strictEqual(dom.byId['tma-auth-banner'].hidden, false, '#tma-auth-banner must unhide on 401');
+  const deskBanner401 = dom.doc.getElementById('flightdeck-auth-banner');
+  assert.ok(!deskBanner401 || deskBanner401.hidden === true, '#flightdeck-auth-banner must remain unmounted or hidden on TMA 401');
+
+  nextApiStatus = 403;
+  await app.loadMatters();
+  assert.strictEqual(dom.byId['tma-auth-banner'].hidden, false, '#tma-auth-banner must stay visible on 403');
+  const deskBanner403 = dom.doc.getElementById('flightdeck-auth-banner');
+  assert.ok(!deskBanner403 || deskBanner403.hidden === true, '#flightdeck-auth-banner must remain unmounted or hidden on TMA 403');
+
+  // 5. Clicking #tma-btn-auth-token opens #fd-auth-signin-drawer and focuses #fd-auth-token-input
+  dom.byId['tma-btn-auth-token'].click();
+  const signinDrawer = dom.doc.getElementById('fd-auth-signin-drawer');
+  const tokenInput = dom.doc.getElementById('fd-auth-token-input');
+  const deskBannerAfterDrawer = dom.doc.getElementById('flightdeck-auth-banner');
+  assert.ok(signinDrawer && signinDrawer.hidden === false, '#fd-auth-signin-drawer must open on #tma-btn-auth-token click');
+  assert.strictEqual(dom.getFocused(), tokenInput, '#fd-auth-token-input must receive focus');
+  assert.ok(!deskBannerAfterDrawer || deskBannerAfterDrawer.hidden === true, '#flightdeck-auth-banner must stay hidden on TMA');
+
+  // === Part 2: Desktop page (no #tma-auth-banner) still mounts and shows #flightdeck-auth-banner ===
+  const deskDom = buildDom(false);
+  const deskSandbox = {
+    console, setTimeout, clearTimeout, URLSearchParams, Promise, JSON, Math, Date, Object, Array, Number, String, Boolean,
+    document: deskDom.doc,
+    navigator: { onLine: true },
+    location: { pathname: '/', search: '', hash: '', hostname: 'localhost', href: 'http://localhost/' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {}, key: () => null, length: 0 },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    addEventListener() {}, removeEventListener() {}, dispatchEvent() {},
+    fetch: () => Promise.resolve({
+      ok: false, status: 401, headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ error: 'UNAUTHORIZED', message: 'Sign in required' }),
+      text: () => Promise.resolve(JSON.stringify({ error: 'UNAUTHORIZED', message: 'Sign in required' }))
+    })
+  };
+  deskSandbox.window = deskSandbox;
+  deskSandbox.globalThis = deskSandbox;
+  deskSandbox.self = deskSandbox;
+  vm.createContext(deskSandbox);
+  vm.runInContext(fs.readFileSync(corePath, 'utf8'), deskSandbox, { filename: 'flightdeck-core.js' });
+  await deskSandbox.apiFetch('/api/matters');
+  const desktopBanner = deskDom.doc.getElementById('flightdeck-auth-banner');
+  assert.ok(desktopBanner && desktopBanner.hidden === false, 'Desktop page must still mount and show #flightdeck-auth-banner on 401');
+
+  console.log('OK: TMA back stack LIFO and auth banner suppression passed');
+}
+
+runTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(ASSETS_DIR / "flightdeck-core.js"), str(ASSETS_DIR / "flightdeck-tma-app.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node TMA back stack/auth test failed:\n{proc.stdout}\n{proc.stderr}"
+
