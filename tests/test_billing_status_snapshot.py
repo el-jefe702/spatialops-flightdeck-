@@ -109,9 +109,9 @@ def _legacy_expected_status(tenant_id: str, entity: str, now_ts: float) -> Dict[
     return merged_status
 
 
-def _seed_sample_tenant_data(tenant_id: str) -> None:
+def _seed_sample_tenant_data(tenant_id: str, *, billing_period: str | None = None) -> None:
     now = db.utc_now()
-    period = db.current_billing_period()
+    period = billing_period or db.current_billing_period()
     with db.get_conn() as conn:
         conn.execute(
             "INSERT OR IGNORE INTO tenants (tenant_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
@@ -149,7 +149,8 @@ def test_billing_status_active_plan_query_budget_and_payload_equivalence(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     tid = "tenant-active"
-    _seed_sample_tenant_data(tid)
+    fixed_now = 1798365600.0
+    _seed_sample_tenant_data(tid, billing_period=db.current_billing_period(fixed_now))
     db.upsert_subscription(
         tid,
         plan_id="fieldit_pro",
@@ -160,7 +161,6 @@ def test_billing_status_active_plan_query_budget_and_payload_equivalence(
         last_synced_at=db.utc_now(),
     )
 
-    fixed_now = 1798365600.0
     monkeypatch.setattr(flightdeck_app.time, "time", lambda: fixed_now)
 
     expected = _legacy_expected_status(tid, "FieldIT", fixed_now)
@@ -189,7 +189,8 @@ def test_billing_status_inactive_plan_fallback_stays_in_single_transaction(
 ) -> None:
     _init_temp_db(monkeypatch, tmp_path)
     tid = "tenant-legacy-plan"
-    _seed_sample_tenant_data(tid)
+    fixed_now = 1798365600.0
+    _seed_sample_tenant_data(tid, billing_period=db.current_billing_period(fixed_now))
     now = db.utc_now()
     with db.get_conn() as conn:
         conn.execute(
@@ -218,7 +219,6 @@ def test_billing_status_inactive_plan_fallback_stays_in_single_transaction(
         last_synced_at=now,
     )
 
-    fixed_now = 1798365600.0
     monkeypatch.setattr(flightdeck_app.time, "time", lambda: fixed_now)
 
     expected = _legacy_expected_status(tid, "FieldIT", fixed_now)
