@@ -169,6 +169,8 @@ def test_release_workflow_permissions_pins_and_steps():
     assert "tests" not in staged_dirs
 
     expected_container_checks = (
+        "docker compose --env-file .env.example config --quiet",
+        "python3 scripts/check_n8n_drift.py n8n --repo-root .",
         "typst --version",
         "0.15.1",
         "tests/test_doc_helpers.py",
@@ -497,11 +499,75 @@ def test_release_workflow_stages_required_docker_and_compose_paths():
         f"Git-tracked docker-compose.yml bind mounts missing from release.yml staging: {missing_compose_mounts}"
     )
 
-    # 3. .dockerignore must be staged so tarball docker build matches repo context rules
-    assert (ROOT / ".dockerignore").is_file()
-    assert _is_path_staged(".dockerignore", staged_files, staged_dirs), (
-        ".dockerignore must be staged in release.yml"
+    # 3. .dockerignore and operator deployment files must be staged while dev/test files remain excluded
+    for required_file in (".dockerignore", ".env.example", "README.md"):
+        assert (ROOT / required_file).is_file(), f"Required release file missing in repo: {required_file}"
+        assert _is_path_staged(required_file, staged_files, staged_dirs), (
+            f"{required_file} must be staged in release.yml"
+        )
+    for required_dir in ("n8n", "mcp"):
+        assert (ROOT / required_dir).is_dir(), f"Required release directory missing in repo: {required_dir}"
+        assert _is_path_staged(required_dir, staged_files, staged_dirs), (
+            f"{required_dir}/ must be staged in release.yml"
+        )
+    assert "requirements-dev.txt" not in staged_files
+    assert "tests" not in staged_dirs
+
+
+def _extract_n8n_live_parity_script(workflow_text: str) -> str:
+    match = re.search(
+        r"      - name: Verify live n8n workflow parity\n"
+        r"(?:        if: .*\n)?"
+        r"        shell: bash\n"
+        r"        env:\n"
+        r"(?:          .*\n)+?"
+        r"        run: \|\n"
+        r"((?:          .*\n|\n)+?)"
+        r"(?=\n  [A-Za-z0-9_-]+:|\n      - name: |\Z)",
+        workflow_text,
     )
+    assert match, "Could not locate Verify live n8n workflow parity script"
+    lines = match.group(1).splitlines()
+    return "\n".join(line[10:] if line.startswith(" " * 10) else line for line in lines) + "\n"
+
+
+def test_live_n8n_parity_steps_fail_closed_on_protected_runs():
+    release_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    release_script = _extract_n8n_live_parity_script(release_text)
+
+    # Release workflow must always fail closed (exit 1) when N8N_API_URL or N8N_API_KEY is missing/blank
+    for api_url, api_key in (("", ""), ("https://n8n.example.com", ""), ("", "secret"), ("   ", "   ")):
+        env = os.environ.copy()
+        env["N8N_API_URL"] = api_url
+        env["N8N_API_KEY"] = api_key
+        res = subprocess.run(["bash", "-c", release_script], cwd=ROOT, env=env, capture_output=True, text=True)
+        assert res.returncode == 1, f"Expected release parity step to exit 1, got {res.returncode}: {res.stdout}{res.stderr}"
+        assert "::error::" in res.stderr
+
+    # CI workflow keeps pull_request runs excluded via step if: and fails closed on primary repo protected runs
+    ci_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
+    ci_n8n_job = _extract_workflow_jobs(ci_text)["n8n-drift-check"]
+    assert (
+        "if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'"
+        in ci_n8n_job
+    )
+    ci_script = _extract_n8n_live_parity_script(ci_text)
+
+    env_primary = os.environ.copy()
+    env_primary["GITHUB_REPOSITORY"] = "el-jefe702/spatialops-flightdeck-"
+    env_primary["N8N_API_URL"] = ""
+    env_primary["N8N_API_KEY"] = ""
+    res_primary = subprocess.run(["bash", "-c", ci_script], cwd=ROOT, env=env_primary, capture_output=True, text=True)
+    assert res_primary.returncode == 1, res_primary.stdout + res_primary.stderr
+    assert "::error::" in res_primary.stderr
+
+    env_fork = os.environ.copy()
+    env_fork["GITHUB_REPOSITORY"] = "contributor-fork/spatialops-flightdeck-"
+    env_fork["N8N_API_URL"] = ""
+    env_fork["N8N_API_KEY"] = ""
+    res_fork = subprocess.run(["bash", "-c", ci_script], cwd=ROOT, env=env_fork, capture_output=True, text=True)
+    assert res_fork.returncode == 0, res_fork.stdout + res_fork.stderr
+    assert "::notice::" in res_fork.stdout
 
 
 def test_docker_compose_pins_cloudflared_with_digest_and_no_latest():
