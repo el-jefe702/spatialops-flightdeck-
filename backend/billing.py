@@ -1272,7 +1272,7 @@ def get_billing_status(
                 resolved_plans = db.list_plans(active_only=True) if resolved_plans is _UNSET else resolved_plans
                 sub = db.get_subscription(tid) if sub is _UNSET else sub
                 resolved_plan = (db.get_plan(sub["plan_code"]) if sub else None) if resolved_plan is _UNSET else resolved_plan
-                resolved_summary = db.get_usage_summary(tid) if resolved_summary is _UNSET else resolved_summary
+                resolved_summary = db.get_usage_summary(tid, month_prefix=period) if resolved_summary is _UNSET else resolved_summary
     else:
         tid = normalize_tenant_id(tenant_id)
         sub = db.get_subscription(tid) if sub is _UNSET else sub
@@ -1280,7 +1280,7 @@ def get_billing_status(
         resolved_monthly = db.get_monthly_usage(tid, billing_period=period) if resolved_monthly is _UNSET else resolved_monthly
         if resolved_mode == "unified":
             resolved_plans = db.list_plans(active_only=True) if resolved_plans is _UNSET else resolved_plans
-            resolved_summary = db.get_usage_summary(tid) if resolved_summary is _UNSET else resolved_summary
+            resolved_summary = db.get_usage_summary(tid, month_prefix=period) if resolved_summary is _UNSET else resolved_summary
 
     result: Dict[str, Any] = {"ok": True, "tenant_id": tid}
     combined_usage: Dict[str, Any] = {}
