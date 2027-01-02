@@ -2502,3 +2502,214 @@ runTests().catch((err) => {
         check=False,
     )
     assert proc.returncode == 0, f"Node TMA back stack/auth test failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_tma_closeout_controls_css_and_empty_matter_lifecycle_guard() -> None:
+    """Verify TMA checkbox token overrides, disabled modal buttons, fallback markup, and empty-matter lifecycle guard."""
+    import shutil
+
+    tma_css = (ASSETS_DIR / "flightdeck-tma.css").read_text(encoding="utf-8")
+    tma_html = (DASHBOARD_DIR / "tma.html").read_text(encoding="utf-8")
+
+    # 1. Scoped TMA checkbox pseudo-element overrides using theme tokens + 44px touch target + focus/disabled
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+input\[type="checkbox"\]\s*\{[^}]*min-width:\s*var\(--tma-touch\)[^}]*min-height:\s*var\(--tma-touch\)',
+        tma_css,
+        re.S,
+    ), "TMA checkbox must preserve 44px --tma-touch target"
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+input\[type="checkbox"\]::before\s*\{[^}]*border:[^;]*var\(--tma-border-control\)[^}]*background-color:\s*var\(--tma-surface\)',
+        tma_css,
+        re.S,
+    ), "TMA unchecked checkbox ::before must use --tma-border-control and --tma-surface"
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+input\[type="checkbox"\]:checked::before\s*\{[^}]*background-color:\s*var\(--tma-accent\)[^}]*border-color:\s*var\(--tma-accent\)',
+        tma_css,
+        re.S,
+    ), "TMA checked checkbox ::before must use --tma-accent"
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+input\[type="checkbox"\]:checked::after\s*\{[^}]*var\(--tma-accent-text\)',
+        tma_css,
+        re.S,
+    ), "TMA checked checkbox ::after checkmark must use --tma-accent-text"
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+input\[type="checkbox"\]:focus-visible::before\s*\{[^}]*outline:[^;]*var\(--tma-accent\)',
+        tma_css,
+        re.S,
+    ), "TMA checkbox must define visible :focus-visible ring"
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+input\[type="checkbox"\]:disabled\s*\{[^}]*opacity:\s*0\.52[^}]*cursor:\s*not-allowed',
+        tma_css,
+        re.S,
+    ), "TMA checkbox must define :disabled opacity and cursor"
+
+    # 2. Disabled modal button rules match .tma-btn:disabled
+    assert re.search(
+        r'body\[data-tma-app="true"\]\s+\.fd-modal-cancel:disabled,\s*body\[data-tma-app="true"\]\s+\.fd-modal-confirm:disabled\s*\{[^}]*opacity:\s*0\.52[^}]*cursor:\s*not-allowed',
+        tma_css,
+        re.S,
+    ), "TMA modal cancel/confirm buttons must style :disabled with opacity: 0.52 and cursor: not-allowed"
+
+    # 3. Fallback HTML in #tma-lifecycle-card uses neutral badges and disabled closeout button
+    card_match = re.search(r'<div\s+id="tma-lifecycle-card"[^>]*>(.*?)</div>\s*</section>', tma_html, re.S)
+    assert card_match, "Could not locate #tma-lifecycle-card in tma.html"
+    card_html = card_match.group(1)
+    assert 'id="tma-lifecycle-status-badge" class="tma-badge">NONE</span>' in card_html
+    assert 'id="tma-lifecycle-boundary-badge" class="tma-badge">NO MATTER</span>' in card_html
+    assert 'id="tma-lifecycle-readiness-count" class="tma-mono tma-muted">0/4 Checks Ready</span>' in card_html
+    assert re.search(r'<button\s+id="tma-btn-open-closeout"[^>]*\bdisabled\b', card_html), (
+        "#tma-btn-open-closeout must be disabled in empty fallback HTML"
+    )
+
+    # 4. Runtime empty-matter guard & unwaived P1 disabled check in Node VM
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not available in PATH")
+
+    script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const appSrc = fs.readFileSync(process.argv[1], 'utf8');
+
+const byId = {};
+function makeEl(tag, id) {
+  const listeners = {};
+  const attrs = {};
+  let _text = '';
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: id || '',
+    className: '',
+    hidden: false,
+    disabled: false,
+    checked: false,
+    type: '',
+    value: '',
+    dataset: {},
+    children: [],
+    style: { setProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+    get textContent() { return _text; },
+    set textContent(v) { _text = String(v == null ? '' : v); if (_text === '') this.children = []; },
+    appendChild(child) { this.children.push(child); if (child && child.id) byId[child.id] = child; return child; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    dispatch(ev, payload) { (listeners[ev] || []).forEach((fn) => fn(payload || { target: el, preventDefault() {}, stopPropagation() {} })); },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] !== undefined ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; },
+    focus() {},
+  };
+  if (id) byId[id] = el;
+  return el;
+}
+
+[
+  ['section', 'tma-view-home'],
+  ['section', 'tma-view-pipeline'],
+  ['section', 'tma-view-intake'],
+  ['section', 'tma-view-status'],
+  ['div', 'tma-lifecycle-card'],
+  ['span', 'tma-lifecycle-status-badge'],
+  ['span', 'tma-lifecycle-boundary-badge'],
+  ['span', 'tma-lifecycle-readiness-count'],
+  ['button', 'tma-btn-open-closeout'],
+  ['button', 'tma-btn-open-reopen'],
+  ['div', 'tma-closeout-sheet'],
+  ['h2', 'tma-closeout-sheet-title'],
+  ['span', 'tma-closeout-sheet-meta'],
+  ['div', 'tma-closeout-sheet-body'],
+  ['button', 'tma-closeout-sheet-close'],
+  ['button', 'tma-closeout-cancel'],
+  ['button', 'tma-closeout-confirm'],
+  ['div', 'tma-toast'],
+].forEach(([tag, id]) => makeEl(tag, id));
+
+const doc = {
+  readyState: 'complete',
+  documentElement: makeEl('html'),
+  body: Object.assign(makeEl('body'), { getAttribute: (k) => (k === 'data-tma-app' ? 'true' : null) }),
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => makeEl(tag),
+  querySelectorAll: () => [],
+  querySelector: () => null,
+  addEventListener: () => {},
+};
+
+const win = {
+  location: { pathname: '/tma.html', search: '', hash: '' },
+  document: doc,
+  history: { replaceState() {} },
+  URLSearchParams,
+  Promise, Set, Map, Array, Object, String, Number, Boolean, Math, Date, RegExp, JSON,
+  encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout, console,
+  addEventListener: () => {},
+  fetch: async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) }),
+};
+win.window = win;
+win.globalThis = win;
+win.self = win;
+
+const ctx = vm.createContext(win);
+vm.runInContext(appSrc, ctx, { filename: 'flightdeck-tma-app.js' });
+const app = win.FlightDeckTmaApp;
+
+// Empty-matter guards on computeTmaLifecycleState & computeTmaCloseoutReadiness
+for (const emptyInput of [null, undefined, {}, { matter_id: '' }, { matter_id: '   ' }, { matter_id: 'MAT-20261231-001', empty: true }]) {
+  assert.strictEqual(app.computeTmaLifecycleState(emptyInput), 'NONE');
+  const r = app.computeTmaCloseoutReadiness(emptyInput);
+  assert.strictEqual(r.readyCount, 0);
+  assert.strictEqual(r.totalCount, 4);
+  assert.strictEqual(r.p1Open, 0);
+  assert.strictEqual(r.boundaryLabel, 'NO MATTER');
+  assert.strictEqual(r.items.every((it) => it.ready === false && it.statusText === 'No matter'), true);
+}
+
+// Empty workspace renderLifecycleCard renders neutral .tma-badge and disables #tma-btn-open-closeout
+app.state.activeMatterId = '';
+app.state.activeMatter = null;
+app.renderLifecycleCard();
+assert.strictEqual(byId['tma-lifecycle-status-badge'].textContent, 'NONE');
+assert.strictEqual(byId['tma-lifecycle-status-badge'].className, 'tma-badge');
+assert.strictEqual(byId['tma-lifecycle-boundary-badge'].textContent, 'NO MATTER');
+assert.strictEqual(byId['tma-lifecycle-boundary-badge'].className, 'tma-badge');
+assert.strictEqual(byId['tma-lifecycle-readiness-count'].textContent, '0/4 Checks Ready');
+assert.strictEqual(byId['tma-btn-open-closeout'].disabled, true);
+assert.strictEqual(byId['tma-btn-open-reopen'].hidden, true);
+
+// Active matter with open P1 keeps #tma-closeout-confirm disabled until waived
+app.state.activeMatterId = 'MAT-20261231-041';
+app.state.activeMatter = {
+  matter_id: 'MAT-20261231-041',
+  isolated: true,
+  archived: false,
+  gates: { '00': 'LOCKED', '01': 'CLEARED', '03-m1': 'APPROVED', '02': 'CLEARED', '02c': 'CLEARED', '03-m2': 'CLEARED', '04': 'PENDING' },
+  triage: [{ id: 'P1-1', priority: 'P1', status: 'OPEN' }],
+};
+app.renderLifecycleCard();
+assert.strictEqual(byId['tma-lifecycle-status-badge'].textContent, 'ACTIVE');
+assert.strictEqual(byId['tma-lifecycle-status-badge'].className, 'tma-badge tma-badge-ok');
+assert.strictEqual(byId['tma-lifecycle-boundary-badge'].textContent, 'CLIENT-ISOLATED');
+assert.strictEqual(byId['tma-lifecycle-boundary-badge'].className, 'tma-badge tma-badge-isolated');
+assert.strictEqual(byId['tma-lifecycle-readiness-count'].textContent, '2/4 Checks Ready');
+assert.strictEqual(byId['tma-btn-open-closeout'].disabled, false);
+
+app.openCloseoutSheet('closeout', byId['tma-btn-open-closeout']);
+assert.strictEqual(byId['tma-closeout-confirm'].disabled, true);
+const cb = byId['tma-closeout-waive-p1'];
+assert.ok(cb, 'Expected #tma-closeout-waive-p1 checkbox');
+cb.checked = true;
+cb.dispatch('change');
+assert.strictEqual(byId['tma-closeout-confirm'].disabled, false);
+
+console.log('OK: TMA closeout controls & empty-matter guard passed');
+"""
+    proc = subprocess.run(
+        [node_bin, "-e", script, str(ASSETS_DIR / "flightdeck-tma-app.js")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node TMA empty-matter guard test failed:\n{proc.stdout}\n{proc.stderr}"
