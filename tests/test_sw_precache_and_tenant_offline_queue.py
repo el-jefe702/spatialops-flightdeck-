@@ -138,7 +138,7 @@ function createMockIndexedDB() {
 
 def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v6';" in sw_src
+    assert "const CACHE_VERSION = 'v7';" in sw_src
 
     match = re.search(r"const\s+PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None
@@ -150,6 +150,8 @@ def test_sw_precache_includes_all_html_assets_and_bumps_cache_version_to_v2() ->
         "/",
         "/assets/flightdeck-core.js?v=3",
         "/assets/flightdeck-shell.js?v=3",
+        "/assets/flightdeck-actions.js?v=3",
+        "/assets/flightdeck-upload.js?v=3",
         "/brand.css",
         "/site.webmanifest",
         "/favicon.svg",
@@ -228,6 +230,7 @@ cacheStorage.set('flightdeck-static-v2', new Map([['/old-v2', {{ status: 200, bo
 cacheStorage.set('flightdeck-static-v3', new Map([['/old-v3', {{ status: 200, body: 'v3' }}]]));
 cacheStorage.set('flightdeck-static-v4', new Map([['/old-v4', {{ status: 200, body: 'v4' }}]]));
 cacheStorage.set('flightdeck-static-v5', new Map([['/old-v5', {{ status: 200, body: 'v5' }}]]));
+cacheStorage.set('flightdeck-static-v6', new Map([['/old-v6', {{ status: 200, body: 'v6' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -377,7 +380,7 @@ vm.runInContext(swCode, swSandbox);
     waitUntil(x) {{ mp = x; }}
   }});
   await mp;
-  const v6KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v6').keys()).sort();
+  const v7KeysAfterPurge = Array.from(cacheStorage.get('flightdeck-static-v7').keys()).sort();
 
   process.stdout.write(JSON.stringify({{
     oldV1Deleted: !cacheStorage.has('flightdeck-static-v1'),
@@ -385,7 +388,8 @@ vm.runInContext(swCode, swSandbox);
     oldV3Deleted: !cacheStorage.has('flightdeck-static-v3'),
     oldV4Deleted: !cacheStorage.has('flightdeck-static-v4'),
     oldV5Deleted: !cacheStorage.has('flightdeck-static-v5'),
-    hasV6Cache: cacheStorage.has('flightdeck-static-v6'),
+    oldV6Deleted: !cacheStorage.has('flightdeck-static-v6'),
+    hasV7Cache: cacheStorage.has('flightdeck-static-v7'),
     onlineResults,
     refreshedBrandLogo,
     refreshedResults,
@@ -394,7 +398,7 @@ vm.runInContext(swCode, swSandbox);
     iconIsStatic,
     iconIsBrand,
     assetIsStatic,
-    v6KeysAfterPurge
+    v7KeysAfterPurge
   }}) + '\\n');
 }})();
 """
@@ -414,7 +418,8 @@ vm.runInContext(swCode, swSandbox);
     assert out["oldV3Deleted"] is True
     assert out["oldV4Deleted"] is True
     assert out["oldV5Deleted"] is True
-    assert out["hasV6Cache"] is True
+    assert out["oldV6Deleted"] is True
+    assert out["hasV7Cache"] is True
     assert out["brandIsStatic"] is False
     for path in tenant_icon_paths:
         assert out["iconIsStatic"][path] is False, f"isStaticAsset({path}) must return False"
@@ -431,9 +436,11 @@ vm.runInContext(swCode, swSandbox);
     for path in ("/brand.json", "/brand.css", "/site.webmanifest", "/favicon.svg", "/brand/mark.png"):
         assert out["offlineResults"][path] == f"v2-brand:{path}"
     for evicted in all_brand_paths:
-        assert evicted not in out["v6KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
-    assert "/" in out["v6KeysAfterPurge"]
-    assert "/assets/flightdeck-core.js?v=3" in out["v6KeysAfterPurge"]
+        assert evicted not in out["v7KeysAfterPurge"], f"{evicted} should be purged on CLEAR_TENANT_CACHE"
+    assert "/" in out["v7KeysAfterPurge"]
+    assert "/assets/flightdeck-core.js?v=3" in out["v7KeysAfterPurge"]
+    assert "/assets/flightdeck-actions.js?v=3" in out["v7KeysAfterPurge"]
+    assert "/assets/flightdeck-upload.js?v=3" in out["v7KeysAfterPurge"]
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
@@ -507,7 +514,7 @@ async function runInstall(brandJsonStatus) {{
     request: {{ method: 'GET', url: 'https://acme.fieldit.app/assets/brand/spatialops-compass-icon.png', mode: 'no-cors' }},
     respondWith() {{ parentPngIntercepted = true; }}
   }});
-  const cachedKeys = Array.from(cacheStorage.get('flightdeck-static-v6').keys());
+  const cachedKeys = Array.from(cacheStorage.get('flightdeck-static-v7').keys());
   return {{
     hasBrandJson: cachedKeys.includes('/brand.json'),
     hasRoot: cachedKeys.includes('/'),

@@ -105,6 +105,7 @@ cacheStorage.set('flightdeck-static-v2', new Map([['/legacy-v2.html', {{ status:
 cacheStorage.set('flightdeck-static-v3', new Map([['/legacy-v3.html', {{ status: 200, body: 'legacy-v3' }}]]));
 cacheStorage.set('flightdeck-static-v4', new Map([['/legacy-v4.html', {{ status: 200, body: 'legacy-v4' }}]]));
 cacheStorage.set('flightdeck-static-v5', new Map([['/legacy-v5.html', {{ status: 200, body: 'legacy-v5' }}]]));
+cacheStorage.set('flightdeck-static-v6', new Map([['/legacy-v6.html', {{ status: 200, body: 'legacy-v6' }}]]));
 cacheStorage.set('unrelated-cache', new Map([['/keep.txt', {{ status: 200, body: 'keep' }}]]));
 
 function makeCacheObj(name) {{
@@ -185,7 +186,7 @@ vm.runInContext(swCode, swSandbox);
   listeners.activate({{ waitUntil(p) {{ activatePromise = p; }} }});
   await activatePromise;
 
-  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v6').keys());
+  const activeCacheKeys = Array.from(cacheStorage.get('flightdeck-static-v7').keys());
   const precachedSecondaryStages = stageRoutePaths.filter(p => p !== '/' && p !== '/tma.html' && activeCacheKeys.includes(p));
 
   // 3. /api/ must NOT be intercepted
@@ -309,6 +310,7 @@ vm.runInContext(swCode, swSandbox);
     legacyV3Deleted: !cacheStorage.has('flightdeck-static-v3'),
     legacyV4Deleted: !cacheStorage.has('flightdeck-static-v4'),
     legacyV5Deleted: !cacheStorage.has('flightdeck-static-v5'),
+    legacyV6Deleted: !cacheStorage.has('flightdeck-static-v6'),
     unrelatedCacheKept: cacheStorage.has('unrelated-cache'),
     precacheCount: activeCacheKeys.length,
     precachedSecondaryStages,
@@ -340,8 +342,9 @@ vm.runInContext(swCode, swSandbox);
     assert out["legacyV3Deleted"] is True
     assert out["legacyV4Deleted"] is True
     assert out["legacyV5Deleted"] is True
+    assert out["legacyV6Deleted"] is True
     assert out["unrelatedCacheKept"] is True
-    assert out["precacheCount"] == 17
+    assert out["precacheCount"] == 19
     assert out["precachedSecondaryStages"] == []
     assert out["apiIntercepted"] is False
     assert out["swIntercepted"] is False
@@ -706,7 +709,7 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 """async () => {
                     const reg = await navigator.serviceWorker.ready;
                     const cacheNames = await caches.keys();
-                    const shellCache = await caches.open('flightdeck-static-v6');
+                    const shellCache = await caches.open('flightdeck-static-v7');
                     const reqs = await shellCache.keys();
                     return {
                         activeScript: reg.active ? reg.active.scriptURL : null,
@@ -716,11 +719,13 @@ def test_playwright_sw_precache_offline_navigation_and_sync_replay(
                 }"""
             )
             assert sw_info["activeScript"] and sw_info["activeScript"].endswith("/sw.js")
-            assert "flightdeck-static-v6" in sw_info["cacheNames"]
+            assert "flightdeck-static-v7" in sw_info["cacheNames"]
             for expected_path in (
                 "/",
                 "/assets/flightdeck-core.js",
                 "/assets/flightdeck-shell.js",
+                "/assets/flightdeck-actions.js",
+                "/assets/flightdeck-upload.js",
                 "/assets/vendor/tailwind.min.css",
                 "/assets/fonts/font_fd19e771c0.woff2",
             ):

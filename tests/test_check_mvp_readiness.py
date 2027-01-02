@@ -350,8 +350,8 @@ class TestServiceWorkerPrecacheAudit:
         assert res["gzip1_headroom_bytes"] == readiness.SW_PRECACHE_GZIP1_LIMIT_BYTES - expected_gz1
 
     def test_over_raw_budget_fails(self, tmp_path: pathlib.Path) -> None:
-        # Highly compressible payload: exceeds raw budget (780,000 B) while staying under gzip-1 budget
-        big_compressible = b"A" * 800_000
+        # Highly compressible payload: exceeds raw budget while staying under gzip-1 budget
+        big_compressible = b"A" * (readiness.SW_PRECACHE_RAW_LIMIT_BYTES + 20_000)
         _write_minimal_fixture(
             tmp_path,
             sw_urls=("/",),
@@ -447,6 +447,6 @@ class TestCLIAndEndToEnd:
         assert payload["compose_env"]["section_found"] is True
         assert payload["compose_env"]["total_expected"] == 38
         assert payload["sw_precache"]["passed"] is True
-        assert payload["sw_precache"]["url_count"] == 10
+        assert payload["sw_precache"]["url_count"] == 12
         assert payload["sw_precache"]["raw_within_budget"] is True
         assert payload["sw_precache"]["gzip1_within_budget"] is True
