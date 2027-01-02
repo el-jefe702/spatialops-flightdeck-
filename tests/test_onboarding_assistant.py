@@ -888,3 +888,124 @@ def test_partial_brand_save_preserves_isolation_and_requires_admin_to_downgrade(
     )
     assert h_iadmin.status_code == 200
     assert h_iadmin.json_body["brand_kit"]["isolated"] is False
+
+
+def test_unsaved_tenant_blocks_cloud_assist_and_scrape_with_409_while_allowing_local_ollama(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secret-key")
+
+    outbound_calls: list[str] = []
+
+    def _forbid_network(*args: Any, **kwargs: Any) -> Any:
+        outbound_calls.append(str(args))
+        raise AssertionError("Outbound network call must NEVER happen for unsaved tenant")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_network)
+    monkeypatch.setattr(socket, "getaddrinfo", _forbid_network)
+
+    # 1. Unsaved non-isolated slug + use_gemini=True -> HTTP 409 TENANT_NOT_SAVED
+    h_gem = _DummyHandler("/api/tenants/fresh-unsaved/onboarding/assist")
+    assert routes_branding.handle_post_branding(
+        h_gem,
+        "/api/tenants/fresh-unsaved/onboarding/assist",
+        {"prompt": "Refine tagline", "use_gemini": True, "isolation_mode": "STANDARD"},
+    )
+    assert h_gem.status_code == 409
+    assert h_gem.json_body["error"] == "TENANT_NOT_SAVED"
+    assert h_gem.json_body["persisted"] is False
+    assert h_gem.json_body["isolated"] is False
+    assert h_gem.json_body["isolation_mode"] == "UNSAVED"
+    assert outbound_calls == []
+
+    # 2. Unsaved non-isolated slug + scrape_url -> HTTP 409 TENANT_NOT_SAVED
+    h_scrape = _DummyHandler("/api/tenants/fresh-unsaved/onboarding/scrape")
+    assert routes_branding.handle_post_branding(
+        h_scrape,
+        "/api/tenants/fresh-unsaved/onboarding/scrape",
+        {"url": "https://example.com", "isolation_mode": "STANDARD"},
+    )
+    assert h_scrape.status_code == 409
+    assert h_scrape.json_body["error"] == "TENANT_NOT_SAVED"
+    assert h_scrape.json_body["persisted"] is False
+    assert outbound_calls == []
+
+    # 3. Edge case: Unsaved slug explicitly declaring CLIENT-ISOLATED / isolated=True MUST still return 403
+    h_iso_gem = _DummyHandler("/api/tenants/fresh-unsaved/onboarding/assist")
+    assert routes_branding.handle_post_branding(
+        h_iso_gem,
+        "/api/tenants/fresh-unsaved/onboarding/assist",
+        {"prompt": "Refine tagline", "use_gemini": True, "isolation_mode": "CLIENT-ISOLATED"},
+    )
+    assert h_iso_gem.status_code == 403
+    assert h_iso_gem.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+    assert outbound_calls == []
+
+    h_iso_scrape = _DummyHandler("/api/tenants/fresh-unsaved/onboarding/scrape")
+    assert routes_branding.handle_post_branding(
+        h_iso_scrape,
+        "/api/tenants/fresh-unsaved/onboarding/scrape",
+        {"url": "https://example.com", "isolated": True},
+    )
+    assert h_iso_scrape.status_code == 403
+    assert h_iso_scrape.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+    assert outbound_calls == []
+
+    # 4. Local Ollama prompt-only assist MUST keep working for unsaved tenants
+    ollama_calls: list[list[dict[str, Any]]] = []
+
+    def _fake_ollama_chat(messages: list[dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+        ollama_calls.append(messages)
+        return {
+            "ok": True,
+            "model": "qwen2.5:3b-instruct",
+            "content": json.dumps({
+                "reply": "Drafted tagline locally for unsaved tenant.",
+                "proposed_fields": {"tagline": "Precision Field Systems"},
+            }),
+        }
+
+    monkeypatch.setattr(ollama_helpers, "ollama_chat", _fake_ollama_chat)
+
+    h_local = _DummyHandler("/api/tenants/fresh-unsaved/onboarding/assist")
+    assert routes_branding.handle_post_branding(
+        h_local,
+        "/api/tenants/fresh-unsaved/onboarding/assist",
+        {"prompt": "Suggest a concise tagline"},
+    )
+    assert h_local.status_code == 200
+    assert h_local.json_body["provider"] == "ollama"
+    assert len(ollama_calls) == 1
+    assert outbound_calls == []
+
+
+def test_corrupt_persisted_tenant_onboarding_assist_fails_closed_with_403(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+
+    def _raise_corrupt(_slug: str) -> dict[str, Any]:
+        raise OSError("corrupt tenant record")
+
+    monkeypatch.setattr(tb, "load_tenant_brand", _raise_corrupt)
+    monkeypatch.setattr(oa.tb, "load_tenant_brand", _raise_corrupt)
+
+    h_gem = _DummyHandler("/api/tenants/corrupt-ops/onboarding/assist")
+    assert routes_branding.handle_post_branding(
+        h_gem,
+        "/api/tenants/corrupt-ops/onboarding/assist",
+        {"prompt": "Refine tagline", "use_gemini": True, "isolation_mode": "STANDARD"},
+    )
+    assert h_gem.status_code == 403
+    assert h_gem.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+
+    h_scrape = _DummyHandler("/api/tenants/corrupt-ops/onboarding/scrape")
+    assert routes_branding.handle_post_branding(
+        h_scrape,
+        "/api/tenants/corrupt-ops/onboarding/scrape",
+        {"url": "https://example.com", "isolation_mode": "STANDARD"},
+    )
+    assert h_scrape.status_code == 403
+    assert h_scrape.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+

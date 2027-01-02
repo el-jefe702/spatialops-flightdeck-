@@ -1014,23 +1014,36 @@ def _resolve_brand_isolation(
     return is_iso, ("CLIENT-ISOLATED" if is_iso else "STANDARD")
 
 
-def resolve_persisted_tenant_isolation(slug: str) -> bool:
-    """Fail-closed check returning True if the persisted tenant brand is missing, unreadable, or CLIENT-ISOLATED."""
+def resolve_persisted_tenant_isolation_state(slug: str) -> tuple[bool, bool]:
+    """Return (persisted, isolated) distinguishing unsaved rows from persisted CLIENT-ISOLATED or corrupt records.
+
+    - Missing row (LookupError) -> (False, False)
+    - Corrupt/unreadable record (ValueError, OSError, JSONDecodeError, non-dict) -> fail closed as (True, True)
+    - Persisted record -> (True, <is_isolated>)
+    """
     try:
         persisted = load_tenant_brand(slug)
-    except (LookupError, ValueError, OSError, json.JSONDecodeError):
-        return True
+    except LookupError:
+        return False, False
+    except (ValueError, OSError, json.JSONDecodeError):
+        return True, True
     if not isinstance(persisted, dict):
-        return True
+        return True, True
     is_iso, _ = _resolve_brand_isolation(persisted, existing_isolated=False)
     if is_iso:
-        return True
+        return True, True
     for flag_key in ("client_isolated", "is_client_isolated"):
         if _parse_isolated_flag_value(persisted.get(flag_key)) is True:
-            return True
+            return True, True
     if _parse_isolation_mode_value(persisted.get("isolation")) is True:
-        return True
-    return False
+        return True, True
+    return True, False
+
+
+def resolve_persisted_tenant_isolation(slug: str) -> bool:
+    """Fail-closed check returning True if the persisted tenant brand is missing, unreadable, or CLIENT-ISOLATED."""
+    persisted, isolated = resolve_persisted_tenant_isolation_state(slug)
+    return (not persisted) or isolated
 
 
 def build_brand_kit_payload(

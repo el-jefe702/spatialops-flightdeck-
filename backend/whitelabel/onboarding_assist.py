@@ -907,7 +907,9 @@ def run_onboarding_assist(
 ) -> tuple[int, dict[str, Any]]:
     """Handle POST /api/tenants/<slug>/onboarding/assist and /onboarding/scrape."""
     clean_slug = tb.validate_tenant_slug(slug)
-    isolated = resolve_tenant_isolation(clean_slug, body)
+    persisted, persisted_isolated = tb.resolve_persisted_tenant_isolation_state(clean_slug)
+    body_isolated = isinstance(body, dict) and _record_signals_isolation(body)
+    isolated = persisted_isolated or body_isolated
 
     use_gemini = bool(
         body.get("use_gemini")
@@ -924,6 +926,21 @@ def run_onboarding_assist(
             "message": "CLIENT-ISOLATED tenants are locked to local Ollama; Gemini cloud inference and external URL scraping are forbidden.",
             "isolated": True,
             "isolation_mode": "CLIENT-ISOLATED",
+        }
+
+    # Unsaved non-isolated tenants must be saved in Step 1 before cloud inference or external scraping;
+    # local Ollama prompt-only assistance continues to work without saving first.
+    if not persisted and (use_gemini or scrape_url):
+        return 409, {
+            "ok": False,
+            "error": "TENANT_NOT_SAVED",
+            "message": (
+                f"Save tenant '{clean_slug}' in Step 1 before using Gemini cloud inference or "
+                "external URL scraping. Local Ollama prompt-only assistance remains available."
+            ),
+            "persisted": False,
+            "isolated": False,
+            "isolation_mode": "UNSAVED",
         }
 
     # Explicit persisted admin cloud-egress consent is required before any Gemini call or external scrape

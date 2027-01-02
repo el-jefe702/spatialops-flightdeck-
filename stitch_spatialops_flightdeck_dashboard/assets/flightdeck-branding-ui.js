@@ -127,6 +127,9 @@
       },
       generative: {
         consent: false,
+        persisted: null,
+        isolated: false,
+        statusSlug: '',
         model: 'gemini-2.5-flash-image',
         drafts: {},
         previewDraftSlot: null,
@@ -237,6 +240,9 @@
       previewObjectUrl: '',
       generative: {
         consent: DEFAULT_STUDIO_STATE.generative.consent,
+        persisted: null,
+        isolated: false,
+        statusSlug: '',
         model: DEFAULT_STUDIO_STATE.generative.model,
         drafts: {},
         previewDraftSlot: null,
@@ -2029,11 +2035,15 @@
               state.wizardDirty = false;
               syncDirtyUI();
               state.lastSelectedTenant = kit.slug || state.slug;
+              state.generative.statusSlug = String(kit.slug || state.slug || '').trim().toLowerCase();
+              state.generative.persisted = true;
+              state.generative.isolated = Boolean(kit.isolated || kit.isolation_mode === 'CLIENT-ISOLATED');
               showStatus(
                 'Saved white-label brand kit for "' + kit.slug + '".' +
                 (pub && pub.site_stale ? ' Static site is stale — rebuild in Step 4.' : ''),
                 false
               );
+              loadGenerativeStatus(kit.slug);
               loadSavedTenantsList(kit.slug);
               saveTemplateDefaults(true);
               return kit;
@@ -2457,6 +2467,18 @@
     }
   }
 
+  function isEffectivelyIsolated() {
+    const clean = (state.slug || '').trim().toLowerCase();
+    const serverIso = Boolean(state.generative && state.generative.isolated && (!clean || state.generative.statusSlug === clean));
+    return state.isolation_mode === 'CLIENT-ISOLATED' || serverIso;
+  }
+
+  function isUnsavedTenant() {
+    const clean = (state.slug || '').trim().toLowerCase();
+    if (!clean || clean === 'partner-preview') return true;
+    return Boolean(state.generative && state.generative.statusSlug === clean && state.generative.persisted === false);
+  }
+
   function renderGenerativePanel() {
     const consentPill = $('gen-consent-pill');
     const consentToggle = $('toggle-gen-consent');
@@ -2471,28 +2493,31 @@
     const provMeta = $('gen-provenance-meta');
     const frozenNote = $('gen-frozen-note');
 
-    const isolated = state.isolation_mode === 'CLIENT-ISOLATED';
-    const optedIn = !isolated && Boolean(state.generative.consent);
+    const isolated = isEffectivelyIsolated();
+    const unsaved = !isolated && isUnsavedTenant();
+    const optedIn = !isolated && !unsaved && Boolean(state.generative.consent);
     const hasSlug = Boolean((state.slug || '').trim());
     const genDraftBtn = $('btn-gen-draft');
     if (consentToggle) {
       consentToggle.checked = optedIn;
-      consentToggle.disabled = isolated;
+      consentToggle.disabled = isolated || unsaved;
     }
     if (genDraftBtn) {
       const isBusy = genDraftBtn.getAttribute('aria-busy') === 'true';
-      const shouldDisable = isBusy || isolated || !optedIn || !hasSlug;
+      const shouldDisable = isBusy || isolated || unsaved || !optedIn || !hasSlug;
       genDraftBtn.disabled = shouldDisable;
       genDraftBtn.setAttribute('aria-disabled', String(shouldDisable));
     }
     if (consentPill) {
-      consentPill.textContent = optedIn ? 'CLOUD EGRESS OPTED IN' : 'ZERO-EGRESS BLOCKED';
+      consentPill.textContent = optedIn ? 'CLOUD EGRESS OPTED IN' : (unsaved ? 'SAVE TENANT FIRST' : 'ZERO-EGRESS BLOCKED');
       consentPill.className = 'fd-wcag-badge ' + (optedIn ? 'is-pass' : 'is-fail');
     }
     if (policyNotice) {
-      policyNotice.textContent = optedIn
-        ? 'Cloud egress enabled for this tenant (' + state.generative.model + '). Drafts stage in isolation until explicitly approved and SHA-256 frozen.'
-        : 'Fail-closed zero-egress default for CLIENT-ISOLATED / it_whitelabel tenants. Cloud Gemini generation is blocked until explicit consent is enabled; local SVG emblems and schematic backdrops remain active offline.';
+      policyNotice.textContent = unsaved
+        ? 'Save Step 1 (Brand Kit) first to enable opt-in cloud generation. Local SVG emblems and local Ollama prompt-only assist remain available.'
+        : (optedIn
+          ? 'Cloud egress enabled for this tenant (' + state.generative.model + '). Drafts stage in isolation until explicitly approved and SHA-256 frozen.'
+          : 'Fail-closed zero-egress default for CLIENT-ISOLATED / it_whitelabel tenants. Cloud Gemini generation is blocked until explicit consent is enabled; local SVG emblems and schematic backdrops remain active offline.');
     }
 
     const draftsMap = state.generative.drafts || {};
@@ -2564,18 +2589,26 @@
     const reqSeq = ++generativeStatusSeq;
     if (!cleanSlug) {
       state.generative.consent = false;
+      state.generative.statusSlug = '';
+      state.generative.persisted = false;
+      state.generative.isolated = false;
       state.generative.drafts = {};
-      renderGenerativePanel();
+      syncAssistantIsolationUI();
       return Promise.resolve(null);
     }
     return apiFetch('/api/tenants/' + encodeURIComponent(cleanSlug) + '/generative/status')
       .then(function (res) {
         if (reqSeq !== generativeStatusSeq) return null;
         if (!res || !res.ok || !res.data) return null;
-        state.generative.consent = Boolean(res.data.cloud_egress_consent);
+        const persisted = res.data.persisted !== false && res.data.isolation_mode !== 'UNSAVED';
+        const serverIso = Boolean(res.data.isolated || res.data.isolation_mode === 'CLIENT-ISOLATED');
+        state.generative.statusSlug = cleanSlug;
+        state.generative.persisted = persisted;
+        state.generative.isolated = serverIso;
+        state.generative.consent = persisted && !serverIso && Boolean(res.data.cloud_egress_consent);
         state.generative.model = res.data.model || state.generative.model;
         state.generative.drafts = res.data.drafts || {};
-        renderGenerativePanel();
+        syncAssistantIsolationUI();
         return res.data;
       })
       .catch(function (err) {
@@ -2595,10 +2628,13 @@
       state.savedTemplateDefaults = {};
     }
     state.generative.consent = false;
+    state.generative.statusSlug = nextSlug;
+    state.generative.persisted = false;
+    state.generative.isolated = false;
     state.generative.drafts = {};
     state.generative.previewDraftSlot = null;
     generativeStatusSeq += 1;
-    renderGenerativePanel();
+    syncAssistantIsolationUI();
     if (generativeStatusTimer) clearTimeout(generativeStatusTimer);
     generativeStatusTimer = setTimeout(function () {
       generativeStatusTimer = null;
@@ -2614,15 +2650,17 @@
 
   function setGenerativeConsent(enabled) {
     readFormIntoState();
-    if (state.isolation_mode === 'CLIENT-ISOLATED') {
+    if (isEffectivelyIsolated()) {
       state.generative.consent = false;
-      renderGenerativePanel();
+      syncAssistantIsolationUI();
       showStatus('CLIENT-ISOLATED mode locks cloud generative egress off.', true);
       return;
     }
-    if (!state.slug) {
-      showStatus('Enter a valid tenant slug before changing cloud-egress consent.', true);
-      renderGenerativePanel();
+    const cleanSlug = (state.slug || '').trim().toLowerCase();
+    if (!cleanSlug || cleanSlug === 'partner-preview' || (Boolean(enabled) && isUnsavedTenant())) {
+      state.generative.consent = false;
+      syncAssistantIsolationUI();
+      showStatus('Save Step 1 (Brand Kit) first before enabling cloud-egress consent. Local Ollama prompt-only assist still works.', true);
       return;
     }
     apiFetch('/api/tenants/' + encodeURIComponent(state.slug) + '/generative/consent', {
@@ -2632,10 +2670,20 @@
     })
       .then(function (res) {
         if (!res || !res.ok) {
+          if (res && (res.status === 409 || (res.data && res.data.error === 'TENANT_NOT_SAVED'))) {
+            state.generative.statusSlug = cleanSlug;
+            state.generative.persisted = false;
+            state.generative.consent = false;
+            syncAssistantIsolationUI();
+            showStatus((res.data && res.data.message) || 'Save Step 1 (Brand Kit) first before enabling cloud-egress consent.', true);
+            return;
+          }
           showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Failed to update cloud-egress consent.', true);
           renderGenerativePanel();
           return;
         }
+        state.generative.statusSlug = cleanSlug;
+        state.generative.persisted = true;
         state.generative.consent = Boolean(res.data && res.data.consent && res.data.consent.cloud_egress_consent);
         renderGenerativePanel();
         showStatus(
@@ -2655,10 +2703,16 @@
   function generateStagedDraft() {
     if (state.generative.busyAction) return Promise.resolve(null);
     readFormIntoState();
-    if (state.isolation_mode === 'CLIENT-ISOLATED') {
+    if (isEffectivelyIsolated()) {
       state.generative.consent = false;
-      renderGenerativePanel();
+      syncAssistantIsolationUI();
       showStatus('CLIENT-ISOLATED mode blocks cloud generative draft requests.', true);
+      return Promise.resolve(null);
+    }
+    if (isUnsavedTenant()) {
+      state.generative.consent = false;
+      syncAssistantIsolationUI();
+      showStatus('Save Step 1 (Brand Kit) first before generating cloud asset drafts.', true);
       return Promise.resolve(null);
     }
     const slot = ($('gen-asset-slot') && $('gen-asset-slot').value) || 'mark';
@@ -2690,6 +2744,12 @@
     })
       .then(function (res) {
         if (!res || !res.ok) {
+          if (res && (res.status === 409 || (res.data && res.data.error === 'TENANT_NOT_SAVED'))) {
+            state.generative.statusSlug = (state.slug || '').trim().toLowerCase();
+            state.generative.persisted = false;
+            state.generative.consent = false;
+            syncAssistantIsolationUI();
+          }
           showStatus((res && res.data && res.data.message) || (res && res.errorMessage) || 'Draft generation blocked or failed.', true);
           return null;
         }
@@ -2888,7 +2948,9 @@
   }
 
   function syncAssistantIsolationUI() {
-    const isolated = state.isolation_mode === 'CLIENT-ISOLATED';
+    const isolated = isEffectivelyIsolated();
+    const unsaved = !isolated && isUnsavedTenant();
+    const cloudBlocked = isolated || unsaved;
     const badge = $('assistant-isolation-badge');
     const notice = $('assistant-isolated-notice');
     const geminiToggle = $('toggle-assist-gemini');
@@ -2901,27 +2963,36 @@
     if (badge) {
       badge.textContent = isolated
         ? 'CLIENT-ISOLATED · LOCAL OLLAMA ONLY (ZERO EGRESS)'
-        : 'STANDARD · LOCAL OLLAMA / OPT-IN GEMINI';
-      badge.style.color = isolated ? '#FCD34D' : '#7DD3FC';
+        : (unsaved
+          ? 'UNSAVED TENANT · SAVE STEP 1 FOR CLOUD (LOCAL OLLAMA READY)'
+          : 'STANDARD · LOCAL OLLAMA / OPT-IN GEMINI');
+      badge.style.color = cloudBlocked ? '#FCD34D' : '#7DD3FC';
     }
-    if (notice) notice.hidden = !isolated;
+    if (notice) {
+      notice.hidden = !cloudBlocked;
+      if (isolated) {
+        notice.textContent = 'CLIENT-ISOLATED active: Locked to local Ollama. External URL scraping and Gemini cloud inference are disabled.';
+      } else if (unsaved) {
+        notice.textContent = 'Save Step 1 (Brand Kit) first to unlock Gemini cloud inference and URL scraping. Local Ollama prompt-only assist works now.';
+      }
+    }
     if (geminiToggle) {
-      if (isolated) geminiToggle.checked = false;
-      geminiToggle.disabled = isolated;
+      if (cloudBlocked) geminiToggle.checked = false;
+      geminiToggle.disabled = cloudBlocked;
     }
     if (urlInput) {
-      urlInput.disabled = isolated || Boolean(state.assistantBusy);
+      urlInput.disabled = cloudBlocked || Boolean(state.assistantBusy);
       if (isolated) urlInput.value = '';
     }
-    if (scrapeBtn) scrapeBtn.disabled = isolated || Boolean(state.assistantBusy);
-    if (isolated) {
+    if (scrapeBtn) scrapeBtn.disabled = cloudBlocked || Boolean(state.assistantBusy);
+    if (cloudBlocked) {
       state.generative.consent = false;
     }
     if (genConsentToggle) {
-      if (isolated) genConsentToggle.checked = false;
-      genConsentToggle.disabled = isolated;
+      if (cloudBlocked) genConsentToggle.checked = false;
+      genConsentToggle.disabled = cloudBlocked;
     }
-    if (genDraftBtn && isolated) {
+    if (genDraftBtn && cloudBlocked) {
       genDraftBtn.disabled = true;
       genDraftBtn.setAttribute('aria-disabled', 'true');
     }
@@ -3192,13 +3263,20 @@
 
     const opts = options || {};
     const slug = state.slug || 'partner-preview';
-    const isolated = state.isolation_mode === 'CLIENT-ISOLATED';
+    const isolated = isEffectivelyIsolated();
+    const unsaved = !isolated && isUnsavedTenant();
     const urlVal = opts.url !== undefined ? String(opts.url || '').trim() : (($('input-assist-url') && $('input-assist-url').value) || '').trim();
     const promptVal = opts.prompt !== undefined ? String(opts.prompt || '').trim() : (($('input-assist-prompt') && $('input-assist-prompt').value) || '').trim();
-    const useGemini = !isolated && Boolean($('toggle-assist-gemini') && $('toggle-assist-gemini').checked);
+    const useGemini = !isolated && !unsaved && Boolean($('toggle-assist-gemini') && $('toggle-assist-gemini').checked);
+    const requestedGemini = Boolean(opts.useGemini || ($('toggle-assist-gemini') && $('toggle-assist-gemini').checked));
 
-    if (isolated && (useGemini || urlVal)) {
+    if (isolated && (requestedGemini || urlVal)) {
       showStatus('CLIENT-ISOLATED mode blocks Gemini cloud inference and external URL scraping.', true);
+      return;
+    }
+    if (unsaved && (requestedGemini || urlVal)) {
+      syncAssistantIsolationUI();
+      showStatus('Save Step 1 (Brand Kit) first before using Gemini cloud inference or URL scraping. Local Ollama prompt-only assist works now.', true);
       return;
     }
 
@@ -3252,7 +3330,13 @@
     })
       .then(function (res) {
         if (!res || !res.ok || !res.data) {
-          const errMsg = (res && res.data && res.data.message) || (res && res.errorMessage) || 'Onboarding assistant request failed.';
+          const isUnsavedErr = Boolean(res && (res.status === 409 || (res.data && res.data.error === 'TENANT_NOT_SAVED')));
+          if (isUnsavedErr) {
+            state.generative.statusSlug = String(slug || '').trim().toLowerCase();
+            state.generative.persisted = false;
+            syncAssistantIsolationUI();
+          }
+          const errMsg = (res && res.data && res.data.message) || (res && res.errorMessage) || (isUnsavedErr ? 'Save Step 1 (Brand Kit) first before using cloud assistant features.' : 'Onboarding assistant request failed.');
           state.assistantTurns.push({
             role: 'assistant',
             content: 'Error: ' + errMsg,

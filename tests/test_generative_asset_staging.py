@@ -1214,3 +1214,144 @@ def test_isolated_tenant_staging_status_reports_isolation_and_forces_consent_fal
     assert h_std.json_body["isolated"] is False
     assert h_std.json_body["isolation_mode"] == "STANDARD"
     assert h_std.json_body["cloud_egress_consent"] is False
+
+
+def test_unsaved_tenant_returns_409_tenant_not_saved_and_unsaved_status_with_zero_egress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _data_dir, assets_dir = _init_temp_data(monkeypatch, tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaTestSecretKey1234567890")
+
+    # Engine helper distinguishes missing rows from persisted CLIENT-ISOLATED while keeping fail-closed wrapper True
+    assert tb.resolve_persisted_tenant_isolation_state("brand-new-co") == (False, False)
+    assert tb.resolve_persisted_tenant_isolation("brand-new-co") is True
+
+    # Even with a stale consent.json on disk, unsaved tenant status reports UNSAVED and forces consent=False
+    consent_path = assets_dir / "brand-new-co" / "staging" / "consent.json"
+    consent_path.parent.mkdir(parents=True, exist_ok=True)
+    consent_path.write_text(
+        json.dumps(
+            {
+                "slug": "brand-new-co",
+                "cloud_egress_consent": True,
+                "updated_at": "2026-01-01T00:00:00Z",
+                "updated_by": "legacy-admin",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    h_status = _DummyHandler("/api/tenants/brand-new-co/generative/status")
+    assert routes_branding.handle_get_branding(
+        h_status,
+        "/api/tenants/brand-new-co/generative/status",
+        {},
+        send_body=True,
+    ) is True
+    assert h_status.status_code == 200
+    assert h_status.json_body["persisted"] is False
+    assert h_status.json_body["isolated"] is False
+    assert h_status.json_body["isolation_mode"] == "UNSAVED"
+    assert h_status.json_body["cloud_egress_consent"] is False
+    assert h_status.json_body["consent"]["cloud_egress_consent"] is False
+
+    # Enabling consent on an unsaved slug returns HTTP 409 TENANT_NOT_SAVED
+    h_enable = _DummyHandler("/api/tenants/brand-new-co/generative/consent")
+    assert routes_branding.handle_post_branding(
+        h_enable,
+        "/api/tenants/brand-new-co/generative/consent",
+        {"cloud_egress_consent": True},
+    ) is True
+    assert h_enable.status_code == 409
+    assert h_enable.json_body["error"] == "TENANT_NOT_SAVED"
+    assert h_enable.json_body["persisted"] is False
+    assert h_enable.json_body["isolated"] is False
+    assert h_enable.json_body["isolation_mode"] == "UNSAVED"
+
+    # Draft generation on an unsaved slug returns HTTP 409 TENANT_NOT_SAVED with zero network egress
+    called = False
+
+    def _forbid_urlopen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("urllib.request.urlopen must not be called for unsaved tenants")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _forbid_urlopen)
+
+    h_draft = _DummyHandler("/api/tenants/brand-new-co/generative/draft")
+    assert routes_branding.handle_post_branding(
+        h_draft,
+        "/api/tenants/brand-new-co/generative/draft",
+        {"slot": "mark", "prompt": "minimalist geometric emblem"},
+    ) is True
+    assert h_draft.status_code == 409
+    assert h_draft.json_body["error"] == "TENANT_NOT_SAVED"
+    assert h_draft.json_body["persisted"] is False
+    assert h_draft.json_body["isolated"] is False
+    assert h_draft.json_body["isolation_mode"] == "UNSAVED"
+    assert called is False
+
+    # Revoking consent (False) must remain allowed even for an unsaved slug
+    h_revoke = _DummyHandler("/api/tenants/brand-new-co/generative/consent")
+    assert routes_branding.handle_post_branding(
+        h_revoke,
+        "/api/tenants/brand-new-co/generative/consent",
+        {"cloud_egress_consent": False},
+    ) is True
+    assert h_revoke.status_code == 200
+    assert h_revoke.json_body["consent"]["cloud_egress_consent"] is False
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: json.JSONDecodeError("corrupt", "{", 1),
+        lambda: OSError("disk read failure"),
+        lambda: ValueError("corrupt payload"),
+    ],
+)
+def test_corrupt_persisted_record_fails_closed_as_client_isolated(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exc_factory: Any
+) -> None:
+    _init_temp_data(monkeypatch, tmp_path)
+
+    def _raise_corrupt(_slug: str) -> dict[str, Any]:
+        raise exc_factory()
+
+    monkeypatch.setattr(tb, "load_tenant_brand", _raise_corrupt)
+    monkeypatch.setattr(ag.tb, "load_tenant_brand", _raise_corrupt)
+
+    assert tb.resolve_persisted_tenant_isolation_state("corrupt-co") == (True, True)
+    assert tb.resolve_persisted_tenant_isolation("corrupt-co") is True
+
+    h_status = _DummyHandler("/api/tenants/corrupt-co/generative/status")
+    assert routes_branding.handle_get_branding(
+        h_status,
+        "/api/tenants/corrupt-co/generative/status",
+        {},
+        send_body=True,
+    ) is True
+    assert h_status.status_code == 200
+    assert h_status.json_body["persisted"] is True
+    assert h_status.json_body["isolated"] is True
+    assert h_status.json_body["isolation_mode"] == "CLIENT-ISOLATED"
+    assert h_status.json_body["cloud_egress_consent"] is False
+
+    h_enable = _DummyHandler("/api/tenants/corrupt-co/generative/consent")
+    assert routes_branding.handle_post_branding(
+        h_enable,
+        "/api/tenants/corrupt-co/generative/consent",
+        {"cloud_egress_consent": True},
+    ) is True
+    assert h_enable.status_code == 403
+    assert h_enable.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+
+    h_draft = _DummyHandler("/api/tenants/corrupt-co/generative/draft")
+    assert routes_branding.handle_post_branding(
+        h_draft,
+        "/api/tenants/corrupt-co/generative/draft",
+        {"slot": "mark", "prompt": "minimalist geometric emblem"},
+    ) is True
+    assert h_draft.status_code == 403
+    assert h_draft.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
+

@@ -1411,3 +1411,202 @@ def test_playwright_branding_initial_boot_zero_403_and_hidden_auth_banner(
     finally:
         server.shutdown()
         db.reset_init_state()
+
+
+def test_unsaved_and_server_isolated_controls_sync_and_unlock_after_save() -> None:
+    out = _run_node(
+        _HARNESS
+        + """
+(async () => {
+  let savedSlugs = new Set();
+  const postCalls = [];
+  const statusCalls = [];
+
+  const apiFetch = (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    if (method === 'POST') {
+      postCalls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+    }
+    if (url === '/api/branding/presets') return Promise.resolve({ ok: true, status: 200, data: { presets: [] } });
+    if (url === '/api/tenants') return Promise.resolve({ ok: true, status: 200, data: { tenants: [] } });
+    if (url === '/api/tenants/new-unsaved/generative/status') {
+      statusCalls.push(url);
+      if (savedSlugs.has('new-unsaved')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          data: { persisted: true, isolated: false, isolation_mode: 'STANDARD', cloud_egress_consent: false, drafts: {} }
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        data: { persisted: false, isolated: false, isolation_mode: 'UNSAVED', cloud_egress_consent: false, drafts: {} }
+      });
+    }
+    if (url === '/api/tenants/server-iso/generative/status') {
+      statusCalls.push(url);
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        data: { persisted: true, isolated: true, isolation_mode: 'CLIENT-ISOLATED', cloud_egress_consent: false, drafts: {} }
+      });
+    }
+    if (url === '/api/tenants/new-unsaved/brand' && method === 'POST') {
+      savedSlugs.add('new-unsaved');
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        data: {
+          brand_kit: {
+            slug: 'new-unsaved',
+            isolated: false,
+            isolation_mode: 'STANDARD',
+            identity: { brand_name: 'New Unsaved Co', workspace_title: 'OPS', tagline: 'Field Ops' },
+            theme: { primary: '#38BDF8', secondary: '#818CF8', canvas: '#0B0D14', surface: '#111827' },
+            visuals: { emblem_style: 'compass-grid', backdrop_style: 'coordinate-grid', custom_assets: {} },
+            generated_svgs: {}
+          }
+        }
+      });
+    }
+    if (url === '/api/tenants/new-unsaved/onboarding/assist' && method === 'POST') {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        data: { reply: 'Local Ollama suggestion ready.', provider: 'ollama', model: 'qwen2.5:3b-instruct', proposed_diff: [] }
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, data: {} });
+  };
+
+  const env = createStudioEnv({ apiFetch });
+  // Attach assistant and preview isolation badge elements to the harness DOM
+  const extraIds = [
+    ['span', 'assistant-isolation-badge', { textContent: '' }],
+    ['div', 'assistant-isolated-notice', { hidden: true, textContent: '' }],
+    ['input', 'toggle-assist-gemini', { type: 'checkbox', checked: false }],
+    ['input', 'input-assist-url', { value: '' }],
+    ['button', 'btn-assist-scrape', { textContent: 'Scrape' }],
+    ['textarea', 'input-assist-prompt', { value: '' }],
+    ['button', 'btn-assist-send', { textContent: 'Send →' }],
+    ['div', 'assistant-messages', {}],
+    ['span', 'assistant-status-text', { textContent: '' }],
+    ['span', 'pv-status-badge', { textContent: '[STANDARD]' }]
+  ];
+  extraIds.forEach(([tag, id, init]) => {
+    const el = createElement(tag, id);
+    Object.assign(el, init);
+    env.byId[id] = el;
+  });
+
+  await env.flushMicrotasks();
+
+  // 1. Type an unsaved slug -> status returns persisted: false, isolation_mode: UNSAVED
+  env.byId['input-slug'].value = 'new-unsaved';
+  env.byId['input-slug'].dispatch('input');
+  await env.flushTimers();
+  await env.flushMicrotasks();
+
+  const unsavedState = {
+    consentDisabled: env.byId['toggle-gen-consent'].disabled,
+    draftDisabled: env.byId['btn-gen-draft'].disabled,
+    geminiDisabled: env.byId['toggle-assist-gemini'].disabled,
+    urlDisabled: env.byId['input-assist-url'].disabled,
+    scrapeDisabled: env.byId['btn-assist-scrape'].disabled,
+    consentPill: env.byId['gen-consent-pill'].textContent,
+    policyNotice: env.byId['gen-policy-notice'].textContent,
+    assistNoticeHidden: env.byId['assistant-isolated-notice'].hidden,
+    assistNoticeText: env.byId['assistant-isolated-notice'].textContent
+  };
+
+  // Attempt enabling consent while unsaved -> must NOT POST to /generative/consent
+  const postCountBeforeConsent = postCalls.length;
+  env.byId['toggle-gen-consent'].checked = true;
+  env.byId['toggle-gen-consent'].dispatch('change');
+  await env.flushMicrotasks();
+  const consentPostsBlocked = postCalls.length === postCountBeforeConsent;
+
+  // 2. Save Step 1 (saveBrandKit) -> calls loadGenerativeStatus and unlocks controls for STANDARD tenant
+  const statusCountBeforeSave = statusCalls.length;
+  env.byId['btn-save-kit'].click();
+  await env.flushMicrotasks();
+  await env.flushMicrotasks();
+
+  const afterSaveState = {
+    statusReloaded: statusCalls.length > statusCountBeforeSave,
+    consentDisabled: env.byId['toggle-gen-consent'].disabled,
+    geminiDisabled: env.byId['toggle-assist-gemini'].disabled,
+    urlDisabled: env.byId['input-assist-url'].disabled,
+    scrapeDisabled: env.byId['btn-assist-scrape'].disabled,
+    assistNoticeHidden: env.byId['assistant-isolated-notice'].hidden,
+    consentPill: env.byId['gen-consent-pill'].textContent
+  };
+
+  // 3. Switch to server-isolated tenant (local select still STANDARD) -> server isolated: true disables cloud controls
+  env.byId['input-slug'].value = 'server-iso';
+  env.byId['input-slug'].dispatch('input');
+  await env.flushTimers();
+  await env.flushMicrotasks();
+
+  const serverIsoState = {
+    consentDisabled: env.byId['toggle-gen-consent'].disabled,
+    draftDisabled: env.byId['btn-gen-draft'].disabled,
+    geminiDisabled: env.byId['toggle-assist-gemini'].disabled,
+    urlDisabled: env.byId['input-assist-url'].disabled,
+    scrapeDisabled: env.byId['btn-assist-scrape'].disabled,
+    assistNoticeHidden: env.byId['assistant-isolated-notice'].hidden,
+    assistNoticeText: env.byId['assistant-isolated-notice'].textContent,
+    pvBadge: env.byId['pv-status-badge'].textContent
+  };
+
+  const postCountBeforeIsoConsent = postCalls.length;
+  env.byId['toggle-gen-consent'].checked = true;
+  env.byId['toggle-gen-consent'].dispatch('change');
+  await env.flushMicrotasks();
+  const isoConsentPostsBlocked = postCalls.length === postCountBeforeIsoConsent;
+
+  console.log(JSON.stringify({
+    unsavedState,
+    consentPostsBlocked,
+    afterSaveState,
+    serverIsoState,
+    isoConsentPostsBlocked
+  }));
+})();
+"""
+    )
+
+    unsaved = out["unsavedState"]
+    assert unsaved["consentDisabled"] is True
+    assert unsaved["draftDisabled"] is True
+    assert unsaved["geminiDisabled"] is True
+    assert unsaved["urlDisabled"] is True
+    assert unsaved["scrapeDisabled"] is True
+    assert unsaved["consentPill"] == "SAVE TENANT FIRST"
+    assert "Save Step 1" in unsaved["policyNotice"]
+    assert unsaved["assistNoticeHidden"] is False
+    assert "Save Step 1" in unsaved["assistNoticeText"]
+    assert "Ollama" in unsaved["assistNoticeText"]
+    assert out["consentPostsBlocked"] is True
+
+    after_save = out["afterSaveState"]
+    assert after_save["statusReloaded"] is True
+    assert after_save["consentDisabled"] is False
+    assert after_save["geminiDisabled"] is False
+    assert after_save["urlDisabled"] is False
+    assert after_save["scrapeDisabled"] is False
+    assert after_save["assistNoticeHidden"] is True
+    assert after_save["consentPill"] == "ZERO-EGRESS BLOCKED"
+
+    server_iso = out["serverIsoState"]
+    assert server_iso["consentDisabled"] is True
+    assert server_iso["draftDisabled"] is True
+    assert server_iso["geminiDisabled"] is True
+    assert server_iso["urlDisabled"] is True
+    assert server_iso["scrapeDisabled"] is True
+    assert server_iso["assistNoticeHidden"] is False
+    assert "CLIENT-ISOLATED" in server_iso["assistNoticeText"]
+    assert server_iso["pvBadge"] == "[CLIENT-ISOLATED]"
+    assert out["isoConsentPostsBlocked"] is True
+

@@ -69,6 +69,10 @@ class CloudEgressBlockedError(PermissionError):
     """Raised fail-closed when cloud generative egress is attempted without tenant consent."""
 
 
+class TenantNotPersistedError(CloudEgressBlockedError):
+    """Raised fail-closed when cloud generative consent or egress is attempted for an unsaved tenant."""
+
+
 class ClientIsolatedEgressBlockedError(CloudEgressBlockedError):
     """Raised fail-closed when cloud generative consent or egress is attempted for a CLIENT-ISOLATED tenant."""
 
@@ -166,11 +170,17 @@ def set_tenant_egress_consent(
 ) -> dict[str, Any]:
     """Persist explicit tenant cloud-egress consent under <DATA_DIR>/tenants/<slug>/staging/consent.json."""
     clean_slug = tb.validate_tenant_slug(slug)
-    if bool(enabled) and tb.resolve_persisted_tenant_isolation(clean_slug):
-        raise ClientIsolatedEgressBlockedError(
-            f"Cloud generative egress consent cannot be enabled for CLIENT-ISOLATED tenant '{clean_slug}'. "
-            "CLIENT-ISOLATED tenants are locked to zero external cloud egress."
-        )
+    if bool(enabled):
+        persisted, isolated = tb.resolve_persisted_tenant_isolation_state(clean_slug)
+        if not persisted:
+            raise TenantNotPersistedError(
+                f"Save tenant '{clean_slug}' in Step 1 before enabling cloud generative egress consent."
+            )
+        if isolated:
+            raise ClientIsolatedEgressBlockedError(
+                f"Cloud generative egress consent cannot be enabled for CLIENT-ISOLATED tenant '{clean_slug}'. "
+                "CLIENT-ISOLATED tenants are locked to zero external cloud egress."
+            )
     actor = str(updated_by or "operator").strip()[:120] or "operator"
     record: dict[str, Any] = {
         "slug": clean_slug,
@@ -191,7 +201,12 @@ def enforce_cloud_egress_consent(
 ) -> dict[str, Any]:
     """Fail-closed gate blocking cloud Gemini generation unless tenant explicitly opted in."""
     clean_slug = tb.validate_tenant_slug(slug)
-    if tb.resolve_persisted_tenant_isolation(clean_slug):
+    persisted, isolated = tb.resolve_persisted_tenant_isolation_state(clean_slug)
+    if not persisted:
+        raise TenantNotPersistedError(
+            f"Save tenant '{clean_slug}' in Step 1 before generating cloud brand asset drafts."
+        )
+    if isolated:
         raise ClientIsolatedEgressBlockedError(
             f"Cloud generative egress is blocked for CLIENT-ISOLATED tenant '{clean_slug}'. "
             "CLIENT-ISOLATED tenants are locked to zero external cloud egress."
@@ -516,10 +531,11 @@ def _load_provenance(slug: str, slot: str) -> dict[str, Any] | None:
 def get_staging_status(slug: str) -> dict[str, Any]:
     """Return consent state, configured model, and staged/approved provenance records for a tenant."""
     clean_slug = tb.validate_tenant_slug(slug)
-    isolated = tb.resolve_persisted_tenant_isolation(clean_slug)
-    isolation_mode = "CLIENT-ISOLATED" if isolated else "STANDARD"
+    persisted, isolated = tb.resolve_persisted_tenant_isolation_state(clean_slug)
+    isolation_mode = "UNSAVED" if not persisted else ("CLIENT-ISOLATED" if isolated else "STANDARD")
+    blocked = (not persisted) or isolated
     consent = get_tenant_egress_consent(clean_slug)
-    if isolated:
+    if blocked:
         consent = {
             **consent,
             "cloud_egress_consent": False,
@@ -537,9 +553,10 @@ def get_staging_status(slug: str) -> dict[str, Any]:
 
     return {
         "slug": clean_slug,
+        "persisted": persisted,
         "isolated": isolated,
         "isolation_mode": isolation_mode,
-        "cloud_egress_consent": False if isolated else consent["cloud_egress_consent"],
+        "cloud_egress_consent": False if blocked else consent["cloud_egress_consent"],
         "consent": consent,
         "model": model,
         "drafts": drafts,

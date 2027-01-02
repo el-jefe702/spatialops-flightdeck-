@@ -946,6 +946,19 @@ def handle_post_branding(
                 return True
             try:
                 record = ag.set_tenant_egress_consent(slug, raw_consent, updated_by=actor)
+            except ag.TenantNotPersistedError as exc:
+                handler._send_json(
+                    409,
+                    {
+                        "ok": False,
+                        "error": "TENANT_NOT_SAVED",
+                        "message": str(exc),
+                        "persisted": False,
+                        "isolated": False,
+                        "isolation_mode": "UNSAVED",
+                    },
+                )
+                return True
             except ag.ClientIsolatedEgressBlockedError as exc:
                 handler._send_json(
                     403,
@@ -979,6 +992,19 @@ def handle_post_branding(
                     entity=entity,
                     brand_name=brand_name,
                 )
+            except ag.TenantNotPersistedError as exc:
+                handler._send_json(
+                    409,
+                    {
+                        "ok": False,
+                        "error": "TENANT_NOT_SAVED",
+                        "message": str(exc),
+                        "persisted": False,
+                        "isolated": False,
+                        "isolation_mode": "UNSAVED",
+                    },
+                )
+                return True
             except ag.ClientIsolatedEgressBlockedError as exc:
                 handler._send_json(
                     403,
