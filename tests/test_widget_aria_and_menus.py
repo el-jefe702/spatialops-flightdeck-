@@ -122,8 +122,8 @@ def test_static_exports_and_sw_precache_budget() -> None:
         data = (DASHBOARD_DIR / rel).read_bytes()
         raw_total += len(data)
         gz1_total += len(gzip.compress(data, compresslevel=1))
-    assert raw_total <= 780_000, f"SW precache raw {raw_total} exceeds 780,000 B"
-    assert gz1_total <= 230_000, f"SW precache gz-1 {gz1_total} exceeds 230,000 B"
+    assert raw_total <= 980_000, f"SW precache raw {raw_total} exceeds 980,000 B"
+    assert gz1_total <= 290_000, f"SW precache gz-1 {gz1_total} exceeds 290,000 B"
 
 
 def test_command_palette_overflow_menu_prompt_modal_and_pipeline_toggle_playwright() -> None:

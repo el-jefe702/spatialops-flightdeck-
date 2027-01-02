@@ -59,7 +59,7 @@ def test_tma_html_loads_vendored_telegram_sdk_synchronously_without_cdn() -> Non
 
 def test_sw_declares_tma_precache_urls_and_all_exist_on_disk() -> None:
     sw_src = SW_PATH.read_text(encoding="utf-8")
-    assert "const CACHE_VERSION = 'v6';" in sw_src
+    assert "const CACHE_VERSION = 'v7';" in sw_src
 
     match = re.search(r"const\s+TMA_PRECACHE_URLS\s*=\s*\[(.*?)\];", sw_src, re.DOTALL)
     assert match is not None, "TMA_PRECACHE_URLS array not found in sw.js"
@@ -83,6 +83,7 @@ const cacheStorage = new Map();
 cacheStorage.set('flightdeck-static-v3', new Map([['/stale', {{ status: 200, body: 'v3' }}]]));
 cacheStorage.set('flightdeck-static-v4', new Map([['/stale-v4', {{ status: 200, body: 'v4' }}]]));
 cacheStorage.set('flightdeck-static-v5', new Map([['/stale-v5', {{ status: 200, body: 'v5' }}]]));
+cacheStorage.set('flightdeck-static-v6', new Map([['/stale-v6', {{ status: 200, body: 'v6' }}]]));
 
 function makeCacheObj(name) {{
   if (!cacheStorage.has(name)) cacheStorage.set(name, new Map());
@@ -211,7 +212,8 @@ vm.runInContext(swCode, swSandbox, {{ filename: 'sw.js' }});
     v3Purged: !cacheStorage.has('flightdeck-static-v3'),
     v4Purged: !cacheStorage.has('flightdeck-static-v4'),
     v5Purged: !cacheStorage.has('flightdeck-static-v5'),
-    v6Exists: cacheStorage.has('flightdeck-static-v6'),
+    v6Purged: !cacheStorage.has('flightdeck-static-v6'),
+    v7Exists: cacheStorage.has('flightdeck-static-v7'),
     tmaBody: tmaResp && tmaResp.body,
     tmaSlashBody: tmaSlashResp && tmaSlashResp.body,
     tmaQueryBody: tmaQueryResp && tmaQueryResp.body,
@@ -226,7 +228,8 @@ vm.runInContext(swCode, swSandbox, {{ filename: 'sw.js' }});
     assert out["v3Purged"] is True
     assert out["v4Purged"] is True
     assert out["v5Purged"] is True
-    assert out["v6Exists"] is True
+    assert out["v6Purged"] is True
+    assert out["v7Exists"] is True
     for key in ("tmaBody", "tmaSlashBody", "tmaQueryBody", "tmaHtmlBody"):
         assert 'data-tma-app="true"' in out[key], f"{key} did not serve cached /tma.html"
         assert "Telegram Mini App" in out[key]

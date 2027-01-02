@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,8 @@ EXPECTED_CORE_SHELL_PRECACHE: tuple[str, ...] = (
     "/",
     "/assets/flightdeck-core.js?v=3",
     "/assets/flightdeck-shell.js?v=3",
+    "/assets/flightdeck-actions.js?v=3",
+    "/assets/flightdeck-upload.js?v=3",
     "/brand.css",
     "/assets/vendor/tailwind.min.css",
     "/assets/fonts/fonts.css?v=2",
@@ -67,7 +70,6 @@ FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
     "/assets/flightdeck-lightbox.js",
     "/assets/flightdeck-stages.js",
     "/assets/flightdeck-stage02.js",
-    "/assets/flightdeck-actions.js",
     "/assets/flightdeck-branding.js",
     "/assets/flightdeck-branding-ui.js",
     "/assets/flightdeck-branding.css",
@@ -75,9 +77,9 @@ FORBIDDEN_PRECACHE_URLS: tuple[str, ...] = (
     "/branding.html",
 )
 
-MAX_PRECACHE_URLS = 10
-MAX_PRECACHE_RAW_BYTES = 780_000
-MAX_PRECACHE_GZ1_BYTES = 230_000
+MAX_PRECACHE_URLS = 12
+MAX_PRECACHE_RAW_BYTES = 980_000
+MAX_PRECACHE_GZ1_BYTES = 290_000
 
 
 def _extract_precache_urls(sw_source: str, array_name: str = "PRECACHE_URLS") -> list[str]:
@@ -115,7 +117,7 @@ def test_sw_js_syntax_and_precache_coverage() -> None:
     precache_urls = _extract_precache_urls(sw_src)
     precache_set = set(precache_urls)
 
-    # Strict 10-URL core shell precache with no duplicates
+    # Strict 12-URL core shell precache with no duplicates
     assert len(precache_urls) == len(precache_set), "PRECACHE_URLS must not contain duplicate entries"
     assert len(precache_urls) == MAX_PRECACHE_URLS, (
         f"PRECACHE_URLS must contain exactly {MAX_PRECACHE_URLS} core shell URLs, found {len(precache_urls)}"
@@ -214,6 +216,72 @@ def test_html_versioned_asset_references_match_sw_precache_urls() -> None:
     assert matched_versioned_refs >= 54, (
         f"Expected at least 54 matched versioned precache references across 11 HTML pages, got {matched_versioned_refs}"
     )
+
+
+class _LocalAssetHTMLParser(HTMLParser):
+    """Collect local <script src> and <link rel="stylesheet" href> URLs from an HTML document."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asset_urls: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag.lower() == "script":
+            src = attr_map.get("src", "").strip()
+            if src.startswith("/") and not src.startswith("//"):
+                self.asset_urls.append(src)
+        elif tag.lower() == "link":
+            rel_tokens = attr_map.get("rel", "").lower().split()
+            href = attr_map.get("href", "").strip()
+            if "stylesheet" in rel_tokens and href.startswith("/") and not href.startswith("//"):
+                self.asset_urls.append(href)
+
+
+def _extract_local_html_scripts_and_stylesheets(html_path: Path) -> list[str]:
+    parser = _LocalAssetHTMLParser()
+    parser.feed(html_path.read_text(encoding="utf-8"))
+    return parser.asset_urls
+
+
+def _find_missing_html_precache_assets(
+    html_pages: tuple[Path, ...],
+    all_precache_urls: list[str],
+) -> list[str]:
+    precache_set = set(all_precache_urls)
+    missing: list[str] = []
+    for page in html_pages:
+        rel_page = page.relative_to(DASHBOARD_DIR).as_posix()
+        for url in _extract_local_html_scripts_and_stylesheets(page):
+            if url not in precache_set:
+                missing.append(f"{rel_page}: {url}")
+    return missing
+
+
+def test_launchpad_and_tma_html_assets_are_in_sw_all_precache_urls() -> None:
+    """Every local <script src> and <link rel='stylesheet' href> in index.html and tma.html must be in ALL_PRECACHE_URLS."""
+    sw_src = SW_PATH.read_text(encoding="utf-8")
+    all_precache_urls = _extract_precache_urls(sw_src, "PRECACHE_URLS") + _extract_precache_urls(
+        sw_src, "TMA_PRECACHE_URLS"
+    )
+    pages = (INDEX_PATH, DASHBOARD_DIR / "tma.html")
+    missing = _find_missing_html_precache_assets(pages, all_precache_urls)
+    assert missing == [], (
+        "Local scripts/stylesheets in Launchpad or TMA HTML are missing from sw.js ALL_PRECACHE_URLS:\n"
+        + "\n".join(missing)
+    )
+
+    # Confirm the parity check catches omissions if either Launchpad script or a stylesheet is dropped
+    for omitted in (
+        "/assets/flightdeck-actions.js?v=3",
+        "/assets/flightdeck-upload.js?v=3",
+        "/assets/flightdeck-tma.css",
+    ):
+        reduced = [u for u in all_precache_urls if u != omitted]
+        detected = _find_missing_html_precache_assets(pages, reduced)
+        assert any(omitted in item for item in detected), (
+            f"Parity check failed to report omitted asset {omitted!r}"
+        )
 
 
 def test_sw_registered_in_index_html_and_flightdeck_core_js() -> None:
@@ -441,7 +509,7 @@ def test_playwright_offline_cockpit_reload_and_all_8_stage_navigations(
             assert sw_info["scope"] == f"{base_url}/"
             assert sw_info["activeState"] == "activated"
             assert sw_info["scriptURL"] == f"{base_url}/sw.js"
-            assert "flightdeck-static-v6" in sw_info["cacheKeys"]
+            assert "flightdeck-static-v7" in sw_info["cacheKeys"]
             assert 12 <= sw_info["cachedCount"] < 35
 
             # Visit a secondary stage route online to verify on-demand runtime caching

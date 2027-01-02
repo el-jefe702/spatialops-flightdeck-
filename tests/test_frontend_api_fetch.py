@@ -1249,7 +1249,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     out = _run_node(script)
     assert out["skipWaitingCalled"] is True
     assert out["claimCalled"] is True
-    assert out["activeCaches"] == ["flightdeck-static-v6"]
+    assert out["activeCaches"] == ["flightdeck-static-v7"]
     assert out["apiResponded"] is False
     assert out["coreFontFromCache"] is True
     assert out["runtimeFontFirstFromNetwork"] is True
@@ -1258,7 +1258,7 @@ const swCode = fs.readFileSync({json.dumps(str(sw_path))}, 'utf8');
     assert out["runtimeFontSecondFetchCount"] == 0
     assert out["hasCoreJs"] is True
     assert out["hasFontsCss"] is True
-    assert out["precacheCount"] == 17
+    assert out["precacheCount"] == 19
     assert out["woff2Count"] == 1
 
 
