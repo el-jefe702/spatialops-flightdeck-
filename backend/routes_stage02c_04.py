@@ -306,6 +306,7 @@ def _run_stage02c_zola_site_build(
     non_blocking: bool,
     route_key: str = "POST /api/stage02c/compile-site",
     data_lock: threading.Lock | None = None,
+    abort_event: threading.Event | None = None,
 ) -> str:
     """Compile and persist a Stage 02c Zola static site without mutating Gate 02c."""
     ctx.check_canceled()
@@ -446,13 +447,15 @@ def _run_stage02c_zola_site_build(
         )
         manifest_file = str(site_tree_res.get("manifest_name") or site_manifest_name)
         with STATE_LOCK:
+            if abort_event is not None and abort_event.is_set():
+                return "Static site build aborted after Stage 02c failure"
             cur = db.get_state(tenant_id, mid)
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 route_key, cur, matter_id=mid
             )
             if not ok_guard:
                 with data_guard:
-                    ctx.data["error_result"] = guard_err
+                    ctx.data.setdefault("error_result", guard_err)
                 raise stage_guards.PreconditionConflictError(guard_code, guard_err)
             updated_state = db.update_state(
                 tenant_id,
@@ -512,13 +515,15 @@ def _run_stage02c_zola_site_build(
             )
         )[:240]
         with STATE_LOCK:
+            if abort_event is not None and abort_event.is_set():
+                return "Static site build aborted after Stage 02c failure"
             cur = db.get_state(tenant_id, mid)
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 route_key, cur, matter_id=mid
             )
             if not ok_guard:
                 with data_guard:
-                    ctx.data["error_result"] = guard_err
+                    ctx.data.setdefault("error_result", guard_err)
                 raise stage_guards.PreconditionConflictError(guard_code, guard_err) from exc
             updated_state = db.update_state(
                 tenant_id,
@@ -949,6 +954,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
 
         ctx_data_lock = threading.Lock()
         zola_inflight_lock = threading.Lock()
+        zola_abort_event = threading.Event()
         zola_inflight: dict[str, Any] = {"executor": None, "future": None}
 
         def _run_zola_scoped(ctx: job_runner.JobContext) -> str:
@@ -969,9 +975,11 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                     non_blocking=True,
                     route_key="POST /api/stage02c/compile",
                     data_lock=ctx_data_lock,
+                    abort_event=zola_abort_event,
                 )
 
         def _launch_zola_background(ctx: job_runner.JobContext) -> None:
+            zola_abort_event.clear()
             executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fd-stage02c-zola")
             future: Future[str] = executor.submit(_run_zola_scoped, ctx)
             with zola_inflight_lock:
@@ -987,6 +995,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             return executor, future
 
         def _drain_zola_background() -> None:
+            zola_abort_event.set()
             executor, future = _pop_zola_background()
             if future is not None:
                 wait_futures([future], timeout=5.0)
@@ -1178,6 +1187,7 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
                 finally:
                     if executor is not None:
                         executor.shutdown(wait=True)
+            zola_abort_event.clear()
             return _run_zola_scoped(ctx)
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
