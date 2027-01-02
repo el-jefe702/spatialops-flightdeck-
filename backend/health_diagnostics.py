@@ -622,38 +622,34 @@ def _load_staged_matter_context(
         lookup_tid = db.INTERNAL_TENANT_ID
 
     try:
-        with db.STATE_LOCK:
-            matters = db.list_matters(lookup_tid, archived="all")
+        matter_rec = db.get_matter_by_slug(lookup_tid, slug)
     except Exception as exc:
         print(f"[health-diagnostics] matter isolation lookup failed ({lookup_tid}/{slug}); failing closed: {exc}", file=sys.stderr, flush=True)
         return None, None, True
-    norm_slug = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
-    for m in matters:
-        mid = str(m.get("matter_id") or "")
-        m_slug = re.sub(r"[^a-z0-9]+", "_", mid.lower()).strip("_")
-        if m_slug == norm_slug:
-            manifest: dict[str, Any] | None = None
-            if mid:
-                try:
-                    raw_manifest = doc_helpers.get_matter_bytes(
-                        mid,
-                        f"{mid}_catalog_manifest.json",
-                        tenant_id=lookup_tid,
-                    )
-                except Exception as exc:
-                    print(f"[health-diagnostics] manifest lookup failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
-                    return m, None, True
-                if raw_manifest is not None:
-                    try:
-                        parsed_manifest = json.loads(raw_manifest.decode("utf-8"))
-                    except Exception as exc:
-                        print(f"[health-diagnostics] manifest parse failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
-                        return m, None, True
-                    if not isinstance(parsed_manifest, dict):
-                        return m, None, True
-                    manifest = parsed_manifest
-            return m, manifest, False
-    return None, None, False
+    if matter_rec is None:
+        return None, None, False
+    mid = str(matter_rec.get("matter_id") or "")
+    manifest: dict[str, Any] | None = None
+    if mid:
+        try:
+            raw_manifest = doc_helpers.get_matter_bytes(
+                mid,
+                f"{mid}_catalog_manifest.json",
+                tenant_id=lookup_tid,
+            )
+        except Exception as exc:
+            print(f"[health-diagnostics] manifest lookup failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
+            return matter_rec, None, True
+        if raw_manifest is not None:
+            try:
+                parsed_manifest = json.loads(raw_manifest.decode("utf-8"))
+            except Exception as exc:
+                print(f"[health-diagnostics] manifest parse failed ({lookup_tid}/{mid}); failing closed: {exc}", file=sys.stderr, flush=True)
+                return matter_rec, None, True
+            if not isinstance(parsed_manifest, dict):
+                return matter_rec, None, True
+            manifest = parsed_manifest
+    return matter_rec, manifest, False
 
 
 def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
