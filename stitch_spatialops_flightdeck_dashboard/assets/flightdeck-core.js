@@ -3538,10 +3538,7 @@ function wireOutboxWindowListeners() {
  window.__fdOutboxListenersWired = true;
  window.addEventListener('online', function () {
   emitSyncStatusChange();
-  flushOutbox(activeMatterId(), { bypassBackoff: true });
-  if (typeof replayOfflineQueue === 'function') {
-   replayOfflineQueue();
-  }
+  flushOfflineQueue().catch((err) => console.warn('[fd] online flush:', err));
  });
  window.addEventListener('offline', function () {
   Object.keys(_retryTimers).forEach(function (mid) {

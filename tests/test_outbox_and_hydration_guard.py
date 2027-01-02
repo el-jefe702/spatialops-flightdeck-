@@ -987,3 +987,66 @@ def test_tma_conflict_banner_status_row_and_sync_queue_opens_modal() -> None:
     assert out["bannerHiddenAfterResolve"] is True
     assert out["conflictRowHiddenAfterResolve"] is True
     assert out["activeStageAfterResolve"] == "01"
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_online_reconnect_flushes_all_queued_matter_outboxes_with_active_priority() -> None:
+    script = _JS_HARNESS + """
+(async () => {
+  const sent = [];
+  const { sandbox, win, nav } = createEnv('/stage_00_intake_router_canonical_json/code.html', async (url, opts) => {
+    if (url === '/api/state' && opts && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      sent.push({ matter_id: body.matter_id, intake_summary: body.intake_summary });
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ matter_id: body.matter_id, updated_at: '2026-12-26T10:30:00Z' })
+      };
+    }
+    return { ok: true, status: 200, text: async () => '{}' };
+  }, false);
+
+  loadScript(sandbox, 'flightdeck-core.js');
+
+  // Queue an offline state patch on Matter A
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-001', selectedStage: '00' });
+  sandbox.saveState({ intake_summary: 'Offline patch A' });
+
+  // Switch to Matter B and queue an offline state patch on Matter B
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261226-002', selectedStage: '00' });
+  sandbox.saveState({ intake_summary: 'Offline patch B' });
+  await new Promise(r => setTimeout(r, 20));
+
+  const pendingABefore = sandbox.getPendingOutboxCount('MAT-20261226-001');
+  const pendingBBefore = sandbox.getPendingOutboxCount('MAT-20261226-002');
+  const sentBeforeOnline = sent.length;
+
+  // Restore connectivity while Matter B is active -> both Matter B and Matter A must drain
+  nav.onLine = true;
+  win.dispatchEvent('online');
+  await new Promise(r => setTimeout(r, 40));
+
+  const pendingAAfter = sandbox.getPendingOutboxCount('MAT-20261226-001');
+  const pendingBAfter = sandbox.getPendingOutboxCount('MAT-20261226-002');
+
+  process.stdout.write(JSON.stringify({
+    pendingABefore,
+    pendingBBefore,
+    sentBeforeOnline,
+    pendingAAfter,
+    pendingBAfter,
+    sent
+  }) + '\\n');
+})();
+"""
+    out = _run_node(script)
+    assert out["pendingABefore"] == 1
+    assert out["pendingBBefore"] == 1
+    assert out["sentBeforeOnline"] == 0
+    assert out["pendingAAfter"] == 0
+    assert out["pendingBAfter"] == 0
+    assert out["sent"] == [
+        {"matter_id": "MAT-20261226-002", "intake_summary": "Offline patch B"},
+        {"matter_id": "MAT-20261226-001", "intake_summary": "Offline patch A"},
+    ]
