@@ -1324,4 +1324,3 @@ def test_stage02_empty_matter_guards_disable_controls_and_hide_save_badge() -> N
     assert out["afterClearSaveBtnDisabled"] is True
     assert out["afterClearEditorName"] == "Select or create a matter to edit deliverables"
     assert out["afterClearFailHardDisabled"] is True
-
