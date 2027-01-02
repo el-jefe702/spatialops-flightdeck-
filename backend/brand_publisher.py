@@ -1087,12 +1087,48 @@ def _prune_old_releases(
 
 
 _SITE_BRAND_HASH_FILE = ".brand-hash"
+_PUBLISH_META_FILE = ".publish-meta.json"
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _read_publish_meta(target_path: str) -> dict[str, Any] | None:
+    """Read and validate the immutable .publish-meta.json sidecar if present."""
+    meta_path = os.path.join(target_path, _PUBLISH_META_FILE)
+    if os.path.islink(meta_path) or not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, json.JSONDecodeError, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    sha256 = data.get("sha256")
+    files = data.get("files")
+    site_published = data.get("site_published")
+    logo_sha256 = data.get("logo_sha256")
+    site_brand_hash = data.get("site_brand_hash", "")
+    if not isinstance(sha256, str) or not _SHA256_HEX_RE.fullmatch(sha256):
+        return None
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        return None
+    if not isinstance(site_published, bool):
+        return None
+    if logo_sha256 is not None:
+        if not isinstance(logo_sha256, str) or (
+            logo_sha256 != "" and not _SHA256_HEX_RE.fullmatch(logo_sha256)
+        ):
+            return None
+    if not isinstance(site_brand_hash, str):
+        return None
+    return data
 
 
 def _compute_site_brand_fingerprint(
     css_content: str,
     *,
     resolved_logo: str = "",
+    logo_bytes: bytes | None = None,
     validated: dict[str, str] | None = None,
     row: dict[str, Any] | None = None,
 ) -> str:
@@ -1101,7 +1137,9 @@ def _compute_site_brand_fingerprint(
     digest.update(b"css\0")
     digest.update(css_content.encode("utf-8"))
     digest.update(b"\0logo\0")
-    if resolved_logo and os.path.isfile(resolved_logo):
+    if logo_bytes is not None:
+        digest.update(logo_bytes)
+    elif resolved_logo and os.path.isfile(resolved_logo):
         with open(resolved_logo, "rb") as fh:
             while True:
                 chunk = fh.read(65536)
@@ -1187,6 +1225,7 @@ def _stage_validated_site_tree(
     bundle_hash: Any,
     *,
     skip_names: frozenset[str] = frozenset(),
+    extra_root_files: dict[str, bytes] | None = None,
 ) -> list[str]:
     """Validate a compiled Zola output tree (zero-JS, zero parent marks, no symlinks) and copy into stage_dir/site."""
     if not source_dir or os.path.islink(source_dir) or not os.path.isdir(source_dir):
@@ -1203,28 +1242,36 @@ def _stage_validated_site_tree(
     if not os.path.isfile(os.path.join(abs_src, "index.html")):
         raise ValueError(f"Compiled tenant site missing index.html: {source_dir!r}")
 
+    extra_root = dict(extra_root_files or {})
     staged_rel_files: list[str] = []
     os.makedirs(dest_site_dir, exist_ok=True)
     for root, dirs, files in os.walk(abs_src, followlinks=False):
         dirs.sort()
-        files.sort()
+        is_root = root == abs_src
+        merged_names = sorted(
+            set(files) | (set(extra_root.keys()) if is_root else set())
+        )
         for dname in dirs:
             dpath = os.path.join(root, dname)
             if os.path.islink(dpath):
                 raise ValueError(f"Symlink directory not allowed in compiled site: {dname!r}")
-        for fname in files:
-            fpath = os.path.join(root, fname)
-            if os.path.islink(fpath):
-                raise ValueError(f"Symlink file not allowed in compiled site: {fname!r}")
-            rel = os.path.relpath(fpath, abs_src).replace("\\", "/")
-            if rel in skip_names:
-                continue
-            if rel.startswith("..") or os.path.isabs(rel):
-                raise ValueError(f"Illegal path in compiled site: {rel!r}")
+        for fname in merged_names:
+            if is_root and fname in extra_root:
+                rel = fname
+                raw = extra_root[fname]
+            else:
+                fpath = os.path.join(root, fname)
+                if os.path.islink(fpath):
+                    raise ValueError(f"Symlink file not allowed in compiled site: {fname!r}")
+                rel = os.path.relpath(fpath, abs_src).replace("\\", "/")
+                if rel in skip_names:
+                    continue
+                if rel.startswith("..") or os.path.isabs(rel):
+                    raise ValueError(f"Illegal path in compiled site: {rel!r}")
+                with open(fpath, "rb") as src_fh:
+                    raw = src_fh.read()
             dst = os.path.join(dest_site_dir, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            with open(fpath, "rb") as src_fh:
-                raw = src_fh.read()
             bundle_hash.update(f"site/{rel}".encode("utf-8"))
             bundle_hash.update(raw)
             with open(dst, "wb") as dst_fh:
@@ -1309,6 +1356,7 @@ def publish_tenant_brand(
         swapped = False
         try:
             logo_url = ""
+            logo_sha256: str | None = None
             if resolved_logo:
                 ext = os.path.splitext(resolved_logo)[1].lower()
                 if ext not in _ALLOWED_LOGO_EXTS:
@@ -1317,6 +1365,7 @@ def publish_tenant_brand(
                 brand_assets_dir = os.path.join(stage_dir, "brand")
                 os.makedirs(brand_assets_dir, exist_ok=True)
                 shutil.copy2(resolved_logo, os.path.join(brand_assets_dir, logo_name))
+                logo_sha256 = _file_sha256(resolved_logo)
                 logo_url = f"/brand/{logo_name}"
 
             css_content = render_tenant_brand_css(slug, validated, logo_url=logo_url)
@@ -1330,6 +1379,7 @@ def publish_tenant_brand(
             bundle_hash = hashlib.sha256()
             site_files: list[str] = []
             site_stale = False
+            stamped_site_brand_hash = ""
             effective_site_src = site_source_dir
             if effective_site_src is None and site_enabled:
                 existing_site_dir = os.path.join(tenants_root, slug, "site")
@@ -1337,26 +1387,25 @@ def publish_tenant_brand(
                     effective_site_src = existing_site_dir
             if effective_site_src is not None:
                 dest_site_dir = os.path.join(stage_dir, "site")
-                site_files = _stage_validated_site_tree(
-                    effective_site_src,
-                    dest_site_dir,
-                    bundle_hash,
-                    skip_names=frozenset({_SITE_BRAND_HASH_FILE}) if site_source_dir is not None else frozenset(),
-                )
                 if site_source_dir is not None:
                     hash_bytes = (expected_brand_hash + "\n").encode("utf-8")
-                    hash_dst = os.path.join(dest_site_dir, _SITE_BRAND_HASH_FILE)
-                    with open(hash_dst, "wb") as hfh:
-                        hfh.write(hash_bytes)
-                        hfh.flush()
-                        os.fsync(hfh.fileno())
-                    rel_hash = f"site/{_SITE_BRAND_HASH_FILE}"
-                    bundle_hash.update(rel_hash.encode("utf-8"))
-                    bundle_hash.update(hash_bytes)
-                    site_files = sorted(site_files + [rel_hash])
+                    site_files = _stage_validated_site_tree(
+                        effective_site_src,
+                        dest_site_dir,
+                        bundle_hash,
+                        skip_names=frozenset({_SITE_BRAND_HASH_FILE}),
+                        extra_root_files={_SITE_BRAND_HASH_FILE: hash_bytes},
+                    )
+                    stamped_site_brand_hash = expected_brand_hash
                     site_stale = False
                 else:
+                    site_files = _stage_validated_site_tree(
+                        effective_site_src,
+                        dest_site_dir,
+                        bundle_hash,
+                    )
                     existing_brand_hash = _read_site_brand_hash(effective_site_src)
+                    stamped_site_brand_hash = existing_brand_hash
                     site_stale = existing_brand_hash != expected_brand_hash
 
             manifest_content = render_tenant_manifest(slug, validated, logo_url=logo_url)
@@ -1408,7 +1457,29 @@ def publish_tenant_brand(
                     icon_fh.flush()
                     os.fsync(icon_fh.fileno())
 
-            release_name = f"{slug}-{bundle_hash.hexdigest()[:12]}-{os.getpid()}-{os.urandom(4).hex()}"
+            published_files = sorted(
+                list(files_to_write.keys())
+                + list(pwa_icons.keys())
+                + ([logo_url.lstrip("/")] if logo_url else [])
+                + site_files
+            )
+            bundle_sha256 = bundle_hash.hexdigest()
+            publish_meta_payload: dict[str, Any] = {
+                "sha256": bundle_sha256,
+                "files": published_files,
+                "site_published": bool(site_files),
+                "logo_sha256": logo_sha256,
+                "site_brand_hash": stamped_site_brand_hash,
+            }
+            publish_meta_json = json.dumps(publish_meta_payload, sort_keys=True) + "\n"
+            _assert_clean_output(publish_meta_json, f"{slug}/{_PUBLISH_META_FILE}")
+            publish_meta_path = os.path.join(stage_dir, _PUBLISH_META_FILE)
+            with open(publish_meta_path, "wb") as pm_fh:
+                pm_fh.write(publish_meta_json.encode("utf-8"))
+                pm_fh.flush()
+                os.fsync(pm_fh.fileno())
+
+            release_name = f"{slug}-{bundle_sha256[:12]}-{os.getpid()}-{os.urandom(4).hex()}"
             release_dir = os.path.join(tenant_releases_dir, release_name)
             os.chmod(stage_dir, 0o755)
             os.rename(stage_dir, release_dir)
@@ -1432,12 +1503,6 @@ def publish_tenant_brand(
                 )
             published_at = _format_utc_mtime(os.path.join(target_link, "brand.css"))
 
-            published_files = sorted(
-                list(files_to_write.keys())
-                + list(pwa_icons.keys())
-                + ([logo_url.lstrip("/")] if logo_url else [])
-                + site_files
-            )
             return {
                 "status": "published",
                 "published": True,
@@ -1452,7 +1517,7 @@ def publish_tenant_brand(
                 "site_stale": site_stale,
                 "site_files": site_files,
                 "site_preview_path": "/site/" if site_files else "",
-                "sha256": bundle_hash.hexdigest(),
+                "sha256": bundle_sha256,
                 "published_at": published_at,
             }
         except Exception:
@@ -1505,44 +1570,61 @@ def get_tenant_publish_status(
         }
 
     published_at = _format_utc_mtime(brand_css_path)
-    bundle_hash = hashlib.sha256()
-    published_files: list[str] = []
-
     site_dir = os.path.join(target_path, "site")
-    site_files: list[str] = []
-    if os.path.isdir(site_dir) and not os.path.islink(site_dir):
-        abs_site = os.path.abspath(site_dir)
-        for root, dirs, files in os.walk(abs_site, followlinks=False):
-            dirs.sort()
-            files.sort()
-            for fname in files:
-                fpath = os.path.join(root, fname)
-                if os.path.isfile(fpath) and not os.path.islink(fpath):
-                    rel = os.path.relpath(fpath, abs_site).replace("\\", "/")
-                    with open(fpath, "rb") as sfh:
-                        raw = sfh.read()
-                    bundle_hash.update(f"site/{rel}".encode("utf-8"))
-                    bundle_hash.update(raw)
-                    site_files.append(f"site/{rel}")
+    publish_meta = _read_publish_meta(target_path)
 
-    for rel_name in _CORE_BUNDLE_FILES:
-        fpath = os.path.join(target_path, rel_name)
-        if os.path.isfile(fpath):
-            published_files.append(rel_name)
-            with open(fpath, "rb") as fh:
-                raw = fh.read()
-            bundle_hash.update(rel_name.encode("utf-8"))
-            bundle_hash.update(raw)
+    cached_css_bytes: bytes | None = None
+    cached_json_bytes: bytes | None = None
+    meta_logo_sha256 = ""
 
-    brand_dir = os.path.join(target_path, "brand")
-    if os.path.isdir(brand_dir):
-        for entry in sorted(os.listdir(brand_dir)):
-            if os.path.isfile(os.path.join(brand_dir, entry)):
-                published_files.append(f"brand/{entry}")
-    published_files.extend(sorted(site_files))
+    if publish_meta is not None:
+        bundle_sha256 = str(publish_meta["sha256"])
+        published_files = list(publish_meta["files"])
+        site_published = bool(publish_meta["site_published"])
+        meta_logo_sha256 = str(publish_meta.get("logo_sha256") or "")
+    else:
+        bundle_hash = hashlib.sha256()
+        published_files = []
+        site_files: list[str] = []
+        if os.path.isdir(site_dir) and not os.path.islink(site_dir):
+            abs_site = os.path.abspath(site_dir)
+            for root, dirs, files in os.walk(abs_site, followlinks=False):
+                dirs.sort()
+                files.sort()
+                for fname in files:
+                    fpath = os.path.join(root, fname)
+                    if os.path.isfile(fpath) and not os.path.islink(fpath):
+                        rel = os.path.relpath(fpath, abs_site).replace("\\", "/")
+                        with open(fpath, "rb") as sfh:
+                            raw = sfh.read()
+                        bundle_hash.update(f"site/{rel}".encode("utf-8"))
+                        bundle_hash.update(raw)
+                        site_files.append(f"site/{rel}")
+
+        for rel_name in _CORE_BUNDLE_FILES:
+            fpath = os.path.join(target_path, rel_name)
+            if os.path.isfile(fpath):
+                published_files.append(rel_name)
+                with open(fpath, "rb") as fh:
+                    raw = fh.read()
+                if rel_name == "brand.css":
+                    cached_css_bytes = raw
+                elif rel_name == "brand.json":
+                    cached_json_bytes = raw
+                bundle_hash.update(rel_name.encode("utf-8"))
+                bundle_hash.update(raw)
+
+        brand_dir = os.path.join(target_path, "brand")
+        if os.path.isdir(brand_dir):
+            for entry in sorted(os.listdir(brand_dir)):
+                if os.path.isfile(os.path.join(brand_dir, entry)):
+                    published_files.append(f"brand/{entry}")
+        published_files = sorted(published_files + site_files)
+        bundle_sha256 = bundle_hash.hexdigest()
+        site_published = bool(site_files)
 
     status = "stale"
-    site_stale = bool(site_files)
+    site_stale = site_published
     if row is None:
         with db.STATE_LOCK:
             row = db.get_tenant_brand(slug)
@@ -1556,6 +1638,7 @@ def get_tenant_publish_status(
             )
             logo_ok = True
             logo_url = ""
+            resolved_logo_bytes: bytes | None = None
             if validated["logo_path"]:
                 if not resolved_logo:
                     logo_ok = False
@@ -1565,41 +1648,70 @@ def get_tenant_publish_status(
                         logo_ok = False
                     else:
                         logo_url = f"/brand/logo{ext}"
-                        published_logo_path = os.path.join(target_path, "brand", f"logo{ext}")
-                        if not os.path.isfile(published_logo_path) or _file_sha256(
-                            published_logo_path
-                        ) != _file_sha256(resolved_logo):
-                            logo_ok = False
+                        with open(resolved_logo, "rb") as lfh:
+                            resolved_logo_bytes = lfh.read()
+                        uploaded_logo_sha256 = hashlib.sha256(resolved_logo_bytes).hexdigest()
+                        if publish_meta is not None:
+                            if (
+                                not meta_logo_sha256
+                                or meta_logo_sha256 != uploaded_logo_sha256
+                                or f"brand/logo{ext}" not in published_files
+                            ):
+                                logo_ok = False
+                        else:
+                            published_logo_path = os.path.join(target_path, "brand", f"logo{ext}")
+                            if not os.path.isfile(published_logo_path) or _file_sha256(
+                                published_logo_path
+                            ) != uploaded_logo_sha256:
+                                logo_ok = False
 
             if logo_ok:
                 expected_css = render_tenant_brand_css(slug, validated, logo_url=logo_url)
-                if site_files:
+                if site_published:
                     expected_brand_hash = _compute_site_brand_fingerprint(
                         expected_css,
                         resolved_logo=resolved_logo,
+                        logo_bytes=resolved_logo_bytes,
                         validated=validated,
                         row=row,
                     )
-                    site_stale = _read_site_brand_hash(site_dir) != expected_brand_hash
-                with open(brand_css_path, "r", encoding="utf-8") as fh:
-                    disk_css = fh.read()
+                    if publish_meta is not None and "site_brand_hash" in publish_meta:
+                        hash_path = os.path.join(site_dir, _SITE_BRAND_HASH_FILE)
+                        disk_brand_hash = (
+                            str(publish_meta["site_brand_hash"])
+                            if (os.path.isfile(hash_path) and not os.path.islink(hash_path))
+                            else ""
+                        )
+                        site_stale = disk_brand_hash != expected_brand_hash
+                    else:
+                        site_stale = _read_site_brand_hash(site_dir) != expected_brand_hash
+                if cached_css_bytes is not None:
+                    disk_css = cached_css_bytes.decode("utf-8")
+                else:
+                    with open(brand_css_path, "r", encoding="utf-8") as fh:
+                        disk_css = fh.read()
                 brand_json_path = os.path.join(target_path, "brand.json")
-                if disk_css == expected_css and os.path.isfile(brand_json_path):
-                    with open(brand_json_path, "r", encoding="utf-8") as fh:
-                        disk_meta = json.load(fh)
+                if disk_css == expected_css and (
+                    cached_json_bytes is not None or os.path.isfile(brand_json_path)
+                ):
+                    if cached_json_bytes is not None:
+                        disk_meta = json.loads(cached_json_bytes.decode("utf-8"))
+                    else:
+                        with open(brand_json_path, "r", encoding="utf-8") as fh:
+                            disk_meta = json.load(fh)
                     expected_meta = _build_public_meta(
                         slug,
                         validated,
                         logo_url,
                         tenant_id=slug,
                         site_enabled=bool(row.get("site_enabled")),
-                        site_published=bool(site_files),
+                        site_published=site_published,
                     )
                     if disk_meta == expected_meta:
                         status = "published"
-        except (ValueError, OSError, json.JSONDecodeError):
+        except (ValueError, OSError, json.JSONDecodeError, UnicodeDecodeError):
             status = "stale"
-            site_stale = bool(site_files)
+            site_stale = site_published
 
     return {
         "status": status,
@@ -1607,7 +1719,7 @@ def get_tenant_publish_status(
         "subdomain_slug": slug,
         "subdomain_url": subdomain_url,
         "published_at": published_at,
-        "sha256": bundle_hash.hexdigest(),
+        "sha256": bundle_sha256,
         "files": published_files,
         "site_stale": site_stale,
     }
