@@ -15,3 +15,12 @@ repos:
     rev: v0.17.6
     hooks:
       - id: ruff-check
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy
+        entry: mypy backend/ mcp/ scripts/ colab/
+        language: system
+        pass_filenames: false
+        files: ^(backend|mcp|scripts|colab)/.*\.py$

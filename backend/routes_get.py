@@ -688,18 +688,19 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         if is_blocked_db_file(req_name):
             self._send_json(403, {"error": "forbidden_file_type", "name": req_name}, send_body=send_body)
             return
+        file_bytes: bytes | None
         try:
-            raw = doc_helpers.get_matter_bytes(mid, req_name, tenant_id=tenant_id)
+            file_bytes = doc_helpers.get_matter_bytes(mid, req_name, tenant_id=tenant_id)
         except ValueError:
-            raw = None
-        if raw is None:
+            file_bytes = None
+        if file_bytes is None:
             self._send_json(404, {"error": "file not found", "name": req_name}, send_body=send_body)
             return
         if qs.get("raw", ["0"])[0] == "1":
-            text = raw.decode("utf-8", errors="replace")
+            text = file_bytes.decode("utf-8", errors="replace")
             self._send_json(
                 200,
-                {"name": req_name, "content": text, "bytes": len(raw)},
+                {"name": req_name, "content": text, "bytes": len(file_bytes)},
                 send_body=send_body,
             )
             return
@@ -721,11 +722,11 @@ def handle_get(self: Any, send_body: bool = True) -> None:
         if ext == ".pdf":
             self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Content-Security-Policy", csp)
-        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Content-Length", str(len(file_bytes)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if send_body:
-            self.wfile.write(raw)
+            self.wfile.write(file_bytes)
         return
 
     if path == "/api/stage05/bundle":
@@ -1352,7 +1353,8 @@ def _parse_raw_or_multipart_logo(
             if "filename=" in disp or part.get_filename():
                 part_filename = part.get_filename() or "logo"
                 part_ctype = str(part.get_content_type() or "").strip().lower()
-                part_bytes = part.get_payload(decode=True) or b""
+                raw_part_payload = part.get_payload(decode=True)
+                part_bytes = raw_part_payload if isinstance(raw_part_payload, bytes) else b""
                 return part_filename, part_ctype, part_bytes, None
         return None, None, None, (400, {"error": "missing_logo_file_part"})
 

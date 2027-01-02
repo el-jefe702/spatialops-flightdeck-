@@ -386,7 +386,8 @@ def compile_print_pack_batch(
             raise ValueError(f"Batch item {idx} must be a JSON object")
         t_key = str(item.get("template") or item.get("template_key") or "").strip()
         entry = resolve_template_entry(t_key)
-        item_payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+        raw_item_payload = item.get("payload")
+        item_payload: dict[str, Any] = raw_item_payload if isinstance(raw_item_payload, dict) else {}
         item_mode = str(item.get("output_mode") or item_payload.get("output_mode") or "digital").strip().lower()
         item_size = str(item.get("page_size") or item_payload.get("page_size") or "us-letter").strip().lower()
         item_wl = bool(item.get("white_label", white_label))
@@ -636,7 +637,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
         import template_schemas
 
         t_key = str(body.get("template") or body.get("template_key") or "").strip()
-        payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+        raw_payload = body.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         output_mode = body.get("output_mode")
         page_size = body.get("page_size")
         try:
@@ -825,7 +827,8 @@ def handle_post_print_pack(handler: Any, path: str, body: dict[str, Any]) -> boo
                 item_copy["matter_id"] = None
 
             item_t_key = str(item_copy.get("template") or item_copy.get("template_key") or "").strip()
-            item_raw_payload = item_copy.get("payload") if isinstance(item_copy.get("payload"), dict) else {}
+            raw_item_payload = item_copy.get("payload")
+            item_raw_payload: dict[str, Any] = raw_item_payload if isinstance(raw_item_payload, dict) else {}
             item_effective_slug = item_slug or tenant_slug
             item_wl_locked = wl_locked or is_white_label_locked(
                 handler,

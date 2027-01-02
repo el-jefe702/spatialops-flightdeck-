@@ -33,13 +33,13 @@ pytest -n auto --dist worksteal -v
 # 2. Lint (strict Ruff F, W, B rules configured in pyproject.toml)
 ruff check .
 
-# 3. Static type checking (explicit package bases; 9-module legacy ratchet in pyproject.toml)
+# 3. Static type checking (explicit package bases; 5-module legacy ratchet in pyproject.toml)
 mypy backend/ mcp/ scripts/ colab/
 
 # 4. Standalone BOM, text-hygiene, ast.parse(), and json.loads() check (enforced by .github/workflows/encoding-check.yml)
 python3 scripts/check_encoding.py
 
-# 5. Pre-commit hooks and YAML validation across all tracked files (enforced by .github/workflows/ci.yml lint job)
+# 5. Pre-commit hooks (including local mypy), Ruff, and YAML validation across all tracked files (enforced by .github/workflows/ci.yml lint job)
 pre-commit run --all-files --show-diff-on-failure
 
 # 6. Build Python wheel and verify all backend/* subpackages are packaged (enforced by .github/workflows/ci.yml test job)
@@ -49,7 +49,7 @@ rm -rf /tmp/dist && python -m pip wheel --no-deps --wheel-dir /tmp/dist .
 ## Guardrails & Conventions
 
 - **Ruff (`pyproject.toml`)**: `[tool.ruff.lint]` enforces strict `F`, `W`, and `B` rules (Pyflakes, pycodestyle warnings, and flake8-bugbear) with zero disabled rules. Do not suppress findings with `# noqa` or ignore non-zero exit codes.
-- **Mypy ratchet (`pyproject.toml`)**: Only the 9 legacy modules (`backend.app`, `backend.auth`, `backend.billing`, `backend.db`, `backend.print_pack`, `backend.routes_get`, `backend.routes_stage01`, `backend.routes_stage02c_04`, `backend.whitelabel.engine`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list.
+- **Mypy ratchet (`pyproject.toml`)**: Only the 5 legacy modules (`backend.app`, `backend.billing`, `backend.db`, `backend.routes_stage02c_04`, `backend.whitelabel.engine`) have `ignore_errors = true`. All other modules are checked strictly; do not add new modules to the override list. The local `mypy` hook in `.pre-commit-config.yaml` runs `mypy backend/ mcp/ scripts/ colab/` on Python changes under those four directories using the pinned `mypy` installed from `requirements-dev.txt`.
 - **Import compatibility**: `backend/app.py` adds `backend/` to `sys.path` at runtime while tests such as `tests/test_branding.py` import `from backend import branding`. Preserve both import paths and keep `backend/__init__.py` intact.
 - **Clean working tree**: Local runs of `pytest`, `ruff check .`, and `mypy backend/ mcp/ scripts/ colab/` must leave zero untracked cache files in `git status`.
 
@@ -100,8 +100,8 @@ pre-commit run --all-files --show-diff-on-failure
 
 - Compiles all Python source files with `py_compile`.
 - Runs Ruff (`ruff` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.ruff.lint]` (`select = ["F", "W", "B"]`) in `pyproject.toml` to fail with a non-zero exit code on any Pyflakes, pycodestyle warning, or flake8-bugbear defect.
-- Runs `mypy` (`mypy` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.mypy]` and the 9-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
-- Runs `pre-commit run --all-files --show-diff-on-failure` (`pre-commit` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) to enforce all configured hooks in `.pre-commit-config.yaml` (`fix-byte-order-marker`, `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-json`, `check-merge-conflict`, and `ruff-check`) across all tracked files including all YAML files.
+- Runs `mypy` (`mypy` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) using `[tool.mypy]` and the 5-module legacy ratchet in `pyproject.toml` to fail with a non-zero exit code on type errors in any non-excluded module.
+- Runs `pre-commit run --all-files --show-diff-on-failure` (`pre-commit` pinned in `requirements-dev.txt`, installed via `python -m pip install -r requirements-dev.txt`) to enforce all configured hooks in `.pre-commit-config.yaml` (`fix-byte-order-marker`, `trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-json`, `check-merge-conflict`, `ruff-check`, and local `mypy`) across all tracked files including all YAML files.
 
 ### 3. Docker Image Build (`docker-build` job)
 
