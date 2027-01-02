@@ -6,10 +6,13 @@ import json
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+pytestmark = pytest.mark.typst_container
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 for _p in (str(REPO_ROOT), str(REPO_ROOT / "backend"), str(REPO_ROOT / "scripts")):
@@ -199,13 +202,140 @@ def test_post_api_templates_compile_accepts_all_11_templates_and_stages_print_pa
 def test_live_verify_typst_parity_covers_all_11_templates_and_16_examples() -> None:
     manifest = verify_typst_parity.run_fixture_matrix(repeat=2)
     assert manifest["synthetic_fixture_count"] == 10
-    assert manifest["standalone_template_count"] == 11
-    assert manifest["example_fixture_count"] == 16
-    assert manifest["fixture_count"] == 37
-    assert manifest["deterministic_count"] == 37
+    assert manifest["standalone_template_count"] == 55
+    assert manifest["example_fixture_count"] == 80
+    assert manifest["fixture_count"] == 145
+    assert manifest["deterministic_count"] == 145
+    assert manifest["whitelabel_leak_count"] == 0
     assert manifest["nondeterministic"] == []
     for tpl_name in EXPECTED_TEMPLATES:
-        key = f"template::{tpl_name}::default"
-        assert key in manifest["fixtures"]
-        assert manifest["fixtures"][key]["deterministic"] is True
-        assert manifest["fixtures"][key]["pdf_bytes"] > 1000
+        for entity_label, _white_label in verify_typst_parity.ENTITY_MATRIX:
+            key = f"template::{tpl_name}::{entity_label}::default"
+            assert key in manifest["fixtures"]
+            assert manifest["fixtures"][key]["deterministic"] is True
+            assert manifest["fixtures"][key]["pdf_bytes"] > 1000
+    for tpl_name, example_path in verify_typst_parity._discover_example_fixtures():
+        for entity_label, _white_label in verify_typst_parity.ENTITY_MATRIX:
+            key = f"example::{tpl_name}::{example_path.name}::{entity_label}"
+            assert key in manifest["fixtures"]
+            assert manifest["fixtures"][key]["deterministic"] is True
+            assert manifest["fixtures"][key]["pdf_bytes"] > 1000
+
+
+@pytest.mark.parametrize("brand_mark", ("SpatialOps", "SLCreations", "Defiant Fungi"))
+def test_whitelabel_leak_scanner_detects_poisoned_pdf_and_sidecar(
+    tmp_path: Path,
+    brand_mark: str,
+) -> None:
+    clean_stream = zlib.compress(b"BT /f0 10 Tf (Neutral Tenant Report) Tj ET")
+    clean_pdf = tmp_path / "clean.pdf"
+    clean_pdf.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + clean_stream + b"\nendstream\nendobj\n%%EOF\n")
+    clean_meta = tmp_path / "clean.pdf.meta.json"
+    clean_meta.write_text(json.dumps({"brand": "it_whitelabel", "pdf": "clean.pdf"}), encoding="utf-8")
+    assert verify_typst_parity.scan_whitelabel_leaks(clean_pdf, clean_meta) == []
+
+    # 1. Poisoned raw PDF bytes
+    raw_poison_pdf = tmp_path / "raw_poison.pdf"
+    raw_poison_pdf.write_bytes(f"%PDF-1.4\n/Title ({brand_mark} Confidential)\n%%EOF\n".encode("utf-8"))
+    raw_leaks = verify_typst_parity.scan_whitelabel_leaks(raw_poison_pdf, clean_meta)
+    assert raw_leaks, f"Expected raw PDF leak detection for {brand_mark}"
+
+    # 2. Poisoned FlateDecode stream
+    flate_payload = zlib.compress(f"BT /f0 10 Tf (Issued by {brand_mark}) Tj ET".encode("utf-8"))
+    flate_poison_pdf = tmp_path / "flate_poison.pdf"
+    flate_poison_pdf.write_bytes(
+        b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + flate_payload + b"\nendstream\nendobj\n%%EOF\n"
+    )
+    flate_leaks = verify_typst_parity.scan_whitelabel_leaks(flate_poison_pdf, clean_meta)
+    assert flate_leaks, f"Expected FlateDecode stream leak detection for {brand_mark}"
+
+    # 3. Poisoned .meta.json sidecar
+    poison_meta = tmp_path / "poison.pdf.meta.json"
+    poison_meta.write_text(
+        json.dumps({"brand": "it_whitelabel", "issuer": f"Powered by {brand_mark}"}),
+        encoding="utf-8",
+    )
+    meta_leaks = verify_typst_parity.scan_whitelabel_leaks(clean_pdf, poison_meta)
+    assert meta_leaks, f"Expected .meta.json sidecar leak detection for {brand_mark}"
+
+
+@pytest.mark.parametrize("brand_mark", ("SpatialOps", "SLCreations", "Defiant Fungi"))
+@pytest.mark.parametrize("poison_target", ("pdf_stream", "meta_sidecar"))
+def test_verify_typst_parity_main_exits_nonzero_on_whitelabel_leak(
+    monkeypatch: pytest.MonkeyPatch,
+    brand_mark: str,
+    poison_target: str,
+) -> None:
+    """Injecting a parent brand mark into a white-label PDF or .meta.json fails verify_typst_parity.main closed."""
+    monkeypatch.setattr(verify_typst_parity.typst_runner, "verify_typst_version", lambda: "typst 0.15.1")
+    monkeypatch.setattr(
+        verify_typst_parity,
+        "_discover_standalone_templates",
+        lambda: [{"name": "letterhead"}],
+    )
+    monkeypatch.setattr(verify_typst_parity, "_discover_example_fixtures", lambda: [])
+    monkeypatch.setattr(verify_typst_parity, "ENTITY_MATRIX", (("FieldIT-WhiteLabel", True),))
+
+    def fake_compile_typst(
+        typ_path: str,
+        pdf_path: str,
+        entity: str,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        out_pdf = Path(pdf_path)
+        payload = b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n" + zlib.compress(b"Neutral OK") + b"\nendstream\nendobj\n%%EOF\n"
+        out_pdf.write_bytes(payload)
+        return verify_typst_parity.typst_runner.TypstCompileResult(
+            exit_code=0,
+            typst_version="typst 0.15.1",
+            entity="it_whitelabel",
+            pdf_path=str(out_pdf),
+            pdf_bytes=len(payload),
+            pdf_sha256=hashlib.sha256(payload).hexdigest(),
+            warnings=[],
+            stderr="",
+        )
+
+    def fake_compile_dynamic_template(
+        template_name: str,
+        pdf_path: str,
+        entity_label: str,
+        *,
+        meta_path: str | None = None,
+        white_label: bool = False,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        out_pdf = Path(pdf_path)
+        stream_text = (
+            f"BT /f0 10 Tf ({brand_mark}) Tj ET".encode("utf-8")
+            if poison_target == "pdf_stream"
+            else b"BT /f0 10 Tf (Neutral Tenant) Tj ET"
+        )
+        payload = (
+            b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode >>\nstream\n"
+            + zlib.compress(stream_text)
+            + b"\nendstream\nendobj\n%%EOF\n"
+        )
+        out_pdf.write_bytes(payload)
+        if meta_path:
+            meta_obj = {
+                "brand": "it_whitelabel",
+                "white_label": white_label,
+                "note": f"leaked {brand_mark}" if poison_target == "meta_sidecar" else "clean",
+            }
+            Path(meta_path).write_text(json.dumps(meta_obj), encoding="utf-8")
+        return {
+            "brand": "it_whitelabel",
+            "white_label": white_label,
+            "pdf_sha256": hashlib.sha256(payload).hexdigest(),
+            "pdf_bytes": len(payload),
+            "warnings": [],
+            "stderr": "",
+        }
+
+    monkeypatch.setattr(verify_typst_parity.typst_runner, "compile_typst", fake_compile_typst)
+    monkeypatch.setattr(verify_typst_parity.branding, "compile_dynamic_template", fake_compile_dynamic_template)
+
+    rc = verify_typst_parity.main(["--repeat", "1"])
+    assert rc != 0, f"Expected non-zero exit for {brand_mark} leak in {poison_target}"
