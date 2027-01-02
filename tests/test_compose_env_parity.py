@@ -16,17 +16,18 @@ from typing import Any, Iterator
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 BACKEND_DIR = REPO_ROOT / "backend"
+for _sys_path_entry in (str(REPO_ROOT), str(BACKEND_DIR)):
+    if _sys_path_entry not in sys.path:
+        sys.path.insert(0, _sys_path_entry)
 DOCKER_COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 DOTENV_EXAMPLE_PATH = REPO_ROOT / ".env.example"
 CLOUDFLARE_BYPASS_PATH = REPO_ROOT / "deploy" / "cloudflare" / "access-stripe-webhook-bypass.json"
 CLOUDFLARE_README_PATH = REPO_ROOT / "deploy" / "cloudflare" / "README.md"
 
-# All 32 MVP runtime variables added to close the Docker Compose allowlist gap.
+# All 34 MVP runtime variables added to close the Docker Compose allowlist gap.
 EXPECTED_ADDED_MVP_VARS: tuple[str, ...] = (
-    # Billing (17)
+    # Billing (19)
     "STRIPE_API_BASE",
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
@@ -34,6 +35,8 @@ EXPECTED_ADDED_MVP_VARS: tuple[str, ...] = (
     "BILLING_OFFLINE_GRACE_HOURS",
     "STRIPE_INVOICE_SUCCESS_URL",
     "STRIPE_INVOICE_CANCEL_URL",
+    "FLIGHTDECK_PUBLIC_URL",
+    "FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS",
     "STRIPE_PRICE_FIELDIT_STARTER",
     "STRIPE_PRICE_FIELDIT_PRO",
     "STRIPE_PRICE_FIELDIT_ENTERPRISE",
@@ -89,6 +92,8 @@ EXEMPT_BACKEND_ENV_KEYS: dict[str, str] = {
     "FLIGHTDECK_ALLOW_LOCAL_DEV_ADMIN": "Local-dev-only auth bypass; must not be exposed in Compose.",
     "FLIGHTDECK_ALLOW_LOCAL_COLAB_HTTP": "Local-dev/test HTTP SSRF relaxation; excluded from production Compose.",
     "FLIGHTDECK_ALLOW_LOCAL_N8N_HTTP": "Local-dev/test HTTP SSRF relaxation; excluded from production Compose.",
+    "FLIGHTDECK_BILLING_ALLOW_LOCAL_REDIRECTS": "Local-dev-only loopback Stripe redirect relaxation; must not be exposed in Compose.",
+    "PYTEST_CURRENT_TEST": "Pytest runtime indicator used only in test-mode fallback; never forwarded in Compose.",
     # Legacy / secondary fallback aliases whose canonical key is already forwarded by Compose
     "AWS_ACCESS_KEY_ID": "Fallback alias for S3_ACCESS_KEY_ID.",
     "AWS_DEFAULT_REGION": "Fallback alias for S3_REGION.",
@@ -144,22 +149,28 @@ def extract_backend_env_keys(backend_root: Path) -> set[str]:
     for py_file in sorted(backend_root.rglob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                attr = node.func.attr
-                target = node.func.value
-                is_os_getenv = (
-                    attr == "getenv"
-                    and isinstance(target, ast.Name)
-                    and target.id == "os"
-                )
-                is_os_environ_method = (
-                    attr in {"get", "pop", "setdefault"}
-                    and isinstance(target, ast.Attribute)
-                    and target.attr == "environ"
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "os"
-                )
-                if (is_os_getenv or is_os_environ_method) and node.args:
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Attribute):
+                    attr = node.func.attr
+                    target = node.func.value
+                    is_os_getenv = (
+                        attr == "getenv"
+                        and isinstance(target, ast.Name)
+                        and target.id == "os"
+                    )
+                    is_os_environ_method = (
+                        attr in {"get", "pop", "setdefault"}
+                        and isinstance(target, ast.Attribute)
+                        and target.attr == "environ"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "os"
+                    )
+                    is_env_opt_attr = attr == "_env_opt"
+                    if (is_os_getenv or is_os_environ_method or is_env_opt_attr) and node.args:
+                        arg0 = node.args[0]
+                        if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
+                            found.add(arg0.value)
+                elif isinstance(node.func, ast.Name) and node.func.id == "_env_opt" and node.args:
                     arg0 = node.args[0]
                     if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
                         found.add(arg0.value)
@@ -299,7 +310,7 @@ def test_all_27_mvp_variables_forwarded_with_optional_defaults() -> None:
     compose_text = DOCKER_COMPOSE_PATH.read_text(encoding="utf-8")
     env_map = parse_compose_service_environment(compose_text, "spatialops-flightdeck")
 
-    assert len(EXPECTED_ADDED_MVP_VARS) == 32
+    assert len(EXPECTED_ADDED_MVP_VARS) == 34
     missing = [key for key in EXPECTED_ADDED_MVP_VARS if key not in env_map]
     assert not missing, f"Missing MVP variables in docker-compose.yml spatialops-flightdeck: {missing}"
 
@@ -407,6 +418,78 @@ def test_parity_helper_catches_unlisted_backend_env_key(tmp_path: Path) -> None:
     )
     assert missing_compose == {"UNLISTED_BACKEND_FEATURE_FLAG"}
     assert missing_dotenv == {"UNLISTED_BACKEND_FEATURE_FLAG"}
+
+
+def test_parity_helper_catches_unlisted_env_opt_key(tmp_path: Path) -> None:
+    fake_backend = tmp_path / "backend"
+    fake_backend.mkdir()
+    (fake_backend / "helper_feature.py").write_text(
+        "import os\n\n"
+        "def _env_opt(key: str) -> str:\n"
+        '    return os.environ.get(key, "").strip()\n\n'
+        "def load_flag() -> str:\n"
+        '    return _env_opt("UNLISTED_ENV_OPT_FLAG")\n',
+        encoding="utf-8",
+    )
+
+    compose_text = DOCKER_COMPOSE_PATH.read_text(encoding="utf-8")
+    dotenv_text = DOTENV_EXAMPLE_PATH.read_text(encoding="utf-8")
+
+    missing_compose, missing_dotenv = check_backend_env_parity(
+        fake_backend,
+        compose_text,
+        dotenv_text,
+    )
+    assert missing_compose == {"UNLISTED_ENV_OPT_FLAG"}
+    assert missing_dotenv == {"UNLISTED_ENV_OPT_FLAG"}
+
+
+def test_compose_default_env_allows_primary_flightdeck_redirects_and_blocks_untrusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify resolved default Compose env allows primary host redirects and rejects untrusted/loopback hosts."""
+    from backend import billing
+    from scripts import check_mvp_readiness as readiness
+
+    compose_text = DOCKER_COMPOSE_PATH.read_text(encoding="utf-8")
+    env_map = parse_compose_service_environment(compose_text, "spatialops-flightdeck")
+
+    assert "FLIGHTDECK_PUBLIC_URL" in env_map
+    assert "FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS" in env_map
+    assert "FLIGHTDECK_BILLING_ALLOW_LOCAL_REDIRECTS" not in env_map
+
+    public_url_default = readiness._resolve_compose_default_value(
+        "FLIGHTDECK_PUBLIC_URL", env_map["FLIGHTDECK_PUBLIC_URL"]
+    )
+    allowed_hosts_default = readiness._resolve_compose_default_value(
+        "FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS",
+        env_map["FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS"],
+    )
+    subdomain_base_default = readiness._resolve_compose_default_value(
+        "FLIGHTDECK_SUBDOMAIN_BASE", env_map["FLIGHTDECK_SUBDOMAIN_BASE"]
+    )
+    assert public_url_default == "https://flightdeck.spatialops.llc"
+    assert allowed_hosts_default == ""
+
+    monkeypatch.setenv("FLIGHTDECK_PUBLIC_URL", public_url_default)
+    monkeypatch.setenv("FLIGHTDECK_BILLING_ALLOWED_REDIRECT_HOSTS", allowed_hosts_default)
+    monkeypatch.setenv("FLIGHTDECK_SUBDOMAIN_BASE", subdomain_base_default)
+    monkeypatch.delenv("FLIGHTDECK_BILLING_ALLOW_LOCAL_REDIRECTS", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+
+    for allowed_url in (
+        "https://flightdeck.spatialops.llc/?checkout=success",
+        "https://flightdeck.spatialops.llc/",
+        "https://flightdeck.spatialops.llc/?payment=success",
+    ):
+        assert billing._validate_redirect_url(allowed_url, "redirect_url") == allowed_url
+
+    for rejected_url in (
+        "https://example.invalid/",
+        "http://localhost:8080/",
+    ):
+        with pytest.raises(ValueError, match="disallowed_redirect_host_redirect_url"):
+            billing._validate_redirect_url(rejected_url, "redirect_url")
 
 
 def test_docker_compose_config_succeeds_with_only_required_secrets(tmp_path: Path) -> None:
