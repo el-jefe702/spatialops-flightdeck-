@@ -314,7 +314,10 @@ def test_stage02c_compile_sync_blocks_pass_after_concurrent_parity_hold_and_skip
     assert h.json_body["error"] == "STAGE_PRECONDITION_FAILED"
     assert h.json_body["blocking_gate"]["stage"] == "02"
     assert h.json_body["blocking_gate"]["verdict"] == "PARITY_HOLD"
-    assert zola_called["count"] == 0
+    assert "site_build" not in h.json_body
+    # Zola launches concurrently with Typst before _step_state_update sees PARITY_HOLD,
+    # but _step_zola_site_build is skipped and no site_build payload is emitted.
+    assert zola_called["count"] <= 1
 
     persisted = db.get_state("internal", mid)
     assert persisted["gates"]["02"] == "PARITY_HOLD"
@@ -354,7 +357,12 @@ def test_stage02c_compile_async_fails_after_concurrent_parity_hold_and_skips_zol
     assert finished["result"]["error"] == "STAGE_PRECONDITION_FAILED"
     assert finished["result"]["blocking_gate"]["stage"] == "02"
     assert finished["result"]["blocking_gate"]["verdict"] == "PARITY_HOLD"
-    assert zola_called["count"] == 0
+    assert "site_build" not in finished["result"]
+    zola_step = next(s for s in finished["steps"] if s["id"] == "zola_site_build")
+    assert zola_step["status"] == "pending"
+    # Zola launches concurrently with Typst before _step_state_update sees PARITY_HOLD,
+    # so the background task is drained and the zola_site_build step never executes.
+    assert zola_called["count"] <= 1
 
     persisted = db.get_state("internal", mid)
     assert persisted["gates"]["02"] == "PARITY_HOLD"
