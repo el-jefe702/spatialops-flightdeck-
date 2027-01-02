@@ -242,20 +242,35 @@ function renderInlinePdfPreview(ids, opts) {
     filenameEl.textContent = pdfName;
   }
   if (openLink && pdfUrl) {
-    openLink.href = pdfUrl;
+    if (typeof bindAuthenticatedFileLink === 'function') {
+      bindAuthenticatedFileLink(openLink, { mode: 'tab', url: pdfUrl, filename: pdfName });
+    } else {
+      openLink.href = pdfUrl;
+    }
     openLink.hidden = false;
   }
   if (downloadLink && pdfUrl) {
-    downloadLink.href = buildPdfDownloadUrl(pdfUrl);
-    if (pdfName) downloadLink.setAttribute('download', pdfName);
+    const dlUrl = buildPdfDownloadUrl(pdfUrl);
+    if (typeof bindAuthenticatedFileLink === 'function') {
+      bindAuthenticatedFileLink(downloadLink, { mode: 'download', url: dlUrl, filename: pdfName });
+    } else {
+      downloadLink.href = dlUrl;
+      if (pdfName) downloadLink.setAttribute('download', pdfName);
+    }
     downloadLink.hidden = false;
   }
   if (emptyEl && pdfUrl) {
     emptyEl.hidden = true;
   }
   if (iframeEl && pdfUrl) {
-    iframeEl.src = buildPdfCacheBustedUrl(pdfUrl);
     iframeEl.hidden = false;
+    if (typeof loadAuthenticatedPreview === 'function') {
+      loadAuthenticatedPreview(iframeEl, pdfUrl, {
+        trackKey: iframeEl,
+        fallbackEl: emptyEl,
+        fallbackMessage: 'Unable to load PDF preview'
+      });
+    }
   }
 }
 
@@ -331,8 +346,13 @@ function renderStaticSiteOutput(siteBuild, matterId) {
     if (dlLink) {
       if (siteBuild.site_url) {
         const sep = siteBuild.site_url.includes('?') ? '&' : '?';
-        dlLink.href = withTenantUrl(siteBuild.site_url + sep + 'download=1');
-        if (siteFile) dlLink.setAttribute('download', siteFile);
+        const siteDlUrl = siteBuild.site_url + sep + 'download=1';
+        if (typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(dlLink, { mode: 'download', url: siteDlUrl, filename: siteFile });
+        } else {
+          dlLink.href = withTenantUrl(siteDlUrl);
+          if (siteFile) dlLink.setAttribute('download', siteFile);
+        }
         dlLink.hidden = false;
       } else {
         dlLink.hidden = true;
@@ -353,9 +373,12 @@ function renderStaticSiteOutput(siteBuild, matterId) {
 
   if (logLink) {
     if (siteBuild.build_log && mid) {
-      logLink.href = withTenantUrl(
-        '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(siteBuild.build_log)
-      );
+      const logFileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(siteBuild.build_log);
+      if (typeof bindAuthenticatedFileLink === 'function') {
+        bindAuthenticatedFileLink(logLink, { mode: 'tab', url: logFileUrl, filename: siteBuild.build_log });
+      } else {
+        logLink.href = withTenantUrl(logFileUrl);
+      }
       logLink.hidden = false;
     } else {
       logLink.hidden = true;
@@ -1549,7 +1572,12 @@ function wireStageFooters() {
                 ? 'p-md rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm'
                 : 'p-md rounded bg-surface border border-outline-variant flex flex-wrap items-center justify-between gap-sm';
               const link = document.createElement('a');
-              link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || ''));
+              const s04FileUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name || '');
+              if (typeof bindAuthenticatedFileLink === 'function') {
+                bindAuthenticatedFileLink(link, { mode: 'tab', url: s04FileUrl, filename: String(f.name || '') });
+              } else {
+                link.href = withTenantUrl(s04FileUrl);
+              }
               link.target = '_blank';
               link.rel = 'noopener';
               link.className = (isDossier ? 'text-on-secondary-container' : 'text-tertiary') + ' hover:underline min-w-0 break-words';

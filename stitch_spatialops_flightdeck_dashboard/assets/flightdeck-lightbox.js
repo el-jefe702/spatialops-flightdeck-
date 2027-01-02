@@ -351,22 +351,39 @@
 
     const inlineUrl = hasInlineUrl ? String(meta.inlineUrl || '') : (activeFile ? _buildFileUrl(mid, activeFile.name) : '');
     const dlUrl = hasDownloadUrl ? String(meta.downloadUrl || '') : (activeFile ? _buildFileUrl(mid, activeFile.name, 'download=1') : '');
+    const linkFileName = String((meta && meta.name) || (activeFile && activeFile.name) || '');
 
     if (els.openTabLink) {
       if (inlineUrl) {
-        els.openTabLink.href = inlineUrl;
+        if (typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(els.openTabLink, { mode: 'tab', url: inlineUrl, filename: linkFileName });
+        } else {
+          els.openTabLink.href = inlineUrl;
+        }
         els.openTabLink.hidden = false;
       } else {
-        els.openTabLink.href = '#';
+        if (typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(els.openTabLink, { mode: 'tab', url: '', filename: '' });
+        } else {
+          els.openTabLink.href = '#';
+        }
         els.openTabLink.hidden = true;
       }
     }
     if (els.downloadLink) {
       if (dlUrl) {
-        els.downloadLink.href = dlUrl;
+        if (typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(els.downloadLink, { mode: 'download', url: dlUrl, filename: linkFileName });
+        } else {
+          els.downloadLink.href = dlUrl;
+        }
         els.downloadLink.hidden = false;
       } else {
-        els.downloadLink.href = '#';
+        if (typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(els.downloadLink, { mode: 'download', url: '', filename: '' });
+        } else {
+          els.downloadLink.href = '#';
+        }
         els.downloadLink.hidden = true;
       }
     }
@@ -456,6 +473,10 @@
     _renderFileStrip();
     _renderFooterControls();
 
+    if (typeof revokeAuthenticatedPreviewUrl === 'function') {
+      revokeAuthenticatedPreviewUrl(els.viewerStage);
+    }
+
     const fileObj = lbState.files[lbState.activeIndex] || null;
     if (!fileObj) {
       _updateHeaderMetadata({ name: 'No deliverables available', bytes: null, inlineUrl: '', downloadUrl: '' });
@@ -476,7 +497,6 @@
     const ext = _extOf(name);
     const inlineUrl = _buildFileUrl(mid, name);
     const downloadUrl = _buildFileUrl(mid, name, 'download=1');
-    const bustedUrl = _cacheBustUrl(inlineUrl);
 
     _updateHeaderMetadata({
       name: name,
@@ -498,8 +518,14 @@
       const iframe = document.createElement('iframe');
       iframe.className = 'fd-lightbox-pdf-frame';
       iframe.title = 'PDF preview: ' + name;
-      iframe.src = bustedUrl;
       els.viewerStage.appendChild(iframe);
+      if (typeof loadAuthenticatedPreview === 'function') {
+        loadAuthenticatedPreview(iframe, inlineUrl, {
+          trackKey: els.viewerStage,
+          fallbackContainer: els.viewerStage,
+          fallbackMessage: 'Unable to load PDF preview for ' + name
+        });
+      }
       return;
     }
 
@@ -509,9 +535,15 @@
       const img = document.createElement('img');
       img.className = 'fd-lightbox-image';
       img.alt = name;
-      img.src = bustedUrl;
       wrap.appendChild(img);
       els.viewerStage.appendChild(wrap);
+      if (typeof loadAuthenticatedPreview === 'function') {
+        loadAuthenticatedPreview(img, inlineUrl, {
+          trackKey: els.viewerStage,
+          fallbackContainer: els.viewerStage,
+          fallbackMessage: 'Unable to load image preview for ' + name
+        });
+      }
       return;
     }
 
@@ -531,16 +563,20 @@
       els.viewerStage.appendChild(pre);
 
       const reqId = ++lbState.previewSeq;
-      const fetchFn = typeof authFetch === 'function' ? authFetch : fetch;
       const rawUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&raw=1';
-      fetchFn(rawUrl)
-        .then(function (r) {
-          if (!r || !r.ok) throw new Error('HTTP ' + (r ? r.status : 'error'));
-          return r.json();
-        })
-        .then(function (data) {
+      const fetchPromise = typeof apiFetch === 'function'
+        ? apiFetch(rawUrl)
+        : Promise.resolve({ ok: false, status: 0, data: null, errorMessage: 'Authenticated API helper unavailable' });
+      fetchPromise
+        .then(function (res) {
           if (reqId !== lbState.previewSeq || lbState.matterId !== mid) return;
-          let content = String((data && data.content) || '');
+          if (!res || !res.ok || !res.data) {
+            const msg = (res && res.errorMessage) || ('HTTP ' + ((res && res.status) || 'error'));
+            pre.textContent = 'Unable to load text preview for ' + name + ' (' + msg + '). Use Download to inspect locally.';
+            _toast('Unable to load text preview for ' + name + ': ' + msg, 'error');
+            return;
+          }
+          let content = String((res.data && res.data.content) || '');
           if (ext === '.json') {
             try {
               content = JSON.stringify(JSON.parse(content), null, 2);
@@ -565,6 +601,10 @@
       '<div class="fd-lightbox-fallback-title">Binary deliverable (' + escapeHtml(ext || 'asset') + ')</div>' +
       '<p class="fd-lightbox-fallback-copy">' + escapeHtml(name) + ' (' + escapeHtml(fmtBytes(fileObj.bytes)) + ') cannot be rendered inline in the browser.</p>' +
       '<a class="fd-lightbox-action-btn fd-lightbox-action-primary" href="' + escapeHtml(downloadUrl) + '">Download File</a>';
+    const fallbackLink = fallback.querySelector ? fallback.querySelector('a') : null;
+    if (fallbackLink && typeof bindAuthenticatedFileLink === 'function') {
+      bindAuthenticatedFileLink(fallbackLink, { mode: 'download', url: downloadUrl, filename: name });
+    }
     els.viewerStage.appendChild(fallback);
   }
 
@@ -818,6 +858,9 @@
       els.ppStatusEl.textContent = 'Configuration changed. Recompile required.';
     }
     if (els.ppPreviewWrap) {
+      if (typeof revokeAuthenticatedPreviewUrl === 'function') {
+        revokeAuthenticatedPreviewUrl(els.ppPreviewWrap);
+      }
       els.ppPreviewWrap.textContent = '';
       const notice = document.createElement('div');
       notice.className = 'fd-lightbox-empty';
@@ -853,6 +896,10 @@
     if (!els.ppPreviewWrap) return;
     lbState.compiledPreview = info;
 
+    if (typeof revokeAuthenticatedPreviewUrl === 'function') {
+      revokeAuthenticatedPreviewUrl(els.ppPreviewWrap);
+    }
+
     if (!info || !info.inlineUrl) {
       els.ppPreviewWrap.textContent = '';
       const placeholder = document.createElement('div');
@@ -882,10 +929,16 @@
     const iframe = document.createElement('iframe');
     iframe.className = 'fd-lightbox-pdf-frame fd-lightbox-pp-frame';
     iframe.title = 'Compiled PDF preview: ' + (info.pdfFile || 'Deliverable');
-    iframe.src = _cacheBustUrl(info.inlineUrl);
 
     els.ppPreviewWrap.appendChild(bar);
     els.ppPreviewWrap.appendChild(iframe);
+    if (typeof loadAuthenticatedPreview === 'function') {
+      loadAuthenticatedPreview(iframe, info.inlineUrl, {
+        trackKey: els.ppPreviewWrap,
+        fallbackContainer: els.ppPreviewWrap,
+        fallbackMessage: 'Unable to load compiled PDF preview'
+      });
+    }
   }
 
   function _compileSelectedTemplate() {
@@ -1158,6 +1211,10 @@
     lbState.printPackLoading = false;
     _resetContentInputs();
     const els = _getEls();
+    if (typeof revokeAuthenticatedPreviewUrl === 'function') {
+      if (els.viewerStage) revokeAuthenticatedPreviewUrl(els.viewerStage);
+      if (els.ppPreviewWrap) revokeAuthenticatedPreviewUrl(els.ppPreviewWrap);
+    }
     if (els.ppRetryBtn) {
       els.ppRetryBtn.hidden = true;
       els.ppRetryBtn.disabled = false;
@@ -1178,6 +1235,10 @@
 
   function closeDeliverableLightbox() {
     const els = _getEls();
+    if (typeof revokeAuthenticatedPreviewUrl === 'function') {
+      if (els.viewerStage) revokeAuthenticatedPreviewUrl(els.viewerStage);
+      if (els.ppPreviewWrap) revokeAuthenticatedPreviewUrl(els.ppPreviewWrap);
+    }
     lbState.isOpen = false;
     if (els.backdrop) els.backdrop.hidden = true;
     if (els.drawer) els.drawer.hidden = true;

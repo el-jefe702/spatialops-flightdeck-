@@ -249,6 +249,20 @@ const sandbox = {{
   setTimeout,
   clearTimeout,
   encodeURIComponent,
+  Blob: typeof Blob === 'function' ? Blob : function FakeBlob(parts, opts) {{ this.parts = parts; this.type = (opts && opts.type) || ''; }},
+  URL: {{
+    _seq: 0,
+    created: [],
+    revoked: [],
+    createObjectURL(b) {{ const u = 'blob:http://localhost/lb-' + (++this._seq); this.created.push(u); return u; }},
+    revokeObjectURL(u) {{ this.revoked.push(u); }}
+  }},
+  fetch: (url) => Promise.resolve({{
+    ok: true,
+    status: 200,
+    headers: {{ get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/pdf' : '') }},
+    blob: () => Promise.resolve({{ size: 64, type: 'application/pdf', _url: url }})
+  }}),
   location: {{ origin: 'http://localhost', pathname: '/pipeline.html', search: '', hash: '', href: 'http://localhost/pipeline.html' }},
   navigator: {{}},
   localStorage: {{
@@ -270,10 +284,11 @@ sandbox.fmtBytes = (b) => b + ' B';
 sandbox.escapeHtml = (s) => String(s);
 sandbox.showToast = () => {{}};
 sandbox.authFetch = (url) => {{
-  authCalls.push(url);
   return Promise.resolve({{
     ok: true,
     status: 200,
+    headers: {{ get: (k) => (String(k).toLowerCase() === 'content-type' ? 'application/pdf' : '') }},
+    blob: () => Promise.resolve({{ size: 64, type: 'application/pdf', _url: url }}),
     json: () => Promise.resolve({{ name: '00_Intake.json', content: '{{"matter":"MAT-20261216-001"}}' }})
   }});
 }};
@@ -284,6 +299,14 @@ sandbox.apiFetch = (url, opts) => {{
     body: opts && opts.body ? JSON.parse(opts.body) : null,
     skipOfflineQueue: Boolean(opts && opts.skipOfflineQueue)
   }});
+  if (url.includes('/api/stage02/file?') && url.includes('&raw=1')) {{
+    authCalls.push(url);
+    return Promise.resolve({{
+      ok: true,
+      status: 200,
+      data: {{ name: '00_Intake.json', content: '{{"matter":"MAT-20261216-001"}}' }}
+    }});
+  }}
   if (url === '/api/print-pack/templates') {{
     return Promise.resolve({{
       ok: true,
@@ -332,6 +355,7 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
       {{ name: '00_Intake.json', bytes: 512, scope: 'workspace' }}
     ]
   }});
+  await new Promise((r) => setTimeout(r, 15));
 
   const stage = doc.getElementById('fd-lightbox-viewer-stage');
   const pdfTag = stage.children[0] ? stage.children[0].tagName : '';
@@ -433,7 +457,7 @@ vm.runInContext({json.dumps(lb_src)}, sandbox);
     assert res["shiftTabWrappedToLast"] is True
     assert res["outsideTabPulledInside"] is True
     assert res["pdfTag"] == "IFRAME"
-    assert "/api/stage02/file?matter_id=MAT-20261216-001&name=02_Deliverable_Bundle_v1.1.pdf" in res["pdfSrc"]
+    assert res["pdfSrc"].startswith("blob:http://localhost/lb-")
     assert res["matterBadge"] == "MAT-20261216-001"
     assert res["classBadge"] == "[CLIENT-ISOLATED]"
     assert res["entityBadge"] == "SpatialOps, LLC"
@@ -672,7 +696,11 @@ const sandbox = {{
   withTenantUrl: (u) => u,
   open: (url, target, features) => {{
     openedUrls.push({{ url, target, features }});
-    return {{ closed: false }};
+    return {{ closed: false, location: {{ href: url }}, close() {{ this.closed = true; }} }};
+  }},
+  openAuthenticatedFileInTab: (url, opts) => {{
+    openedUrls.push({{ authHandoffUrl: url, filename: opts && opts.filename, hasPopup: Boolean(opts && opts.popupWindow) }});
+    return Promise.resolve({{ ok: true, status: 200, openedInTab: true }});
   }},
   apiFetch: (url, opts) => {{
     apiCalls.push({{
@@ -722,8 +750,10 @@ vm.runInContext({json.dumps(branding_ui_src)}, sandbox);
     assert res["compileCall"]["skipOfflineQueue"] is True
     assert res["compileCall"]["body"]["template"] == "whitelabel_brand_kit"
     assert res["compileCall"]["body"]["white_label"] is True
-    assert len(res["openedUrls"]) == 1
-    assert "MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf" in res["openedUrls"][0]["url"]
+    assert len(res["openedUrls"]) == 2
+    assert res["openedUrls"][0]["url"] == "about:blank"
+    assert "MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf" in res["openedUrls"][1]["authHandoffUrl"]
+    assert res["openedUrls"][1]["hasPopup"] is True
     assert res["bannerHidden"] is False
     assert "MAT-20261226-001_WhiteLabel_Brand_Kit_v1.1.pdf" in res["bannerText"]
     assert res["btnDisabledAfter"] is False
@@ -1334,14 +1364,14 @@ const sandbox = {{
   withTenantUrl: (u) => u,
   fmtBytes: (b) => b + ' B',
   escapeHtml: (s) => String(s),
-  authFetch: (url) => {{
+  apiFetch: (url) => {{
     authCalls.push(url);
     const match = url.match(/name=([^&]+)/);
     const name = match ? decodeURIComponent(match[1]) : '';
     return Promise.resolve({{
       ok: true,
       status: 200,
-      json: () => Promise.resolve({{ name, content: fileContents[name] || '' }})
+      data: {{ name, content: fileContents[name] || '' }}
     }});
   }}
 }};
