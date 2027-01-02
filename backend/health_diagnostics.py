@@ -603,9 +603,37 @@ def _is_record_shared_blocked(record: dict[str, Any], *, default_isolated: bool 
     return False
 
 
+def _normalize_matter_slug(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(value or "").lower()).strip("_")
+
+
+def _build_tenant_slug_index(tenant_id: str) -> dict[str, dict[str, Any]]:
+    """Load and index lightweight matter isolation records by normalized slug for one tenant."""
+    records = db.list_matter_isolation_records(tenant_id)
+    index: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        mid = str(rec.get("matter_id") or "").strip()
+        if not mid:
+            continue
+        norm_slug = _normalize_matter_slug(mid)
+        if not norm_slug:
+            continue
+        existing = index.get(norm_slug)
+        if existing is None or (
+            not _is_record_shared_blocked(existing, default_isolated=True)
+            and _is_record_shared_blocked(rec, default_isolated=True)
+        ):
+            index[norm_slug] = rec
+    return index
+
+
 def _load_staged_matter_context(
     slug: str,
     tenant_id: str | None = None,
+    *,
+    slug_map: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Load the matter record and catalog manifest for a staged slug.
 
@@ -621,11 +649,18 @@ def _load_staged_matter_context(
     else:
         lookup_tid = db.INTERNAL_TENANT_ID
 
-    try:
-        matter_rec = db.get_matter_by_slug(lookup_tid, slug)
-    except Exception as exc:
-        print(f"[health-diagnostics] matter isolation lookup failed ({lookup_tid}/{slug}); failing closed: {exc}", file=sys.stderr, flush=True)
-        return None, None, True
+    norm_slug = _normalize_matter_slug(slug)
+    if not norm_slug:
+        return None, None, False
+
+    if slug_map is not None:
+        matter_rec = slug_map.get(norm_slug)
+    else:
+        try:
+            matter_rec = _build_tenant_slug_index(lookup_tid).get(norm_slug)
+        except Exception as exc:
+            print(f"[health-diagnostics] matter isolation lookup failed ({lookup_tid}/{slug}); failing closed: {exc}", file=sys.stderr, flush=True)
+            return None, None, True
     if matter_rec is None:
         return None, None, False
     mid = str(matter_rec.get("matter_id") or "")
@@ -652,9 +687,18 @@ def _load_staged_matter_context(
     return matter_rec, manifest, False
 
 
-def _is_slug_client_isolated(slug: str, tenant_id: str | None = None) -> bool:
+def _is_slug_client_isolated(
+    slug: str,
+    tenant_id: str | None = None,
+    *,
+    slug_map: dict[str, dict[str, Any]] | None = None,
+) -> bool:
     """Fail-closed check: return True if the matter matching slug is [CLIENT-ISOLATED], opted out, or unknown."""
-    matter_rec, manifest_rec, lookup_err = _load_staged_matter_context(slug, tenant_id=tenant_id)
+    matter_rec, manifest_rec, lookup_err = _load_staged_matter_context(
+        slug,
+        tenant_id=tenant_id,
+        slug_map=slug_map,
+    )
     if lookup_err or matter_rec is None:
         return True
     if _is_record_shared_blocked(matter_rec, default_isolated=True):
@@ -674,7 +718,7 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
     target_slug: str | None = None
     if matter_id is not None and str(matter_id).strip() != "":
         valid_mid = validate_matter_id(matter_id)
-        target_slug = re.sub(r"[^a-z0-9]+", "_", valid_mid.lower()).strip("_")
+        target_slug = _normalize_matter_slug(valid_mid)
 
     stage_root = os.path.join(db.DATA_DIR, "qdrant_stage")
     replayed_vault = 0
@@ -701,9 +745,37 @@ def replay_pending_queues(*, matter_id: str | None = None) -> dict[str, Any]:
     import hashlib
     import uuid as uuid_mod
 
+    tenant_slug_maps: dict[str, dict[str, dict[str, Any]] | None] = {}
+
     try:
         for staged_tenant_id, entry, sub in _iter_staged_matter_dirs(stage_root, target_slug=target_slug):
-            matter_rec, manifest_rec, context_err = _load_staged_matter_context(entry, tenant_id=staged_tenant_id)
+            lookup_tid: str | None = None
+            if staged_tenant_id is not None and str(staged_tenant_id).strip() != "":
+                try:
+                    lookup_tid = db.validate_tenant_id(staged_tenant_id)
+                except ValueError as exc:
+                    print(f"[health-diagnostics] invalid staged tenant_id ({staged_tenant_id!r}); failing closed: {exc}", file=sys.stderr, flush=True)
+            else:
+                lookup_tid = db.INTERNAL_TENANT_ID
+
+            if lookup_tid is None:
+                matter_rec, manifest_rec, context_err = None, None, True
+            else:
+                if lookup_tid not in tenant_slug_maps:
+                    try:
+                        tenant_slug_maps[lookup_tid] = _build_tenant_slug_index(lookup_tid)
+                    except Exception as exc:
+                        print(f"[health-diagnostics] matter isolation batch lookup failed ({lookup_tid}); failing closed: {exc}", file=sys.stderr, flush=True)
+                        tenant_slug_maps[lookup_tid] = None
+                tenant_map = tenant_slug_maps[lookup_tid]
+                if tenant_map is None:
+                    matter_rec, manifest_rec, context_err = None, None, True
+                else:
+                    matter_rec, manifest_rec, context_err = _load_staged_matter_context(
+                        entry,
+                        tenant_id=lookup_tid,
+                        slug_map=tenant_map,
+                    )
             isolated = (
                 context_err
                 or matter_rec is None
