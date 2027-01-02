@@ -3200,6 +3200,31 @@ def get_matter_by_slug(tenant_id: str, slug: str) -> dict[str, Any] | None:
         return _run(conn)
 
 
+def list_matter_isolation_records(tenant_id: str) -> list[dict[str, Any]]:
+    """Return lightweight matter isolation metadata across active and archived matters for a tenant."""
+    tid = validate_tenant_id(tenant_id)
+    _ensure_initialized()
+    ph = "%s" if is_postgres_enabled() else "?"
+    sql = f"SELECT matter_id, entity, isolated FROM matters WHERE tenant_id = {ph}"
+
+    def _run(conn: Any) -> list[dict[str, Any]]:
+        rows = conn.execute(sql, (tid,)).fetchall()
+        return [
+            {
+                "matter_id": row["matter_id"],
+                "entity": row["entity"],
+                "isolated": bool(row["isolated"]),
+            }
+            for row in rows
+        ]
+
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _run(conn)
+    with get_conn(readonly=True) as conn:
+        return _run(conn)
+
+
 def create_matter(
     tenant_id: str,
     matter_id: str | None = None,

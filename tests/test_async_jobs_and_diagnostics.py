@@ -1468,6 +1468,8 @@ def test_replay_pending_nested_staging_and_pre_embedding_isolation(
 def test_is_slug_client_isolated_checks_flags_and_tenant(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    import doc_helpers
+
     _init_temp_db(monkeypatch, tmp_path)
 
     # Verify _is_slug_client_isolated fails closed on qdrant_768d_indexing=False,
@@ -1484,12 +1486,34 @@ def test_is_slug_client_isolated_checks_flags_and_tenant(
         matter = {"matter_id": "MAT-20261226-200", "entity": "SpatialOps", **flag_override}
         monkeypatch.setattr(
             db,
-            "get_matter_by_slug",
-            lambda tid, slug, _m=matter: _m if tid == "tenant-x" and slug == "mat_20261226_200" else None,
+            "list_matter_isolation_records",
+            lambda tid, _m=matter: [_m] if tid == "tenant-x" else [],
         )
         assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="tenant-x") is True
         # Missing under other tenant also fails closed
         assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="tenant-y") is True
+
+    # Verify manifest-level flags also fail closed even when DB matter record is non-isolated
+    clean_matter = {"matter_id": "MAT-20261226-201", "entity": "SpatialOps", "isolated": False}
+    monkeypatch.setattr(
+        db,
+        "list_matter_isolation_records",
+        lambda tid: [clean_matter] if tid == "tenant-x" else [],
+    )
+    assert hd._is_slug_client_isolated("mat_20261226_201", tenant_id="tenant-x") is False
+    for manifest_override in (
+        {"qdrant_768d_indexing": False},
+        {"classification": "CLIENT-ISOLATED"},
+        {"qdrant_firewall": "BLOCKED"},
+        {"entity": "it_whitelabel"},
+    ):
+        doc_helpers.put_matter_bytes(
+            "MAT-20261226-201",
+            "MAT-20261226-201_catalog_manifest.json",
+            json.dumps({"matter_id": "MAT-20261226-201", "isolated": False, **manifest_override}).encode("utf-8"),
+            tenant_id="tenant-x",
+        )
+        assert hd._is_slug_client_isolated("mat_20261226_201", tenant_id="tenant-x") is True
 
     # Invalid tenant_id fails closed
     assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="../evil") is True
@@ -1932,7 +1956,7 @@ def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
     )
 
     # 3. Matter record itself opts out via qdrant_768d_indexing=False
-    orig_get_matter_by_slug = db.get_matter_by_slug
+    orig_list_isolation = db.list_matter_isolation_records
     db.create_matter("internal", "MAT-20261228-503", entity="SpatialOps", isolated=False)
     stage_matter = data_dir / "qdrant_stage" / "mat_20261228_503"
     stage_matter.mkdir(parents=True, exist_ok=True)
@@ -1941,13 +1965,14 @@ def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
         encoding="utf-8",
     )
 
-    def _get_matter_by_slug_with_optout(tid: str, slug: str) -> dict[str, Any] | None:
-        row = orig_get_matter_by_slug(tid, slug)
-        if row is not None and row.get("matter_id") == "MAT-20261228-503":
-            row["qdrant_768d_indexing"] = False
-        return row
+    def _list_isolation_with_optout(tid: str) -> list[dict[str, Any]]:
+        rows = orig_list_isolation(tid)
+        for row in rows:
+            if row.get("matter_id") == "MAT-20261228-503":
+                row["qdrant_768d_indexing"] = False
+        return rows
 
-    monkeypatch.setattr(db, "get_matter_by_slug", _get_matter_by_slug_with_optout)
+    monkeypatch.setattr(db, "list_matter_isolation_records", _list_isolation_with_optout)
 
     ollama_calls: list[list[str]] = []
     gemini_calls: list[list[str]] = []
@@ -2393,5 +2418,233 @@ def test_is_slug_client_isolated_targeted_lookup_beyond_row_100(
     assert hd._is_slug_client_isolated("mat_20269999_999", tenant_id="internal") is True
 
     # Lookup error -> fails closed (True)
-    monkeypatch.setattr(db, "get_matter_by_slug", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    monkeypatch.setattr(
+        db,
+        "list_matter_isolation_records",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
     assert hd._is_slug_client_isolated(mid_125, tenant_id="internal") is True
+
+
+def test_replay_pending_queues_batches_isolation_queries_per_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    data_dir = _init_temp_db(monkeypatch, tmp_path)
+    monkeypatch.setenv("QDRANT_URL", "http://127.0.0.1:6333")
+    monkeypatch.setenv("QDRANT_API_KEY", "test-key")
+
+    # Seed matters across 2 distinct tenants (internal + tenant-ops), including active,
+    # archived, isolated, non-isolated, and an unknown staged directory.
+    db.create_matter("internal", "MAT-20261229-001", entity="SpatialOps", isolated=False)
+    db.create_matter("internal", "MAT-20261229-002", entity="SpatialOps", isolated=True)
+    db.create_matter("internal", "MAT-20261229-003", entity="SpatialOps", isolated=False)
+    with db.get_write_conn() as conn:
+        conn.execute(
+            "UPDATE matters SET archived = 1 WHERE tenant_id = ? AND matter_id = ?",
+            ("internal", "MAT-20261229-003"),
+        )
+    db.create_matter("tenant-ops", "MAT-20261229-101", entity="SpatialOps", isolated=False)
+    db.create_matter("tenant-ops", "MAT-20261229-102", entity="SpatialOps", isolated=True)
+
+    # Create Q = 6 staged directories across T = 2 tenants (4 under internal, 2 under tenant-ops).
+    staged_specs = [
+        (None, "mat_20261229_001", "eligible internal active"),
+        ("internal", "mat_20261229_002", "isolated internal"),
+        ("internal", "mat_20261229_003", "eligible internal archived"),
+        ("internal", "mat_20261229_999", "unknown internal slug"),
+        ("tenant-ops", "mat_20261229_101", "eligible tenant-ops"),
+        ("tenant-ops", "mat_20261229_102", "isolated tenant-ops"),
+    ]
+    for tid, slug, text in staged_specs:
+        stage_dir = (
+            data_dir / "qdrant_stage" / slug
+            if tid is None
+            else data_dir / "qdrant_stage" / tid / slug
+        )
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        (stage_dir / "shared_gemini_pending.json").write_text(
+            json.dumps([{"doc_id": slug, "chunk_index": 0, "entity": "SpatialOps", "text": text}]),
+            encoding="utf-8",
+        )
+
+    orig_list_isolation = db.list_matter_isolation_records
+    isolation_calls: list[str] = []
+
+    def _counting_list_isolation(tid: str) -> list[dict[str, Any]]:
+        isolation_calls.append(tid)
+        return orig_list_isolation(tid)
+
+    class _CountingLock:
+        def __init__(self, inner: threading.Lock) -> None:
+            self._inner = inner
+            self.acquires = 0
+
+        def __enter__(self) -> _CountingLock:
+            self.acquires += 1
+            self._inner.acquire()
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            self._inner.release()
+
+    counting_lock = _CountingLock(db.STATE_LOCK)
+
+    def _forbid(*_a: Any, **_kw: Any) -> Any:
+        raise AssertionError("Per-directory list_matters/get_matter_by_slug must not be called during replay")
+
+    monkeypatch.setattr(db, "list_matter_isolation_records", _counting_list_isolation)
+    monkeypatch.setattr(db, "list_matters", _forbid)
+    monkeypatch.setattr(db, "get_matter_by_slug", _forbid)
+    monkeypatch.setattr(db, "STATE_LOCK", counting_lock)
+    monkeypatch.setattr(
+        integrations,
+        "embed_gemini_batch",
+        lambda texts: [([0.2] * 768, integrations.SHARED_REQUIRED_EMBED_MODEL) for _ in texts],
+    )
+    monkeypatch.setattr(integrations, "_qdrant_put", lambda *_a, **_kw: None)
+
+    res = hd.replay_pending_queues()
+
+    # T = 2 distinct tenants -> at most T isolation DB queries and <= T STATE_LOCK acquisitions
+    assert len(isolation_calls) == 2
+    assert set(isolation_calls) == {"internal", "tenant-ops"}
+    assert counting_lock.acquires <= 2
+
+    # 3 eligible matters replayed (001, 003 archived, 101); 3 blocked (002, 999 unknown, 102)
+    assert res["replayed_shared"] == 3
+    assert res["remaining_shared"] == 3
+    assert set(res["blocked_isolated_matters"]) == {
+        "mat_20261229_002",
+        "mat_20261229_999",
+        "mat_20261229_102",
+    }
+
+
+def test_is_slug_client_isolated_standalone_and_preindexed_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import doc_helpers
+
+    _init_temp_db(monkeypatch, tmp_path)
+    db.create_matter("tenant-z", "MAT-20261229-301", entity="SpatialOps", isolated=False)
+    db.create_matter("tenant-z", "MAT-20261229-302", entity="SpatialOps", isolated=True)
+    db.create_matter("tenant-z", "MAT-20261229-303", entity="IT White-Label", isolated=False)
+
+    # Standalone lookup (no pre-built map)
+    assert hd._is_slug_client_isolated("mat_20261229_301", tenant_id="tenant-z") is False
+    assert hd._is_slug_client_isolated("mat_20261229_302", tenant_id="tenant-z") is True
+    assert hd._is_slug_client_isolated("mat_20261229_303", tenant_id="tenant-z") is True
+    assert hd._is_slug_client_isolated("mat_20261229_999", tenant_id="tenant-z") is True
+    assert hd._is_slug_client_isolated("mat_20261229_301", tenant_id="../bad-tenant") is True
+
+    # Pre-indexed O(1) lookup does not hit DB at all
+    slug_map = hd._build_tenant_slug_index("tenant-z")
+    monkeypatch.setattr(
+        db,
+        "list_matter_isolation_records",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("DB must not be called when slug_map is supplied")),
+    )
+    assert hd._is_slug_client_isolated("mat_20261229_301", tenant_id="tenant-z", slug_map=slug_map) is False
+    assert hd._is_slug_client_isolated("mat_20261229_302", tenant_id="tenant-z", slug_map=slug_map) is True
+    assert hd._is_slug_client_isolated("mat_20261229_999", tenant_id="tenant-z", slug_map=slug_map) is True
+    # Empty pre-built map must also fail closed without hitting DB
+    assert hd._is_slug_client_isolated("mat_20261229_301", tenant_id="tenant-z", slug_map={}) is True
+    # Invalid tenant_id still fails closed even when slug_map is supplied
+    assert hd._is_slug_client_isolated("mat_20261229_301", tenant_id="../bad-tenant", slug_map=slug_map) is True
+
+    # Corrupt or opted-out manifest fails closed even with pre-indexed slug_map
+    doc_helpers.put_matter_bytes(
+        "MAT-20261229-301",
+        "MAT-20261229-301_catalog_manifest.json",
+        b"{corrupt-json",
+        tenant_id="tenant-z",
+    )
+    assert hd._is_slug_client_isolated("mat_20261229_301", tenant_id="tenant-z", slug_map=slug_map) is True
+
+
+def test_list_matter_isolation_records_sqlite_and_postgres_paths(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from contextlib import contextmanager
+
+    _init_temp_db(monkeypatch, tmp_path)
+    db.create_matter("tenant-a", "MAT-20261229-401", entity="SpatialOps", isolated=False)
+    db.create_matter("tenant-a", "MAT-20261229-402", entity="SpatialOps", isolated=True)
+    db.create_matter("tenant-b", "MAT-20261229-403", entity="SpatialOps", isolated=False)
+    with db.get_write_conn() as conn:
+        conn.execute(
+            "UPDATE matters SET archived = 1 WHERE tenant_id = ? AND matter_id = ?",
+            ("tenant-a", "MAT-20261229-402"),
+        )
+
+    # 1. SQLite path: readonly=True, single query, 3 columns, active + archived, tenant-scoped
+    orig_get_conn = db.get_conn
+    executed_sql: list[str] = []
+    readonly_flags: list[bool] = []
+
+    class _SpyConn:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            executed_sql.append(sql)
+            return self._inner.execute(sql, *args, **kwargs)
+
+    @contextmanager
+    def _spy_get_conn(*, readonly: bool = False):
+        readonly_flags.append(readonly)
+        with orig_get_conn(readonly=readonly) as conn:
+            yield _SpyConn(conn)
+
+    monkeypatch.setattr(db, "get_conn", _spy_get_conn)
+    sqlite_rows = db.list_matter_isolation_records("tenant-a")
+    assert readonly_flags == [True]
+    assert len(executed_sql) == 1
+    assert "COUNT(" not in executed_sql[0].upper()
+    assert "ORDER BY" not in executed_sql[0].upper()
+    assert "SELECT matter_id, entity, isolated FROM matters WHERE tenant_id = ?" == executed_sql[0]
+    assert {r["matter_id"] for r in sqlite_rows} == {"MAT-20261229-401", "MAT-20261229-402"}
+    assert all(set(r.keys()) == {"matter_id", "entity", "isolated"} for r in sqlite_rows)
+    by_mid = {r["matter_id"]: r for r in sqlite_rows}
+    assert by_mid["MAT-20261229-401"]["isolated"] is False
+    assert by_mid["MAT-20261229-402"]["isolated"] is True
+
+    # 2. PostgreSQL path: uses pg_transaction(tid) and %s placeholder in a single query
+    pg_calls: list[tuple[str, str, tuple[Any, ...]]] = []
+
+    class _FakePgCursor:
+        def fetchall(self) -> list[dict[str, Any]]:
+            return [
+                {"matter_id": "MAT-20261229-501", "entity": "SpatialOps", "isolated": 0},
+                {"matter_id": "MAT-20261229-502", "entity": "IT White-Label", "isolated": 1},
+            ]
+
+    class _FakePgConn:
+        def __init__(self, tid: str) -> None:
+            self._tid = tid
+
+        def execute(self, sql: str, params: tuple[Any, ...]) -> _FakePgCursor:
+            pg_calls.append((self._tid, sql, params))
+            return _FakePgCursor()
+
+    @contextmanager
+    def _fake_pg_transaction(tid: str):
+        yield _FakePgConn(tid)
+
+    monkeypatch.setattr(db, "is_postgres_enabled", lambda: True)
+    monkeypatch.setattr(db, "_ensure_initialized", lambda: None)
+    monkeypatch.setattr(db, "pg_transaction", _fake_pg_transaction)
+    pg_rows = db.list_matter_isolation_records("tenant-pg")
+    assert len(pg_calls) == 1
+    assert pg_calls[0] == (
+        "tenant-pg",
+        "SELECT matter_id, entity, isolated FROM matters WHERE tenant_id = %s",
+        ("tenant-pg",),
+    )
+    assert pg_rows == [
+        {"matter_id": "MAT-20261229-501", "entity": "SpatialOps", "isolated": False},
+        {"matter_id": "MAT-20261229-502", "entity": "IT White-Label", "isolated": True},
+    ]
