@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import os
 import tempfile
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 import branding
@@ -356,6 +357,11 @@ def compile_print_pack(
 _ORIG_COMPILE_PRINT_PACK = compile_print_pack
 
 
+def _default_batch_max_workers() -> int:
+    """Return a safe bounded default worker count for concurrent batch compiles."""
+    return min(4, os.cpu_count() or 1)
+
+
 def compile_print_pack_batch(
     items: list[dict[str, Any]],
     output_dir: str,
@@ -374,13 +380,18 @@ def compile_print_pack_batch(
     persist_to_storage: bool = False,
     resolved_brands: list[tuple[dict[str, str], bool] | None] | None = None,
     payload_already_merged: bool = False,
+    max_workers: int | None = None,
 ) -> dict[str, Any]:
     """Compile a batch of Commercial Print Pack templates into output_dir."""
     if not isinstance(items, list) or not items:
         raise ValueError("Batch items must be a non-empty list")
 
     s3_mode = bool(persist_to_storage and _is_s3_enabled())
-    results: list[dict[str, Any]] = []
+    caller_tenant_id = db.get_current_tenant_id()
+
+    # Validate all batch items upfront before launching any compile workers.
+    prepared: list[dict[str, Any]] = []
+    dirs_to_create: list[str] = []
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             raise ValueError(f"Batch item {idx} must be a JSON object")
@@ -389,7 +400,15 @@ def compile_print_pack_batch(
         raw_item_payload = item.get("payload")
         item_payload: dict[str, Any] = raw_item_payload if isinstance(raw_item_payload, dict) else {}
         item_mode = str(item.get("output_mode") or item_payload.get("output_mode") or "digital").strip().lower()
+        if item_mode not in VALID_OUTPUT_MODES:
+            raise ValueError(f"Invalid output_mode {item_mode!r}; expected one of {VALID_OUTPUT_MODES}")
         item_size = str(item.get("page_size") or item_payload.get("page_size") or "us-letter").strip().lower()
+        if item_size not in VALID_PAGE_SIZES:
+            raise ValueError(f"Invalid page_size {item_size!r}; expected one of {VALID_PAGE_SIZES}")
+        if entry["key"] == "cards" and "card_mode" in item_payload:
+            cm = str(item_payload["card_mode"]).strip().lower()
+            if cm not in VALID_CARD_MODES:
+                raise ValueError(f"Invalid card_mode {cm!r}; expected one of {VALID_CARD_MODES}")
         item_wl = bool(item.get("white_label", white_label))
         item_tenant_id = item.get("tenant_id") or tenant_id
         slug = safe_slug(str(item.get("filename_prefix") or f"print_pack_{entry['key']}_{item_mode}_{idx + 1}"))
@@ -407,7 +426,7 @@ def compile_print_pack_batch(
         else:
             item_out_dir = output_dir
             if not (effective_mid and s3_mode):
-                os.makedirs(item_out_dir, exist_ok=True)
+                dirs_to_create.append(item_out_dir)
         out_pdf = safe_join(item_out_dir, f"{slug}.pdf")
 
         item_created_at = item.get("created_at") if item.get("created_at") is not None else created_at
@@ -416,29 +435,73 @@ def compile_print_pack_batch(
             if resolved_brands is not None and idx < len(resolved_brands)
             else None
         )
-
-        res = compile_print_pack(
-            entry["key"],
-            item_payload,
-            out_pdf,
-            entity=str(item.get("entity") or entity),
-            brand_override=item.get("brand_override", brand_override),
-            white_label=item_wl,
-            output_mode=item_mode,
-            page_size=item_size,
-            creation_timestamp=item.get("creation_timestamp", creation_timestamp),
-            created_at=item_created_at,
-            typst_bin=typst_bin,
-            project_root=project_root,
-            tenant_id=item_tenant_id,
-            tenant_slug=item.get("tenant_slug") or tenant_slug,
-            matter_id=effective_mid,
-            strict_warnings=item.get("strict_warnings", strict_warnings),
-            persist_to_storage=persist_to_storage,
-            resolved_brand=item_resolved_brand,
-            payload_already_merged=payload_already_merged,
+        scope_tenant_id = str(item_tenant_id).strip() if item_tenant_id else caller_tenant_id
+        prepared.append(
+            {
+                "template_key": entry["key"],
+                "item_payload": item_payload,
+                "out_pdf": out_pdf,
+                "entity": str(item.get("entity") or entity),
+                "brand_override": item.get("brand_override", brand_override),
+                "white_label": item_wl,
+                "output_mode": item_mode,
+                "page_size": item_size,
+                "creation_timestamp": item.get("creation_timestamp", creation_timestamp),
+                "created_at": item_created_at,
+                "tenant_id": item_tenant_id,
+                "tenant_slug": item.get("tenant_slug") or tenant_slug,
+                "matter_id": effective_mid,
+                "strict_warnings": item.get("strict_warnings", strict_warnings),
+                "resolved_brand": item_resolved_brand,
+                "scope_tenant_id": scope_tenant_id,
+            }
         )
-        results.append(res)
+
+    for target_dir in dict.fromkeys(dirs_to_create):
+        os.makedirs(target_dir, exist_ok=True)
+
+    def _compile_one(spec: dict[str, Any]) -> dict[str, Any]:
+        with db.tenant_scope(spec["scope_tenant_id"]):
+            return compile_print_pack(
+                spec["template_key"],
+                spec["item_payload"],
+                spec["out_pdf"],
+                entity=spec["entity"],
+                brand_override=spec["brand_override"],
+                white_label=spec["white_label"],
+                output_mode=spec["output_mode"],
+                page_size=spec["page_size"],
+                creation_timestamp=spec["creation_timestamp"],
+                created_at=spec["created_at"],
+                typst_bin=typst_bin,
+                project_root=project_root,
+                tenant_id=spec["tenant_id"],
+                tenant_slug=spec["tenant_slug"],
+                matter_id=spec["matter_id"],
+                strict_warnings=spec["strict_warnings"],
+                persist_to_storage=persist_to_storage,
+                resolved_brand=spec["resolved_brand"],
+                payload_already_merged=payload_already_merged,
+            )
+
+    requested_workers = (
+        max(1, int(max_workers))
+        if max_workers is not None
+        else _default_batch_max_workers()
+    )
+    worker_count = min(len(prepared), requested_workers)
+
+    if worker_count <= 1:
+        results = [_compile_one(spec) for spec in prepared]
+    else:
+        with ThreadPoolExecutor(
+            max_workers=worker_count,
+            thread_name_prefix="fd-printpack",
+        ) as executor:
+            futures: list[Future[dict[str, Any]]] = [
+                executor.submit(_compile_one, spec) for spec in prepared
+            ]
+            results = [fut.result() for fut in futures]
 
     return {
         "status": "PASS",

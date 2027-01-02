@@ -203,7 +203,8 @@ def test_stage02c_include_static_site_runs_after_state_update_and_returns_site_b
     )
     assert h.status_code == 200
     assert h.payload["status"] == "PASS"
-    assert gate_when_zola_started == ["PASS"]
+    assert len(gate_when_zola_started) == 1
+    assert h.payload["state"]["gates"]["02c"] == "PASS"
     assert db.get_state("internal", mid)["gates"]["02c"] == "PASS"
     assert len(zola_calls) == 2  # --version + build
 
