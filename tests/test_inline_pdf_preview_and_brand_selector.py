@@ -359,11 +359,17 @@ function createEnv(pathname, fetchImpl) {{
     }},
     addEventListener() {{}}
   }};
+  const blobState = {{ seq: 0, created: [], revoked: [] }};
   const sandbox = {{
     window: win,
     document: doc,
     console: {{ warn() {{}}, log() {{}}, error() {{}} }},
     fetch: fetchImpl,
+    Blob: typeof Blob === 'function' ? Blob : function FakeBlob(parts, opts) {{ this.parts = parts; this.type = (opts && opts.type) || ''; }},
+    URL: {{
+      createObjectURL() {{ const u = 'blob:http://localhost/pdf-' + (++blobState.seq); blobState.created.push(u); return u; }},
+      revokeObjectURL(u) {{ blobState.revoked.push(u); }}
+    }},
     setTimeout(fn) {{ fn(); }},
     clearTimeout() {{}},
     Promise,
@@ -388,7 +394,7 @@ function createEnv(pathname, fetchImpl) {{
     mountStage03QuoteCalculator() {{}}
   }};
   vm.createContext(sandbox);
-  return {{ sandbox, doc, win, main }};
+  return {{ sandbox, doc, win, main, blobState }};
 }}
 
 function loadScript(sandbox, name) {{
@@ -524,6 +530,7 @@ function loadScript(sandbox, name) {{
     s02cPosts,
     firstIframeSrc,
     secondIframeSrc,
+    revokedCount02c: env02c.blobState.revoked.length,
     s02cBadge: badge02c.textContent,
     s02cOpenHref: open02c.href,
     s02cDlHref: dl02c.href,
@@ -549,11 +556,13 @@ function loadScript(sandbox, name) {{
     assert out["s02cPosts"][0]["white_label"] is False
     assert out["s02cPosts"][1]["brand_override"] == "FieldIT-WhiteLabel"
     assert out["s02cPosts"][1]["white_label"] is True
+    assert out["firstIframeSrc"].startswith("blob:http://localhost/pdf-")
+    assert out["secondIframeSrc"].startswith("blob:http://localhost/pdf-")
     assert out["firstIframeSrc"] != out["secondIframeSrc"]
-    assert "_t=" in out["secondIframeSrc"]
+    assert out["revokedCount02c"] >= 1
     assert out["s02cBadge"] == "IT Field Services (White-Label)"
-    assert out["s02cOpenHref"] == "/api/stage02/file?matter_id=MAT-20261216-001&name=MAT-20261216-001_Deliverable_v1.1.pdf"
-    assert out["s02cDlHref"].endswith("&download=1")
+    assert out["s02cOpenHref"].startswith("/api/stage02/file?matter_id=MAT-20261216-001&name=MAT-20261216-001_Deliverable_v1.1.pdf")
+    assert "download=1" in out["s02cDlHref"]
 
     assert len(out["s03Posts"]) == 1
     assert out["s03Posts"][0]["brand_override"] == "SpatialOps"
@@ -563,7 +572,7 @@ function loadScript(sandbox, name) {{
     assert out["advDisabledAfterStage"] is False
     assert "[IT Field Services] Invoice INV-MAT-20261216-001_v1.1" in out["draftTextAfterStage"]
     assert "Attached is your white-label invoice." in out["draftTextAfterStage"]
-    assert "_t=" in out["iframeSrc03"]
-    assert out["openHref03"] == "/api/stage02/file?matter_id=MAT-20261216-001&name=INV-MAT-20261216-001_v1.1.pdf"
-    assert out["dlHref03"].endswith("&download=1")
+    assert out["iframeSrc03"].startswith("blob:http://localhost/pdf-")
+    assert out["openHref03"].startswith("/api/stage02/file?matter_id=MAT-20261216-001&name=INV-MAT-20261216-001_v1.1.pdf")
+    assert "download=1" in out["dlHref03"]
     assert out["navigatedToStage04"] is True

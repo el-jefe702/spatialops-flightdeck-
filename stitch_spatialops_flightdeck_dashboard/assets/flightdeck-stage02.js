@@ -268,7 +268,10 @@ function mountStage02DeliverableWorkbench() {
         }
       }
       if (savingFile === activeSvgName) {
-        svgImg.src = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(savingMid) + '&name=' + encodeURIComponent(activeSvgName) + '&t=' + Date.now());
+        const svgUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(savingMid) + '&name=' + encodeURIComponent(activeSvgName);
+        if (typeof loadAuthenticatedPreview === 'function') {
+          loadAuthenticatedPreview(svgImg, svgUrl, { trackKey: svgImg });
+        }
       }
       renderFileList(data.files || []);
       if (!isAutosave) {
@@ -525,12 +528,20 @@ function mountStage02DeliverableWorkbench() {
     if (draftHostEl) fdClearDraftRecoveryBanner(draftHostEl);
     hideEditorDraftBanner();
     editorNameEl.textContent = name + ' (' + (fileObj.bytes / 1024).toFixed(1) + ' KB)';
-    dlLink.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1');
+    const fileDlUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&download=1';
+    if (typeof bindAuthenticatedFileLink === 'function') {
+      bindAuthenticatedFileLink(dlLink, { mode: 'download', url: fileDlUrl, filename: name });
+    } else {
+      dlLink.href = withTenantUrl(fileDlUrl);
+    }
     dlLink.hidden = false;
 
     if (name.toLowerCase().endsWith('.svg')) {
       activeSvgName = name;
-      svgImg.src = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name) + '&t=' + Date.now());
+      const svgUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(name);
+      if (typeof loadAuthenticatedPreview === 'function') {
+        loadAuthenticatedPreview(svgImg, svgUrl, { trackKey: svgImg });
+      }
       svgWrap.hidden = false;
     }
 
@@ -558,14 +569,26 @@ function mountStage02DeliverableWorkbench() {
       serverFileContent = prev.serverFileContent;
       if (editorNameEl) editorNameEl.textContent = prev.editorNameText;
       if (dlLink) {
-        dlLink.href = prev.dlHref;
+        if (typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(dlLink, { mode: 'download', url: prev.dlHref || '', filename: prev.activeFileName || '' });
+        } else {
+          dlLink.href = prev.dlHref;
+        }
         dlLink.hidden = prev.dlHidden;
       }
       if (saveBtn) saveBtn.disabled = prev.saveDisabled;
       if (saveStatusEl) saveStatusEl.hidden = prev.saveStatusHidden;
       if (name.toLowerCase().endsWith('.svg')) {
         activeSvgName = prev.activeSvgName;
-        if (svgImg) svgImg.src = prev.svgSrc;
+        if (svgImg) {
+          if (prev.activeSvgName && typeof loadAuthenticatedPreview === 'function') {
+            loadAuthenticatedPreview(svgImg, '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(prev.activeSvgName), { trackKey: svgImg });
+          } else {
+            if (typeof revokeAuthenticatedPreviewUrl === 'function') revokeAuthenticatedPreviewUrl(svgImg);
+            if (typeof svgImg.removeAttribute === 'function') svgImg.removeAttribute('src');
+            else svgImg.src = '';
+          }
+        }
         if (svgWrap) svgWrap.hidden = prev.svgHidden;
       }
       if (latestFiles.length) renderFileList(latestFiles);
@@ -700,7 +723,14 @@ function mountStage02DeliverableWorkbench() {
         const openBtn = row.querySelector('.fd-open-file');
         if (openBtn) openBtn.textContent = f.editable ? 'Edit' : 'View';
         const dlEl = row.querySelector('.fd-s02-file-dl');
-        if (dlEl) dlEl.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1');
+        if (dlEl) {
+          const rowDlUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1';
+          if (typeof bindAuthenticatedFileLink === 'function') {
+            bindAuthenticatedFileLink(dlEl, { mode: 'download', url: rowDlUrl, filename: f.name });
+          } else {
+            dlEl.href = withTenantUrl(rowDlUrl);
+          }
+        }
       });
     } else {
       fileListEl.innerHTML = '';
@@ -732,6 +762,14 @@ function mountStage02DeliverableWorkbench() {
             }
           });
         }
+        const rowDlEl = row.querySelector('.fd-s02-file-dl');
+        if (rowDlEl && typeof bindAuthenticatedFileLink === 'function') {
+          bindAuthenticatedFileLink(rowDlEl, {
+            mode: 'download',
+            url: '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(f.name) + '&download=1',
+            filename: f.name
+          });
+        }
         row.querySelector('.fd-open-file').addEventListener('click', function (ev) {
           const currentFile = latestFiles.find(function (item) { return item.name === f.name; }) || f;
           if (openFile(currentFile, { triggerEl: ev && ev.currentTarget ? ev.currentTarget : null })) {
@@ -746,6 +784,9 @@ function mountStage02DeliverableWorkbench() {
     if (!svgFiles.length) {
       activeSvgName = '';
       svgWrap.hidden = true;
+      if (typeof revokeAuthenticatedPreviewUrl === 'function') {
+        revokeAuthenticatedPreviewUrl(svgImg);
+      }
       if (typeof svgImg.removeAttribute === 'function') {
         svgImg.removeAttribute('src');
       } else {
@@ -754,7 +795,10 @@ function mountStage02DeliverableWorkbench() {
     } else if (!activeSvgName || !svgFiles.some(function (f) { return f.name === activeSvgName; })) {
       const firstSvg = svgFiles[0];
       activeSvgName = firstSvg.name;
-      svgImg.src = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(firstSvg.name) + '&t=' + Date.now());
+      const firstSvgUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(mid) + '&name=' + encodeURIComponent(firstSvg.name);
+      if (typeof loadAuthenticatedPreview === 'function') {
+        loadAuthenticatedPreview(svgImg, firstSvgUrl, { trackKey: svgImg });
+      }
       svgWrap.hidden = false;
     } else {
       svgWrap.hidden = false;

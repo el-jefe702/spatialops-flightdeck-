@@ -2764,49 +2764,283 @@ function apiFetch(url, options) {
  }
  return requestPromise;
 }
-function downloadAuthenticatedBundle(url, options) {
- if (!url || url === '#') return Promise.resolve({ ok: false, status: 0, data: null, errorMessage: 'No active matter bundle URL' });
+const _previewObjUrls = typeof WeakMap === 'function' ? new WeakMap() : null;
+const _previewKeyUrls = Object.create(null);
+const _previewObjSeq = typeof WeakMap === 'function' ? new WeakMap() : null;
+const _previewKeySeq = Object.create(null);
+function _bumpPreviewSeq(key) {
+ if (!key) return 0;
+ if (typeof key === 'object') {
+  const next = ((_previewObjSeq ? _previewObjSeq.get(key) : key._fdPrevSeq) || 0) + 1;
+  if (_previewObjSeq) _previewObjSeq.set(key, next); else key._fdPrevSeq = next;
+  return next;
+ }
+ const k = String(key);
+ _previewKeySeq[k] = (_previewKeySeq[k] || 0) + 1;
+ return _previewKeySeq[k];
+}
+function _getPreviewSeq(key) {
+ if (!key) return 0;
+ if (typeof key === 'object') return (_previewObjSeq ? _previewObjSeq.get(key) : key._fdPrevSeq) || 0;
+ return _previewKeySeq[String(key)] || 0;
+}
+function revokeAuthenticatedPreviewUrl(targetOrKey) {
+ if (!targetOrKey) return false;
+ _bumpPreviewSeq(targetOrKey);
+ let prev = '';
+ if (typeof targetOrKey === 'object') {
+  prev = (_previewObjUrls ? _previewObjUrls.get(targetOrKey) : targetOrKey._fdBlobUrl) || '';
+  if (_previewObjUrls) _previewObjUrls.delete(targetOrKey); else delete targetOrKey._fdBlobUrl;
+ } else {
+  const k = String(targetOrKey);
+  prev = _previewKeyUrls[k] || '';
+  delete _previewKeyUrls[k];
+ }
+ if (prev && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+  try { URL.revokeObjectURL(prev); } catch (err) { console.warn('[flightdeck] revokeObjectURL failed:', err); }
+  return true;
+ }
+ return false;
+}
+function _setTrackedPreviewUrl(key, objUrl) {
+ if (!key || !objUrl) return;
+ if (typeof key === 'object') {
+  if (_previewObjUrls) _previewObjUrls.set(key, objUrl); else key._fdBlobUrl = objUrl;
+ } else {
+  _previewKeyUrls[String(key)] = objUrl;
+ }
+}
+function _inferFileNameFromUrl(url, fallback) {
+ if (typeof url === 'string' && url) {
+  const qIdx = url.indexOf('?');
+  if (qIdx >= 0) {
+   const parts = url.slice(qIdx + 1).split('#')[0].split('&');
+   for (let i = 0; i < parts.length; i++) {
+    if (parts[i].indexOf('name=') === 0) {
+     const raw = parts[i].slice(5);
+     if (raw) {
+      try { return decodeURIComponent(raw); } catch (err) { console.warn('[flightdeck] decode filename failed:', err); return raw; }
+     }
+    }
+   }
+  }
+ }
+ return fallback || 'deliverable';
+}
+function _extractHeaderVal(headers, name) {
+ if (!headers) return '';
+ if (typeof headers.get === 'function') return headers.get(name) || '';
+ const low = name.toLowerCase();
+ for (const k in headers) {
+  if (Object.prototype.hasOwnProperty.call(headers, k) && k.toLowerCase() === low) return headers[k] || '';
+ }
+ return '';
+}
+function fetchAuthenticatedFileBlob(url, options) {
+ const opts = options && typeof options === 'object' ? options : {};
+ const errPrefix = opts.errorPrefix || 'File request';
+ if (!url || url === '#') return Promise.resolve({ ok: false, status: 0, data: null, errorMessage: 'No file URL available' });
  const reqUrl = withTenantUrl(url);
- const baseOpts = _buildAuthFetchOptions(Object.assign({ method: 'GET' }, options || {}));
+ const rawOpts = Object.assign({ method: 'GET' }, opts);
+ ['filename', 'fallbackFilename', 'silent', 'onError', 'onSuccess', 'fallbackEl', 'fallbackContainer', 'fallbackMessage', 'trackKey', 'popupWindow', 'revokeDelayMs', 'mode', 'unhideTarget', 'errorPrefix'].forEach((k) => { delete rawOpts[k]; });
+ const baseOpts = _buildAuthFetchOptions(rawOpts);
  baseOpts.headers = withTenantHeaders(baseOpts.headers);
- const oidcCfg = !getTelegramInitData() && _isProtectedApiUrl(reqUrl) ? getOidcConfig() : null;
- const toastErr = (m) => { if (typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) showToast(m, 'error'); };
- const run = () => !oidcCfg ? Promise.resolve().then(() => authFetch(reqUrl, baseOpts)) : getValidOidcAccessToken(oidcCfg, false).then((tok) => {
+ const wantOidc = !getTelegramInitData() && _isProtectedApiUrl(reqUrl);
+ const toastErr = (m) => { if (!opts.silent && typeof showToast === 'function' && typeof document !== 'undefined' && document && document.body) showToast(m, 'error'); };
+ const runWithCfg = (oidcCfg) => !oidcCfg ? Promise.resolve().then(() => authFetch(reqUrl, baseOpts)) : getValidOidcAccessToken(oidcCfg, false).then((tok) => {
   if (!tok && !_hasAuthorizationHeader(baseOpts.headers)) { startOidcLogin(oidcCfg); return null; }
   return fetch(reqUrl, _withBearerHeader(baseOpts, tok)).then((r) => (r && r.status === 401 && !_hasAuthorizationHeader(baseOpts.headers))
    ? getValidOidcAccessToken(oidcCfg, true).then((t2) => t2 ? fetch(reqUrl, _withBearerHeader(baseOpts, t2)) : (startOidcLogin(oidcCfg), r))
    : r);
  });
- return run().then((r) => {
-  if (!r) return { ok: false, status: 401, data: { error: 'OIDC_LOGIN_REQUIRED' }, errorMessage: 'Session expired · redirecting to OIDC login' };
+ const startPromise = wantOidc && (_oidcInitPromise || _hasOidcCode())
+  ? (_oidcInitPromise || initOidcAuth()).then(() => runWithCfg(getOidcConfig()))
+  : runWithCfg(wantOidc ? getOidcConfig() : null);
+ return startPromise.then((r) => {
+  if (!r) {
+   const msg = 'Session expired · redirecting to OIDC login';
+   toastErr(msg);
+   return { ok: false, status: 401, data: { error: 'OIDC_LOGIN_REQUIRED' }, errorMessage: msg };
+  }
   if (!r.ok) {
    return _parseFetchResponse(r).then(_handleNonOidcAuthStatus).then((res) => _handleBillingEntitlementStatus(res, baseOpts)).then((res) => {
-    toastErr((res && res.errorMessage) || ('Bundle download failed (HTTP ' + ((res && res.status) || 0) + ')'));
-    return res;
+    const msg = (res && res.errorMessage) || (errPrefix + ' failed (HTTP ' + ((res && res.status) || 0) + ')');
+    toastErr(msg);
+    return Object.assign({}, res, { ok: false, errorMessage: msg });
    });
   }
-  const cd = r.headers && (typeof r.headers.get === 'function' ? r.headers.get('content-disposition') : r.headers['content-disposition']);
+  const cd = _extractHeaderVal(r.headers, 'content-disposition');
   const m = typeof cd === 'string' && cd.match(/filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i);
-  let fname = (activeMatterId() || 'flightdeck') + '_release_bundle.zip';
-  if (m) { try { fname = decodeURIComponent((m[1] || m[2] || '').trim()) || fname; } catch (_) { fname = (m[1] || m[2] || fname).trim(); } }
-  return Promise.resolve(typeof r.blob === 'function' ? r.blob() : new Blob([])).then((blob) => {
-   if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined' && document.createElement) {
-    const objUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objUrl; a.download = fname; a.style.display = 'none';
-    if (document.body && document.body.appendChild) document.body.appendChild(a);
-    try { if (typeof a.click === 'function') a.click(); } finally {
-     if (a.parentNode) a.parentNode.removeChild(a);
-     setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (err) { console.warn('[flightdeck] revokeObjectURL failed:', err); } }, 0);
-    }
-   }
-   return { ok: true, status: Number(r.status) || 200, filename: fname };
-  });
+  let fname = opts.filename || _inferFileNameFromUrl(reqUrl, opts.fallbackFilename || 'deliverable');
+  if (m) {
+   try { fname = decodeURIComponent((m[1] || m[2] || '').trim()) || fname; } catch (err) { console.warn('[flightdeck] decode Content-Disposition failed:', err); fname = (m[1] || m[2] || fname).trim(); }
+  }
+  const ctype = _extractHeaderVal(r.headers, 'content-type');
+  const blobPromise = typeof r.blob === 'function'
+   ? Promise.resolve(r.blob())
+   : (typeof r.arrayBuffer === 'function'
+    ? Promise.resolve(r.arrayBuffer()).then((buf) => (typeof Blob === 'function' ? new Blob([buf], ctype ? { type: ctype } : undefined) : { size: buf ? buf.byteLength : 0, type: ctype || '' }))
+    : Promise.resolve(typeof Blob === 'function' ? new Blob([], ctype ? { type: ctype } : undefined) : { size: 0, type: ctype || '' }));
+  return blobPromise.then((blob) => ({
+   ok: true,
+   status: Number(r.status) || 200,
+   blob: blob,
+   contentType: ctype || (blob && blob.type) || '',
+   filename: fname,
+   response: r
+  }));
  }).catch((err) => {
-  const msg = err && err.message ? ('Bundle download error: ' + err.message) : 'Bundle download failed';
+  console.warn('[flightdeck] authenticated file fetch failed:', reqUrl, err);
+  const msg = err && err.message ? (errPrefix + ' error: ' + err.message) : (errPrefix + ' failed');
   toastErr(msg);
   return { ok: false, status: 0, data: null, errorMessage: msg };
  });
+}
+function _triggerBlobDownload(blob, filename) {
+ if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof document !== 'undefined' && document.createElement) {
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename || 'deliverable';
+  if (a.style) a.style.display = 'none';
+  if (document.body && document.body.appendChild) document.body.appendChild(a);
+  try {
+   if (typeof a.click === 'function') a.click();
+  } finally {
+   if (a.parentNode && typeof a.parentNode.removeChild === 'function') a.parentNode.removeChild(a);
+   else if (typeof a.remove === 'function') a.remove();
+   setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (err) { console.warn('[flightdeck] revokeObjectURL failed:', err); } }, 0);
+  }
+  return objUrl;
+ }
+ return '';
+}
+function downloadAuthenticatedFile(url, options) {
+ const opts = Object.assign({ errorPrefix: 'File download' }, options || {});
+ return fetchAuthenticatedFileBlob(url, opts).then((res) => {
+  if (!res || !res.ok) return res;
+  const fname = (opts && opts.filename) || res.filename || 'deliverable';
+  _triggerBlobDownload(res.blob, fname);
+  return { ok: true, status: res.status, filename: fname };
+ });
+}
+function openAuthenticatedFileInTab(url, options) {
+ const opts = Object.assign({ errorPrefix: 'Open file' }, options || {});
+ let tab = opts.popupWindow || null;
+ let openedHere = false;
+ if (!tab && opts.preopen !== false && typeof window !== 'undefined' && typeof window.open === 'function') {
+  tab = window.open('about:blank', '_blank');
+  openedHere = Boolean(tab);
+  if (tab) {
+   try { tab.opener = null; } catch (err) { console.warn('[flightdeck] clear popup opener failed:', err); }
+  }
+ }
+ return fetchAuthenticatedFileBlob(url, opts).then((res) => {
+  if (!res || !res.ok) {
+   if (tab && !tab.closed && (openedHere || opts.closePopupOnError !== false) && typeof tab.close === 'function') {
+    try { tab.close(); } catch (err) { console.warn('[flightdeck] close popup failed:', err); }
+   }
+   return res;
+  }
+  const fname = (opts && opts.filename) || res.filename || 'deliverable';
+  if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+   if (tab && !tab.closed && tab.location) {
+    const objUrl = URL.createObjectURL(res.blob);
+    try {
+     tab.location.href = objUrl;
+    } catch (err) {
+     console.warn('[flightdeck] popup navigation failed, falling back to download:', err);
+     try { URL.revokeObjectURL(objUrl); } catch (rErr) { console.warn('[flightdeck] revokeObjectURL failed:', rErr); }
+     _triggerBlobDownload(res.blob, fname);
+     return { ok: true, status: res.status, filename: fname, fallbackDownload: true };
+    }
+    const delay = typeof opts.revokeDelayMs === 'number' ? opts.revokeDelayMs : 60000;
+    setTimeout(() => { try { URL.revokeObjectURL(objUrl); } catch (err) { console.warn('[flightdeck] revokeObjectURL failed:', err); } }, delay);
+    return { ok: true, status: res.status, filename: fname, objectUrl: objUrl, openedInTab: true };
+   }
+   _triggerBlobDownload(res.blob, fname);
+   return { ok: true, status: res.status, filename: fname, fallbackDownload: true };
+  }
+  return { ok: false, status: res.status, errorMessage: 'Browser Blob URL API unavailable' };
+ });
+}
+function loadAuthenticatedPreview(targetEl, url, options) {
+ const opts = options && typeof options === 'object' ? options : {};
+ const trackKey = opts.trackKey || targetEl;
+ if (!targetEl || !url || url === '#') return Promise.resolve({ ok: false, status: 0, errorMessage: 'Missing preview target or URL' });
+ revokeAuthenticatedPreviewUrl(trackKey);
+ const seq = _bumpPreviewSeq(trackKey);
+ return fetchAuthenticatedFileBlob(url, Object.assign({ errorPrefix: 'Preview load' }, opts)).then((res) => {
+  if (seq !== _getPreviewSeq(trackKey)) return { ok: false, stale: true };
+  if (!res || !res.ok) {
+   const errMsg = (opts.fallbackMessage ? (opts.fallbackMessage + ': ') : '') + ((res && res.errorMessage) || 'Unable to load authenticated preview.');
+   if (opts.fallbackEl) {
+    opts.fallbackEl.textContent = errMsg;
+    opts.fallbackEl.hidden = false;
+    targetEl.hidden = true;
+   } else if (opts.fallbackContainer && typeof document !== 'undefined' && document.createElement) {
+    opts.fallbackContainer.textContent = '';
+    const errDiv = document.createElement('div');
+    errDiv.className = 'fd-lightbox-empty';
+    errDiv.setAttribute('role', 'alert');
+    errDiv.textContent = errMsg;
+    opts.fallbackContainer.appendChild(errDiv);
+   }
+   if (typeof opts.onError === 'function') opts.onError(res);
+   return res;
+  }
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+   return { ok: false, status: res.status, errorMessage: 'Browser Blob URL API unavailable' };
+  }
+  const objUrl = URL.createObjectURL(res.blob);
+  _setTrackedPreviewUrl(trackKey, objUrl);
+  targetEl.src = objUrl;
+  if (opts.unhideTarget !== false) targetEl.hidden = false;
+  if (opts.fallbackEl) opts.fallbackEl.hidden = true;
+  const out = Object.assign({}, res, { objectUrl: objUrl });
+  if (typeof opts.onSuccess === 'function') opts.onSuccess(out);
+  return out;
+ });
+}
+function bindAuthenticatedFileLink(el, options) {
+ if (!el) return el;
+ const opts = options && typeof options === 'object' ? options : {};
+ const mode = opts.mode === 'download' ? 'download' : 'tab';
+ if (opts.url !== undefined) {
+  const raw = String(opts.url || '');
+  el.href = raw && raw !== '#' ? withTenantUrl(raw) : '#';
+  if (el.dataset) el.dataset.fdFileUrl = raw;
+ }
+ if (opts.filename !== undefined) {
+  if (el.dataset) el.dataset.fdFileName = String(opts.filename || '');
+  if (mode === 'download' && opts.filename && typeof el.setAttribute === 'function') {
+   el.setAttribute('download', String(opts.filename));
+  }
+ }
+ if (el.dataset) el.dataset.fdFileMode = mode;
+ if (el.dataset && el.dataset.fdFileBound === '1') return el;
+ if (el.dataset) el.dataset.fdFileBound = '1';
+ if (typeof el.addEventListener === 'function') {
+  el.addEventListener('click', (e) => {
+   if (e && e.preventDefault) e.preventDefault();
+   if (el.getAttribute && el.getAttribute('aria-disabled') === 'true') return;
+   const targetUrl = (el.dataset && el.dataset.fdFileUrl) || (el.getAttribute ? el.getAttribute('href') : el.href);
+   if (!targetUrl || targetUrl === '#') return;
+   const activeMode = (el.dataset && el.dataset.fdFileMode) || (typeof el.hasAttribute === 'function' && el.hasAttribute('download') ? 'download' : 'tab');
+   const fname = (el.dataset && el.dataset.fdFileName) || (el.getAttribute ? el.getAttribute('download') : '') || '';
+   const callOpts = fname ? { filename: fname } : undefined;
+   if (activeMode === 'download') downloadAuthenticatedFile(targetUrl, callOpts);
+   else openAuthenticatedFileInTab(targetUrl, callOpts);
+  });
+ }
+ return el;
+}
+function downloadAuthenticatedBundle(url, options) {
+ if (!url || url === '#') return Promise.resolve({ ok: false, status: 0, data: null, errorMessage: 'No active matter bundle URL' });
+ return downloadAuthenticatedFile(url, Object.assign({
+  fallbackFilename: (activeMatterId() || 'flightdeck') + '_release_bundle.zip',
+  errorPrefix: 'Bundle download'
+ }, options || {}));
 }
 function bindBundleDownloadButton(el) {
  if (!el || (el.dataset && el.dataset.fdBundleBound === '1')) return el;
@@ -6215,8 +6449,10 @@ function initAccessibleTablists(root) {
 if (typeof window !== 'undefined' && window) {
  Object.assign(window, {
   getActiveTenantId, setActiveTenantId, getTenantStorageKey, getTenantOutboxStorageKey, getTenantSyncMetaStorageKey,
-  hydrateTenantOnBoot, clearTenantState, switchTenant, authFetch, apiFetch, downloadAuthenticatedBundle,
-  bindBundleDownloadButton, generateIdempotencyKey, getPendingMutationCount, replayOfflineQueue, refreshIdbQueueCache,
+  hydrateTenantOnBoot, clearTenantState, switchTenant, authFetch, apiFetch,
+  fetchAuthenticatedFileBlob, revokeAuthenticatedPreviewUrl, loadAuthenticatedPreview,
+  downloadAuthenticatedFile, openAuthenticatedFileInTab, bindAuthenticatedFileLink,
+  downloadAuthenticatedBundle, bindBundleDownloadButton, generateIdempotencyKey, getPendingMutationCount, replayOfflineQueue, refreshIdbQueueCache,
   listUnifiedOfflineQueue, retryOfflineQueueItem, retryAllOfflineQueueItems, discardOfflineQueueItem, openOfflineQueueDrawer,
   flushOfflineQueue, getSyncBadgeState, activeMatterId, getPendingOutboxCount, getSyncStatus, subscribeSyncStatus,
   getMatterConflict, setMatterConflict, setMatterUpdatedAt, getMatterSyncMeta, flushOutbox, clearMatterOutbox,

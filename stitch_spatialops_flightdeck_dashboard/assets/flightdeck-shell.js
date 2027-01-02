@@ -1778,7 +1778,12 @@ function renderInspectorArtifacts(files, matterId, errMsg) {
   const row = document.createElement('div');
   row.className = 'p-md rounded bg-surface border border-outline-variant flex items-center justify-between gap-sm';
   const link = document.createElement('a');
-  link.href = withTenantUrl('/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || ''));
+  const artifactUrl = '/api/stage02/file?matter_id=' + encodeURIComponent(matterId) + '&name=' + encodeURIComponent(f.name || '');
+  if (typeof bindAuthenticatedFileLink === 'function') {
+   bindAuthenticatedFileLink(link, { mode: 'tab', url: artifactUrl, filename: String(f.name || '') });
+  } else {
+   link.href = withTenantUrl(artifactUrl);
+  }
   link.target = '_blank';
   link.rel = 'noopener';
   link.className = 'font-mono text-mono-sm text-primary hover:underline truncate';

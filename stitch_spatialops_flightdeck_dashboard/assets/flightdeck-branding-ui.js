@@ -2327,6 +2327,17 @@
     if (mid) compileBody.matter_id = mid;
     if (payload.slug) compileBody.tenant_slug = payload.slug;
 
+    const popupWin = typeof window.open === 'function'
+      ? window.open('about:blank', '_blank')
+      : null;
+    if (popupWin) {
+      try {
+        popupWin.opener = null;
+      } catch (err) {
+        console.warn('[branding] clear popup opener failed:', err);
+      }
+    }
+
     return apiFetch('/api/templates/compile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -2339,6 +2350,9 @@
           pdfBtn.textContent = origLabel || 'Preview / Download Brand Kit PDF';
         }
         if (!res || !res.ok || !res.data || res.data.status === 'ERROR') {
+          if (popupWin && !popupWin.closed && typeof popupWin.close === 'function') {
+            try { popupWin.close(); } catch (err) { console.warn('[branding] close popup failed:', err); }
+          }
           const errMsg = (res && res.status === 0)
             ? 'Unable to compile Brand Kit PDF while offline or backend is unreachable.'
             : ((res && (res.errorMessage || (res.data && (res.data.detail || res.data.message || res.data.error)))) || 'Failed to compile Brand Kit PDF.');
@@ -2352,24 +2366,20 @@
             ? ('/api/stage02/file?matter_id=' + encodeURIComponent(d.matter_id) + '&name=' + encodeURIComponent(pdfFile))
             : ''
         );
-        const resolvedUrl = rawUrl
-          ? (typeof withTenantUrl === 'function' ? withTenantUrl(rawUrl) : rawUrl)
-          : '';
-        if (resolvedUrl) {
-          const win = typeof window.open === 'function'
-            ? window.open(resolvedUrl, '_blank', 'noopener,noreferrer')
-            : null;
-          if (!win) {
-            const downloadUrl = resolvedUrl + (resolvedUrl.indexOf('?') === -1 ? '?' : '&') + 'download=1';
-            const a = document.createElement('a');
-            a.href = downloadUrl;
-            a.download = pdfFile;
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
+        if (rawUrl) {
+          if (typeof openAuthenticatedFileInTab === 'function') {
+            openAuthenticatedFileInTab(rawUrl, {
+              popupWindow: popupWin,
+              filename: pdfFile
+            });
+          } else if (typeof downloadAuthenticatedFile === 'function') {
+            if (popupWin && !popupWin.closed && typeof popupWin.close === 'function') {
+              try { popupWin.close(); } catch (err) { console.warn('[branding] close popup failed:', err); }
+            }
+            downloadAuthenticatedFile(rawUrl + (rawUrl.indexOf('?') === -1 ? '?' : '&') + 'download=1', { filename: pdfFile });
           }
+        } else if (popupWin && !popupWin.closed && typeof popupWin.close === 'function') {
+          try { popupWin.close(); } catch (err) { console.warn('[branding] close popup failed:', err); }
         }
         const shaShort = d.pdf_sha256 ? (' Â· SHA-256 ' + String(d.pdf_sha256).slice(0, 12) + 'â€¦') : '';
         const sizeLabel = d.pdf_bytes ? (' (' + d.pdf_bytes + ' B' + shaShort + ')') : '';
@@ -2377,6 +2387,9 @@
         return d;
       })
       .catch(function (err) {
+        if (popupWin && !popupWin.closed && typeof popupWin.close === 'function') {
+          try { popupWin.close(); } catch (closeErr) { console.warn('[branding] close popup failed:', closeErr); }
+        }
         if (pdfBtn) {
           pdfBtn.disabled = false;
           pdfBtn.textContent = origLabel || 'Preview / Download Brand Kit PDF';
