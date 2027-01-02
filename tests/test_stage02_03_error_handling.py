@@ -1046,3 +1046,282 @@ def test_stage03_reset_defaults_rolls_back_on_error_and_preserves_offline_queue(
     assert out["toneAfterRetry"] == "ok"
     assert out["toneAfterOffline"] == "hold"
     assert out["rowsAfterOffline"] >= 1
+
+
+def test_stage02_workbench_markup_copy_and_stacked_revision_bar() -> None:
+    stage02_js = (ASSETS_DIR / "flightdeck-stage02.js").read_text(encoding="utf-8")
+
+    # Plain Build Brief copy (no internal Antigravity IDE wording)
+    assert "Antigravity IDE" not in stage02_js
+    assert "<span>Copy Build Brief</span>" in stage02_js
+    assert "copyTextWithToast(briefText, 'Build Brief')" in stage02_js
+
+    # Stacked two-row #fd-s02-revision-bar with full-width 3-row textarea
+    assert 'id="fd-s02-revision-bar" class="p-md rounded bg-surface-container border border-secondary/60 flex flex-col gap-sm"' in stage02_js
+    assert '<textarea id="fd-s02-revise-input" rows="3"' in stage02_js
+    assert 'id="fd-s02-revise-input" rows="3" placeholder="Paste multiline client revision notes (require reference photo before round 2+)..." class="fd-btn-disabled-aware w-full' in stage02_js
+
+    # #fd-s02-save-status starts hidden on initial mount
+    assert '<span id="fd-s02-save-status" hidden class="fd-save-badge fd-save-badge--saved"' in stage02_js
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node runtime not available")
+def test_stage02_empty_matter_guards_disable_controls_and_hide_save_badge() -> None:
+    script = _HARNESS + r"""
+(async () => {
+  const fetchCalls = [];
+  let resolveSpecFetch = null;
+  const fetchImpl = (url, opts) => {
+    fetchCalls.push(url);
+    if (url.startsWith('/api/stage02/files')) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          matter_id: 'MAT-20261228-099',
+          files: [
+            { name: 'Spec_v1.1.md', bytes: 512, editable: true, scope: 'spec' }
+          ]
+        })
+      });
+    }
+    if (url.includes('name=Spec_v1.1.md')) {
+      return new Promise((resolve) => {
+        resolveSpecFetch = () => resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ content: '# Loaded Spec' })
+        });
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, text: async () => '{}' });
+  };
+
+  function attachFullStage02Dom(doc, main) {
+    const telemetry = createElement('section');
+    telemetry.setAttribute('aria-label', 'Build Executor Telemetry');
+    main.appendChild(telemetry);
+    const realCreate = doc.createElement;
+    doc.createElement = function(tag) {
+      const el = realCreate(tag);
+      if (tag === 'div') {
+        Object.defineProperty(el, 'innerHTML', {
+          configurable: true,
+          set(v) {
+            el.children = [];
+            if (String(v).includes('fd-open-file')) {
+              const btn = realCreate('button');
+              btn.className = 'fd-open-file';
+              el.appendChild(btn);
+            }
+          }
+        });
+      }
+      if (tag === 'section') {
+        Object.defineProperty(el, 'innerHTML', {
+          set() {
+            const ids = [
+              ['div', 'fd-s02-file-list'],
+              ['textarea', 'fd-stage02-editor'],
+              ['div', 'fd-stage02-draft-host'],
+              ['span', 'fd-s02-editor-name'],
+              ['span', 'fd-s02-save-status'],
+              ['button', 'fd-s02-save-btn'],
+              ['a', 'fd-s02-editor-download'],
+              ['div', 'fd-stage02-svg-wrap'],
+              ['img', 'fd-stage02-svg-preview'],
+              ['span', 'fd-s02-host-path'],
+              ['div', 'fd-s02-dropzone-host'],
+              ['button', 'fd-s02-gen-all'],
+              ['button', 'fd-s02-reinject-btn'],
+              ['button', 'fd-s02-new-file'],
+              ['input', 'fd-s02-upload-input'],
+              ['button', 'fd-s02-copy-brief'],
+              ['textarea', 'fd-s02-revise-input'],
+              ['button', 'fd-s02-revise-btn'],
+              ['button', 'fd-s02-fail-hard-btn']
+            ];
+            ids.forEach(([t, id]) => {
+              const c = realCreate(t);
+              c.id = id;
+              if (id === 'fd-s02-save-status') c.hidden = true;
+              if (id === 'fd-s02-save-btn') c.disabled = true;
+              if (id === 'fd-s02-fail-hard-btn') {
+                c.title = 'Flag this matter as FAILED_HARD and log a post-mortem lesson';
+                c.setAttribute('title', c.title);
+              }
+              el.appendChild(c);
+              doc.registerId(c);
+            });
+            ['spec', 'bom', 'cad'].forEach((kind) => {
+              const b = realCreate('button');
+              b.className = 'fd-s02-gen-btn';
+              b.dataset.genKind = kind;
+              el.appendChild(b);
+            });
+            const lbl = realCreate('label');
+            lbl.className = 'fd-file-upload-label cursor-pointer';
+            el.appendChild(lbl);
+          }
+        });
+      }
+      return el;
+    };
+  }
+
+  // Phase 1: Mount with NO active matter
+  const { sandbox, doc, main } = createEnv('/stage_02_build_doc_executor_02b/code.html', fetchImpl);
+  attachFullStage02Dom(doc, main);
+  loadScript(sandbox, 'flightdeck-core.js');
+
+  const modalCalls = [];
+  sandbox.openPromptModal = () => { modalCalls.push('prompt'); return Promise.resolve(null); };
+  const copyCalls = [];
+  sandbox.copyTextWithToast = (txt, label) => { copyCalls.push(label); };
+  let reinjectOnSuccess = null;
+  const reinjectCalls = [];
+  sandbox.openReinjectModal = (opts) => {
+    reinjectCalls.push(opts);
+    reinjectOnSuccess = opts && opts.onSuccess;
+  };
+  const jobCalls = [];
+  sandbox.runAsyncStageJob = (opts) => { jobCalls.push(opts); };
+  let capturedDropzone = null;
+  sandbox.createFlightDeckDropzone = (opts) => {
+    capturedDropzone = opts;
+    return { handleFileList() {} };
+  };
+
+  loadScript(sandbox, 'flightdeck-stage02.js');
+  sandbox.mountStage02DeliverableWorkbench();
+  await new Promise(r => setTimeout(r, 15));
+
+  const gatedIds = [
+    'fd-s02-gen-all',
+    'fd-s02-upload-input',
+    'fd-s02-reinject-btn',
+    'fd-s02-new-file',
+    'fd-s02-copy-brief',
+    'fd-s02-revise-input',
+    'fd-s02-revise-btn',
+    'fd-s02-fail-hard-btn',
+    'fd-stage02-editor'
+  ];
+  const emptyDisabled = {};
+  const emptyTitles = {};
+  gatedIds.forEach((id) => {
+    const el = doc.getElementById(id);
+    emptyDisabled[id] = Boolean(el && el.disabled);
+    emptyTitles[id] = el ? (el.getAttribute('title') || el.title || '') : '';
+  });
+  const genBtns = doc.querySelectorAll('.fd-s02-gen-btn');
+  const emptyGenBtnsDisabled = genBtns.length === 3 && genBtns.every(b => b.disabled);
+  const uploadLabel = doc.querySelector('.fd-file-upload-label');
+  const emptyUploadLabelDimmed = Boolean(uploadLabel && uploadLabel.classList.contains('opacity-40'));
+  const emptySaveStatusHidden = doc.getElementById('fd-s02-save-status').hidden;
+  const emptyEditorName = doc.getElementById('fd-s02-editor-name').textContent;
+
+  // Attempt to invoke every gated action while no matter is active
+  doc.getElementById('fd-s02-revise-input').value = 'Make it wider';
+  doc.getElementById('fd-s02-gen-all').click();
+  genBtns[0].click();
+  doc.getElementById('fd-s02-new-file').click();
+  doc.getElementById('fd-s02-reinject-btn').click();
+  doc.getElementById('fd-s02-copy-brief').click();
+  doc.getElementById('fd-s02-revise-btn').click();
+  doc.getElementById('fd-s02-fail-hard-btn').click();
+  if (capturedDropzone && capturedDropzone.onFilesAccepted) {
+    capturedDropzone.onFilesAccepted([{ name: 'demo.scad', size: 10 }], null);
+  }
+  await new Promise(r => setTimeout(r, 15));
+
+  const sideEffectsWhenEmpty = {
+    fetchCount: fetchCalls.length,
+    modalCount: modalCalls.length,
+    copyCount: copyCalls.length,
+    reinjectCount: reinjectCalls.length,
+    jobCount: jobCalls.length
+  };
+
+  // Phase 2: Mount with an active matter (file list resolves, openFile still in flight)
+  const env2 = createEnv('/stage_02_build_doc_executor_02b/code.html', fetchImpl);
+  attachFullStage02Dom(env2.doc, env2.main);
+  loadScript(env2.sandbox, 'flightdeck-core.js');
+  env2.sandbox.saveLocalOnly({ matter_id: 'MAT-20261228-099' });
+  let env2ReinjectOnSuccess = null;
+  env2.sandbox.openReinjectModal = (opts) => { env2ReinjectOnSuccess = opts && opts.onSuccess; };
+  loadScript(env2.sandbox, 'flightdeck-stage02.js');
+  env2.sandbox.mountStage02DeliverableWorkbench();
+  await new Promise(r => setTimeout(r, 15));
+
+  // Before openFile completes: controls enabled, fail-hard title restored, save-status still hidden
+  const activeBeforeOpenDisabled = gatedIds.some(id => env2.doc.getElementById(id).disabled);
+  const activeFailHardTitle = env2.doc.getElementById('fd-s02-fail-hard-btn').getAttribute('title') || '';
+  const saveStatusHiddenBeforeOpen = env2.doc.getElementById('fd-s02-save-status').hidden;
+
+  // Complete openFile() -> save-status becomes visible and save button enables
+  resolveSpecFetch();
+  await new Promise(r => setTimeout(r, 15));
+  const saveStatusHiddenAfterOpen = env2.doc.getElementById('fd-s02-save-status').hidden;
+  const saveBtnDisabledAfterOpen = env2.doc.getElementById('fd-s02-save-btn').disabled;
+
+  // Phase 3: Switch from active matter back to empty matter via refreshFiles()
+  env2.doc.getElementById('fd-s02-reinject-btn').click();
+  env2.sandbox.saveLocalOnly({ matter_id: '' });
+  env2ReinjectOnSuccess();
+  await new Promise(r => setTimeout(r, 15));
+
+  const afterClearSaveStatusHidden = env2.doc.getElementById('fd-s02-save-status').hidden;
+  const afterClearSaveBtnDisabled = env2.doc.getElementById('fd-s02-save-btn').disabled;
+  const afterClearEditorName = env2.doc.getElementById('fd-s02-editor-name').textContent;
+  const afterClearFailHardDisabled = env2.doc.getElementById('fd-s02-fail-hard-btn').disabled;
+
+  process.stdout.write(JSON.stringify({
+    emptyDisabled,
+    emptyTitles,
+    emptyGenBtnsDisabled,
+    emptyUploadLabelDimmed,
+    emptySaveStatusHidden,
+    emptyEditorName,
+    sideEffectsWhenEmpty,
+    activeBeforeOpenDisabled,
+    activeFailHardTitle,
+    saveStatusHiddenBeforeOpen,
+    saveStatusHiddenAfterOpen,
+    saveBtnDisabledAfterOpen,
+    afterClearSaveStatusHidden,
+    afterClearSaveBtnDisabled,
+    afterClearEditorName,
+    afterClearFailHardDisabled
+  }) + '\n');
+})();
+"""
+    out = _run_node(script)
+    for control_id, is_disabled in out["emptyDisabled"].items():
+        assert is_disabled is True, f"{control_id} must be disabled when no matter is active"
+        assert "active matter" in out["emptyTitles"][control_id].lower(), (
+            f"{control_id} must have active-matter tooltip when disabled"
+        )
+    assert out["emptyGenBtnsDisabled"] is True
+    assert out["emptyUploadLabelDimmed"] is True
+    assert out["emptySaveStatusHidden"] is True
+    assert out["emptyEditorName"] == "Select or create a matter to edit deliverables"
+    assert out["sideEffectsWhenEmpty"] == {
+        "fetchCount": 0,
+        "modalCount": 0,
+        "copyCount": 0,
+        "reinjectCount": 0,
+        "jobCount": 0,
+    }
+
+    assert out["activeBeforeOpenDisabled"] is False
+    assert "FAILED_HARD" in out["activeFailHardTitle"]
+    assert out["saveStatusHiddenBeforeOpen"] is True
+    assert out["saveStatusHiddenAfterOpen"] is False
+    assert out["saveBtnDisabledAfterOpen"] is False
+
+    assert out["afterClearSaveStatusHidden"] is True
+    assert out["afterClearSaveBtnDisabled"] is True
+    assert out["afterClearEditorName"] == "Select or create a matter to edit deliverables"
+    assert out["afterClearFailHardDisabled"] is True
+
