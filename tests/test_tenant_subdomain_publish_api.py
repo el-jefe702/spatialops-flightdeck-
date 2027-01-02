@@ -527,4 +527,3 @@ def test_publish_status_legacy_fallback_when_sidecar_missing_or_corrupt(
     assert h_invalid.status_code == 200
     assert h_invalid.json_body["publish"]["status"] == "published"
     assert h_invalid.json_body["publish"]["sha256"] == fast_pub["sha256"]
-
