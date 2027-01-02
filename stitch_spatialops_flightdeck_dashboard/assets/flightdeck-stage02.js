@@ -21,43 +21,51 @@ function mountStage02DeliverableWorkbench() {
         '<span id="fd-s02-host-path" class="font-mono text-mono-sm text-tertiary">Matter workspace folder</span>' +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-xs">' +
-        '<button type="button" id="fd-s02-gen-all" class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
+        '<button type="button" id="fd-s02-gen-all" class="fd-btn-disabled-aware inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container cursor-pointer transition-colors">' +
           '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">auto_awesome</span>' +
           '<span>Draft All Starter Files (Spec + BOM + .SCAD/.SVG)</span>' +
         '</button>' +
-        '<button type="button" data-gen-kind="spec" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Draft Spec (.md)</button>' +
-        '<button type="button" data-gen-kind="bom" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Build BOM (.csv)</button>' +
-        '<button type="button" data-gen-kind="cad" class="fd-s02-gen-btn px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">CAD (.scad + .svg)</button>' +
+        '<button type="button" data-gen-kind="spec" class="fd-s02-gen-btn fd-btn-disabled-aware px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Draft Spec (.md)</button>' +
+        '<button type="button" data-gen-kind="bom" class="fd-s02-gen-btn fd-btn-disabled-aware px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">Build BOM (.csv)</button>' +
+        '<button type="button" data-gen-kind="cad" class="fd-s02-gen-btn fd-btn-disabled-aware px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">CAD (.scad + .svg)</button>' +
         '<label class="fd-file-upload-label relative inline-flex items-center gap-1 px-sm py-xs rounded bg-surface-container border border-tertiary font-mono text-mono-sm text-tertiary hover:bg-tertiary-container cursor-pointer">' +
           '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">upload_file</span>' +
           '<span>Upload CAD / Asset</span>' +
           '<input id="fd-s02-upload-input" type="file" multiple class="sr-only">' +
         '</label>' +
-        '<button type="button" id="fd-s02-reinject-btn" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-primary font-mono text-mono-sm text-primary hover:bg-primary-container hover:text-on-primary-container cursor-pointer transition-colors">' +
+        '<button type="button" id="fd-s02-reinject-btn" class="fd-btn-disabled-aware inline-flex items-center gap-1 px-sm py-xs rounded bg-surface border border-primary font-mono text-mono-sm text-primary hover:bg-primary-container hover:text-on-primary-container cursor-pointer transition-colors">' +
           '<span aria-hidden="true">↻</span>' +
           '<span>Re-inject Code / Spec</span>' +
         '</button>' +
-        '<button type="button" id="fd-s02-new-file" class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">+ New File</button>' +
-        '<button type="button" id="fd-s02-copy-brief" class="inline-flex items-center gap-1 px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm hover:opacity-90 cursor-pointer">' +
+        '<button type="button" id="fd-s02-new-file" class="fd-btn-disabled-aware px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface hover:border-primary cursor-pointer">+ New File</button>' +
+        '<button type="button" id="fd-s02-copy-brief" class="fd-btn-disabled-aware inline-flex items-center gap-1 px-sm py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm hover:opacity-90 cursor-pointer">' +
           '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">content_copy</span>' +
-          '<span>Copy Antigravity IDE Build Brief</span>' +
+          '<span>Copy Build Brief</span>' +
         '</button>' +
       '</div>' +
     '</header>' +
-    '<div id="fd-s02-revision-bar" class="p-md rounded bg-surface-container border border-secondary/60 flex flex-wrap items-center gap-sm">' +
-      '<span class="font-mono text-mono-sm text-on-secondary-container font-semibold shrink-0">CLIENT REVISION LOOP</span>' +
-      '<span id="fd-s02-rev-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0">REV 0/1 INCLUDED</span>' +
-      '<span id="fd-s02-ref-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-surface text-warning border border-warning shrink-0">NO REF PHOTO</span>' +
-      '<label for="fd-s02-revise-input" class="font-label text-label-sm text-on-surface-variant shrink-0">Client revision feedback</label>' +
-      '<textarea id="fd-s02-revise-input" rows="2" placeholder="Paste multiline client revision notes (require reference photo before round 2+)..." class="flex-1 min-w-[240px] px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none"></textarea>' +
-      '<button type="button" id="fd-s02-revise-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0">' +
-        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
-        '<span>Revise CAD + SVG (Next Rev)</span>' +
-      '</button>' +
-      '<button type="button" id="fd-s02-fail-hard-btn" class="inline-flex items-center gap-1 px-md py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0" title="Flag this matter as FAILED_HARD and log a post-mortem lesson">' +
-        '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">dangerous</span>' +
-        '<span>FAILED HARD</span>' +
-      '</button>' +
+    '<div id="fd-s02-revision-bar" class="p-md rounded bg-surface-container border border-secondary/60 flex flex-col gap-sm">' +
+      '<div class="flex flex-wrap items-center justify-between gap-sm">' +
+        '<div class="flex flex-wrap items-center gap-xs">' +
+          '<span class="font-mono text-mono-sm text-on-secondary-container font-semibold shrink-0">CLIENT REVISION LOOP</span>' +
+          '<span id="fd-s02-rev-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-primary-container text-on-primary-container border border-primary shrink-0">REV 0/1 INCLUDED</span>' +
+          '<span id="fd-s02-ref-badge" class="font-mono text-[10px] px-xs py-0.5 rounded bg-surface text-warning border border-warning shrink-0">NO REF PHOTO</span>' +
+        '</div>' +
+        '<div class="flex flex-wrap items-center gap-xs">' +
+          '<button type="button" id="fd-s02-revise-btn" class="fd-btn-disabled-aware inline-flex items-center gap-1 px-md py-xs rounded bg-secondary-container text-on-secondary-container border border-secondary font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">published_with_changes</span>' +
+            '<span>Revise CAD + SVG (Next Rev)</span>' +
+          '</button>' +
+          '<button type="button" id="fd-s02-fail-hard-btn" class="fd-btn-disabled-aware inline-flex items-center gap-1 px-md py-xs rounded bg-error text-on-error border border-error font-mono text-mono-sm font-semibold hover:opacity-90 cursor-pointer transition-colors shrink-0" title="Flag this matter as FAILED_HARD and log a post-mortem lesson">' +
+            '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">dangerous</span>' +
+            '<span>FAILED HARD</span>' +
+          '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="flex flex-col gap-xs w-full">' +
+        '<label for="fd-s02-revise-input" class="font-label text-label-sm text-on-surface-variant">Client revision feedback</label>' +
+        '<textarea id="fd-s02-revise-input" rows="3" placeholder="Paste multiline client revision notes (require reference photo before round 2+)..." class="fd-btn-disabled-aware w-full px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface focus:border-secondary focus:outline-none"></textarea>' +
+      '</div>' +
     '</div>' +
     '<div id="fd-s02-revise-error" hidden role="alert" class="fd-reinject-error"></div>' +
     '<div id="fd-s02-revise-draft-banner" hidden role="status" class="p-sm rounded bg-secondary-container border border-secondary flex flex-wrap items-center justify-between gap-sm font-mono text-mono-sm text-on-secondary-container">' +
@@ -79,7 +87,7 @@ function mountStage02DeliverableWorkbench() {
         '<div class="flex flex-wrap items-center justify-between gap-sm">' +
           '<span id="fd-s02-editor-name" class="font-mono text-mono-sm text-primary">Select a file or click "Draft All Starter Files"</span>' +
           '<div class="flex items-center gap-xs">' +
-            '<span id="fd-s02-save-status" class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
+            '<span id="fd-s02-save-status" hidden class="fd-save-badge fd-save-badge--saved" role="status" aria-live="polite">Saved</span>' +
             '<a id="fd-s02-editor-download" href="#" hidden class="px-sm py-xs rounded bg-surface border border-outline-variant font-mono text-mono-sm text-tertiary hover:border-primary">Download</a>' +
             '<button type="button" id="fd-s02-save-btn" disabled class="inline-flex items-center gap-1 px-md py-xs rounded bg-primary text-on-primary border border-primary font-mono text-mono-sm font-semibold hover:bg-on-primary-container disabled:opacity-40 cursor-pointer transition-colors">' +
               '<span class="material-symbols-outlined text-body-sm" aria-hidden="true">save</span>' +
@@ -96,7 +104,7 @@ function mountStage02DeliverableWorkbench() {
         '</div>' +
         '<div id="fd-stage02-draft-host" class="flex flex-col gap-xs">' +
           '<label for="fd-stage02-editor" class="font-label text-label-sm text-on-surface-variant">Deliverable file editor</label>' +
-          '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
+          '<textarea id="fd-stage02-editor" rows="13" placeholder="Inline co-editor for .md, .csv, .scad, .svg, .json, .txt deliverables…" class="fd-btn-disabled-aware w-full p-md rounded bg-surface border border-outline-variant font-mono text-mono-sm text-on-surface leading-relaxed focus:border-primary focus:outline-none"></textarea>' +
         '</div>' +
         '<div id="fd-stage02-svg-wrap" hidden class="p-md rounded bg-surface border border-outline-variant flex flex-col gap-xs">' +
           '<span class="font-label text-label-sm text-tertiary">LIVE 2D VECTOR / LASER LAYOUT PREVIEW</span>' +
@@ -131,6 +139,7 @@ function mountStage02DeliverableWorkbench() {
   const editorEl = document.getElementById('fd-stage02-editor');
   const draftHostEl = document.getElementById('fd-stage02-draft-host') || (editorEl ? editorEl.parentElement : null);
   const editorNameEl = document.getElementById('fd-s02-editor-name');
+  const saveStatusEl = document.getElementById('fd-s02-save-status');
   const saveBtn = document.getElementById('fd-s02-save-btn');
   const dlLink = document.getElementById('fd-s02-editor-download');
   const svgWrap = document.getElementById('fd-stage02-svg-wrap');
@@ -297,10 +306,76 @@ function mountStage02DeliverableWorkbench() {
       }
     }
   });
+  const NO_MATTER_TOOLTIP = 'Select or create an active matter first';
+
+  function syncMatterActionState(hasMatter) {
+    const enabled = Boolean(hasMatter);
+    const controls = [
+      document.getElementById('fd-s02-gen-all'),
+      document.getElementById('fd-s02-upload-input'),
+      document.getElementById('fd-s02-reinject-btn'),
+      document.getElementById('fd-s02-new-file'),
+      document.getElementById('fd-s02-copy-brief'),
+      document.getElementById('fd-s02-revise-input'),
+      document.getElementById('fd-s02-revise-btn'),
+      document.getElementById('fd-s02-fail-hard-btn'),
+      editorEl
+    ].concat(Array.from(section.querySelectorAll('.fd-s02-gen-btn')));
+
+    controls.forEach(function (el) {
+      if (!el) return;
+      if (el.dataset && el.dataset.origTitle === undefined) {
+        el.dataset.origTitle = (el.getAttribute && el.getAttribute('title')) || el.title || '';
+      }
+      el.disabled = !enabled;
+      if (enabled) {
+        if (el.removeAttribute) el.removeAttribute('aria-disabled');
+        const orig = el.dataset ? el.dataset.origTitle : '';
+        if (orig) {
+          el.title = orig;
+          if (el.setAttribute) el.setAttribute('title', orig);
+        } else {
+          el.title = '';
+          if (el.removeAttribute) el.removeAttribute('title');
+        }
+      } else {
+        if (el.setAttribute) el.setAttribute('aria-disabled', 'true');
+        el.title = NO_MATTER_TOOLTIP;
+        if (el.setAttribute) el.setAttribute('title', NO_MATTER_TOOLTIP);
+      }
+    });
+
+    const uploadLabel = section.querySelector('.fd-file-upload-label');
+    if (uploadLabel) {
+      if (uploadLabel.classList) {
+        uploadLabel.classList.toggle('opacity-40', !enabled);
+        uploadLabel.classList.toggle('cursor-pointer', enabled);
+      }
+      if (uploadLabel.style) {
+        uploadLabel.style.opacity = enabled ? '' : '0.45';
+        uploadLabel.style.cursor = enabled ? '' : 'not-allowed';
+      }
+      if (enabled) {
+        if (uploadLabel.removeAttribute) {
+          uploadLabel.removeAttribute('aria-disabled');
+          uploadLabel.removeAttribute('title');
+        }
+        uploadLabel.title = '';
+      } else {
+        if (uploadLabel.setAttribute) {
+          uploadLabel.setAttribute('aria-disabled', 'true');
+          uploadLabel.setAttribute('title', NO_MATTER_TOOLTIP);
+        }
+        uploadLabel.title = NO_MATTER_TOOLTIP;
+      }
+    }
+  }
+
   const failHardBtn = document.getElementById('fd-s02-fail-hard-btn');
   if (failHardBtn) {
     failHardBtn.addEventListener('click', function () {
       const mid = activeMatterId();
+      if (!mid) return;
       openPromptModal({
         id: 'fd-fail-hard-modal',
         title: 'Flag Matter as FAILED HARD',
@@ -436,6 +511,7 @@ function mountStage02DeliverableWorkbench() {
       dlHref: dlLink ? dlLink.href : '#',
       dlHidden: dlLink ? dlLink.hidden : true,
       saveDisabled: saveBtn ? saveBtn.disabled : true,
+      saveStatusHidden: saveStatusEl ? saveStatusEl.hidden : true,
       activeSvgName: activeSvgName,
       svgSrc: svgImg ? svgImg.src : '',
       svgHidden: svgWrap ? svgWrap.hidden : true
@@ -461,6 +537,7 @@ function mountStage02DeliverableWorkbench() {
     if (!fileObj.editable) {
       editorEl.value = 'Binary asset (' + name + ', ' + fileObj.bytes + ' bytes). Use Preview for inline inspection or Download to inspect locally.';
       saveBtn.disabled = true;
+      if (saveStatusEl) saveStatusEl.hidden = true;
       if (s02Tracker) s02Tracker.markClean({ keepDraft: true });
       if (typeof window.openDeliverableLightbox === 'function' && (!options || options.openLightbox !== false)) {
         window.openDeliverableLightbox({
@@ -485,6 +562,7 @@ function mountStage02DeliverableWorkbench() {
         dlLink.hidden = prev.dlHidden;
       }
       if (saveBtn) saveBtn.disabled = prev.saveDisabled;
+      if (saveStatusEl) saveStatusEl.hidden = prev.saveStatusHidden;
       if (name.toLowerCase().endsWith('.svg')) {
         activeSvgName = prev.activeSvgName;
         if (svgImg) svgImg.src = prev.svgSrc;
@@ -538,6 +616,7 @@ function mountStage02DeliverableWorkbench() {
           if (s02Tracker) s02Tracker.markClean({ matterId: mid, target: name });
         }
         saveBtn.disabled = false;
+        if (saveStatusEl) saveStatusEl.hidden = false;
         if (typeof loadDraft === 'function') {
           const draftContent = loadDraft(mid, 'stage02_editor:' + name);
           if (typeof draftContent === 'string') {
@@ -724,10 +803,31 @@ function mountStage02DeliverableWorkbench() {
 
   function refreshFiles(autoOpenName) {
     const mid = activeMatterId();
+    syncMatterActionState(Boolean(mid));
     if (!mid) {
+      activeFileName = '';
+      activeFileObj = null;
+      activeFileEditable = false;
+      isEditorDirty = false;
+      serverFileContent = '';
+      if (s02Tracker) s02Tracker.cancelTimers();
+      if (editorEl) editorEl.value = '';
+      if (dlLink) {
+        dlLink.href = '#';
+        dlLink.hidden = true;
+      }
+      if (saveBtn) saveBtn.disabled = true;
+      if (saveStatusEl) saveStatusEl.hidden = true;
+      if (editorNameEl) editorNameEl.textContent = 'Select or create a matter to edit deliverables';
+      hideEditorDraftBanner();
+      hideReviseDraftBanner();
       if (hostPathEl) hostPathEl.textContent = 'Matter workspace: NO ACTIVE MATTER';
       renderFileList([]);
       return Promise.resolve();
+    }
+    if (!activeFileName) {
+      if (saveStatusEl) saveStatusEl.hidden = true;
+      if (editorNameEl) editorNameEl.textContent = 'Select a file or click "Draft All Starter Files"';
     }
     renderFileListLoading();
     return apiFetch('/api/stage02/files?matter_id=' + encodeURIComponent(mid))
@@ -751,6 +851,8 @@ function mountStage02DeliverableWorkbench() {
   }
 
   function runGenerate(kind, triggerBtn) {
+    const mid = activeMatterId();
+    if (!mid) return;
     const genButtons = [document.getElementById('fd-s02-gen-all')].concat(
       Array.from(section.querySelectorAll('.fd-s02-gen-btn'))
     );
@@ -759,7 +861,7 @@ function mountStage02DeliverableWorkbench() {
       stageKey: 'stage02-generate',
       title: 'STAGE 02 · DELIVERABLE GENERATION (' + kind.toUpperCase() + ')',
       url: '/api/stage02/generate',
-      body: { matter_id: activeMatterId(), kind: kind },
+      body: { matter_id: mid, kind: kind },
       lockButtons: genButtons,
       triggerBtn: triggerBtn,
       timelineId: 'fd-s02-job-timeline',
@@ -795,6 +897,7 @@ function mountStage02DeliverableWorkbench() {
 
   const newFileBtn = document.getElementById('fd-s02-new-file');
   newFileBtn.addEventListener('click', function () {
+    if (!activeMatterId()) return;
     openPromptModal({
       id: 'fd-new-file-modal',
       title: 'Create Deliverable File',
@@ -845,6 +948,7 @@ function mountStage02DeliverableWorkbench() {
   let stage02Dropzone = null;
 
   function uploadStage02Files(files, statusHelpers) {
+    if (!activeMatterId()) return;
     const list = Array.from(files || []);
     if (!list.length) return;
     list.forEach(function (file) {
@@ -931,6 +1035,7 @@ function mountStage02DeliverableWorkbench() {
   const reinjectBtn = document.getElementById('fd-s02-reinject-btn');
   if (reinjectBtn) {
     reinjectBtn.addEventListener('click', function () {
+      if (!activeMatterId()) return;
       if (typeof openReinjectModal === 'function') {
         openReinjectModal({
           defaultStage: '02',
@@ -957,6 +1062,7 @@ function mountStage02DeliverableWorkbench() {
   });
 
   document.getElementById('fd-s02-copy-brief').addEventListener('click', function () {
+    if (!activeMatterId()) return;
     const s = loadState();
     const disc = parseLocalDiscovery(s);
     const qLines = (disc.questions || []).map(function (q) { return '- ' + q.id + ' ' + q.question + ': ' + q.answer; }).join('\n');
@@ -972,7 +1078,7 @@ function mountStage02DeliverableWorkbench() {
       'Scope Brief: ' + (s.intake_summary || 'See Stage 00/01') + '\n' +
       (qLines ? ('Locked Specs:\n' + qLines + '\n') : '') +
       'Targets: Spec (.md), BOM (.csv), parametric OpenSCAD (.scad) / laser SVG/DXF / STL.';
-    copyTextWithToast(briefText, 'Antigravity IDE Build Brief');
+    copyTextWithToast(briefText, 'Build Brief');
   });
 
   const reviseBtn = document.getElementById('fd-s02-revise-btn');
@@ -1038,6 +1144,7 @@ function mountStage02DeliverableWorkbench() {
 
   if (reviseBtn && reviseInput) {
     reviseBtn.addEventListener('click', function () {
+      if (!activeMatterId()) return;
       const fb = reviseInput.value.trim();
       if (!fb) {
         showToast('Enter client feedback first (e.g. "Wants it branchier")', 'hold');
@@ -1126,5 +1233,6 @@ function mountStage02DeliverableWorkbench() {
     });
   }
 
+  syncMatterActionState(Boolean(activeMatterId()));
   refreshFiles();
 }

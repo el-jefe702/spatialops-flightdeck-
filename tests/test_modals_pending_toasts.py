@@ -557,6 +557,7 @@ def test_fail_hard_modal_decoupled_from_revision_input() -> None:
   };
 
   loadScript(sandbox, 'flightdeck-core.js');
+  sandbox.saveLocalOnly({ matter_id: 'MAT-20261216-001' });
   loadScript(sandbox, 'flightdeck-stage02.js');
   sandbox.mountStage02DeliverableWorkbench();
 
