@@ -1008,4 +1008,3 @@ def test_corrupt_persisted_tenant_onboarding_assist_fails_closed_with_403(
     )
     assert h_scrape.status_code == 403
     assert h_scrape.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
-

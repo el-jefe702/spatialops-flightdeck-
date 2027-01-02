@@ -1354,4 +1354,3 @@ def test_corrupt_persisted_record_fails_closed_as_client_isolated(
     ) is True
     assert h_draft.status_code == 403
     assert h_draft.json_body["error"] == "CLIENT_ISOLATED_EGRESS_BLOCKED"
-

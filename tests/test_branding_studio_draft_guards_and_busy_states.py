@@ -1609,4 +1609,3 @@ def test_unsaved_and_server_isolated_controls_sync_and_unlock_after_save() -> No
     assert "CLIENT-ISOLATED" in server_iso["assistNoticeText"]
     assert server_iso["pvBadge"] == "[CLIENT-ISOLATED]"
     assert out["isoConsentPostsBlocked"] is True
-

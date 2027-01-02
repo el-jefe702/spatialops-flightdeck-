@@ -2618,6 +2618,13 @@
       });
   }
 
+  function resetGenerativeState(slug) {
+    Object.assign(state.generative, {
+      consent: false, statusSlug: slug, persisted: false,
+      isolated: false, drafts: {}, previewDraftSlot: null,
+    });
+  }
+
   function scheduleGenerativeStatusReload() {
     const slugEl = $('input-slug');
     const prevSlug = state.slug;
@@ -2627,12 +2634,7 @@
       clearTemplatePdfPreview();
       state.savedTemplateDefaults = {};
     }
-    state.generative.consent = false;
-    state.generative.statusSlug = nextSlug;
-    state.generative.persisted = false;
-    state.generative.isolated = false;
-    state.generative.drafts = {};
-    state.generative.previewDraftSlot = null;
+    resetGenerativeState(nextSlug);
     generativeStatusSeq += 1;
     syncAssistantIsolationUI();
     if (generativeStatusTimer) clearTimeout(generativeStatusTimer);
