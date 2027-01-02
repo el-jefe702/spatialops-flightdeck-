@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import io
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ import routes_stage02
 import routes_stage02c_04
 import stage_guards
 import typst_runner
+import zola_runner
 
 
 class _DummyHandler:
@@ -314,11 +316,15 @@ def test_stage02c_compile_sync_blocks_pass_after_concurrent_parity_hold_and_skip
     assert h.json_body["error"] == "STAGE_PRECONDITION_FAILED"
     assert h.json_body["blocking_gate"]["stage"] == "02"
     assert h.json_body["blocking_gate"]["verdict"] == "PARITY_HOLD"
-    assert zola_called["count"] == 0
+    assert "site_build" not in h.json_body
+    # Zola launches concurrently with Typst before _step_state_update sees PARITY_HOLD,
+    # but _step_zola_site_build is skipped and no site_build payload is emitted.
+    assert zola_called["count"] <= 1
 
     persisted = db.get_state("internal", mid)
     assert persisted["gates"]["02"] == "PARITY_HOLD"
     assert persisted["gates"]["02c"] == "PENDING"
+    assert not any("compiled static site" in str(ev).lower() for ev in persisted.get("events", []))
 
 
 def test_stage02c_compile_async_fails_after_concurrent_parity_hold_and_skips_zola(
@@ -354,11 +360,75 @@ def test_stage02c_compile_async_fails_after_concurrent_parity_hold_and_skips_zol
     assert finished["result"]["error"] == "STAGE_PRECONDITION_FAILED"
     assert finished["result"]["blocking_gate"]["stage"] == "02"
     assert finished["result"]["blocking_gate"]["verdict"] == "PARITY_HOLD"
-    assert zola_called["count"] == 0
+    assert "site_build" not in finished["result"]
+    zola_step = next(s for s in finished["steps"] if s["id"] == "zola_site_build")
+    assert zola_step["status"] == "pending"
+    # Zola launches concurrently with Typst before _step_state_update sees PARITY_HOLD,
+    # so the background task is drained and the zola_site_build step never executes.
+    assert zola_called["count"] <= 1
 
     persisted = db.get_state("internal", mid)
     assert persisted["gates"]["02"] == "PARITY_HOLD"
     assert persisted["gates"]["02c"] == "PENDING"
+    assert not any("compiled static site" in str(ev).lower() for ev in persisted.get("events", []))
+
+
+def test_stage02c_compile_draining_zola_cannot_clobber_error_or_mutate_state_after_parity_hold(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    mid = "MAT-20261228-113"
+    _seed_matter(mid, gates={"03-m1": "APPROVED", "02": "FILES_PRODUCED", "02c": "PENDING"})
+    doc_helpers.put_matter_text(mid, f"{mid}_Spec_v1.1.md", "# Clean Spec\nAll verified.\n", tenant_id="internal")
+
+    parity_set = threading.Event()
+    zola_started = threading.Event()
+
+    def _set_parity_hold() -> None:
+        zola_started.wait(timeout=3.0)
+        db.update_state("internal", {"matter_id": mid, "gates": {"02": "PARITY_HOLD"}})
+        parity_set.set()
+
+    def _slow_zola_build(out_dir: str, entity: str, **kwargs: Any) -> zola_runner.ZolaBuildResult:
+        zola_started.set()
+        parity_set.wait(timeout=3.0)
+        out_path = Path(out_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+        index_html = b"<html><body>stub</body></html>"
+        (out_path / "index.html").write_bytes(index_html)
+        return zola_runner.ZolaBuildResult(
+            zola_version="0.23.6",
+            entity=entity,
+            exit_code=0,
+            out_dir=out_dir,
+            file_count=1,
+            total_bytes=len(index_html),
+            index_sha256=hashlib.sha256(index_html).hexdigest(),
+            manifest_sha256=hashlib.sha256(index_html).hexdigest(),
+            build_log_path=kwargs.get("build_log_path"),
+        )
+
+    monkeypatch.setattr(typst_runner, "compile_typst", _make_fake_typst_compile(on_compile=_set_parity_hold))
+    monkeypatch.setattr(zola_runner, "build_zola_site", _slow_zola_build)
+
+    h = _DummyHandler("/api/stage02c/compile")
+    routes_stage02c_04.handle_post_stage02c_04(
+        h,
+        "/api/stage02c/compile",
+        {"matter_id": mid, "waive_cad_check": True, "include_static_site": True},
+    )
+
+    assert zola_started.is_set()
+    assert h.status_code == 409
+    assert h.json_body["error"] == "STAGE_PRECONDITION_FAILED"
+    assert h.json_body["blocking_gate"]["stage"] == "02"
+    assert h.json_body["blocking_gate"]["verdict"] == "PARITY_HOLD"
+    assert "site_build" not in h.json_body
+
+    persisted = db.get_state("internal", mid)
+    assert persisted["gates"]["02"] == "PARITY_HOLD"
+    assert persisted["gates"]["02c"] == "PENDING"
+    assert not any("static site" in str(ev).lower() for ev in persisted.get("events", []))
 
 
 def test_stage02c_compile_sync_blocks_qa_hold_write_after_concurrent_hard_failure(

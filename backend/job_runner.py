@@ -196,6 +196,32 @@ def _terminate_proc(proc: subprocess.Popen[Any] | None) -> None:
         print(f"[job-runner] subprocess terminate failed: {exc}", file=sys.stderr, flush=True)
 
 
+def _terminate_procs(procs: list[subprocess.Popen[Any]]) -> None:
+    """Signal termination to all active subprocesses first, then wait/kill each cleanly."""
+    live: list[subprocess.Popen[Any]] = []
+    for proc in procs:
+        if proc is None:
+            continue
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                live.append(proc)
+        except Exception as exc:
+            print(f"[job-runner] subprocess terminate failed: {exc}", file=sys.stderr, flush=True)
+    for proc in live:
+        try:
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception as exc:
+                    print(f"[job-runner] subprocess wait after kill failed: {exc}", file=sys.stderr, flush=True)
+        except Exception as exc:
+            print(f"[job-runner] subprocess wait failed: {exc}", file=sys.stderr, flush=True)
+
+
 class _JobRecord:
     def __init__(
         self,
@@ -221,7 +247,7 @@ class _JobRecord:
         self.result: dict[str, Any] | None = None
         self.retry_count = 0
         self.cancel_event = threading.Event()
-        self.active_proc: subprocess.Popen[Any] | None = None
+        self.active_procs: set[subprocess.Popen[Any]] = set()
         self.worker_active = False
         self.worker_future: Future[None] | None = None
         self.step_specs = list(step_specs)
@@ -241,6 +267,16 @@ class _JobRecord:
             }
             for sid, label, _ in step_specs
         ]
+
+    @property
+    def active_proc(self) -> subprocess.Popen[Any] | None:
+        return next(iter(self.active_procs), None)
+
+    @active_proc.setter
+    def active_proc(self, proc: subprocess.Popen[Any] | None) -> None:
+        self.active_procs.clear()
+        if proc is not None:
+            self.active_procs.add(proc)
 
     def to_public_dict(self) -> dict[str, Any]:
         now_mono = time.monotonic()
@@ -383,7 +419,7 @@ class JobRunner:
             if rec.cancel_event.is_set():
                 should_terminate = True
             else:
-                rec.active_proc = proc
+                rec.active_procs.add(proc)
         if should_terminate:
             _terminate_proc(proc)
 
@@ -392,8 +428,10 @@ class JobRunner:
             rec = self._jobs.get(job_id)
             if rec is None:
                 return
-            if proc is None or rec.active_proc is proc:
-                rec.active_proc = None
+            if proc is None:
+                rec.active_procs.clear()
+            else:
+                rec.active_procs.discard(proc)
 
     def _set_step_detail(self, job_id: str, step_id: str, detail: str) -> None:
         with self._lock:
@@ -596,7 +634,7 @@ class JobRunner:
         allow_all_tenants: bool = False,
     ) -> dict[str, Any] | None:
         effective_tenant = _resolve_effective_tenant(tenant_id, allow_all_tenants)
-        proc_to_stop: subprocess.Popen[Any] | None = None
+        procs_to_stop: list[subprocess.Popen[Any]] = []
         with self._lock:
             rec = self._jobs.get(str(job_id or "").strip())
             if rec is None:
@@ -606,14 +644,15 @@ class JobRunner:
             if rec.status in TERMINAL_STATUSES:
                 return rec.to_public_dict()
             rec.cancel_event.set()
-            proc_to_stop = rec.active_proc
+            procs_to_stop = list(rec.active_procs)
+            rec.active_procs.clear()
             if rec.worker_future is not None and rec.worker_future.cancel():
                 rec.worker_active = False
                 rec.worker_future = None
             self._mark_canceled_locked(rec)
             snapshot = rec.to_public_dict()
-        if proc_to_stop is not None:
-            _terminate_proc(proc_to_stop)
+        if procs_to_stop:
+            _terminate_procs(procs_to_stop)
         return snapshot
 
     def retry_job(
@@ -661,7 +700,7 @@ class JobRunner:
                 st["detail"] = ""
 
             rec.cancel_event.clear()
-            rec.active_proc = None
+            rec.active_procs.clear()
             rec.status = "running"
             rec.error = None
             rec.ended_at = None
@@ -688,8 +727,9 @@ class JobRunner:
             for rec in self._jobs.values():
                 if rec.worker_active or rec.status not in TERMINAL_STATUSES:
                     rec.cancel_event.set()
-                    if rec.active_proc is not None:
-                        procs_to_stop.append(rec.active_proc)
+                    if rec.active_procs:
+                        procs_to_stop.extend(rec.active_procs)
+                        rec.active_procs.clear()
                     if rec.worker_future is not None:
                         if rec.worker_future.cancel():
                             rec.worker_active = False
@@ -699,8 +739,8 @@ class JobRunner:
                         else:
                             futures_to_wait.append(rec.worker_future)
 
-        for proc in procs_to_stop:
-            _terminate_proc(proc)
+        if procs_to_stop:
+            _terminate_procs(procs_to_stop)
 
         wait_budget = max(0.0, float(timeout))
         all_done = True
@@ -715,8 +755,9 @@ class JobRunner:
         with self._lock:
             for rec in self._jobs.values():
                 rec.cancel_event.set()
-                if rec.active_proc is not None:
-                    procs_to_stop.append(rec.active_proc)
+                if rec.active_procs:
+                    procs_to_stop.extend(rec.active_procs)
+                    rec.active_procs.clear()
                 if rec.worker_future is not None:
                     rec.worker_future.cancel()
             self._jobs.clear()
@@ -726,8 +767,8 @@ class JobRunner:
                     thread_name_prefix="fd-job",
                 )
                 self._shutting_down = False
-        for proc in procs_to_stop:
-            _terminate_proc(proc)
+        if procs_to_stop:
+            _terminate_procs(procs_to_stop)
 
 
 _OTHER_JR_MOD = (

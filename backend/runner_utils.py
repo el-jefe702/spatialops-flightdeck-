@@ -11,11 +11,88 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import threading
+from collections.abc import Callable
 from typing import Any
 
 VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
 WARNING_LINE_RE = re.compile(r"^\s*warning:\s*(.+)$", flags=re.IGNORECASE)
 TRUTHY_VALUES = {"1", "true", "yes", "on"}
+
+_BINARY_VERSION_CACHE_MAX_SIZE = 128
+_BINARY_VERSION_CACHE_LOCK = threading.Lock()
+_BINARY_VERSION_CACHE: dict[tuple[Any, ...], str] = {}
+
+
+def resolve_binary_stat_key(binary: str) -> tuple[str, int, int] | None:
+    """Resolve `binary` to `(realpath, st_size, st_mtime_ns)` or None if not stat-able."""
+    raw = str(binary or "").strip()
+    if not raw:
+        return None
+    has_sep = os.path.sep in raw or (os.path.altsep is not None and os.path.altsep in raw)
+    candidate: str | None
+    if has_sep and os.path.isfile(raw):
+        candidate = raw
+    else:
+        candidate = shutil.which(raw)
+    if not candidate:
+        return None
+    try:
+        resolved = os.path.realpath(candidate)
+        st = os.stat(resolved)
+    except OSError:
+        return None
+    return (resolved, int(st.st_size), int(st.st_mtime_ns))
+
+
+def clear_binary_version_cache() -> None:
+    """Clear all cached binary version probe results (useful in tests)."""
+    with _BINARY_VERSION_CACHE_LOCK:
+        _BINARY_VERSION_CACHE.clear()
+
+
+def get_cached_binary_version(
+    binary: str,
+    probe_fn: Callable[[], str],
+    *,
+    scope: str = "",
+    expected_version: str | None = None,
+    probe_identity: Any | None = None,
+) -> str:
+    """Return a cached version string keyed by binary path/size/mtime_ns, never caching errors."""
+    stat_key = resolve_binary_stat_key(binary)
+    if stat_key is None:
+        return probe_fn()
+
+    try:
+        hash(probe_identity)
+        identity_token: Any = probe_identity
+    except TypeError:
+        identity_token = id(probe_identity)
+
+    cache_key: tuple[Any, ...] = (
+        str(scope or ""),
+        stat_key[0],
+        stat_key[1],
+        stat_key[2],
+        str(expected_version or ""),
+        identity_token,
+    )
+    with _BINARY_VERSION_CACHE_LOCK:
+        cached = _BINARY_VERSION_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    # Execute probe outside the lock so unrelated callers never block; exceptions are never cached.
+    version_out = probe_fn()
+    if version_out:
+        with _BINARY_VERSION_CACHE_LOCK:
+            if len(_BINARY_VERSION_CACHE) >= _BINARY_VERSION_CACHE_MAX_SIZE:
+                oldest_key = next(iter(_BINARY_VERSION_CACHE))
+                _BINARY_VERSION_CACHE.pop(oldest_key, None)
+            _BINARY_VERSION_CACHE[cache_key] = version_out
+    return version_out
 
 
 def utc_now() -> str:

@@ -348,43 +348,52 @@ def verify_typst_version(
     binary: str = "typst",
 ) -> str:
     """Verify `typst --version` reports the pinned version (0.15.1) before compiling."""
-    try:
-        proc = subprocess.run(
-            [binary, "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise TypstVersionError(
-            f"Typst binary '{binary}' not found; required version is {expected_version}.",
-            exit_code=127,
-            stderr=str(exc),
-        ) from exc
+    def _probe() -> str:
+        try:
+            proc = subprocess.run(
+                [binary, "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise TypstVersionError(
+                f"Typst binary '{binary}' not found; required version is {expected_version}.",
+                exit_code=127,
+                stderr=str(exc),
+            ) from exc
 
-    version_out = (proc.stdout or "").strip()
-    stderr_out = (proc.stderr or "").strip()
-    if proc.returncode != 0:
-        raise TypstVersionError(
-            f"Failed to query Typst version (required {expected_version}): "
-            f"exit_code={proc.returncode} stderr={stderr_out or version_out}",
-            exit_code=proc.returncode,
-            stderr=stderr_out or version_out,
-            stdout=version_out,
-            typst_version=version_out,
-        )
+        version_out = (proc.stdout or "").strip()
+        stderr_out = (proc.stderr or "").strip()
+        if proc.returncode != 0:
+            raise TypstVersionError(
+                f"Failed to query Typst version (required {expected_version}): "
+                f"exit_code={proc.returncode} stderr={stderr_out or version_out}",
+                exit_code=proc.returncode,
+                stderr=stderr_out or version_out,
+                stdout=version_out,
+                typst_version=version_out,
+            )
 
-    match = runner_utils.VERSION_RE.search(version_out)
-    detected = match.group(1) if match else ""
-    if detected != expected_version:
-        raise TypstVersionError(
-            f"Typst version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
-            exit_code=1,
-            stderr=stderr_out or f"Typst version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
-            stdout=version_out,
-            typst_version=version_out,
-        )
-    return version_out
+        match = runner_utils.VERSION_RE.search(version_out)
+        detected = match.group(1) if match else ""
+        if detected != expected_version:
+            raise TypstVersionError(
+                f"Typst version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
+                exit_code=1,
+                stderr=stderr_out or f"Typst version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
+                stdout=version_out,
+                typst_version=version_out,
+            )
+        return version_out
+
+    return runner_utils.get_cached_binary_version(
+        binary,
+        _probe,
+        scope="typst",
+        expected_version=expected_version,
+        probe_identity=subprocess.run,
+    )
 
 
 def _build_compile_cmd(

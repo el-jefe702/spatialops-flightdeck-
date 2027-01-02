@@ -1,7 +1,7 @@
 """Auto-split route handler module for SpatialOps Flightdeck API."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait as wait_futures
 import contextlib
 import contextvars
 import hashlib
@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sys
+import threading
 import urllib.parse
 from typing import Any
 
@@ -304,11 +305,17 @@ def _run_stage02c_zola_site_build(
     is_async: bool,
     non_blocking: bool,
     route_key: str = "POST /api/stage02c/compile-site",
+    data_lock: threading.Lock | None = None,
+    abort_event: threading.Event | None = None,
 ) -> str:
     """Compile and persist a Stage 02c Zola static site without mutating Gate 02c."""
     ctx.check_canceled()
-    payload = dict(ctx.data.get("stage02c_payload") or {})
-    build_ts_epoch = ctx.data.get("build_ts_epoch")
+    data_guard = data_lock if data_lock is not None else contextlib.nullcontext()
+    with data_guard:
+        payload = dict(ctx.data.get("stage02c_payload") or {})
+        build_ts_epoch = ctx.data.get("build_ts_epoch")
+        spec_md_text = str(ctx.data.get("spec_text") or "").strip()
+        bom_raw = ctx.data.get("bom_lines")
     extra_static: dict[str, bytes] | None = None
     svg_name = str(payload.get("svg_name") or "").strip()
     svg_bytes_val = payload.get("svg_bytes")
@@ -350,11 +357,9 @@ def _run_stage02c_zola_site_build(
                         "body": disc_md,
                     }
                 )
-        spec_md_text = str(ctx.data.get("spec_text") or "").strip()
         if spec_md_text:
             index_sections.append(spec_md_text)
         index_body = "\n\n".join(index_sections) or f"Deliverable package for {mid}."
-        bom_raw = ctx.data.get("bom_lines")
         if isinstance(bom_raw, str):
             bom_text = bom_raw.strip()
         elif isinstance(bom_raw, list):
@@ -442,12 +447,15 @@ def _run_stage02c_zola_site_build(
         )
         manifest_file = str(site_tree_res.get("manifest_name") or site_manifest_name)
         with STATE_LOCK:
+            if abort_event is not None and abort_event.is_set():
+                return "Static site build aborted after Stage 02c failure"
             cur = db.get_state(tenant_id, mid)
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 route_key, cur, matter_id=mid
             )
             if not ok_guard:
-                ctx.data["error_result"] = guard_err
+                with data_guard:
+                    ctx.data.setdefault("error_result", guard_err)
                 raise stage_guards.PreconditionConflictError(guard_code, guard_err)
             updated_state = db.update_state(
                 tenant_id,
@@ -460,26 +468,28 @@ def _run_stage02c_zola_site_build(
                     ),
                 },
             )
-        ctx.data["state"] = updated_state
-        ctx.data["site_build"] = {
-            "status": "PASS",
-            "exit_code": result.exit_code,
-            "zola_version": result.zola_version,
-            "brand": brand["entity"],
-            "site_file": site_zip_name,
-            "site_bytes": zip_bytes,
-            "site_sha256": zip_sha256,
-            "manifest_sha256": result.manifest_sha256,
-            "site_manifest": manifest_file,
-            "site_url": site_url,
-            "file_count": result.file_count,
-            "total_bytes": result.total_bytes,
-            "index_sha256": result.index_sha256,
-            "built_at": built_at,
-            "build_log": persisted_log_name or site_build_log_name,
-            "manifest_file": manifest_file,
-            "site_tree_persisted": True,
-        }
+            with data_guard:
+                ctx.data["state"] = updated_state
+        with data_guard:
+            ctx.data["site_build"] = {
+                "status": "PASS",
+                "exit_code": result.exit_code,
+                "zola_version": result.zola_version,
+                "brand": brand["entity"],
+                "site_file": site_zip_name,
+                "site_bytes": zip_bytes,
+                "site_sha256": zip_sha256,
+                "manifest_sha256": result.manifest_sha256,
+                "site_manifest": manifest_file,
+                "site_url": site_url,
+                "file_count": result.file_count,
+                "total_bytes": result.total_bytes,
+                "index_sha256": result.index_sha256,
+                "built_at": built_at,
+                "build_log": persisted_log_name or site_build_log_name,
+                "manifest_file": manifest_file,
+                "site_tree_persisted": True,
+            }
         return f"Compiled static site {site_zip_name} ({result.file_count} files)"
     except (job_runner.JobCanceledError, stage_guards.PreconditionConflictError):
         raise
@@ -505,12 +515,15 @@ def _run_stage02c_zola_site_build(
             )
         )[:240]
         with STATE_LOCK:
+            if abort_event is not None and abort_event.is_set():
+                return "Static site build aborted after Stage 02c failure"
             cur = db.get_state(tenant_id, mid)
             ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
                 route_key, cur, matter_id=mid
             )
             if not ok_guard:
-                ctx.data["error_result"] = guard_err
+                with data_guard:
+                    ctx.data.setdefault("error_result", guard_err)
                 raise stage_guards.PreconditionConflictError(guard_code, guard_err) from exc
             updated_state = db.update_state(
                 tenant_id,
@@ -519,6 +532,8 @@ def _run_stage02c_zola_site_build(
                     "event": event_msg,
                 },
             )
+            with data_guard:
+                ctx.data["state"] = updated_state
         site_err: dict[str, Any] = {
             "status": "ERROR",
             "error_code": err_code,
@@ -530,20 +545,20 @@ def _run_stage02c_zola_site_build(
         }
         if persisted_log_name:
             site_err["build_log"] = persisted_log_name
-        ctx.data["state"] = updated_state
-        ctx.data["site_build"] = site_err
-        if non_blocking:
-            return f"Static site build degraded ({err_code}, exit_code={err_exit}); Gate 02c unchanged"
-        ctx.data["error_result"] = {
-            "status": "ERROR",
-            "error_code": err_code,
-            "exit_code": err_exit,
-            "error": str(exc),
-            "stderr": err_stderr,
-            "brand": brand["entity"],
-            "site_build": site_err,
-            "state": updated_state,
-        }
+        with data_guard:
+            ctx.data["site_build"] = site_err
+            if non_blocking:
+                return f"Static site build degraded ({err_code}, exit_code={err_exit}); Gate 02c unchanged"
+            ctx.data["error_result"] = {
+                "status": "ERROR",
+                "error_code": err_code,
+                "exit_code": err_exit,
+                "error": str(exc),
+                "stderr": err_stderr,
+                "brand": brand["entity"],
+                "site_build": site_err,
+                "state": updated_state,
+            }
         raise
 
 
@@ -937,178 +952,243 @@ def handle_post_stage02c_04(self: Any, path: str, body: dict[str, Any]) -> bool:
             )
             return "Pre-compile QA scan passed (0 issues)"
 
+        ctx_data_lock = threading.Lock()
+        zola_inflight_lock = threading.Lock()
+        zola_abort_event = threading.Event()
+        zola_inflight: dict[str, Any] = {"executor": None, "future": None}
+
+        def _run_zola_scoped(ctx: job_runner.JobContext) -> str:
+            with db.tenant_scope(tenant_id):
+                return _run_stage02c_zola_site_build(
+                    ctx,
+                    tenant_id=tenant_id,
+                    mid=mid,
+                    rev=rev,
+                    state=state,
+                    body=body,
+                    brand=brand,
+                    white_label=white_label,
+                    site_zip_name=site_zip_name,
+                    site_build_log_name=site_build_log_name,
+                    site_manifest_name=site_manifest_name,
+                    is_async=is_async,
+                    non_blocking=True,
+                    route_key="POST /api/stage02c/compile",
+                    data_lock=ctx_data_lock,
+                    abort_event=zola_abort_event,
+                )
+
+        def _launch_zola_background(ctx: job_runner.JobContext) -> None:
+            zola_abort_event.clear()
+            executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fd-stage02c-zola")
+            future: Future[str] = executor.submit(_run_zola_scoped, ctx)
+            with zola_inflight_lock:
+                zola_inflight["executor"] = executor
+                zola_inflight["future"] = future
+
+        def _pop_zola_background() -> tuple[ThreadPoolExecutor | None, Future[str] | None]:
+            with zola_inflight_lock:
+                executor = zola_inflight["executor"]
+                future = zola_inflight["future"]
+                zola_inflight["executor"] = None
+                zola_inflight["future"] = None
+            return executor, future
+
+        def _drain_zola_background() -> None:
+            zola_abort_event.set()
+            executor, future = _pop_zola_background()
+            if future is not None:
+                wait_futures([future], timeout=5.0)
+            if executor is not None:
+                executor.shutdown(wait=future.done() if future is not None else True, cancel_futures=True)
+
         def _step_typst_compile(ctx: job_runner.JobContext) -> str:
             ctx.check_canceled()
-            typ_source = str(ctx.data.get("typ_source") or "")
-            svg_rel_typst = str(ctx.data.get("svg_rel_typst") or "")
-            svg_name_found = str(ctx.data.get("svg_name_found") or "")
-            svg_bytes = ctx.data.get("svg_bytes")
-            build_ts_iso = ctx.data.get("build_ts_iso")
-            build_ts_epoch = ctx.data.get("build_ts_epoch")
-            with tempfile.TemporaryDirectory(prefix="flightdeck_typst_02c_") as tmp_dir:
-                tmp_typ = os.path.join(tmp_dir, typ_name)
-                tmp_pdf = os.path.join(tmp_dir, pdf_name)
-                tmp_build_log = os.path.join(tmp_dir, build_log_name)
-                with open(tmp_typ, "w", encoding="utf-8") as tf:
-                    tf.write(typ_source)
-                compile_assets: dict[str, str] | None = None
-                if svg_rel_typst and svg_bytes:
-                    tmp_svg = os.path.join(tmp_dir, svg_name_found)
-                    with open(tmp_svg, "wb") as sf:
-                        sf.write(svg_bytes)
-                    compile_assets = {svg_rel_typst: tmp_svg}
-                compile_brand_tenant_id = (
-                    principal.tenant_id
-                    if not principal.is_admin()
-                    else (
-                        (body.get("tenant_id") if isinstance(body, dict) else None)
-                        or tenant_id
+            with ctx_data_lock:
+                typ_source = str(ctx.data.get("typ_source") or "")
+                svg_rel_typst = str(ctx.data.get("svg_rel_typst") or "")
+                svg_name_found = str(ctx.data.get("svg_name_found") or "")
+                svg_bytes = ctx.data.get("svg_bytes")
+                build_ts_iso = ctx.data.get("build_ts_iso")
+                build_ts_epoch = ctx.data.get("build_ts_epoch")
+                q_count = len((ctx.data.get("stage02c_payload") or {}).get("questions") or [])
+                has_spec_text = bool(ctx.data.get("spec_text"))
+                has_bom_lines = bool(ctx.data.get("bom_lines"))
+                cur_files_count = len(ctx.data.get("cur_files") or [])
+
+            if include_static_site:
+                _launch_zola_background(ctx)
+
+            try:
+                with tempfile.TemporaryDirectory(prefix="flightdeck_typst_02c_") as tmp_dir:
+                    tmp_typ = os.path.join(tmp_dir, typ_name)
+                    tmp_pdf = os.path.join(tmp_dir, pdf_name)
+                    tmp_build_log = os.path.join(tmp_dir, build_log_name)
+                    with open(tmp_typ, "w", encoding="utf-8") as tf:
+                        tf.write(typ_source)
+                    compile_assets: dict[str, str] | None = None
+                    if svg_rel_typst and svg_bytes:
+                        tmp_svg = os.path.join(tmp_dir, svg_name_found)
+                        with open(tmp_svg, "wb") as sf:
+                            sf.write(svg_bytes)
+                        compile_assets = {svg_rel_typst: tmp_svg}
+                    compile_brand_tenant_id = (
+                        principal.tenant_id
+                        if not principal.is_admin()
+                        else (
+                            (body.get("tenant_id") if isinstance(body, dict) else None)
+                            or tenant_id
+                        )
                     )
-                )
-                result = typst_runner.compile_typst(
-                    tmp_typ,
-                    tmp_pdf,
-                    brand["entity"],
+                    result = typst_runner.compile_typst(
+                        tmp_typ,
+                        tmp_pdf,
+                        brand["entity"],
+                        white_label=white_label,
+                        build_log_path=tmp_build_log,
+                        strict_warnings=strict_warnings_opt,
+                        creation_timestamp=build_ts_epoch,
+                        assets=compile_assets,
+                        tenant_id=compile_brand_tenant_id or tenant_id,
+                        tenant_slug=brand.get("tenant_slug"),
+                        run_cmd=ctx.run_subprocess_cancellable if is_async else None,
+                    )
+                    with open(tmp_pdf, "rb") as pf:
+                        pdf_raw = pf.read()
+                    build_log_raw = ""
+                    if os.path.isfile(tmp_build_log):
+                        with open(tmp_build_log, "r", encoding="utf-8") as blf:
+                            build_log_raw = blf.read()
+                pdf_bytes = result.pdf_bytes
+                pdf_sha256 = result.pdf_sha256
+                compiled_at = db.utc_now()
+                meta_payload = typst_runner.build_sidecar_metadata(
+                    pdf_name,
+                    pdf_bytes=pdf_bytes,
+                    pdf_sha256=pdf_sha256,
+                    typst_version=result.typst_version,
+                    brand=brand["entity"],
                     white_label=white_label,
-                    build_log_path=tmp_build_log,
-                    strict_warnings=strict_warnings_opt,
+                    tenant_id=tenant_id,
+                    matter_id=mid,
+                    compiled_at=compiled_at,
+                    build_timestamp=build_ts_iso,
                     creation_timestamp=build_ts_epoch,
-                    assets=compile_assets,
-                    tenant_id=compile_brand_tenant_id or tenant_id,
-                    tenant_slug=brand.get("tenant_slug"),
-                    run_cmd=ctx.run_subprocess_cancellable if is_async else None,
+                    extra={
+                        "revision": rev,
+                        "stage": "02c",
+                    },
                 )
-                with open(tmp_pdf, "rb") as pf:
-                    pdf_raw = pf.read()
-                build_log_raw = ""
-                if os.path.isfile(tmp_build_log):
-                    with open(tmp_build_log, "r", encoding="utf-8") as blf:
-                        build_log_raw = blf.read()
-            pdf_bytes = result.pdf_bytes
-            pdf_sha256 = result.pdf_sha256
-            compiled_at = db.utc_now()
-            meta_payload = typst_runner.build_sidecar_metadata(
-                pdf_name,
-                pdf_bytes=pdf_bytes,
-                pdf_sha256=pdf_sha256,
-                typst_version=result.typst_version,
-                brand=brand["entity"],
-                white_label=white_label,
-                tenant_id=tenant_id,
-                matter_id=mid,
-                compiled_at=compiled_at,
-                build_timestamp=build_ts_iso,
-                creation_timestamp=build_ts_epoch,
-                extra={
-                    "revision": rev,
-                    "stage": "02c",
-                },
-            )
-            meta_json = json.dumps(meta_payload, indent=2)
-            stage02c_uploads: list[dict[str, Any]] = [
-                {
-                    "filename": pdf_name,
-                    "data": pdf_raw,
-                    "content_type": "application/pdf",
-                    "scope": "root",
-                    "local_scopes": ("root", "workspace"),
-                },
-            ]
-            if build_log_raw:
+                meta_json = json.dumps(meta_payload, indent=2)
+                stage02c_uploads: list[dict[str, Any]] = [
+                    {
+                        "filename": pdf_name,
+                        "data": pdf_raw,
+                        "content_type": "application/pdf",
+                        "scope": "root",
+                        "local_scopes": ("root", "workspace"),
+                    },
+                ]
+                if build_log_raw:
+                    stage02c_uploads.append(
+                        {
+                            "filename": build_log_name,
+                            "text": build_log_raw,
+                            "content_type": "application/json; charset=utf-8",
+                            "scope": "workspace",
+                        }
+                    )
                 stage02c_uploads.append(
                     {
-                        "filename": build_log_name,
-                        "text": build_log_raw,
+                        "filename": meta_name,
+                        "text": meta_json,
                         "content_type": "application/json; charset=utf-8",
-                        "scope": "workspace",
+                        "scope": "root",
+                        "local_scopes": ("root", "workspace"),
                     }
                 )
-            stage02c_uploads.append(
-                {
-                    "filename": meta_name,
-                    "text": meta_json,
-                    "content_type": "application/json; charset=utf-8",
-                    "scope": "root",
-                    "local_scopes": ("root", "workspace"),
-                }
-            )
-            doc_helpers.put_matter_batch(mid, stage02c_uploads, tenant_id=tenant_id)
-            pdf_url = (
-                f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
-                f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
-            )
-            q_count = len((ctx.data.get("stage02c_payload") or {}).get("questions") or [])
-            stdout = (
-                f"$ typst --version -> {result.typst_version}\n"
-                f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
-                f"[QA] scanning {typ_name} for forbidden tokens & raw Drive path leaks... PASS\n"
-                f"[INFO] embedded {q_count} locked specs, spec={bool(ctx.data.get('spec_text'))}, bom={bool(ctx.data.get('bom_lines'))}, svg={bool(ctx.data.get('svg_rel_typst'))}, files={len(ctx.data.get('cur_files') or [])}\n"
-                f"$ typst compile --creation-timestamp {build_ts_epoch} {typ_name} {pdf_name}\n"
-                f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
-            )
-            ctx.data.update(
-                {
-                    "exit_code": result.exit_code,
-                    "ver": result.typst_version,
-                    "pdf_name": pdf_name,
-                    "pdf_bytes": pdf_bytes,
-                    "pdf_sha256": pdf_sha256,
-                    "compiled_at": compiled_at,
-                    "warnings": result.warnings,
-                    "warning_count": result.warning_count,
-                    "build_log": build_log_name,
-                    "pdf_url": pdf_url,
-                    "stdout": stdout,
-                }
-            )
-            return f"Compiled {pdf_name} ({pdf_bytes} bytes)"
+                doc_helpers.put_matter_batch(mid, stage02c_uploads, tenant_id=tenant_id)
+                pdf_url = (
+                    f"/api/stage02/file?tenant_id={urllib.parse.quote(tenant_id)}"
+                    f"&matter_id={urllib.parse.quote(mid)}&name={urllib.parse.quote(pdf_name)}"
+                )
+                stdout = (
+                    f"$ typst --version -> {result.typst_version}\n"
+                    f"[BRAND] entity={brand['entity']} display='{brand['display_name']}' logo={'yes' if brand['logo_path'] else 'none'}\n"
+                    f"[QA] scanning {typ_name} for forbidden tokens & raw Drive path leaks... PASS\n"
+                    f"[INFO] embedded {q_count} locked specs, spec={has_spec_text}, bom={has_bom_lines}, svg={bool(svg_rel_typst)}, files={cur_files_count}\n"
+                    f"$ typst compile --creation-timestamp {build_ts_epoch} {typ_name} {pdf_name}\n"
+                    f"[OK] compiled {pdf_name} ({pdf_bytes} bytes · sha256={pdf_sha256} · warnings={result.warning_count}) · EXIT CODE: 0 (PASS)"
+                )
+                with ctx_data_lock:
+                    ctx.data.update(
+                        {
+                            "exit_code": result.exit_code,
+                            "ver": result.typst_version,
+                            "pdf_name": pdf_name,
+                            "pdf_bytes": pdf_bytes,
+                            "pdf_sha256": pdf_sha256,
+                            "compiled_at": compiled_at,
+                            "warnings": result.warnings,
+                            "warning_count": result.warning_count,
+                            "build_log": build_log_name,
+                            "pdf_url": pdf_url,
+                            "stdout": stdout,
+                        }
+                    )
+                return f"Compiled {pdf_name} ({pdf_bytes} bytes)"
+            except BaseException:
+                if include_static_site:
+                    _drain_zola_background()
+                raise
 
         def _step_state_update(ctx: job_runner.JobContext) -> str:
-            ctx.check_canceled()
-            pdf_name = ctx.data["pdf_name"]
-            pdf_bytes = ctx.data["pdf_bytes"]
-            pdf_sha256 = ctx.data["pdf_sha256"]
-            warning_count = ctx.data.get("warning_count", 0)
-            with STATE_LOCK:
-                cur = db.get_state(tenant_id, mid)
-                ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
-                    "POST /api/stage02c/compile", cur, matter_id=mid
-                )
-                if not ok_guard:
-                    ctx.data["error_result"] = guard_err
-                    raise stage_guards.PreconditionConflictError(guard_code, guard_err)
-                updated_state = db.update_state(
-                    tenant_id,
-                    {
-                        "matter_id": mid,
-                        "gates": {"02c": "PASS"},
-                        "event": (
-                            f"Stage 02c compiled {pdf_name} ({pdf_bytes} bytes · brand={brand['entity']} "
-                            f"· sha256={pdf_sha256} · warnings={warning_count})"
-                        ),
-                    },
-                    allow_protected_gates=True,
-                )
-            ctx.data["state"] = updated_state
-            return "Gate 02c -> PASS"
+            try:
+                ctx.check_canceled()
+                with ctx_data_lock:
+                    pdf_name_val = ctx.data["pdf_name"]
+                    pdf_bytes_val = ctx.data["pdf_bytes"]
+                    pdf_sha256_val = ctx.data["pdf_sha256"]
+                    warning_count_val = ctx.data.get("warning_count", 0)
+                with STATE_LOCK:
+                    cur = db.get_state(tenant_id, mid)
+                    ok_guard, guard_code, guard_err = stage_guards.check_route_preconditions(
+                        "POST /api/stage02c/compile", cur, matter_id=mid
+                    )
+                    if not ok_guard:
+                        with ctx_data_lock:
+                            ctx.data["error_result"] = guard_err
+                        raise stage_guards.PreconditionConflictError(guard_code, guard_err)
+                    updated_state = db.update_state(
+                        tenant_id,
+                        {
+                            "matter_id": mid,
+                            "gates": {"02c": "PASS"},
+                            "event": (
+                                f"Stage 02c compiled {pdf_name_val} ({pdf_bytes_val} bytes · brand={brand['entity']} "
+                                f"· sha256={pdf_sha256_val} · warnings={warning_count_val})"
+                            ),
+                        },
+                        allow_protected_gates=True,
+                    )
+                    with ctx_data_lock:
+                        ctx.data["state"] = updated_state
+                return "Gate 02c -> PASS"
+            except BaseException:
+                if include_static_site:
+                    _drain_zola_background()
+                raise
 
         def _step_zola_site_build(ctx: job_runner.JobContext) -> str:
-            return _run_stage02c_zola_site_build(
-                ctx,
-                tenant_id=tenant_id,
-                mid=mid,
-                rev=rev,
-                state=state,
-                body=body,
-                brand=brand,
-                white_label=white_label,
-                site_zip_name=site_zip_name,
-                site_build_log_name=site_build_log_name,
-                site_manifest_name=site_manifest_name,
-                is_async=is_async,
-                non_blocking=True,
-                route_key="POST /api/stage02c/compile",
-            )
+            executor, future = _pop_zola_background()
+            if future is not None:
+                try:
+                    return future.result()
+                finally:
+                    if executor is not None:
+                        executor.shutdown(wait=True)
+            zola_abort_event.clear()
+            return _run_zola_scoped(ctx)
 
         def _finalize_02c(ctx: job_runner.JobContext) -> dict[str, Any]:
             resp: dict[str, Any] = {

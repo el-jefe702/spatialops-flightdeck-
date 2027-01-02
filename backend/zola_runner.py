@@ -289,50 +289,59 @@ def verify_zola_version(
             binary=resolved_bin,
         )
 
-    try:
-        proc = subprocess.run(
-            [resolved_bin, "--version"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except (FileNotFoundError, PermissionError) as exc:
-        detail = f"; required version is {expected_version}" if expected_version else ""
-        raise ZolaUnavailableError(
-            f"Zola binary '{resolved_bin}' is unavailable{detail}.",
-            exit_code=127,
-            stderr=str(exc),
-            binary=resolved_bin,
-        ) from exc
+    def _probe() -> str:
+        try:
+            proc = subprocess.run(
+                [resolved_bin, "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except (FileNotFoundError, PermissionError) as exc:
+            detail = f"; required version is {expected_version}" if expected_version else ""
+            raise ZolaUnavailableError(
+                f"Zola binary '{resolved_bin}' is unavailable{detail}.",
+                exit_code=127,
+                stderr=str(exc),
+                binary=resolved_bin,
+            ) from exc
 
-    version_out = (proc.stdout or "").strip()
-    stderr_out = (proc.stderr or "").strip()
-    if proc.returncode != 0 or not version_out:
-        req_hint = f" (required {expected_version})" if expected_version else ""
-        raise ZolaVersionError(
-            f"Failed to query Zola version{req_hint}: "
-            f"exit_code={proc.returncode} stderr={stderr_out or version_out}",
-            exit_code=proc.returncode or 1,
-            stderr=stderr_out or version_out,
-            stdout=version_out,
-            zola_version=version_out,
-            binary=resolved_bin,
-        )
-
-    if expected_version:
-        match = runner_utils.VERSION_RE.search(version_out)
-        detected = match.group(1) if match else ""
-        if detected != expected_version:
+        version_out = (proc.stdout or "").strip()
+        stderr_out = (proc.stderr or "").strip()
+        if proc.returncode != 0 or not version_out:
+            req_hint = f" (required {expected_version})" if expected_version else ""
             raise ZolaVersionError(
-                f"Zola version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
-                exit_code=1,
-                stderr=stderr_out
-                or f"Zola version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
+                f"Failed to query Zola version{req_hint}: "
+                f"exit_code={proc.returncode} stderr={stderr_out or version_out}",
+                exit_code=proc.returncode or 1,
+                stderr=stderr_out or version_out,
                 stdout=version_out,
                 zola_version=version_out,
                 binary=resolved_bin,
             )
-    return version_out
+
+        if expected_version:
+            match = runner_utils.VERSION_RE.search(version_out)
+            detected = match.group(1) if match else ""
+            if detected != expected_version:
+                raise ZolaVersionError(
+                    f"Zola version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
+                    exit_code=1,
+                    stderr=stderr_out
+                    or f"Zola version mismatch: required {expected_version}, found '{version_out or 'unknown'}'.",
+                    stdout=version_out,
+                    zola_version=version_out,
+                    binary=resolved_bin,
+                )
+        return version_out
+
+    return runner_utils.get_cached_binary_version(
+        resolved_bin,
+        _probe,
+        scope="zola",
+        expected_version=expected_version,
+        probe_identity=subprocess.run,
+    )
 
 
 def check_zola_availability(
