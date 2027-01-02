@@ -1825,7 +1825,7 @@
   if (lpState.isolated === 'true' || lpState.isolated === 'false') params.set('isolated', lpState.isolated);
   params.set('archived', lpState.archivedMode || '0');
   params.set('sort', lpState.sort || 'updated_desc');
-  if (!lpState.showAll) params.set('limit', String(lpState.limit));
+  params.set('limit', String(lpState.showAll ? 500 : lpState.limit));
   apiFetch('/api/matters?' + params.toString())
    .then(function (res) { return res && res.ok ? res.data : null; })
    .then(function (data) {
@@ -1974,7 +1974,7 @@
     if (filteredCount > matters.length) {
      paginationEl.hidden = false;
      showingTextEl.textContent = 'Showing ' + matters.length + ' of ' + filteredCount;
-     showAllBtn.textContent = 'Show all (' + filteredCount + ')';
+     showAllBtn.textContent = lpState.showAll ? ('Show top ' + lpState.limit) : ('Show all (' + filteredCount + ')');
     } else if (lpState.showAll && filteredCount > lpState.limit) {
      paginationEl.hidden = false;
      showingTextEl.textContent = 'Showing all ' + filteredCount + ' matters';

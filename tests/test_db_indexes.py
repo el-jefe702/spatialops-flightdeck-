@@ -19,6 +19,7 @@ EXPECTED_INDEXES = {
     "idx_matters_updated_at",
     "idx_webhook_idempotency_matter_id",
     "idx_tenant_api_keys_prefix",
+    "idx_tenant_brands_tenant_id",
 }
 
 
@@ -113,6 +114,14 @@ def test_explain_query_plan_uses_secondary_indexes(
     )
     assert "idx_webhook_idempotency_tenant_matter_id" in webhook_plan or "idx_webhook_idempotency_matter_id" in webhook_plan
 
+    tenant_brands_plan = _plan(
+        "SELECT * FROM tenant_brands WHERE tenant_id = ? ORDER BY subdomain_slug ASC",
+        ("internal",),
+    )
+    assert "idx_tenant_brands_tenant_id" in tenant_brands_plan
+    assert "SCAN tenant_brands" not in tenant_brands_plan
+    assert "USE TEMP B-TREE FOR ORDER BY" not in tenant_brands_plan
+
     # Confirm row shapes and ordering remain unchanged
     matters = db.list_matters("internal")
     assert len(matters) == 5
@@ -145,3 +154,11 @@ def test_postgres_ddl_and_init_rls_include_new_secondary_indexes() -> None:
     for stmt in expected_pg_ddl:
         assert stmt in pg_stmts
         assert f"{stmt};" in init_rls_sql
+
+
+def test_postgres_ddl_includes_tenant_brands_tenant_id_index() -> None:
+    expected_stmt = (
+        "CREATE INDEX IF NOT EXISTS idx_tenant_brands_tenant_id "
+        "ON tenant_brands (tenant_id, subdomain_slug)"
+    )
+    assert expected_stmt in set(db._POSTGRES_SCHEMA_STATEMENTS)

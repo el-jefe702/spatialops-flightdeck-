@@ -639,3 +639,133 @@ process.stdout.write('OK\\n');
     )
     assert proc.returncode == 0, f"Node harness failed: stdout={proc.stdout!r} stderr={proc.stderr!r}"
     assert proc.stdout.strip() == "OK"
+
+
+def test_query_matters_default_limit_and_count_dedup(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from contextlib import contextmanager
+
+    _setup_temp_db(monkeypatch, tmp_path)
+    now = db.utc_now()
+    with db.get_write_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("internal", "internal", "internal", now, now),
+        )
+        rows = []
+        for i in range(1, 251):
+            mid = f"MAT-202605{(i // 50) + 1:02d}-{(i % 50) + 1:03d}"
+            ent = "SpatialOps" if i % 2 == 0 else "FieldIT"
+            rows.append(
+                (
+                    "internal",
+                    mid,
+                    "v1.1",
+                    ent,
+                    1,
+                    "03-m1",
+                    0,
+                    "PARTNER_25",
+                    4800.0,
+                    1420.0,
+                    3600.0,
+                    "",
+                    0,
+                    1,
+                    f"Matter {i}",
+                    "",
+                    "",
+                    None,
+                    "",
+                    0.0,
+                    0,
+                    0,
+                    0,
+                    now,
+                    f"2026-05-01T{i // 3600:02d}:{(i % 3600) // 60:02d}:{i % 60:02d}Z",
+                )
+            )
+        conn.executemany(
+            """INSERT INTO matters (
+                tenant_id, matter_id, revision, entity, isolated,
+                selected_stage, frozen_release, pricing_tier, full_value_usd,
+                overhead_floor_usd, quote_usd, quote_breakdown, webhook_queue_count,
+                idempotency_locked, nickname, intake_summary, discovery_json,
+                viability_score, viability_factors, tax_rate_pct, tax_exempt,
+                archived, is_demo, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            rows,
+        )
+
+    # Default limit (omitted or blank) caps at 100 rows while returning exact totals of 250
+    res_omitted = db.query_matters("internal", archived="all")
+    assert len(res_omitted["matters"]) == 100
+    assert res_omitted["total_count"] == 250
+    assert res_omitted["filtered_count"] == 250
+
+    res_blank = db.query_matters("internal", archived="all", limit="   ")
+    assert len(res_blank["matters"]) == 100
+    assert res_blank["total_count"] == 250
+    assert res_blank["filtered_count"] == 250
+
+    # Explicit limit up to 500 still works; invalid limits and offsets still fail
+    res_explicit = db.query_matters("internal", archived="all", limit=250)
+    assert len(res_explicit["matters"]) == 250
+    with pytest.raises(ValueError, match="invalid_limit"):
+        db.query_matters("internal", limit=0)
+    with pytest.raises(ValueError, match="invalid_limit"):
+        db.query_matters("internal", limit=501)
+    with pytest.raises(ValueError, match="invalid_offset"):
+        db.query_matters("internal", offset=-1)
+
+    # Instrument SQLite to count SELECT COUNT(*) executions
+    orig_get_conn = db.get_conn
+    traced_sql: list[str] = []
+
+    @contextmanager
+    def _traced_get_conn(*args: Any, **kwargs: Any):
+        with orig_get_conn(*args, **kwargs) as conn:
+            conn.set_trace_callback(traced_sql.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+
+    monkeypatch.setattr(db, "get_conn", _traced_get_conn)
+
+    # Unfiltered (where_sql == scope_where_sql) runs exactly 1 SELECT COUNT(*)
+    traced_sql.clear()
+    res_unfiltered = db.query_matters("internal", archived="all")
+    assert res_unfiltered["total_count"] == 250
+    assert res_unfiltered["filtered_count"] == 250
+    unfiltered_counts = [s for s in traced_sql if "SELECT COUNT(*)" in s.upper()]
+    assert len(unfiltered_counts) == 1, f"Expected 1 COUNT query when unfiltered, got {len(unfiltered_counts)}: {unfiltered_counts}"
+
+    # Filtered (default archived=0 or entity filter) runs 2 SELECT COUNT(*) queries
+    traced_sql.clear()
+    res_default_arch = db.query_matters("internal")
+    assert len(res_default_arch["matters"]) == 100
+    assert res_default_arch["total_count"] == 250
+    assert res_default_arch["filtered_count"] == 250
+    default_arch_counts = [s for s in traced_sql if "SELECT COUNT(*)" in s.upper()]
+    assert len(default_arch_counts) == 2, f"Expected 2 COUNT queries with archived=0 filter, got {len(default_arch_counts)}"
+
+    traced_sql.clear()
+    res_entity = db.query_matters("internal", archived="all", entity="SpatialOps")
+    assert res_entity["total_count"] == 250
+    assert res_entity["filtered_count"] == 125
+    entity_counts = [s for s in traced_sql if "SELECT COUNT(*)" in s.upper()]
+    assert len(entity_counts) == 2, f"Expected 2 COUNT queries with entity filter, got {len(entity_counts)}"
+
+
+def test_launchpad_show_all_passes_bounded_limit() -> None:
+    index_html = (REPO_ROOT / "stitch_spatialops_flightdeck_dashboard" / "index.html").read_text(
+        encoding="utf-8"
+    )
+    fn_start = index_html.index("function loadLaunchpadMatters()")
+    fn_snippet = index_html[fn_start : fn_start + 700]
+    assert "if (!lpState.showAll) params.set('limit'" not in fn_snippet
+    assert "params.set('limit', String(lpState.showAll ? 500 : lpState.limit));" in fn_snippet
+

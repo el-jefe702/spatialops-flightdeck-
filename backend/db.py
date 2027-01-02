@@ -842,6 +842,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events (tenant_id, received_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans (plan_id)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands (updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tenant_brands_tenant_id ON tenant_brands (tenant_id, subdomain_slug)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_updated_at ON tenant_template_defaults (updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_tenant ON tenant_template_defaults (tenant_id, template_name)",
 ]
@@ -2209,6 +2210,7 @@ def _init_sqlite_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events(tenant_id, received_at DESC);
             CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans(plan_id);
             CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_tenant_brands_tenant_id ON tenant_brands(tenant_id, subdomain_slug);
             CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_updated_at ON tenant_template_defaults(updated_at DESC);
             """
         )
@@ -2968,6 +2970,10 @@ def _expand_allowed_entities(allowed_avenues: Sequence[str] | None) -> list[str]
     return matched
 
 
+DEFAULT_MATTER_QUERY_LIMIT = 100
+MAX_MATTER_QUERY_LIMIT = 500
+
+
 def query_matters(
     tenant_id: str,
     q: str | None = None,
@@ -3043,13 +3049,13 @@ def query_matters(
         where_clauses.append(f"archived = {ph}")
         params.append(arch_val)
 
-    limit_int: int | None = None
+    limit_int: int = DEFAULT_MATTER_QUERY_LIMIT
     if limit is not None and str(limit).strip() != "":
         try:
             limit_int = int(limit)
         except (TypeError, ValueError) as exc:
             raise ValueError("invalid_limit") from exc
-        if limit_int < 1 or limit_int > 500:
+        if limit_int < 1 or limit_int > MAX_MATTER_QUERY_LIMIT:
             raise ValueError("invalid_limit")
 
     offset_int: int | None = None
@@ -3069,26 +3075,22 @@ def query_matters(
         total_count = int(
             conn.execute(f"SELECT COUNT(*) AS c FROM matters{scope_where_sql}", scope_params).fetchone()["c"]
         )
-        filtered_count = int(
-            conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
-        )
+        if where_sql == scope_where_sql and params == scope_params:
+            filtered_count = total_count
+        else:
+            filtered_count = int(
+                conn.execute(f"SELECT COUNT(*) AS c FROM matters{where_sql}", params).fetchone()["c"]
+            )
         sql = (
             "SELECT matter_id, nickname, intake_summary, revision, entity, tenant_id, isolated, "
             "selected_stage, frozen_release, archived, is_demo, pricing_tier, full_value_usd, "
             f"overhead_floor_usd, quote_usd, updated_at FROM matters{where_sql} ORDER BY {order_clause}"
         )
         query_params = list(params)
-        if limit_int is not None:
-            sql += f" LIMIT {ph}"
-            query_params.append(limit_int)
-            if offset_int is not None:
-                sql += f" OFFSET {ph}"
-                query_params.append(offset_int)
-        elif offset_int is not None:
-            if is_postgres_enabled():
-                sql += f" OFFSET {ph}"
-            else:
-                sql += f" LIMIT -1 OFFSET {ph}"
+        sql += f" LIMIT {ph}"
+        query_params.append(limit_int)
+        if offset_int is not None:
+            sql += f" OFFSET {ph}"
             query_params.append(offset_int)
 
         rows = conn.execute(sql, query_params).fetchall()
@@ -3148,6 +3150,50 @@ def list_matters(
         limit=limit,
         offset=offset,
     )["matters"]
+
+
+def get_matter_by_slug(tenant_id: str, slug: str) -> dict[str, Any] | None:
+    """Return narrow matter metadata (including archived matters) for a staged slug."""
+    tid = validate_tenant_id(tenant_id)
+    norm_slug = re.sub(r"[^a-z0-9]+", "_", str(slug or "").lower()).strip("_")
+    if not norm_slug:
+        return None
+    candidate_mid = norm_slug.upper().replace("_", "-")
+    raw_slug = str(slug or "").strip()
+    _ensure_initialized()
+    ph = "%s" if is_postgres_enabled() else "?"
+    cols = "matter_id, tenant_id, entity, isolated, archived"
+
+    def _run(conn: Any) -> dict[str, Any] | None:
+        row = conn.execute(
+            f"SELECT {cols} FROM matters WHERE tenant_id = {ph} AND matter_id = {ph} LIMIT 1",
+            (tid, candidate_mid),
+        ).fetchone()
+        if row is None and raw_slug and raw_slug != candidate_mid:
+            row = conn.execute(
+                f"SELECT {cols} FROM matters WHERE tenant_id = {ph} AND matter_id = {ph} LIMIT 1",
+                (tid, raw_slug),
+            ).fetchone()
+        if row is None:
+            row = conn.execute(
+                f"SELECT {cols} FROM matters WHERE tenant_id = {ph} AND LOWER(REPLACE(matter_id, '-', '_')) = {ph} LIMIT 1",
+                (tid, norm_slug),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "matter_id": row["matter_id"],
+            "tenant_id": row["tenant_id"] or "spatialops-internal",
+            "entity": row["entity"],
+            "isolated": bool(row["isolated"]),
+            "archived": bool(row["archived"]),
+        }
+
+    if is_postgres_enabled():
+        with pg_transaction(tid) as conn:
+            return _run(conn)
+    with get_conn(readonly=True) as conn:
+        return _run(conn)
 
 
 def create_matter(

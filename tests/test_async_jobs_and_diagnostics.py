@@ -1482,7 +1482,11 @@ def test_is_slug_client_isolated_checks_flags_and_tenant(
         {"isolated": False, "entity": "it_whitelabel"},
     ):
         matter = {"matter_id": "MAT-20261226-200", "entity": "SpatialOps", **flag_override}
-        monkeypatch.setattr(db, "list_matters", lambda tid, archived="all", _m=matter: [_m] if tid == "tenant-x" else [])
+        monkeypatch.setattr(
+            db,
+            "get_matter_by_slug",
+            lambda tid, slug, _m=matter: _m if tid == "tenant-x" and slug == "mat_20261226_200" else None,
+        )
         assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="tenant-x") is True
         # Missing under other tenant also fails closed
         assert hd._is_slug_client_isolated("mat_20261226_200", tenant_id="tenant-y") is True
@@ -1928,7 +1932,7 @@ def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
     )
 
     # 3. Matter record itself opts out via qdrant_768d_indexing=False
-    orig_list_matters = db.list_matters
+    orig_get_matter_by_slug = db.get_matter_by_slug
     db.create_matter("internal", "MAT-20261228-503", entity="SpatialOps", isolated=False)
     stage_matter = data_dir / "qdrant_stage" / "mat_20261228_503"
     stage_matter.mkdir(parents=True, exist_ok=True)
@@ -1937,14 +1941,13 @@ def test_replay_pending_blocks_alias_isolation_keys_and_vault_indexing_opt_out(
         encoding="utf-8",
     )
 
-    def _list_matters_with_optout(tid: str, archived: str = "all") -> list[dict[str, Any]]:
-        rows = orig_list_matters(tid, archived=archived)
-        for row in rows:
-            if row.get("matter_id") == "MAT-20261228-503":
-                row["qdrant_768d_indexing"] = False
-        return rows
+    def _get_matter_by_slug_with_optout(tid: str, slug: str) -> dict[str, Any] | None:
+        row = orig_get_matter_by_slug(tid, slug)
+        if row is not None and row.get("matter_id") == "MAT-20261228-503":
+            row["qdrant_768d_indexing"] = False
+        return row
 
-    monkeypatch.setattr(db, "list_matters", _list_matters_with_optout)
+    monkeypatch.setattr(db, "get_matter_by_slug", _get_matter_by_slug_with_optout)
 
     ollama_calls: list[list[str]] = []
     gemini_calls: list[list[str]] = []
@@ -2299,3 +2302,97 @@ def test_tenant_template_defaults_reads_use_readonly_sqlite_connection(
     assert single["defaults"] == {"payment_terms": "Net 30"}
 
     assert readonly_flags == [True, True]
+
+
+def test_is_slug_client_isolated_targeted_lookup_beyond_row_100(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _init_temp_db(monkeypatch, tmp_path)
+    now = db.utc_now()
+    with db.get_write_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO tenants (tenant_id, name, plan, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("internal", "internal", "internal", now, now),
+        )
+        rows = []
+        for i in range(1, 131):
+            mid = f"MAT-202606{(i // 50) + 1:02d}-{(i % 50) + 1:03d}"
+            # Make matters #1..#120 newest (updated_at higher), and #121..#130 older (beyond row 100)
+            isolated = 1
+            archived = 0
+            if i == 125:
+                isolated = 0
+                archived = 0
+            elif i == 126:
+                isolated = 0
+                archived = 1
+            elif i == 127:
+                isolated = 1
+                archived = 1
+            ts_idx = 200 - i
+            rows.append(
+                (
+                    "internal",
+                    mid,
+                    "v1.1",
+                    "SpatialOps",
+                    isolated,
+                    "03-m1",
+                    0,
+                    "PARTNER_25",
+                    4800.0,
+                    1420.0,
+                    3600.0,
+                    "",
+                    0,
+                    1,
+                    f"Matter {i}",
+                    "Large intake body " * 50,
+                    "",
+                    None,
+                    "",
+                    0.0,
+                    0,
+                    archived,
+                    0,
+                    now,
+                    f"2026-06-01T{ts_idx // 3600:02d}:{(ts_idx % 3600) // 60:02d}:{ts_idx % 60:02d}Z",
+                )
+            )
+        conn.executemany(
+            """INSERT INTO matters (
+                tenant_id, matter_id, revision, entity, isolated,
+                selected_stage, frozen_release, pricing_tier, full_value_usd,
+                overhead_floor_usd, quote_usd, quote_breakdown, webhook_queue_count,
+                idempotency_locked, nickname, intake_summary, discovery_json,
+                viability_score, viability_factors, tax_rate_pct, tax_exempt,
+                archived, is_demo, created_at, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            rows,
+        )
+
+    def _forbid_list_matters(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("unbounded db.list_matters must not be called by _is_slug_client_isolated")
+
+    monkeypatch.setattr(db, "list_matters", _forbid_list_matters)
+
+    # Row #125: active, non-isolated beyond row 100
+    mid_125 = f"mat_202606{(125 // 50) + 1:02d}_{(125 % 50) + 1:03d}"
+    assert hd._is_slug_client_isolated(mid_125, tenant_id="internal") is False
+
+    # Row #126: archived, non-isolated beyond row 100
+    mid_126 = f"mat_202606{(126 // 50) + 1:02d}_{(126 % 50) + 1:03d}"
+    assert hd._is_slug_client_isolated(mid_126, tenant_id="internal") is False
+
+    # Row #127: archived, isolated beyond row 100 -> must stay isolated (True)
+    mid_127 = f"mat_202606{(127 // 50) + 1:02d}_{(127 % 50) + 1:03d}"
+    assert hd._is_slug_client_isolated(mid_127, tenant_id="internal") is True
+
+    # Unknown slug -> fails closed (True)
+    assert hd._is_slug_client_isolated("mat_20269999_999", tenant_id="internal") is True
+
+    # Lookup error -> fails closed (True)
+    monkeypatch.setattr(db, "get_matter_by_slug", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert hd._is_slug_client_isolated(mid_125, tenant_id="internal") is True
+
