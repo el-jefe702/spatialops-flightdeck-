@@ -942,9 +942,12 @@ pre { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar
   .fd-template-chip,
   .fd-remove-sample-btn { transition-property: opacity !important; transition-duration: 100ms !important; }
 }
-@media (max-width: 639px), (pointer: coarse) {  :root { --fd-interactive-min: var(--fd-touch-min); }
+@media (max-width: 639px), (pointer: coarse) {
+  :root { --fd-interactive-min: var(--fd-touch-min); }
+  [role="switch"]::after { content: ''; position: absolute; inset: -11px 0 -11px -6px; pointer-events: auto; }
+  :has(> [role="switch"]) { min-height: var(--fd-touch-min); }
 }
-[role="switch"] { min-width: 40px; min-height: var(--fd-interactive-min); }
+[role="switch"] { position: relative; min-width: 40px; min-height: var(--fd-target-min); }
 input[type="checkbox"] { appearance: none; -webkit-appearance: none; position: relative; display: inline-flex; align-items: center; justify-content: center; width: var(--fd-interactive-min); height: var(--fd-interactive-min); min-width: var(--fd-interactive-min); min-height: var(--fd-interactive-min); margin: 0; padding: 0; border: 0 !important; background: transparent !important; cursor: pointer; flex-shrink: 0; vertical-align: middle; }
 input[type="checkbox"]::before { content: ''; width: 16px; height: 16px; border-radius: 4px; border: 1.5px solid #475569; background-color: #0B0A10; transition: background-color 120ms ease-out, border-color 120ms ease-out; box-sizing: border-box; }
 input[type="checkbox"]:checked::before { background-color: #00F2FF; border-color: #00F2FF; }
@@ -967,12 +970,12 @@ footer a,
 .fd-step-card-header { display: none; }
 .fd-step-card-body { display: block; }
 .fd-s03-sticky-bar { display: none; }
+@media (min-width: 640px) { .fd-s03-tier-row { flex-direction: row; flex-wrap: wrap; } }
 @media (max-width: 639px) {  a[href]:not(.sr-only),
-  button:not(.sr-only),
+  button:not(.sr-only):not([role="switch"]),
   input:not([type="hidden"]):not(.sr-only),
   select:not(.sr-only),
   [role="button"]:not(.sr-only),
-  [role="switch"]:not(.sr-only),
   [role="tab"]:not(.sr-only) { min-height: var(--fd-touch-min); min-width: var(--fd-touch-min); }
   .fd-btn-primary,
   .fd-btn-secondary { min-height: var(--fd-touch-min) !important; }

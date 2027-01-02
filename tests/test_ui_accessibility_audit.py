@@ -1915,3 +1915,176 @@ def test_reinject_and_tma_photo_preview_modals_trap_focus_and_restore_opener() -
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_mobile_switches_preserve_pill_geometry_and_stage03_tiers_stack() -> None:
+    """Regression test: mobile switches keep 40x24 pill tracks with 44x44 ::after hit areas and Stage 03 tiers stack cleanly."""
+    playwright_sync = pytest.importorskip("playwright.sync_api")
+
+    handler = functools.partial(_AuditStaticHandler, directory=str(DASHBOARD_DIR))
+    server = _AuditThreadingServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+
+    switch_probe_js = r"""
+    (switchId) => {
+      const btn = document.getElementById(switchId);
+      if (!btn) return { missing: true };
+      btn.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const rect = btn.getBoundingClientRect();
+      const thumb = btn.querySelector('.switch-thumb');
+      const thumbRect = thumb ? thumb.getBoundingClientRect() : null;
+      const afterStyle = getComputedStyle(btn, '::after');
+      const afterW = parseFloat(afterStyle.width) || 0;
+      const afterH = parseFloat(afterStyle.height) || 0;
+      const parentRect = btn.parentElement ? btn.parentElement.getBoundingClientRect() : null;
+      const topHit = document.elementFromPoint(rect.left + rect.width / 2, rect.top - 8);
+      return {
+        missing: false,
+        width: Number(rect.width.toFixed(1)),
+        height: Number(rect.height.toFixed(1)),
+        thumbWidth: thumbRect ? Number(thumbRect.width.toFixed(1)) : 0,
+        thumbHeight: thumbRect ? Number(thumbRect.height.toFixed(1)) : 0,
+        afterContent: afterStyle.content,
+        afterPointerEvents: afterStyle.pointerEvents,
+        afterWidth: Number(afterW.toFixed(1)),
+        afterHeight: Number(afterH.toFixed(1)),
+        parentHeight: parentRect ? Number(parentRect.height.toFixed(1)) : 0,
+        topHitMatchesSwitch: topHit === btn || (topHit !== null && btn.contains(topHit)),
+      };
+    }
+    """
+
+    try:
+        with playwright_sync.sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            try:
+                mobile_ctx = browser.new_context(
+                    viewport={"width": 390, "height": 844},
+                    is_mobile=True,
+                    has_touch=True,
+                )
+                page = mobile_ctx.new_page()
+
+                # Stage 01: #planner-lock-switch pill geometry + shared baseline with label
+                page.goto(base_url + "/stage_01_build_solution_planner_01b/code.html", wait_until="load")
+                page.wait_for_timeout(200)
+                s01_sw = page.evaluate(switch_probe_js, "planner-lock-switch")
+                assert not s01_sw["missing"]
+                assert s01_sw["width"] == 40.0 and s01_sw["height"] == 24.0, f"Stage 01 switch deformed: {s01_sw}"
+                assert s01_sw["thumbWidth"] == 14.0 and s01_sw["thumbHeight"] == 14.0, f"Stage 01 thumb mismatch: {s01_sw}"
+                assert s01_sw["afterWidth"] >= 44.0 and s01_sw["afterHeight"] >= 44.0, f"Stage 01 ::after hit area < 44x44: {s01_sw}"
+                assert s01_sw["afterPointerEvents"] == "auto" and s01_sw["topHitMatchesSwitch"], f"Stage 01 ::after not clickable: {s01_sw}"
+                assert s01_sw["parentHeight"] >= 44.0, f"Stage 01 switch row height < 44px: {s01_sw}"
+
+                s01_alignment = page.evaluate(
+                    r"""() => {
+                      const sw = document.getElementById('planner-lock-switch');
+                      const label = sw.parentElement.querySelector('span');
+                      const sr = sw.getBoundingClientRect();
+                      const lr = label.getBoundingClientRect();
+                      return {
+                        labelText: label.textContent.trim(),
+                        centerDeltaY: Math.abs((sr.top + sr.height / 2) - (lr.top + lr.height / 2)),
+                        labelLeftOfSwitch: lr.right <= sr.left + 1,
+                      };
+                    }"""
+                )
+                assert s01_alignment["labelText"] == "Pre-Work Lock Gate"
+                assert s01_alignment["centerDeltaY"] <= 4.0, f"Stage 01 label and switch split across rows: {s01_alignment}"
+                assert s01_alignment["labelLeftOfSwitch"], f"Stage 01 label not beside switch: {s01_alignment}"
+
+                # Stage 03: Step 2 stacked 2x2 tier grid above PILOT-ZERO bar + #m1-pilot-zero pill geometry
+                page.goto(base_url + "/stage_03_rev_invoicer_mode_1_mode_2/code.html", wait_until="load")
+                page.wait_for_timeout(200)
+                step2_btn = page.locator("#fd-s03-step2-btn")
+                if step2_btn.is_visible() and step2_btn.get_attribute("aria-expanded") != "true":
+                    step2_btn.click()
+                    page.wait_for_timeout(150)
+
+                s03_sw = page.evaluate(switch_probe_js, "m1-pilot-zero")
+                assert not s03_sw["missing"]
+                assert s03_sw["width"] == 40.0 and s03_sw["height"] == 24.0, f"Stage 03 switch deformed: {s03_sw}"
+                assert s03_sw["thumbWidth"] == 14.0 and s03_sw["thumbHeight"] == 14.0, f"Stage 03 thumb mismatch: {s03_sw}"
+                assert s03_sw["afterWidth"] >= 44.0 and s03_sw["afterHeight"] >= 44.0, f"Stage 03 ::after hit area < 44x44: {s03_sw}"
+                assert s03_sw["afterPointerEvents"] == "auto" and s03_sw["topHitMatchesSwitch"], f"Stage 03 ::after not clickable: {s03_sw}"
+                assert s03_sw["parentHeight"] >= 44.0, f"Stage 03 PILOT-ZERO row height < 44px: {s03_sw}"
+
+                s03_layout = page.evaluate(
+                    r"""() => {
+                      const row = document.querySelector('#fd-s03-step2-body .fd-s03-tier-row');
+                      const grid = row.children[0];
+                      const pilotBar = row.children[1];
+                      const gr = grid.getBoundingClientRect();
+                      const pr = pilotBar.getBoundingClientRect();
+                      const tiers = Array.from(grid.querySelectorAll('button.tier-btn')).map((btn) => {
+                        const br = btn.getBoundingClientRect();
+                        const lbl = btn.querySelector('span');
+                        const lr = lbl.getBoundingClientRect();
+                        return {
+                          label: lbl.textContent.trim(),
+                          scrollWidth: btn.scrollWidth,
+                          clientWidth: btn.clientWidth,
+                          labelOverflows: lr.right > br.right + 1,
+                        };
+                      });
+                      return {
+                        gridWidth: Number(gr.width.toFixed(1)),
+                        pilotWidth: Number(pr.width.toFixed(1)),
+                        stacked: gr.bottom <= pr.top + 1,
+                        tiers,
+                      };
+                    }"""
+                )
+                assert s03_layout["stacked"], f"Stage 03 Step 2 should stack tier grid above PILOT-ZERO on mobile: {s03_layout}"
+                assert abs(s03_layout["gridWidth"] - s03_layout["pilotWidth"]) <= 2.0, (
+                    f"Stage 03 tier grid and PILOT-ZERO bar should span full width on mobile: {s03_layout}"
+                )
+                expected_labels = ["Full Value", "Partner (-25%)", "F&F Floor (-50%)", "Overhead"]
+                assert [t["label"] for t in s03_layout["tiers"]] == expected_labels
+                for tier in s03_layout["tiers"]:
+                    assert tier["scrollWidth"] <= tier["clientWidth"] + 1 and not tier["labelOverflows"], (
+                        f"Stage 03 tier label clipped at 390px: {tier}"
+                    )
+
+                # Stage 05: #freeze-toggle pill geometry
+                page.goto(base_url + "/stage_05_self_improvement_architect/code.html", wait_until="load")
+                page.wait_for_timeout(200)
+                s05_sw = page.evaluate(switch_probe_js, "freeze-toggle")
+                assert not s05_sw["missing"]
+                assert s05_sw["width"] == 40.0 and s05_sw["height"] == 24.0, f"Stage 05 switch deformed: {s05_sw}"
+                assert s05_sw["thumbWidth"] == 14.0 and s05_sw["thumbHeight"] == 14.0, f"Stage 05 thumb mismatch: {s05_sw}"
+                assert s05_sw["afterWidth"] >= 44.0 and s05_sw["afterHeight"] >= 44.0, f"Stage 05 ::after hit area < 44x44: {s05_sw}"
+                assert s05_sw["afterPointerEvents"] == "auto" and s05_sw["topHitMatchesSwitch"], f"Stage 05 ::after not clickable: {s05_sw}"
+                assert s05_sw["parentHeight"] >= 44.0, f"Stage 05 switch row height < 44px: {s05_sw}"
+                mobile_ctx.close()
+
+                # Desktop (>= 640px): Stage 03 Step 2 stays side-by-side in a row
+                desktop_page = browser.new_page(viewport={"width": 1440, "height": 900})
+                desktop_page.goto(base_url + "/stage_03_rev_invoicer_mode_1_mode_2/code.html", wait_until="load")
+                desktop_page.wait_for_timeout(200)
+                desktop_layout = desktop_page.evaluate(
+                    r"""() => {
+                      const row = document.querySelector('#fd-s03-step2-body .fd-s03-tier-row');
+                      const gr = row.children[0].getBoundingClientRect();
+                      const pr = row.children[1].getBoundingClientRect();
+                      const sw = document.getElementById('m1-pilot-zero').getBoundingClientRect();
+                      return {
+                        sideBySide: gr.right <= pr.left + 1 && gr.top < pr.bottom && pr.top < gr.bottom,
+                        swWidth: Number(sw.width.toFixed(1)),
+                        swHeight: Number(sw.height.toFixed(1)),
+                      };
+                    }"""
+                )
+                assert desktop_layout["sideBySide"], f"Desktop Stage 03 Step 2 should stay side-by-side: {desktop_layout}"
+                assert desktop_layout["swWidth"] == 40.0 and desktop_layout["swHeight"] == 24.0, (
+                    f"Desktop Stage 03 switch size changed: {desktop_layout}"
+                )
+                desktop_page.close()
+            finally:
+                browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
