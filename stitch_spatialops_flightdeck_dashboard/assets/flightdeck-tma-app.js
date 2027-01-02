@@ -1392,8 +1392,13 @@
     updateDesktopLinks();
   }
 
+  function isEmptyTmaMatterState(matter) {
+    return !matter || !String(matter.matter_id || '').trim() || Boolean(matter.empty);
+  }
+
   function computeTmaLifecycleState(matter) {
     var s = matter || {};
+    if (isEmptyTmaMatterState(s)) return 'NONE';
     if (Boolean(s.archived)) return 'ARCHIVED';
     var g05 = String((s.gates && s.gates['05']) || '').toUpperCase();
     if (Boolean(s.frozenRelease) || g05 === 'SHIPPED_V1_1') return 'FROZEN';
@@ -1405,6 +1410,46 @@
     var opts = options || {};
     var gates = s.gates || {};
     var revision = s.revision || 'v1.1';
+    var isolated = s.isolated !== false;
+    var boundaryLabel = isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
+    if (isEmptyTmaMatterState(s)) {
+      var emptyItems = [
+        {
+          key: 'catalog',
+          ready: false,
+          label: 'Stage 04 Drive Catalog committed (' + revision + ')',
+          statusText: 'No matter'
+        },
+        {
+          key: 'boundary',
+          ready: false,
+          label: 'Data Boundary verified (' + boundaryLabel + ')',
+          statusText: 'No matter'
+        },
+        {
+          key: 'manifest',
+          ready: false,
+          label: 'Release bundle manifest hydrated',
+          statusText: 'No matter'
+        },
+        {
+          key: 'p1',
+          ready: false,
+          label: 'Stage 05 P1 blockers cleared (0 open)',
+          statusText: 'No matter',
+          p1Open: 0
+        }
+      ];
+      return {
+        items: emptyItems,
+        readyCount: 0,
+        totalCount: emptyItems.length,
+        p1Open: 0,
+        boundaryLabel: 'NO MATTER',
+        isolated: false,
+        empty: true
+      };
+    }
     var g04 = String(gates['04'] || '').toUpperCase();
     var catalogCommitted =
       g04 === 'COMMITTED_V1_1' ||
@@ -1412,8 +1457,6 @@
       g04 === 'LOCKED' ||
       g04 === 'CLEARED' ||
       g04 === 'PASS';
-    var isolated = s.isolated !== false;
-    var boundaryLabel = isolated ? 'CLIENT-ISOLATED' : 'INTERNAL';
     var upstreamKeys = ['00', '01', '03-m1', '02', '02c', '03-m2'];
     var heldOrUnapproved = upstreamKeys.filter(function (k) {
       var v = String(gates[k] || '').toUpperCase();
@@ -1470,22 +1513,29 @@
 
   function renderLifecycleCard() {
     var m = state.activeMatter || {};
-    var hasMatter = Boolean(normalizeMatterId(state.activeMatterId || m.matter_id));
-    var lifecycle = computeTmaLifecycleState(m);
-    var readiness = computeTmaCloseoutReadiness(m);
+    var activeId = normalizeMatterId(state.activeMatterId || m.matter_id);
+    var hasMatter = Boolean(activeId) && !Boolean(m.empty);
+    var effectiveMatter = hasMatter ? (m.matter_id ? m : Object.assign({}, m, { matter_id: activeId })) : {};
+    var lifecycle = computeTmaLifecycleState(effectiveMatter);
+    var readiness = computeTmaCloseoutReadiness(effectiveMatter);
+    var isEmpty = lifecycle === 'NONE';
 
     var statusBadge = $('tma-lifecycle-status-badge');
     if (statusBadge) {
       statusBadge.textContent = lifecycle;
-      statusBadge.className = 'tma-badge ' + (
-        lifecycle === 'ARCHIVED' ? 'tma-badge-warn' : (lifecycle === 'FROZEN' ? 'tma-badge-internal' : 'tma-badge-ok')
-      );
+      statusBadge.className = isEmpty
+        ? 'tma-badge'
+        : ('tma-badge ' + (
+          lifecycle === 'ARCHIVED' ? 'tma-badge-warn' : (lifecycle === 'FROZEN' ? 'tma-badge-internal' : 'tma-badge-ok')
+        ));
     }
 
     var boundaryBadge = $('tma-lifecycle-boundary-badge');
     if (boundaryBadge) {
-      boundaryBadge.textContent = readiness.boundaryLabel;
-      boundaryBadge.className = 'tma-badge ' + (readiness.isolated ? 'tma-badge-isolated' : 'tma-badge-internal');
+      boundaryBadge.textContent = isEmpty ? 'NO MATTER' : readiness.boundaryLabel;
+      boundaryBadge.className = isEmpty
+        ? 'tma-badge'
+        : ('tma-badge ' + (readiness.isolated ? 'tma-badge-isolated' : 'tma-badge-internal'));
     }
 
     var countEl = $('tma-lifecycle-readiness-count');

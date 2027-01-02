@@ -1408,6 +1408,12 @@ body[data-tma-app="true"] .fd-modal-confirm {
   border: 1px solid var(--tma-accent);
 }
 
+body[data-tma-app="true"] .fd-modal-cancel:disabled,
+body[data-tma-app="true"] .fd-modal-confirm:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
 body[data-tma-app="true"] .fd-modal-panel.border-secondary .fd-modal-confirm {
   background: var(--tma-secondary);
   color: var(--tma-secondary-text);
@@ -1615,9 +1621,9 @@ body[data-tma-app="true"] .tma-sheet-panel .fd-modal-close {
 .tma-waiver-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   min-height: var(--tma-touch);
-  padding: 8px 12px;
+  padding: 6px 12px 6px 4px;
   border-radius: 6px;
   border: 1px solid var(--tma-border);
   background: var(--tma-active-surface);
@@ -1626,11 +1632,48 @@ body[data-tma-app="true"] .tma-sheet-panel .fd-modal-close {
   cursor: pointer;
 }
 
-.tma-waiver-row input[type="checkbox"] {
-  width: 20px;
-  height: 20px;
+body[data-tma-app="true"] input[type="checkbox"] {
+  width: var(--tma-touch);
+  height: var(--tma-touch);
+  min-width: var(--tma-touch);
+  min-height: var(--tma-touch);
   flex-shrink: 0;
   accent-color: var(--tma-accent);
+}
+
+body[data-tma-app="true"] input[type="checkbox"]::before {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1.5px solid var(--tma-border-control);
+  background-color: var(--tma-surface);
+}
+
+body[data-tma-app="true"] input[type="checkbox"]:checked::before {
+  background-color: var(--tma-accent);
+  border-color: var(--tma-accent);
+}
+
+body[data-tma-app="true"] input[type="checkbox"]:checked::after {
+  width: 5px;
+  height: 10px;
+  border-right: 2px solid var(--tma-accent-text);
+  border-bottom: 2px solid var(--tma-accent-text);
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+body[data-tma-app="true"] input[type="checkbox"]:focus-visible {
+  outline: none;
+}
+
+body[data-tma-app="true"] input[type="checkbox"]:focus-visible::before {
+  outline: 2px solid var(--tma-accent);
+  outline-offset: 2px;
+}
+
+body[data-tma-app="true"] input[type="checkbox"]:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 .tma-deliverable-preview-stage {
