@@ -1539,32 +1539,39 @@ def _row_to_studio_kit(clean_slug: str, row: dict[str, Any]) -> dict[str, Any]:
     return kit
 
 
-def save_tenant_brand(
+_UNSET: Any = object()
+
+
+def save_tenant_brand_with_row(
     slug: str,
     raw_payload: dict[str, Any],
     *,
     tenant_id: str | None = None,
-) -> dict[str, Any]:
-    """Validate and persist a tenant brand kit to db.tenant_brands (single source of truth)."""
+    existing_row: Any = _UNSET,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Validate and persist a tenant brand kit to db.tenant_brands, returning (kit, saved_row)."""
     clean_slug = validate_tenant_slug(slug)
 
-    existing_row = db.get_tenant_brand(tenant_id or clean_slug)
-    if existing_row is None and tenant_id:
-        existing_row = db.get_tenant_brand(clean_slug)
+    if existing_row is _UNSET:
+        resolved_existing = db.get_tenant_brand(tenant_id or clean_slug)
+        if resolved_existing is None and tenant_id:
+            resolved_existing = db.get_tenant_brand(clean_slug)
+    else:
+        resolved_existing = existing_row if isinstance(existing_row, dict) else None
     existing_assets: dict[str, Any] = {}
     existing_site: dict[str, Any] | None = None
     existing_isolated = False
     existing_logo_path = ""
     existing_logo_mime: str | None = None
-    if existing_row is not None:
-        existing_logo_path = str(existing_row.get("logo_path") or "")
-        if existing_row.get("logo_mime"):
-            existing_logo_mime = str(existing_row["logo_mime"])
-        if isinstance(existing_row.get("site_config"), dict) and existing_row["site_config"]:
-            existing_site = dict(existing_row["site_config"])
+    if resolved_existing is not None:
+        existing_logo_path = str(resolved_existing.get("logo_path") or "")
+        if resolved_existing.get("logo_mime"):
+            existing_logo_mime = str(resolved_existing["logo_mime"])
+        if isinstance(resolved_existing.get("site_config"), dict) and resolved_existing["site_config"]:
+            existing_site = dict(resolved_existing["site_config"])
             if "enabled" not in existing_site:
-                existing_site["enabled"] = bool(existing_row.get("site_enabled"))
-        raw_prev_kit = str(existing_row.get("studio_kit_json") or "").strip()
+                existing_site["enabled"] = bool(resolved_existing.get("site_enabled"))
+        raw_prev_kit = str(resolved_existing.get("studio_kit_json") or "").strip()
         if raw_prev_kit:
             try:
                 prev = json.loads(raw_prev_kit)
@@ -1612,16 +1619,33 @@ def save_tenant_brand(
     )
     if saved.get("updated_at"):
         kit["updated_at"] = saved["updated_at"]
+    return kit, saved
+
+
+def save_tenant_brand(
+    slug: str,
+    raw_payload: dict[str, Any],
+    *,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate and persist a tenant brand kit to db.tenant_brands (single source of truth)."""
+    kit, _ = save_tenant_brand_with_row(slug, raw_payload, tenant_id=tenant_id)
     return kit
 
 
-def load_tenant_brand(slug: str) -> dict[str, Any]:
-    """Fail-closed load of a persisted tenant brand kit from db.tenant_brands."""
+def load_tenant_brand_with_row(slug: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Fail-closed load of a persisted tenant brand kit and its raw tenant_brands row."""
     clean_slug = validate_tenant_slug(slug)
     row = db.get_tenant_brand(clean_slug)
     if row is None:
         raise LookupError(f"Tenant brand kit not found: {clean_slug}")
-    return _row_to_studio_kit(clean_slug, row)
+    return _row_to_studio_kit(clean_slug, row), row
+
+
+def load_tenant_brand(slug: str) -> dict[str, Any]:
+    """Fail-closed load of a persisted tenant brand kit from db.tenant_brands."""
+    kit, _ = load_tenant_brand_with_row(slug)
+    return kit
 
 
 def list_tenant_brands(tenant_id: str | None = None) -> list[dict[str, Any]]:

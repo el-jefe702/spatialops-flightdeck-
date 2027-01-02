@@ -300,3 +300,230 @@ def test_branding_studio_frontend_publish_controls_contract() -> None:
     assert "/brand/publish" in js
     assert "publishSubdomain" in js
     assert "renderPublishStatus" in js
+
+
+def test_brand_get_and_post_single_db_query_and_o1_file_opens(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import builtins
+    from collections import Counter
+
+    import brand_publisher
+
+    _, assets_dir, tenants_dir = _setup_env(monkeypatch, tmp_path)
+
+    # Seed tenant with site_enabled=True
+    payload = _studio_payload("perf-tenant", "Perf Tenant Ops", primary="#38BDF8")
+    payload["site"] = {"enabled": True, "title": "Perf Portal"}
+    h_init = _send("POST", "/api/tenants/perf-tenant/brand", payload=payload)
+    assert h_init.status_code == 200
+
+    # Verify POST /api/tenants/<slug>/brand executes only 1 db.get_tenant_brand call
+    post_db_calls = 0
+    real_get_brand = db.get_tenant_brand
+
+    def _counting_get_brand(*args: Any, **kwargs: Any) -> Any:
+        nonlocal post_db_calls
+        post_db_calls += 1
+        return real_get_brand(*args, **kwargs)
+
+    monkeypatch.setattr(db, "get_tenant_brand", _counting_get_brand)
+    h_post = _send("POST", "/api/tenants/perf-tenant/brand", payload=payload)
+    assert h_post.status_code == 200
+    assert post_db_calls == 1
+    monkeypatch.setattr(db, "get_tenant_brand", real_get_brand)
+
+    def _build_site_dir(name: str, page_count: int) -> Path:
+        sdir = tmp_path / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "index.html").write_text(
+            "<!DOCTYPE html><html><body><h1>Perf Portal</h1></body></html>",
+            encoding="utf-8",
+        )
+        pages_dir = sdir / "pages"
+        pages_dir.mkdir(parents=True, exist_ok=True)
+        for idx in range(page_count - 1):
+            (pages_dir / f"page-{idx:03d}.html").write_text(
+                f"<!DOCTYPE html><html><body><p>Page {idx}</p></body></html>",
+                encoding="utf-8",
+            )
+        return sdir
+
+    real_open = builtins.open
+    tracked_roots = (str(tenants_dir.resolve()), str(assets_dir.resolve()))
+    observed_opens: list[int] = []
+    for count in (10, 200):
+        site_src = _build_site_dir(f"site_{count}", count)
+        pub_res = brand_publisher.publish_tenant_site(
+            "perf-tenant",
+            str(site_src),
+            output_dir=str(tenants_dir),
+        )
+        assert pub_res["status"] == "published"
+        assert pub_res["site_published"] is True
+        assert ".publish-meta.json" not in pub_res["files"]
+
+        meta_file = (tenants_dir / "perf-tenant").resolve() / ".publish-meta.json"
+        assert meta_file.is_file()
+        meta_raw = meta_file.read_text(encoding="utf-8")
+        assert "spatialops" not in meta_raw.lower()
+        assert "slcreations" not in meta_raw.lower()
+        assert "defiant" not in meta_raw.lower()
+
+        # Measure DB calls and file opens on GET /api/tenants/<slug>/brand
+        get_db_calls = 0
+
+        def _counting_get_brand_read(*args: Any, **kwargs: Any) -> Any:
+            nonlocal get_db_calls
+            get_db_calls += 1
+            return real_get_brand(*args, **kwargs)
+
+        opened_paths: list[str] = []
+
+        def _make_counting_open(bucket: list[str]) -> Any:
+            def _counting_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+                if isinstance(file, (str, Path)):
+                    resolved = str(Path(file).resolve())
+                    if any(resolved.startswith(r) for r in tracked_roots):
+                        bucket.append(resolved)
+                return real_open(file, *args, **kwargs)
+
+            return _counting_open
+
+        monkeypatch.setattr(db, "get_tenant_brand", _counting_get_brand_read)
+        monkeypatch.setattr(builtins, "open", _make_counting_open(opened_paths))
+        try:
+            h_get = _send("GET", "/api/tenants/perf-tenant/brand")
+        finally:
+            monkeypatch.setattr(builtins, "open", real_open)
+            monkeypatch.setattr(db, "get_tenant_brand", real_get_brand)
+
+        assert h_get.status_code == 200
+        assert get_db_calls == 1
+        assert len(opened_paths) <= 3, f"Expected <=3 opens, got {len(opened_paths)}: {opened_paths}"
+        dup_opens = sum(c - 1 for c in Counter(opened_paths).values() if c > 1)
+        assert dup_opens == 0, f"Unexpected duplicate file opens: {Counter(opened_paths)}"
+        observed_opens.append(len(opened_paths))
+
+        # Parity between explicit POST /brand/publish and GET /brand
+        h_pub = _send("POST", "/api/tenants/perf-tenant/brand/publish", payload={})
+        assert h_pub.status_code == 200
+        h_get_after = _send("GET", "/api/tenants/perf-tenant/brand")
+        assert h_get_after.status_code == 200
+        assert h_get_after.json_body["publish_status"] == "published"
+        assert h_get_after.json_body["publish"]["sha256"] == h_pub.json_body["sha256"]
+        assert h_get_after.json_body["publish"]["published_at"] == h_pub.json_body["published_at"]
+        assert h_get_after.json_body["publish"]["files"] == h_pub.json_body["files"]
+
+    # File opens are O(1) — identical between 10-file and 200-file sites
+    assert observed_opens[0] == observed_opens[1]
+
+
+def test_publish_status_logo_replacement_flips_stale_and_republish_restores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _, assets_dir, _ = _setup_env(monkeypatch, tmp_path)
+
+    h_save = _send(
+        "POST",
+        "/api/tenants/logo-ops/brand",
+        payload=_studio_payload("logo-ops", "Logo Ops Systems", primary="#10B981"),
+    )
+    assert h_save.status_code == 200
+
+    svg_v1 = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><circle cx="16" cy="16" r="10" fill="#10B981"/></svg>'
+    h_upload = _send(
+        "POST",
+        "/api/tenants/logo-ops/assets",
+        payload={"slot": "logo", "filename": "logo.svg", "svg_text": svg_v1},
+    )
+    assert h_upload.status_code == 200
+    assert h_upload.json_body["publish_status"] == "published"
+
+    h_get_1 = _send("GET", "/api/tenants/logo-ops/brand")
+    assert h_get_1.status_code == 200
+    assert h_get_1.json_body["publish_status"] == "published"
+
+    # Mutate the uploaded logo bytes in place without republishing -> must flip to stale
+    row = db.get_tenant_brand("logo-ops")
+    assert row is not None and row["logo_path"]
+    logo_disk_path = assets_dir / "logo-ops" / Path(str(row["logo_path"])).name
+    assert logo_disk_path.is_file()
+    svg_v2 = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="4" y="4" width="24" height="24" fill="#F59E0B"/></svg>'
+    logo_disk_path.write_text(svg_v2, encoding="utf-8")
+
+    h_get_stale = _send("GET", "/api/tenants/logo-ops/brand")
+    assert h_get_stale.status_code == 200
+    assert h_get_stale.json_body["publish_status"] == "stale"
+
+    # Republishing restores published status
+    h_repub = _send("POST", "/api/tenants/logo-ops/brand/publish", payload={})
+    assert h_repub.status_code == 200
+    assert h_repub.json_body["status"] == "published"
+
+    h_get_restored = _send("GET", "/api/tenants/logo-ops/brand")
+    assert h_get_restored.status_code == 200
+    assert h_get_restored.json_body["publish_status"] == "published"
+    assert h_get_restored.json_body["publish"]["sha256"] == h_repub.json_body["sha256"]
+    assert h_get_restored.json_body["publish"]["files"] == h_repub.json_body["files"]
+
+
+def test_publish_status_legacy_fallback_when_sidecar_missing_or_corrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import brand_publisher
+
+    _, _, tenants_dir = _setup_env(monkeypatch, tmp_path)
+
+    payload = _studio_payload("legacy-ops", "Legacy Ops Systems", primary="#38BDF8")
+    payload["site"] = {"enabled": True, "title": "Legacy Portal"}
+    h_save = _send("POST", "/api/tenants/legacy-ops/brand", payload=payload)
+    assert h_save.status_code == 200
+
+    site_src = tmp_path / "legacy_site"
+    site_src.mkdir(parents=True, exist_ok=True)
+    (site_src / "index.html").write_text(
+        "<!DOCTYPE html><html><body><h1>Legacy Portal</h1></body></html>",
+        encoding="utf-8",
+    )
+    pub_res = brand_publisher.publish_tenant_site(
+        "legacy-ops",
+        str(site_src),
+        output_dir=str(tenants_dir),
+    )
+    assert pub_res["status"] == "published"
+
+    h_fast = _send("GET", "/api/tenants/legacy-ops/brand")
+    assert h_fast.status_code == 200
+    fast_pub = h_fast.json_body["publish"]
+    assert fast_pub["status"] == "published"
+    assert fast_pub["sha256"] == pub_res["sha256"]
+    assert fast_pub["files"] == pub_res["files"]
+
+    meta_path = (tenants_dir / "legacy-ops").resolve() / ".publish-meta.json"
+    assert meta_path.is_file()
+
+    # 1. Missing sidecar -> legacy full-scan fallback returns identical sha256, files, and status
+    meta_path.unlink()
+    h_missing = _send("GET", "/api/tenants/legacy-ops/brand")
+    assert h_missing.status_code == 200
+    missing_pub = h_missing.json_body["publish"]
+    assert missing_pub["status"] == "published"
+    assert missing_pub["sha256"] == fast_pub["sha256"]
+    assert missing_pub["published_at"] == fast_pub["published_at"]
+    assert missing_pub["files"] == fast_pub["files"]
+    assert missing_pub["site_stale"] is False
+
+    # 2. Malformed JSON sidecar -> legacy full-scan fallback
+    meta_path.write_text("{not valid json", encoding="utf-8")
+    h_corrupt = _send("GET", "/api/tenants/legacy-ops/brand")
+    assert h_corrupt.status_code == 200
+    assert h_corrupt.json_body["publish"]["status"] == "published"
+    assert h_corrupt.json_body["publish"]["sha256"] == fast_pub["sha256"]
+
+    # 3. Invalid schema sidecar -> legacy full-scan fallback
+    meta_path.write_text(json.dumps({"sha256": "too-short", "files": []}), encoding="utf-8")
+    h_invalid = _send("GET", "/api/tenants/legacy-ops/brand")
+    assert h_invalid.status_code == 200
+    assert h_invalid.json_body["publish"]["status"] == "published"
+    assert h_invalid.json_body["publish"]["sha256"] == fast_pub["sha256"]

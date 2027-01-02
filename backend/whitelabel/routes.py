@@ -195,8 +195,8 @@ def handle_get_branding(handler: Any, path: str, qs: dict[str, Any], send_body: 
             return True
         try:
             with STATE_LOCK:
-                kit = tb.load_tenant_brand(slug)
-            pub_info = brand_publisher.get_tenant_publish_status(kit["slug"])
+                kit, row = tb.load_tenant_brand_with_row(slug)
+            pub_info = brand_publisher.get_tenant_publish_status(kit["slug"], row=row)
         except ValueError as exc:
             handler._send_json(400, {"error": "invalid_tenant_slug", "message": str(exc)}, send_body=send_body)
             return True
@@ -751,6 +751,7 @@ def handle_post_branding(
             return True
         try:
             forbidden_downgrade = False
+            saved_row: dict[str, Any] | None = None
             with STATE_LOCK:
                 clean_slug = tb.validate_tenant_slug(slug)
                 existing_row = db.get_tenant_brand(
@@ -759,11 +760,9 @@ def handle_post_branding(
                 if existing_row is None and not principal.is_admin():
                     existing_row = db.get_tenant_brand(clean_slug)
                 existing_isolated = False
-                try:
-                    existing_kit = tb.load_tenant_brand(clean_slug)
+                if existing_row is not None:
+                    existing_kit = tb._row_to_studio_kit(clean_slug, existing_row)
                     existing_isolated, _ = tb._resolve_brand_isolation(existing_kit, existing_isolated=False)
-                except LookupError:
-                    existing_isolated = False
                 requested_isolated, _ = tb._resolve_brand_isolation(
                     body if isinstance(body, dict) else {},
                     existing_isolated=existing_isolated,
@@ -773,7 +772,12 @@ def handle_post_branding(
                         forbidden_downgrade = True
                 if not forbidden_downgrade:
                     save_tenant_id = _resolve_brand_save_tenant_id(principal, clean_slug, existing_row)
-                    kit = tb.save_tenant_brand(slug, body, tenant_id=save_tenant_id)
+                    kit, saved_row = tb.save_tenant_brand_with_row(
+                        slug,
+                        body,
+                        tenant_id=save_tenant_id,
+                        existing_row=existing_row,
+                    )
             if forbidden_downgrade:
                 handler._send_json(
                     403,
@@ -791,7 +795,7 @@ def handle_post_branding(
             if requested_isolated:
                 ag.set_tenant_egress_consent(clean_slug, False, updated_by=_resolve_actor(handler))
             try:
-                pub_info = brand_publisher.publish_tenant_brand(kit["slug"])
+                pub_info = brand_publisher.publish_tenant_brand(kit["slug"], row=saved_row)
             except (LookupError, ValueError, OSError) as exc:
                 _LOGGER.warning("Failed to publish tenant brand bundle for %r: %s", kit["slug"], exc)
                 pub_info = {
