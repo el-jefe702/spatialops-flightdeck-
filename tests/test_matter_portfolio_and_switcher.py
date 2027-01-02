@@ -768,4 +768,3 @@ def test_launchpad_show_all_passes_bounded_limit() -> None:
     fn_snippet = index_html[fn_start : fn_start + 700]
     assert "if (!lpState.showAll) params.set('limit'" not in fn_snippet
     assert "params.set('limit', String(lpState.showAll ? 500 : lpState.limit));" in fn_snippet
-

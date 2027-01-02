@@ -789,6 +789,7 @@ _POSTGRES_SCHEMA_STATEMENTS: list[str] = [
         updated_at TEXT NOT NULL
     )
     """,
+    "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS website_enabled INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_title TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tenant_brands ADD COLUMN IF NOT EXISTS site_description TEXT NOT NULL DEFAULT ''",
@@ -2210,7 +2211,6 @@ def _init_sqlite_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_billing_sync_events_tenant ON billing_sync_events(tenant_id, received_at DESC);
             CREATE INDEX IF NOT EXISTS idx_plans_plan_id ON plans(plan_id);
             CREATE INDEX IF NOT EXISTS idx_tenant_brands_updated_at ON tenant_brands(updated_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_tenant_brands_tenant_id ON tenant_brands(tenant_id, subdomain_slug);
             CREATE INDEX IF NOT EXISTS idx_tenant_template_defaults_updated_at ON tenant_template_defaults(updated_at DESC);
             """
         )
@@ -2382,6 +2382,10 @@ def _init_sqlite_db() -> None:
         if "tenant_id" not in tb_cols:
             conn.execute("ALTER TABLE tenant_brands ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''")
             conn.execute("UPDATE tenant_brands SET tenant_id = subdomain_slug WHERE tenant_id = ''")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tenant_brands_tenant_id "
+            "ON tenant_brands(tenant_id, subdomain_slug)"
+        )
         if "studio_kit_json" not in tb_cols:
             conn.execute("ALTER TABLE tenant_brands ADD COLUMN studio_kit_json TEXT NOT NULL DEFAULT ''")
         for col_name, col_ddl in (

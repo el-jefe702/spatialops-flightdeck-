@@ -2395,4 +2395,3 @@ def test_is_slug_client_isolated_targeted_lookup_beyond_row_100(
     # Lookup error -> fails closed (True)
     monkeypatch.setattr(db, "get_matter_by_slug", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom")))
     assert hd._is_slug_client_isolated(mid_125, tenant_id="internal") is True
-
