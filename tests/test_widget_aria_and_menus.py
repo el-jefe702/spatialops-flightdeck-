@@ -354,61 +354,127 @@ def test_launchpad_mobile_health_pill_and_menu_keyboard_playwright() -> None:
         with playwright_sync.sync_playwright() as p:
             browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
             try:
-                context = browser.new_context(viewport={"width": 375, "height": 812})
-                page = context.new_page()
-                page.goto(f"{base_url}/index.html", wait_until="load")
-                page.wait_for_selector("#lp-more-menu-btn")
+                for width, height in ((320, 568), (375, 812), (390, 844)):
+                    context = browser.new_context(viewport={"width": width, "height": height})
+                    page = context.new_page()
+                    page.goto(f"{base_url}/index.html", wait_until="load")
+                    page.wait_for_selector("#lp-more-menu-btn")
 
-                mobile_state = page.evaluate(
+                    mobile_state = page.evaluate(
+                        """() => {
+                            const header = document.querySelector('.fd-launchpad-topbar');
+                            const menu = document.getElementById('lp-more-menu');
+                            const moreBtn = document.getElementById('lp-more-menu-btn');
+                            const pill = document.getElementById('health-pill');
+                            const headerRect = header.getBoundingClientRect();
+                            const moreBtnRect = moreBtn.getBoundingClientRect();
+                            const pillRect = pill.getBoundingClientRect();
+                            const childRoles = Array.from(menu.children).map((c) => c.getAttribute('role'));
+                            return {
+                                headerHeight: headerRect.height,
+                                moreBtnHeight: moreBtnRect.height,
+                                moreBtnWidth: moreBtnRect.width,
+                                pillInsideMenu: menu.contains(pill),
+                                pillVisible: pillRect.width > 0 && pillRect.height > 0 && !pill.hidden,
+                                childRoles,
+                                overflowX: document.documentElement.scrollWidth > window.innerWidth,
+                            };
+                        }"""
+                    )
+                    assert mobile_state["pillInsideMenu"] is False
+                    assert mobile_state["pillVisible"] is True
+                    assert all(r == "menuitem" for r in mobile_state["childRoles"]), (
+                        f"Non-menuitem child in #lp-more-menu at {width}x{height}: {mobile_state['childRoles']}"
+                    )
+                    assert mobile_state["overflowX"] is False, f"Horizontal overflow at {width}x{height}"
+                    assert mobile_state["headerHeight"] < 96, (
+                        f".fd-launchpad-topbar height {mobile_state['headerHeight']} >= 96px at {width}x{height}"
+                    )
+                    assert mobile_state["moreBtnHeight"] >= 44, (
+                        f"#lp-more-menu-btn height {mobile_state['moreBtnHeight']} < 44px at {width}x{height}"
+                    )
+                    assert mobile_state["moreBtnWidth"] >= 44, (
+                        f"#lp-more-menu-btn width {mobile_state['moreBtnWidth']} < 44px at {width}x{height}"
+                    )
+
+                    # Open #lp-more-menu, verify 44px touch targets for menu items and onboarding button
+                    lp_btn = page.locator("#lp-more-menu-btn")
+                    lp_btn.click()
+                    page.wait_for_selector("#lp-more-menu:not([hidden])")
+                    assert lp_btn.get_attribute("aria-expanded") == "true"
+
+                    menu_metrics = page.evaluate(
+                        """() => {
+                            const onboarding = document.getElementById('btn-open-onboarding-modal');
+                            const items = Array.from(document.querySelectorAll('#lp-more-menu [role="menuitem"]'));
+                            return {
+                                onboardingHeight: onboarding ? onboarding.getBoundingClientRect().height : 0,
+                                itemHeights: items.map((el) => ({
+                                    id: el.id,
+                                    height: el.getBoundingClientRect().height,
+                                })),
+                                firstFocused: document.activeElement === items[0],
+                            };
+                        }"""
+                    )
+                    assert menu_metrics["onboardingHeight"] >= 44, (
+                        f"#btn-open-onboarding-modal height {menu_metrics['onboardingHeight']} < 44px at {width}x{height}"
+                    )
+                    assert all(item["height"] >= 44 for item in menu_metrics["itemHeights"]), (
+                        f"#lp-more-menu item below 44px at {width}x{height}: {menu_metrics['itemHeights']}"
+                    )
+                    assert menu_metrics["firstFocused"] is True
+
+                    # Test arrows + Home/End + Escape focus restoration on 375x812
+                    if width == 375:
+                        page.keyboard.press("ArrowDown")
+                        assert page.evaluate(
+                            "() => document.activeElement === document.querySelectorAll('#lp-more-menu [role=\"menuitem\"]')[1]"
+                        )
+                        page.keyboard.press("End")
+                        assert page.evaluate(
+                            """() => {
+                                const items = document.querySelectorAll('#lp-more-menu [role="menuitem"]');
+                                return document.activeElement === items[items.length - 1];
+                            }"""
+                        )
+                        page.keyboard.press("Home")
+                        assert page.evaluate(
+                            "() => document.activeElement === document.querySelectorAll('#lp-more-menu [role=\"menuitem\"]')[0]"
+                        )
+
+                    page.keyboard.press("Escape")
+                    assert page.locator("#lp-more-menu").is_hidden()
+                    assert lp_btn.get_attribute("aria-expanded") == "false"
+                    assert page.evaluate("() => document.activeElement && document.activeElement.id") == "lp-more-menu-btn"
+                    context.close()
+
+                # Desktop 1280x800: topbar stays 48px, #health-pill visible outside menu, zero overflow
+                desktop_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+                desktop_page = desktop_ctx.new_page()
+                desktop_page.goto(f"{base_url}/index.html", wait_until="load")
+                desktop_page.wait_for_selector("#lp-more-menu-btn")
+                desktop_state = desktop_page.evaluate(
                     """() => {
+                        const header = document.querySelector('.fd-launchpad-topbar');
                         const menu = document.getElementById('lp-more-menu');
                         const pill = document.getElementById('health-pill');
-                        const rect = pill.getBoundingClientRect();
-                        const childRoles = Array.from(menu.children).map((c) => c.getAttribute('role'));
+                        const pillRect = pill.getBoundingClientRect();
                         return {
+                            headerHeight: header.getBoundingClientRect().height,
                             pillInsideMenu: menu.contains(pill),
-                            pillVisible: rect.width > 0 && rect.height > 0 && !pill.hidden,
-                            childRoles,
+                            pillVisible: pillRect.width > 0 && pillRect.height > 0 && !pill.hidden,
                             overflowX: document.documentElement.scrollWidth > window.innerWidth,
                         };
                     }"""
                 )
-                assert mobile_state["pillInsideMenu"] is False
-                assert mobile_state["pillVisible"] is True
-                assert all(r == "menuitem" for r in mobile_state["childRoles"]), (
-                    f"Non-menuitem child in #lp-more-menu: {mobile_state['childRoles']}"
+                assert desktop_state["headerHeight"] == pytest.approx(48, abs=1), (
+                    f"Desktop .fd-launchpad-topbar height {desktop_state['headerHeight']} != 48px"
                 )
-                assert mobile_state["overflowX"] is False
-
-                # Open #lp-more-menu, test arrows + Home/End + Escape focus restoration
-                lp_btn = page.locator("#lp-more-menu-btn")
-                lp_btn.click()
-                page.wait_for_selector("#lp-more-menu:not([hidden])")
-                assert lp_btn.get_attribute("aria-expanded") == "true"
-                assert page.evaluate(
-                    "() => document.activeElement === document.querySelectorAll('#lp-more-menu [role=\"menuitem\"]')[0]"
-                )
-                page.keyboard.press("ArrowDown")
-                assert page.evaluate(
-                    "() => document.activeElement === document.querySelectorAll('#lp-more-menu [role=\"menuitem\"]')[1]"
-                )
-                page.keyboard.press("End")
-                assert page.evaluate(
-                    """() => {
-                        const items = document.querySelectorAll('#lp-more-menu [role="menuitem"]');
-                        return document.activeElement === items[items.length - 1];
-                    }"""
-                )
-                page.keyboard.press("Home")
-                assert page.evaluate(
-                    "() => document.activeElement === document.querySelectorAll('#lp-more-menu [role=\"menuitem\"]')[0]"
-                )
-                page.keyboard.press("Escape")
-                assert page.locator("#lp-more-menu").is_hidden()
-                assert lp_btn.get_attribute("aria-expanded") == "false"
-                assert page.evaluate("() => document.activeElement && document.activeElement.id") == "lp-more-menu-btn"
-
-                context.close()
+                assert desktop_state["pillInsideMenu"] is False
+                assert desktop_state["pillVisible"] is True
+                assert desktop_state["overflowX"] is False
+                desktop_ctx.close()
             finally:
                 browser.close()
     finally:
