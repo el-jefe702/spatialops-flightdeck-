@@ -429,10 +429,10 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
 
             # Validate optional matter_id
             raw_mid = row.get("matter_id")
-            mid: str | None = None
+            row_mid: str | None = None
             if raw_mid is not None and str(raw_mid).strip() != "":
                 try:
-                    mid = validate_matter_id(raw_mid)
+                    row_mid = validate_matter_id(raw_mid)
                 except ValueError:
                     errors.append(
                         {
@@ -443,17 +443,17 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                         }
                     )
                     continue
-                if mid in seen_ids:
+                if row_mid in seen_ids:
                     errors.append(
                         {
                             "row": idx,
-                            "matter_id": mid,
+                            "matter_id": row_mid,
                             "error": "duplicate_matter_id",
-                            "message": f"Duplicate matter_id '{mid}' within import batch.",
+                            "message": f"Duplicate matter_id '{row_mid}' within import batch.",
                         }
                     )
                     continue
-                seen_ids.add(mid)
+                seen_ids.add(row_mid)
 
             # Validate entity and avenue authorization
             raw_entity = str(row.get("entity") or "").strip()
@@ -463,7 +463,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     errors.append(
                         {
                             "row": idx,
-                            "matter_id": mid,
+                            "matter_id": row_mid,
                             "error": "invalid_entity",
                             "message": f"Unsupported entity '{entity}'. Allowed: {', '.join(sorted(db.ALLOWED_ENTITIES))}.",
                         }
@@ -474,7 +474,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     errors.append(
                         {
                             "row": idx,
-                            "matter_id": mid,
+                            "matter_id": row_mid,
                             "error": "FORBIDDEN_AVENUE",
                             "message": f"Tenant '{principal.tenant_id}' is not permitted to access any business avenue.",
                         }
@@ -486,7 +486,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 errors.append(
                     {
                         "row": idx,
-                        "matter_id": mid,
+                        "matter_id": row_mid,
                         "error": "FORBIDDEN_AVENUE",
                         "message": f"Tenant '{principal.tenant_id}' is not permitted to access avenue '{entity}'.",
                     }
@@ -501,7 +501,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 errors.append(
                     {
                         "row": idx,
-                        "matter_id": mid,
+                        "matter_id": row_mid,
                         **row_cls_err,
                     }
                 )
@@ -513,7 +513,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 errors.append(
                     {
                         "row": idx,
-                        "matter_id": mid,
+                        "matter_id": row_mid,
                         "error": "invalid_isolated",
                         "allowed": list(integrations.CANONICAL_ISOLATION_VALUES),
                         "message": (
@@ -534,7 +534,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     errors.append(
                         {
                             "row": idx,
-                            "matter_id": mid,
+                            "matter_id": row_mid,
                             "error": "whitelabel_requires_isolation",
                             "message": f"{entity} matters must remain [CLIENT-ISOLATED] (isolated=true).",
                         }
@@ -551,7 +551,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 errors.append(
                     {
                         "row": idx,
-                        "matter_id": mid,
+                        "matter_id": row_mid,
                         "error": "invalid_stage",
                         "message": f"Unknown stage '{stage}'.",
                     }
@@ -561,7 +561,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                 errors.append(
                     {
                         "row": idx,
-                        "matter_id": mid,
+                        "matter_id": row_mid,
                         "error": "QUOTE_BRAKE_ENGAGED",
                         "message": (
                             f"Cannot import matter directly into Stage '{stage}'; "
@@ -576,7 +576,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
             validated_rows.append(
                 {
                     "row": idx,
-                    "matter_id": mid,
+                    "matter_id": row_mid,
                     "entity": entity,
                     "isolated": isolated,
                     "selected_stage": stage,
@@ -1033,7 +1033,7 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/rsi/run":
         if not db.require_admin(self):
             return True
-        tenant_id: str | None = None
+        tenant_id = None
         has_tenant_hint = bool(
             (isinstance(body, dict) and (body.get("tenant_id") is not None or body.get("tenantId") is not None))
             or (getattr(self, "headers", None) is not None and (self.headers.get("X-Tenant-Id") or self.headers.get("X-Tenant-ID")))
@@ -1675,18 +1675,21 @@ def handle_post_stage01(self: Any, path: str, body: dict[str, Any]) -> bool:
                     self._send_json(guard_code, guard_err)
                     return True
                 existing = parse_discovery(state)
-                questions = body.get("questions") if isinstance(body.get("questions"), list) else existing.get("questions", [])
+                raw_questions = body.get("questions")
+                locked_questions: list[Any] = (
+                    raw_questions if isinstance(raw_questions, list) else existing.get("questions", [])
+                )
                 notes = str(body.get("notes") if body.get("notes") is not None else existing.get("notes", ""))
                 voice_prompt = str(body.get("voice_prompt") if body.get("voice_prompt") is not None else existing.get("voice_prompt", ""))
                 payload = dict(existing)
-                payload.update({"questions": questions, "notes": notes, "voice_prompt": voice_prompt})
+                payload.update({"questions": locked_questions, "notes": notes, "voice_prompt": voice_prompt})
                 state = db.update_state(
                     tenant_id,
                     {
                         "matter_id": mid,
                         "discovery_json": payload,
                         "gates": {"01": "SPECS_LOCKED"},
-                        "event": f"Stage 01 locked {len(questions)} builder discovery specs",
+                        "event": f"Stage 01 locked {len(locked_questions)} builder discovery specs",
                     },
                 )
         except LookupError:

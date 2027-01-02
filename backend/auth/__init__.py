@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import branding
 import db
@@ -113,7 +113,10 @@ def _extract_claim(payload: Dict[str, Any], name: str, namespace: str = "") -> A
     return None
 
 
-AuthPrincipal = db.AuthPrincipal
+if TYPE_CHECKING:
+    from backend.db import AuthPrincipal
+else:
+    AuthPrincipal = db.AuthPrincipal
 
 
 OIDC_TOKEN_PROXY_PATH = "/api/auth/oidc/token"
