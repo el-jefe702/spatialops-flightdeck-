@@ -180,7 +180,15 @@ jobs:
         run: python scripts/subset_material_symbols.py --check
 
       - name: Verify Typst PDF parity across all brands
-        run: python scripts/verify_typst_parity.py
+        run: python scripts/verify_typst_parity.py --strict-warnings --output /tmp/ubuntu-typst-parity.json
+
+      - name: Upload Ubuntu Typst parity baseline
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ubuntu-typst-parity
+          path: /tmp/ubuntu-typst-parity.json
+          retention-days: 1
+          if-no-files-found: error
 
   lint:
     name: Lint & Syntax Check
@@ -299,11 +307,18 @@ jobs:
 
   docker-build:
     name: Docker Build
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download Ubuntu Typst parity baseline
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ubuntu-typst-parity
+          path: /tmp
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -324,6 +339,7 @@ jobs:
           docker run --rm -i \
             --entrypoint sh \
             -v "${{ github.workspace }}:/workspace:ro" \
+            -v "/tmp/ubuntu-typst-parity.json:/tmp/ubuntu-typst-parity.json:ro" \
             -w /workspace \
             -e PYTHONDONTWRITEBYTECODE=1 \
             flightdeck-ci-test:local \
@@ -340,17 +356,10 @@ jobs:
 
           pip3 install --no-cache-dir --break-system-packages -r /workspace/requirements-dev.txt
 
-          pytest -v \
+          pytest -n auto --dist worksteal -v \
+            -m typst_container \
             -o cache_dir=/tmp/pytest_cache \
-            --junitxml=/tmp/typst-junit.xml \
-            tests/test_doc_helpers.py \
-            tests/test_letterhead.py \
-            tests/test_lifecycle_templates.py \
-            tests/test_pdf_determinism.py \
-            tests/test_print_pack_templates.py \
-            tests/test_typst_compile_parity.py \
-            tests/test_typst_determinism.py \
-            tests/test_whitelabel_field_qa_templates.py
+            --junitxml=/tmp/typst-junit.xml
 
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -367,7 +376,7 @@ jobs:
           assert failures == 0 and errors == 0, f"Typst tests had failures={failures}, errors={errors}"
           PY
 
-          python3 scripts/verify_typst_parity.py --strict-warnings > /tmp/typst-parity.json
+          python3 scripts/verify_typst_parity.py --strict-warnings --baseline /tmp/ubuntu-typst-parity.json > /tmp/typst-parity.json
           cat /tmp/typst-parity.json
           python3 - <<'PY'
           import json
@@ -375,15 +384,21 @@ jobs:
           with open("/tmp/typst-parity.json", encoding="utf-8") as fh:
               data = json.load(fh)
           assert data.get("status") == "PASS", f"Unexpected parity status: {data.get('status')}"
+          assert data.get("baseline_mismatches") == [], (
+              f"Cross-OS SHA-256 drift detected: {data.get('baseline_mismatches')}"
+          )
           fixture_count = int(data.get("fixture_count", 0))
           deterministic_count = int(data.get("deterministic_count", 0))
-          assert fixture_count >= 10, f"Expected at least 10 fixtures, got {fixture_count}"
+          assert fixture_count >= 145, f"Expected at least 145 multi-brand fixtures, got {fixture_count}"
           assert deterministic_count == fixture_count, (
               f"Expected all {fixture_count} fixtures deterministic, got {deterministic_count}"
           )
           total_warnings = sum(int(f.get("warning_count", 0)) for f in (data.get("fixtures") or {}).values())
           assert total_warnings == 0, f"Expected 0 font/compile warnings, got {total_warnings}"
-          print(f"Parity summary: {data['deterministic_count']}/{data['fixture_count']} deterministic fixtures, {total_warnings} warnings")
+          assert int(data.get("whitelabel_leak_count", 0)) == 0, (
+              f"Expected 0 white-label brand leaks, got {data.get('whitelabel_leak_count')}"
+          )
+          print(f"Parity summary: {data['deterministic_count']}/{data['fixture_count']} deterministic fixtures, {total_warnings} warnings, 0 cross-OS drift, 0 brand leaks")
           PY
           EOF
 

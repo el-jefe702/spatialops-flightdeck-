@@ -14,11 +14,15 @@ non-determinism, or baseline SHA-256 drift.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import hashlib
 import json
+import os
 import platform
 import re
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -33,9 +37,20 @@ import font_manifest  # noqa: E402
 import template_catalog  # noqa: E402
 import typst_runner  # noqa: E402
 
-_PARENT_BRAND_LEAK_RE = re.compile(
-    r"SpatialOps(?:\s*,?\s*LLC)?|SLCreations(?:\s*,?\s*LLC)?|Defiant[\s_-]*Fungi|FlightDeck|FieldIT",
-    re.IGNORECASE,
+_PARENT_BRAND_LEAK_RE = branding._PARENT_BRAND_RE
+
+_PDF_OBJ_RE = re.compile(rb"(\d+)\s+\d+\s+obj\b(.*?)endobj", re.DOTALL)
+_PDF_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+_PDF_FONT_REF_RE = re.compile(rb"/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R")
+_PDF_TOUNICODE_RE = re.compile(rb"/ToUnicode\s+(\d+)\s+\d+\s+R")
+_PDF_BFCHAR_BLOCK_RE = re.compile(r"beginbfchar(.*?)endbfchar", re.DOTALL)
+_PDF_BFRANGE_BLOCK_RE = re.compile(r"beginbfrange(.*?)endbfrange", re.DOTALL)
+_PDF_HEX_PAIR_RE = re.compile(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>")
+_PDF_BFRANGE_LINE_RE = re.compile(
+    r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*(<([0-9A-Fa-f]+)>|\[([^\]]+)\])"
+)
+_PDF_CONTENT_TOKEN_RE = re.compile(
+    rb"/([A-Za-z0-9_.-]+)\s+[0-9.]+\s+Tf|\((?:\\.|[^\\)])*\)|<([0-9A-Fa-f]+)>"
 )
 
 FIXED_TIMESTAMP_ISO = "2026-01-01T00:00:00Z"
@@ -68,14 +83,204 @@ Net Locked Quote Total,TOTAL,-,-,$127.50
 """
 
 
+def _decompress_pdf_stream(raw_stream: bytes) -> bytes | None:
+    """Attempt to decompress a PDF FlateDecode stream using stdlib zlib."""
+    for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+        try:
+            return zlib.decompress(raw_stream, wbits)
+        except zlib.error:
+            continue
+    return None
+
+
+def _hex_to_unicode(hex_str: str) -> str:
+    """Decode a PDF CMap hex string into Unicode text."""
+    padded = hex_str if len(hex_str) % 2 == 0 else f"0{hex_str}"
+    raw = bytes.fromhex(padded)
+    if len(raw) >= 2 and len(raw) % 2 == 0:
+        return raw.decode("utf-16-be", errors="ignore")
+    return raw.decode("latin-1", errors="ignore")
+
+
+def _parse_tounicode_cmap(cmap_text: str) -> dict[int, str]:
+    """Parse PDF ToUnicode CMap beginbfchar/beginbfrange tables into CID->text mappings."""
+    mapping: dict[int, str] = {}
+    for block in _PDF_BFCHAR_BLOCK_RE.findall(cmap_text):
+        for src_hex, dst_hex in _PDF_HEX_PAIR_RE.findall(block):
+            mapping[int(src_hex, 16)] = _hex_to_unicode(dst_hex)
+    for block in _PDF_BFRANGE_BLOCK_RE.findall(cmap_text):
+        for match in _PDF_BFRANGE_LINE_RE.finditer(block):
+            start = int(match.group(1), 16)
+            end = int(match.group(2), 16)
+            if match.group(4):
+                base = int(match.group(4), 16)
+                for offset in range(end - start + 1):
+                    mapping[start + offset] = chr(base + offset)
+            elif match.group(5):
+                targets = re.findall(r"<([0-9A-Fa-f]+)>", match.group(5))
+                for offset, target_hex in enumerate(targets):
+                    if start + offset <= end:
+                        mapping[start + offset] = _hex_to_unicode(target_hex)
+    return mapping
+
+
+def _unescape_pdf_literal(data: bytes) -> bytes:
+    """Unescape PDF literal string escapes and octal sequences."""
+    out = bytearray()
+    idx = 0
+    length = len(data)
+    while idx < length:
+        byte = data[idx]
+        if byte == 92 and idx + 1 < length:
+            nxt = data[idx + 1]
+            if nxt == ord("n"):
+                out.append(10)
+                idx += 2
+            elif nxt == ord("r"):
+                out.append(13)
+                idx += 2
+            elif nxt == ord("t"):
+                out.append(9)
+                idx += 2
+            elif nxt == ord("b"):
+                out.append(8)
+                idx += 2
+            elif nxt == ord("f"):
+                out.append(12)
+                idx += 2
+            elif nxt in (ord("("), ord(")"), 92):
+                out.append(nxt)
+                idx += 2
+            elif nxt in (10, 13):
+                idx += 2
+                if nxt == 13 and idx < length and data[idx] == 10:
+                    idx += 1
+            elif 48 <= nxt <= 55:
+                oct_digits = bytes([nxt])
+                idx += 2
+                for _ in range(2):
+                    if idx < length and 48 <= data[idx] <= 55:
+                        oct_digits += bytes([data[idx]])
+                        idx += 1
+                    else:
+                        break
+                out.append(int(oct_digits, 8) & 0xFF)
+            else:
+                out.append(nxt)
+                idx += 2
+        else:
+            out.append(byte)
+            idx += 1
+    return bytes(out)
+
+
+def _decode_pdf_bytes_with_cmap(data: bytes, cmap: dict[int, str] | None) -> str:
+    """Decode PDF string bytes through an optional 2-byte/1-byte ToUnicode CMap."""
+    if not cmap:
+        return data.decode("latin-1", errors="ignore")
+    if len(data) >= 2 and len(data) % 2 == 0:
+        chars: list[str] = []
+        hits = 0
+        for pos in range(0, len(data), 2):
+            cid = (data[pos] << 8) | data[pos + 1]
+            if cid in cmap:
+                chars.append(cmap[cid])
+                hits += 1
+        if hits > 0:
+            return "".join(chars)
+    return "".join(cmap.get(b, chr(b)) for b in data)
+
+
+def extract_pdf_text_segments(pdf_bytes: bytes) -> list[str]:
+    """Extract raw PDF text, decompressed FlateDecode stream text, and ToUnicode-decoded text."""
+    segments: list[str] = [pdf_bytes.decode("latin-1", errors="ignore")]
+
+    # Scan all FlateDecode streams (including standalone/synthetic streams outside obj wrappers)
+    for stream_match in _PDF_STREAM_RE.finditer(pdf_bytes):
+        decompressed = _decompress_pdf_stream(stream_match.group(1))
+        if decompressed is not None:
+            segments.append(decompressed.decode("latin-1", errors="ignore"))
+
+    # Parse indirect objects to reconstruct Typst's ToUnicode CID->Unicode text streams
+    objs: dict[int, tuple[bytes, bytes | None]] = {}
+    for obj_match in _PDF_OBJ_RE.finditer(pdf_bytes):
+        oid = int(obj_match.group(1))
+        body = obj_match.group(2)
+        sm = _PDF_STREAM_RE.search(body)
+        dec = _decompress_pdf_stream(sm.group(1)) if sm else None
+        objs[oid] = (body, dec)
+
+    font_cmaps: dict[int, dict[int, str]] = {}
+    for oid, (body, _) in objs.items():
+        tu_match = _PDF_TOUNICODE_RE.search(body)
+        if tu_match:
+            tu_oid = int(tu_match.group(1))
+            if tu_oid in objs and objs[tu_oid][1] is not None:
+                tu_bytes = objs[tu_oid][1]
+                assert tu_bytes is not None
+                cmap = _parse_tounicode_cmap(tu_bytes.decode("latin-1", errors="ignore"))
+                if cmap:
+                    font_cmaps[oid] = cmap
+
+    name_to_cmap: dict[str, dict[int, str]] = {}
+    for _oid, (body, _) in objs.items():
+        if b"/Font" in body:
+            for fm in _PDF_FONT_REF_RE.finditer(body):
+                fname = fm.group(1).decode("latin-1", errors="ignore")
+                ref_oid = int(fm.group(2))
+                if ref_oid in font_cmaps:
+                    name_to_cmap[fname] = font_cmaps[ref_oid]
+
+    for _oid, (_body, dec) in objs.items():
+        if dec is None or b"BT" not in dec:
+            continue
+        cur_cmap: dict[int, str] | None = None
+        decoded_parts: list[str] = []
+        for token in _PDF_CONTENT_TOKEN_RE.finditer(dec):
+            if token.group(1) is not None:
+                fname = token.group(1).decode("latin-1", errors="ignore")
+                cur_cmap = name_to_cmap.get(fname)
+            elif token.group(2) is not None:
+                hex_str = token.group(2).decode("ascii", errors="ignore")
+                if len(hex_str) % 2 == 0:
+                    decoded_parts.append(
+                        _decode_pdf_bytes_with_cmap(bytes.fromhex(hex_str), cur_cmap)
+                    )
+            else:
+                lit_bytes = _unescape_pdf_literal(token.group(0)[1:-1])
+                decoded_parts.append(_decode_pdf_bytes_with_cmap(lit_bytes, cur_cmap))
+        if decoded_parts:
+            segments.append("".join(decoded_parts))
+
+    return segments
+
+
+def scan_whitelabel_leaks(pdf_path: Path, meta_path: Path | None = None) -> list[str]:
+    """Scan a white-label PDF (raw, FlateDecode, ToUnicode text) and .meta.json for parent brand leaks."""
+    leaks: set[str] = set()
+    pdf_bytes = pdf_path.read_bytes()
+    for segment in extract_pdf_text_segments(pdf_bytes):
+        for match in branding._PARENT_BRAND_RE.findall(segment):
+            leaks.add(match)
+
+    if meta_path is not None and meta_path.is_file():
+        meta_text = meta_path.read_text(encoding="utf-8", errors="ignore")
+        for match in branding._PARENT_BRAND_RE.findall(meta_text):
+            leaks.add(match)
+
+    return sorted(leaks)
+
+
 def build_stage02c_fixture_source(entity_label: str, white_label: bool) -> str:
     """Build deterministic Stage 02c deliverable Typst source for a given entity."""
+    brand = branding.load_brand(entity_label, white_label=white_label)
+    display_label = brand["display_name"] if white_label else entity_label
     theme_import = branding.typst_template_import_path()
     classification = "CLIENT-ISOLATED"
     slug = FIXED_MATTER_ID
-    nick = f"Parity Fixture ({entity_label})"
-    brief = f"Deterministic Stage 02c parity build for {entity_label}."
-    questions = doc_helpers.fallback_discovery_questions(entity_label, brief)
+    nick = f"Parity Fixture ({display_label})"
+    brief = f"Deterministic Stage 02c parity build for {display_label}."
+    questions = doc_helpers.fallback_discovery_questions(display_label, brief)
 
     kpi_block = (
         "#kpi_grid((\n"
@@ -130,10 +335,11 @@ def build_stage02c_fixture_source(entity_label: str, white_label: bool) -> str:
 def build_stage03m2_fixture_source(entity_label: str, white_label: bool) -> str:
     """Build deterministic Stage 03-M2 commercial invoice Typst source for a given entity."""
     brand = branding.load_brand(entity_label, white_label=white_label)
+    display_label = brand["display_name"] if white_label else entity_label
     theme_import = branding.typst_template_import_path()
     classification = "CLIENT-ISOLATED"
     inv_name = f"INV-{FIXED_MATTER_ID}_{FIXED_REV}"
-    project_line = f"Parity Fixture ({entity_label}) ({FIXED_MATTER_ID})"
+    project_line = f"Parity Fixture ({display_label}) ({FIXED_MATTER_ID})"
     issuer = brand["issuer_line"]
     bom_table_markup = doc_helpers.csv_bom_to_typst_table(SAMPLE_BOM_CSV)
 
@@ -303,13 +509,15 @@ def _compile_dynamic_parity_entry(
     typst_version: str,
 ) -> tuple[dict[str, Any], bool]:
     """Compile a standalone template default or example fixture repeatedly and verify determinism."""
-    safe_key = doc_helpers.safe_slug(fixture_key)
+    # Use a neutral hash stem so harness fixture keys (e.g. FieldIT-WhiteLabel) do not pollute .meta.json
+    neutral_stem = hashlib.sha256(fixture_key.encode("utf-8")).hexdigest()[:16]
     digests: list[str] = []
     last_result: dict[str, Any] | None = None
+    last_leaks: list[str] = []
 
     for run_idx in range(max(1, repeat)):
-        pdf_file = tmp_path / f"{safe_key}_run{run_idx}.pdf"
-        meta_file = tmp_path / f"{safe_key}_run{run_idx}.pdf.meta.json"
+        pdf_file = tmp_path / f"dyn_{neutral_stem}_run{run_idx}.pdf"
+        meta_file = tmp_path / f"dyn_{neutral_stem}_run{run_idx}.pdf.meta.json"
         try:
             res = branding.compile_dynamic_template(
                 template_name,
@@ -341,6 +549,17 @@ def _compile_dynamic_parity_entry(
                 warnings=warnings,
             )
 
+        if white_label:
+            leaks = scan_whitelabel_leaks(pdf_file, meta_file)
+            if leaks:
+                raise typst_runner.TypstCompileError(
+                    f"Parent brand leak(s) detected in white-label output for {fixture_key}: {leaks}",
+                    exit_code=1,
+                    stderr=f"Parent brand leaks: {leaks}",
+                    typst_version=typst_version,
+                )
+            last_leaks = leaks
+
         digests.append(str(res["pdf_sha256"]))
         last_result = res
 
@@ -359,6 +578,7 @@ def _compile_dynamic_parity_entry(
         "pdf_bytes": int(last_result["pdf_bytes"]),
         "warning_count": len(last_result.get("warnings") or []),
         "warnings": list(last_result.get("warnings") or []),
+        "parent_brand_leaks": last_leaks,
         "deterministic": deterministic,
         "runs": len(digests),
     }
@@ -398,6 +618,7 @@ def run_fixture_matrix(
 
                 digests: list[str] = []
                 last_result: typst_runner.TypstCompileResult | None = None
+                last_leaks: list[str] = []
                 for run_idx in range(max(1, repeat)):
                     pdf_file = tmp_path / f"{slug}_{doc_type}_run{run_idx}.pdf"
                     log_file = tmp_path / f"{slug}_{doc_type}_run{run_idx}_build_log.json"
@@ -410,6 +631,16 @@ def run_fixture_matrix(
                         strict_warnings=strict_warnings,
                         creation_timestamp=creation_timestamp,
                     )
+                    if white_label:
+                        leaks = scan_whitelabel_leaks(pdf_file)
+                        if leaks:
+                            raise typst_runner.TypstCompileError(
+                                f"Parent brand leak(s) detected in white-label output for {fixture_key}: {leaks}",
+                                exit_code=1,
+                                stderr=f"Parent brand leaks: {leaks}",
+                                typst_version=typst_version,
+                            )
+                        last_leaks = leaks
                     digests.append(res.pdf_sha256)
                     last_result = res
 
@@ -427,54 +658,90 @@ def run_fixture_matrix(
                     "pdf_bytes": last_result.pdf_bytes,
                     "warning_count": last_result.warning_count,
                     "warnings": last_result.warnings,
+                    "parent_brand_leaks": last_leaks,
                     "deterministic": deterministic,
                     "runs": len(digests),
                 }
                 synthetic_count += 1
 
-        # Compile all 11 standalone templates using their built-in default data
-        for tpl in standalone_templates:
-            tpl_name = str(tpl["name"])
-            fixture_key = f"template::{tpl_name}::default"
-            entry, deterministic = _compile_dynamic_parity_entry(
-                tmp_path=tmp_path,
-                fixture_key=fixture_key,
-                template_name=tpl_name,
-                entity_label="SpatialOps",
-                white_label=False,
-                payload_file=None,
-                repeat=repeat,
-                strict_warnings=strict_warnings,
-                creation_timestamp=creation_timestamp,
-                typst_version=typst_version,
+        # Compile all 11 standalone templates and 16 example fixtures across all 5 ENTITY_MATRIX
+        # brands concurrently via ThreadPoolExecutor while preserving deterministic manifest order.
+        max_workers = max(1, min(8, os.cpu_count() or 4))
+        standalone_tasks: list[tuple[str, str, str, bool]] = [
+            (
+                f"template::{str(tpl['name'])}::{entity_label}::default",
+                str(tpl["name"]),
+                entity_label,
+                white_label,
             )
-            if not deterministic:
-                nondeterministic.append(fixture_key)
-            fixtures[fixture_key] = entry
-            standalone_count += 1
+            for tpl in standalone_templates
+            for entity_label, white_label in ENTITY_MATRIX
+        ]
+        example_tasks: list[tuple[str, str, Path, str, bool]] = [
+            (
+                f"example::{tpl_name}::{example_path.name}::{entity_label}",
+                tpl_name,
+                example_path,
+                entity_label,
+                white_label,
+            )
+            for tpl_name, example_path in example_fixtures
+            for entity_label, white_label in ENTITY_MATRIX
+        ]
 
-        # Compile all 16 templates/examples/*.json fixtures
-        for tpl_name, example_path in example_fixtures:
-            raw_fixture = json.loads(example_path.read_text(encoding="utf-8"))
-            is_white_label = bool(isinstance(raw_fixture, dict) and raw_fixture.get("white_label", False))
-            entity_label = "FieldIT-WhiteLabel" if is_white_label else "SpatialOps"
-            fixture_key = f"example::{tpl_name}::{example_path.name}"
-            entry, deterministic = _compile_dynamic_parity_entry(
-                tmp_path=tmp_path,
-                fixture_key=fixture_key,
-                template_name=tpl_name,
-                entity_label=entity_label,
-                white_label=is_white_label,
-                payload_file=example_path,
-                repeat=repeat,
-                strict_warnings=strict_warnings,
-                creation_timestamp=creation_timestamp,
-                typst_version=typst_version,
-            )
-            if not deterministic:
-                nondeterministic.append(fixture_key)
-            fixtures[fixture_key] = entry
-            example_count += 1
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            standalone_futures = [
+                (
+                    fixture_key,
+                    pool.submit(
+                        _compile_dynamic_parity_entry,
+                        tmp_path=tmp_path,
+                        fixture_key=fixture_key,
+                        template_name=tpl_name,
+                        entity_label=entity_label,
+                        white_label=white_label,
+                        payload_file=None,
+                        repeat=repeat,
+                        strict_warnings=strict_warnings,
+                        creation_timestamp=creation_timestamp,
+                        typst_version=typst_version,
+                    ),
+                )
+                for fixture_key, tpl_name, entity_label, white_label in standalone_tasks
+            ]
+            example_futures = [
+                (
+                    fixture_key,
+                    pool.submit(
+                        _compile_dynamic_parity_entry,
+                        tmp_path=tmp_path,
+                        fixture_key=fixture_key,
+                        template_name=tpl_name,
+                        entity_label=entity_label,
+                        white_label=white_label,
+                        payload_file=example_path,
+                        repeat=repeat,
+                        strict_warnings=strict_warnings,
+                        creation_timestamp=creation_timestamp,
+                        typst_version=typst_version,
+                    ),
+                )
+                for fixture_key, tpl_name, example_path, entity_label, white_label in example_tasks
+            ]
+
+            for fixture_key, fut in standalone_futures:
+                entry, deterministic = fut.result()
+                if not deterministic:
+                    nondeterministic.append(fixture_key)
+                fixtures[fixture_key] = entry
+                standalone_count += 1
+
+            for fixture_key, fut in example_futures:
+                entry, deterministic = fut.result()
+                if not deterministic:
+                    nondeterministic.append(fixture_key)
+                fixtures[fixture_key] = entry
+                example_count += 1
 
         # Compile white-label studio font smoke fixtures under strict warning enforcement
         for idx, (disp_font, body_font, mono_font, cap_font) in enumerate(
@@ -532,6 +799,14 @@ def run_fixture_matrix(
                     strict_warnings=True,
                     creation_timestamp=creation_timestamp,
                 )
+                pdf_leaks = scan_whitelabel_leaks(pdf_file)
+                if pdf_leaks:
+                    raise typst_runner.TypstCompileError(
+                        f"Parent brand leak(s) detected in white-label font smoke PDF {fixture_key}: {pdf_leaks}",
+                        exit_code=1,
+                        stderr=f"Parent brand leaks: {pdf_leaks}",
+                        typst_version=typst_version,
+                    )
                 digests.append(res.pdf_sha256)
                 last_wl_result = res
 
@@ -557,6 +832,11 @@ def run_fixture_matrix(
                 "runs": len(digests),
             }
 
+    whitelabel_leak_count = sum(
+        len(v.get("parent_brand_leaks") or [])
+        for v in (*fixtures.values(), *whitelabel_font_fixtures.values())
+    )
+
     return {
         "schema_version": 1,
         "required_typst_version": typst_runner.REQUIRED_TYPST_VERSION,
@@ -572,6 +852,7 @@ def run_fixture_matrix(
         "whitelabel_font_deterministic_count": sum(
             1 for v in whitelabel_font_fixtures.values() if v["deterministic"]
         ),
+        "whitelabel_leak_count": whitelabel_leak_count,
         "nondeterministic": nondeterministic,
         "fixtures": fixtures,
         "whitelabel_font_fixtures": whitelabel_font_fixtures,

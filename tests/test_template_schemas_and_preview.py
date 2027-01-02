@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+pytestmark = pytest.mark.typst_container
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = REPO_ROOT / "backend"
 if str(BACKEND_DIR) not in sys.path:
@@ -507,17 +509,17 @@ def test_preview_endpoint_enforces_size_limit_validation_and_rate_limit(
     headers = {"X-Tenant-Id": "acme-it"}
 
     # Payload size bound -> 413
-    monkeypatch.setattr(template_schemas, "MAX_PREVIEW_PAYLOAD_BYTES", 256)
-    h_big = _FakeHandler(headers=headers)
-    assert template_schemas.handle_post_put_template_schemas(
-        h_big,
-        "/api/templates/letterhead/preview",
-        {"payload": {"doc_title": "X" * 512}},
-        method="POST",
-    )
-    assert h_big.status_code == 413
-    assert h_big.payload["error"] == "payload_too_large"
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(template_schemas, "MAX_PREVIEW_PAYLOAD_BYTES", 256)
+        h_big = _FakeHandler(headers=headers)
+        assert template_schemas.handle_post_put_template_schemas(
+            h_big,
+            "/api/templates/letterhead/preview",
+            {"payload": {"doc_title": "X" * 512}},
+            method="POST",
+        )
+        assert h_big.status_code == 413
+        assert h_big.payload["error"] == "payload_too_large"
 
     # Schema validation -> 422
     h_inv = _FakeHandler(headers=headers)

@@ -74,7 +74,6 @@ FONT_MANIFEST: tuple[FontFamilySpec, ...] = (
         roles=("display", "body", "caption"),
         studio_roles=("display", "body"),
         required_styles=("upright",),
-        alpine_package="font-inter",
         files=(
             FontFileSpec(
                 env_var="FONT_INTER_SHA256",
@@ -83,8 +82,6 @@ FONT_MANIFEST: tuple[FontFamilySpec, ...] = (
                 google_fonts_path="ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf",
                 filename="Inter.ttf",
                 sha256="29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
-                bundled_in_docker_download=False,
-                bundled_in_ci_download=True,
             ),
         ),
     ),
@@ -141,7 +138,6 @@ FONT_MANIFEST: tuple[FontFamilySpec, ...] = (
         roles=("mono",),
         studio_roles=("mono",),
         required_styles=("upright",),
-        alpine_package="font-jetbrains-mono",
         files=(
             FontFileSpec(
                 env_var="FONT_JETBRAINSMONO_SHA256",
@@ -150,8 +146,6 @@ FONT_MANIFEST: tuple[FontFamilySpec, ...] = (
                 google_fonts_path="ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
                 filename="JetBrainsMono.ttf",
                 sha256="48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
-                bundled_in_docker_download=False,
-                bundled_in_ci_download=True,
             ),
         ),
     ),

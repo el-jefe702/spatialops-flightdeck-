@@ -51,6 +51,8 @@ FROM nginx:1.30.9-alpine3.24@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250
 ARG TYPST_VERSION=0.15.1
 ARG TYPST_SHA256=a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c
 ARG GOOGLE_FONTS_COMMIT=d50d12f162efc7bde4ce60f64b03949c56c9f317
+ARG FONT_INTER_SHA256=29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031
+ARG FONT_JETBRAINSMONO_SHA256=48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda
 ARG FONT_SPACEGROTESK_SHA256=acad6de1fc93436f5c0f1f4137751ef04f1aea3063e7036535970ffcfbd79f72
 ARG FONT_UNIFRAKTURMAGUNTIA_SHA256=d64afc0547059dd2e4a78da48bda0aba0a9901be58c7f8c201a8b2b6b4492cc8
 ARG FONT_UNIFRAKTURCOOK_SHA256=ea002fa9c65f1a612af100e00d87ab65f16381f450020ec3d021f3dbf79a6dcd
@@ -64,7 +66,7 @@ ARG FONT_FIRACODE_SHA256=9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0
 ARG FONT_ROBOTOMONO_SHA256=66a80e79d17e4c7cabd162e2916578a4cc08fd19eef6e2a643305eae9c567b2b
 ARG FONT_SOURCECODEPRO_SHA256=b400fc584e10aff25d0e775ce181b4fc1c5ea1b5dc37b81aeb2084375b945790
 
-RUN apk add --no-cache python3 py3-pip curl xz ca-certificates fontconfig font-inter font-jetbrains-mono font-dejavu \
+RUN apk add --no-cache python3 py3-pip curl xz ca-certificates fontconfig font-dejavu \
   && curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 2 --retry-all-errors "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz \
   && echo "${TYPST_SHA256}  /tmp/typst.tar.xz" | sha256sum -c - \
   && tar -xf /tmp/typst.tar.xz -C /tmp \
@@ -72,6 +74,10 @@ RUN apk add --no-cache python3 py3-pip curl xz ca-certificates fontconfig font-i
   && chmod +x /usr/local/bin/typst \
   && rm -rf /tmp/typst* \
   && mkdir -p /usr/share/fonts/truetype/flightdeck \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/inter/Inter%5Bopsz%2Cwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/Inter.ttf \
+  && echo "${FONT_INTER_SHA256}  /usr/share/fonts/truetype/flightdeck/Inter.ttf" | sha256sum -c - \
+  && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/JetBrainsMono.ttf \
+  && echo "${FONT_JETBRAINSMONO_SHA256}  /usr/share/fonts/truetype/flightdeck/JetBrainsMono.ttf" | sha256sum -c - \
   && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf" -o /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf \
   && echo "${FONT_SPACEGROTESK_SHA256}  /usr/share/fonts/truetype/flightdeck/SpaceGrotesk.ttf" | sha256sum -c - \
   && curl -fsSL --retry 5 --retry-delay 2 --retry-all-errors "https://raw.githubusercontent.com/google/fonts/${GOOGLE_FONTS_COMMIT}/ofl/unifrakturmaguntia/UnifrakturMaguntia-Book.ttf" -o /usr/share/fonts/truetype/flightdeck/UnifrakturMaguntia-Book.ttf \
